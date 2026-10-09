@@ -42,9 +42,10 @@ import { createClipReelContentOutput, updateClipReelContentOutput } from './crea
 import { loadReelBranding } from './reel-brand'
 import { resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
 import { writeReelCopy } from './reel-copy'
+import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
 import { pickCoverFrame } from './reel-cover'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
-import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type ReelSourcePlatform } from './reel-store'
+import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
@@ -61,6 +62,9 @@ const CROP_PAD_SECONDS = 3
 /** What a crop must leave for itself (up to a minute) and the copy writing after it (~60 s). */
 const COPY_NEEDS_MS = 60_000
 const CROP_AND_COPY_NEEDS_MS = 60_000 + COPY_NEEDS_MS
+/** ENG-1176 — the least time a montage join is started with (it is then given what is left, up to 90 s). */
+const MONTAGE_JOIN_NEEDS_MS = 30_000
+const MONTAGE_JOIN_MAX_MS = 90_000
 /** Vercel Fluid compute at 3009 MB, GB-seconds — the same rate the 70/30 compositor records. */
 const COMPOSE_USD_PER_SECOND = 0.0000185 * 3
 const GUIDELINES_MAX_CHARS = 3_000
@@ -93,6 +97,8 @@ const COPY_RETRY_NEEDS_MS = 150_000
  */
 const AFTER_RENDER_MS = 40_000
 const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
+/** What must be left once the join is done: keeping the joined file, the copy and the render. */
+const MONTAGE_AFTER_JOIN_MS = RENDER_NEEDS_MS + COPY_NEEDS_MS + 20_000
 const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
 
 export type PrepareReelOutcome =
@@ -170,6 +176,8 @@ export async function prepareReel(
   let ownerUserId: string | null = null
   /** ENG-1144 — this attempt's 4-cent charge, given back (same ref) if no reel comes of it. */
   let reelCharge: WorkspaceChargeResult | null = null
+  /** ENG-1176 — the clips this reel cut together (null for one clip). */
+  let montage: Montage | null = null
   const finish = async (status: 'skipped' | 'failed', reason: string): Promise<PrepareReelOutcome> => {
     if (stored) await removeStored(service, reel.id, stored)
     if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
@@ -181,6 +189,8 @@ export async function prepareReel(
       return { status: 'failed', reelId: reel.id, reason }
     }
     await updateReel(service, reel.id, { status, error: reason, cost_refs: costRefRows(costRefs), ...(rescue ? { edit: null, edit_error: null } : {}) })
+    // ENG-1176 — the montage's other clips were kept only for this reel.
+    await freeMontageClips(service, reel)
     return { status, reelId: reel.id, reason }
   }
   // Written after every paid step, so a slot that dies part-way leaves the costs it caused on the row
@@ -277,7 +287,29 @@ export async function prepareReel(
       // Only the window (and a few seconds either side) is encoded, one render at a time, and its
       // compute is recorded like a render's. The cropped file becomes the reel's own kept source, so
       // a reviewer's later headline or trim change re-renders it clean (review of ENG-1173).
-      if (prewatched.crop) {
+      // ENG-1176 — a montage: the other watched clips of this story are joined after this one (each
+      // cropped as its own clean-copy check said) into one file, drawn on below like one clip.
+      // Clips that cannot be read back are left out; with none left it is a one-clip reel.
+      // A lead with clutter to crop keeps room for that crop if the join falls back to it.
+      const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
+      if ((reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
+        montage = await buildMontage(service, reel, prewatched, context, workDir, timeLeft, afterJoin, async (seconds) => {
+          costRefs.push(await recordComposeCost(service, {
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            externalId: `${reel.plan_item_id}:reel-montage:${reel.version}:${reel.attempts}`,
+            seconds,
+            planItemId: reel.plan_item_id,
+          }))
+          await saveCosts()
+        })
+      }
+      if (montage) {
+        source = { ...source, path: montage.path, bytes: montage.bytes }
+        window = { startSeconds: 0, endSeconds: montage.seconds, reason: `Cut from ${montage.clips.length} clips of the same story.`, trimChecked: true, adjustments: [] }
+        if (analysis) analysis = { ...analysis, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners, sentence_end_seconds: [] }
+        keepOwnSource = true
+      } else if (prewatched.crop) {
         const crop = prewatched.crop
         const spanStart = Math.max(0, window.startSeconds - CROP_PAD_SECONDS)
         const spanSeconds = window.endSeconds + CROP_PAD_SECONDS - spanStart
@@ -362,6 +394,11 @@ export async function prepareReel(
       if (prewatched && keepOwnSource && kept && reel.candidate_id) {
         await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
         await deleteVideoFromStorage(prewatched.kept.source_storage_path, prewatched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+        // ENG-1176 — the montage's other clips live on only inside the joined file.
+        for (const member of montage?.members ?? []) {
+          await updateCandidate(service, member.candidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+          await deleteVideoFromStorage(member.kept.source_storage_path, member.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+        }
       }
       if (!edit) {
         await updateReel(service, reel.id, {
@@ -412,10 +449,12 @@ export async function prepareReel(
         facts: {
           account: source.account.replace(/^@+/, ''),
           platform: source.platform,
-          postCaption: source.caption ?? '',
-          spokenWords: analysis?.spoken_words ?? '',
-          onScreenText: analysis?.on_screen_text ?? '',
-          englishTranslation: analysis?.english_translation ?? '',
+          // ENG-1176 — a montage's words come from every clip in it, and every creator is credited.
+          postCaption: [source.caption ?? '', ...(montage?.members ?? []).map((m) => m.source.caption ?? '')].filter(Boolean).join('\n---\n'),
+          spokenWords: [analysis?.spoken_words ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.spoken_words ?? '')].filter(Boolean).join('\n---\n'),
+          onScreenText: [analysis?.on_screen_text ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.on_screen_text ?? '')].filter(Boolean).join('\n---\n'),
+          englishTranslation: [analysis?.english_translation ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.english_translation ?? '')].filter(Boolean).join('\n---\n'),
+          ...(montage ? { alsoBy: montage.members.map((m) => ({ account: m.source.account.replace(/^@+/, ''), platform: m.source.platform })) } : {}),
           storyPoint: analysis?.story_point ?? '',
           language: analysis?.language ?? 'unknown',
           hasOwnHeadline: analysis?.has_own_headline ?? false,
@@ -429,12 +468,20 @@ export async function prepareReel(
       headlineError = copy.error
     } else if (window.endSeconds > probed.durationSeconds + 0.5 || window.startSeconds < 0 || window.endSeconds <= window.startSeconds) {
       return finish('failed', 'That trim is outside the clip.')
+    } else if (edit?.kind === 'trim' && montageClipsLeftOut(reel.montage_clips, window) > 0) {
+      // ENG-1176 — every creator in the caption must still be in the video.
+      return finish('failed', 'That trim cuts out a whole clip whose creator is credited. Trim less, or use a different video. The previous video is kept.')
     }
 
     // ENG-1175 — a learned style's own length limit: the window is shortened (never stretched), and
     // the stored trim says so.
     // A reviewer's own trim is never cut (they chose it).
     const maxSeconds = context.style.recipe?.pacing.maxSeconds
+    // ENG-1176 — a montage is never cut short by a later style switch: its last clips would go while
+    // their creators stayed credited.
+    if (maxSeconds && edit?.kind === 'style' && (reel.montage_clips ?? []).length > 1 && window.endSeconds - window.startSeconds > maxSeconds + 0.5) {
+      return finish('failed', `This video is cut from several clips and runs longer than that style's ${maxSeconds} seconds. The previous video is kept.`)
+    }
     if (maxSeconds && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > maxSeconds) {
       const limit = window.startSeconds + maxSeconds
       // End on the last complete sentence inside the limit when the watch reported any.
@@ -563,6 +610,9 @@ export async function prepareReel(
       ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
       // ENG-1173 — the card names and links whom the caption credits (a clean copy's ORIGINAL creator).
       ...(prewatched ? { source_post_url: source.postUrl, account: source.account, platform: source.platform } : {}),
+      // ENG-1176 — what the montage used (the card lists every creator); a swapped-in clip is one clip.
+      ...(montage ? { montage_clips: montage.clips } : {}),
+      ...(swap ? { montage_clips: null, montage_candidate_ids: [] } : {}),
       window_start: window.startSeconds,
       window_end: Math.min(window.endSeconds, probed.durationSeconds),
       window_reason: window.reason,
@@ -596,12 +646,136 @@ export async function prepareReel(
         return finish('failed', 'The finished video could not be attached to its story.')
       }
     }
+    // ENG-1176 — a montage that fell back to its lead clip: the other clips' files are no one's now
+    // (a no-op for a montage, whose clips were freed once the joined file was kept).
+    if (!edit) await freeMontageClips(service, reel)
     return { status: 'ready', reelId: reel.id, contentOutputId }
   } catch (error) {
     console.error('[prepare-reel] failed', { reelId: reel.id, owner: ownerUserId, error: error instanceof Error ? error.message : String(error) })
     return finish('failed', edit ? 'The change could not be made. The previous video is kept.' : 'The video could not be made.')
   } finally {
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/** ENG-1176 — the montage's other clips' kept files, freed when no montage was made of them. Best effort. */
+export async function freeMontageClips(service: SupabaseClient, reel: Pick<EditorialReelRow, 'candidate_id' | 'montage_candidate_ids'>): Promise<void> {
+  for (const id of reel.montage_candidate_ids ?? []) {
+    if (id === reel.candidate_id) continue
+    const c = await getCandidate(service, id).catch(() => null)
+    if (!c?.source_storage_path || !c.source_storage_provider) continue
+    await updateCandidate(service, id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+    await deleteVideoFromStorage(c.source_storage_path, c.source_storage_provider as StorageProvider, service).catch(() => undefined)
+  }
+}
+
+/** ENG-1176 — how many of a montage's clips a window of the JOINED file would leave out entirely. PURE. */
+export function montageClipsLeftOut(clips: EditorialReelRow['montage_clips'], window: { startSeconds: number; endSeconds: number }): number {
+  let offset = 0
+  let leftOut = 0
+  for (const clip of clips ?? []) {
+    const from = offset
+    offset += clip.end - clip.start
+    // At least a second of each clip stays in.
+    if (Math.min(offset, window.endSeconds) - Math.max(from, window.startSeconds) < 1) leftOut += 1
+  }
+  return leftOut
+}
+
+interface Montage {
+  path: string
+  bytes: number
+  seconds: number
+  clips: MontageClipRecord[]
+  keepClear: NonNullable<ReelWatchResult['analysis']>['keepClear']
+  ownLogoCorners: NonNullable<NonNullable<ReelWatchResult['analysis']>['ownLogoCorners']>
+  /** The other clips (not the lead), as read back. */
+  members: Array<Prewatched & { candidateId: string }>
+}
+
+/**
+ * ENG-1176 — the lead and its other clips joined into one file. Null (a one-clip reel then) when no
+ * other clip can be used or the join fails; every clip's own costs are already on its candidate row.
+ */
+async function buildMontage(
+  service: SupabaseClient,
+  reel: EditorialReelRow,
+  lead: Prewatched,
+  context: ItemContext,
+  workDir: string,
+  timeLeft: () => number,
+  afterJoin: number,
+  recordJoin: (seconds: number) => Promise<void>,
+): Promise<Montage | null> {
+  const ids = (reel.montage_candidate_ids ?? []).filter((id) => id !== reel.candidate_id)
+  // One at a time: each file can be large, and other reels share this instance's memory.
+  const loaded: Array<(Prewatched & { candidateId: string }) | null> = []
+  for (const [i, id] of ids.entries()) {
+    if (timeLeft() < afterJoin + MONTAGE_JOIN_NEEDS_MS) break
+    const member = await loadPrewatched(service, id, join(workDir, `montage-${i}.mp4`)).catch(() => null)
+    loaded.push(member ? { ...member, candidateId: id } : null)
+  }
+  const probe = async (clip: Prewatched) => {
+    const probed = await probeMedia(clip.source.path).catch(() => null)
+    if (!probed?.width || !probed.height || !probed.hasAudio || probed.durationSeconds == null) return null
+    const end = Math.min(clip.window.endSeconds, probed.durationSeconds)
+    return end - clip.window.startSeconds >= MONTAGE_MIN_CLIP_SECONDS ? { width: probed.width, height: probed.height, end } : null
+  }
+  const leadProbe = await probe(lead)
+  if (!leadProbe) return null
+  const members: Array<{ clip: Prewatched & { candidateId: string }; probed: { width: number; height: number; end: number } }> = []
+  for (const member of loaded) {
+    // The same footage (a re-post, or a clean copy of the lead) is never cut in twice.
+    if (!member || [lead, ...members.map((m) => m.clip)].some((c) => c.source.postUrl === member.source.postUrl)) continue
+    const probed = await probe(member)
+    if (probed) members.push({ clip: member, probed })
+  }
+  if (members.length === 0) return null
+
+  const all = [{ clip: lead as Prewatched, probed: leadProbe }, ...members]
+  const clips: MontageClip[] = all.map(({ clip, probed }) => ({
+    path: clip.source.path,
+    width: probed.width,
+    height: probed.height,
+    window: { startSeconds: clip.window.startSeconds, endSeconds: probed.end },
+    crop: clip.crop,
+    sentenceEnds: clip.analysis?.sentence_end_seconds ?? [],
+    keepClear: clip.analysis?.keepClear ?? [],
+    ownLogoCorners: clip.analysis?.ownLogoCorners ?? [],
+  }))
+  // At most 60 s, or the style's own shorter limit.
+  const total = Math.min(MONTAGE_MAX_SECONDS, context.style.recipe?.pacing.maxSeconds ?? MONTAGE_MAX_SECONDS)
+  const cuts = planMontageCuts(clips, total)
+  // Never shorter than a one-clip reel may be (the lead alone would have made one).
+  if (cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0) < REEL_MIN_SOURCE_SECONDS + 0.5) return null
+  const canvas = montageCanvas(clips)
+  const outPath = join(workDir, 'montage.mp4')
+  let startedAt = Date.now()
+  try {
+    // The wait leaves room for the join itself; a slot reached too late joins nothing.
+    const joined = await withRenderSlot(timeLeft() - afterJoin - MONTAGE_JOIN_NEEDS_MS, async () => {
+      startedAt = Date.now()
+      const room = timeLeft() - afterJoin
+      if (room < MONTAGE_JOIN_NEEDS_MS) return false
+      await joinMontage(clips, cuts, canvas, outPath, Math.min(MONTAGE_JOIN_MAX_MS, room))
+      return true
+    })
+    if (!joined) return null
+  } catch (error) {
+    console.warn('[prepare-reel] the montage join failed; the lead clip is used alone', { reelId: reel.id, error: (error as Error).message })
+    return null
+  } finally {
+    await recordJoin((Date.now() - startedAt) / 1000)
+  }
+  const bytes = (await stat(outPath)).size
+  return {
+    path: outPath,
+    bytes,
+    seconds: cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0),
+    clips: all.map(({ clip }, i) => ({ account: clip.source.account, platform: clip.source.platform, post_url: clip.source.postUrl, start: cuts[i].start, end: cuts[i].end })),
+    keepClear: montageKeepClear(clips, canvas),
+    ownLogoCorners: montageLogoCorners(clips, canvas),
+    members: members.map((m) => m.clip),
   }
 }
 

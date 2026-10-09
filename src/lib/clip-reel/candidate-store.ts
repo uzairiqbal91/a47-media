@@ -44,6 +44,8 @@ export interface VideoHuntRow {
   stage: HuntStage
   brief: HuntBrief
   chosen_candidate_ids: string[] | null
+  /** ENG-1176 — the other clips cut in after each chosen lead: { leadId: [memberId, ...] }. */
+  montage: Record<string, string[]> | null
   /** ENG-1172 — the top-up tiers already searched (never paid for twice). */
   tiers_done: CandidateTier[]
   outcome: HuntOutcome | null
@@ -96,7 +98,7 @@ export interface VideoCandidateRow {
   created_at: string
 }
 
-export const HUNT_COLUMNS = 'plan_id, client_workspace_id, plan_date, stage, brief, chosen_candidate_ids, tiers_done, outcome, deadline_at, claimed_at, created_at'
+export const HUNT_COLUMNS = 'plan_id, client_workspace_id, plan_date, stage, brief, chosen_candidate_ids, montage, tiers_done, outcome, deadline_at, claimed_at, created_at'
 export const CANDIDATE_COLUMNS = `
   id, plan_id, client_workspace_id, plan_date, tier, status, platform, post_url, account, caption, posted_at,
   views, likes, comments, followers, verified, duration_seconds, also_posted_by, headline, bucket, pick_reason,
@@ -191,10 +193,11 @@ export async function deleteHunt(service: SupabaseClient, planId: string): Promi
  * Record the choice once. A second chooser (a slot that took over a lease while the first was still
  * alive) gets the first one's choice back instead of writing its own.
  */
-export async function recordChoice(service: SupabaseClient, planId: string, ids: readonly string[]): Promise<string[]> {
+export async function recordChoice(service: SupabaseClient, planId: string, ids: readonly string[], montage?: Record<string, string[]>): Promise<string[]> {
   const { data, error } = await service
     .from('editorial_video_hunts')
-    .update({ chosen_candidate_ids: ids, updated_at: new Date().toISOString() })
+    // ENG-1176 — the montages in the SAME write: a choice is never recorded without its clips.
+    .update({ chosen_candidate_ids: ids, ...(montage ? { montage } : {}), updated_at: new Date().toISOString() })
     .eq('plan_id', planId)
     .is('chosen_candidate_ids', null)
     .select('chosen_candidate_ids')

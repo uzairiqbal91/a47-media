@@ -49,16 +49,21 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(async () => ({ ok: true })),
   updateOutput: vi.fn(async () => ({ ok: true })),
   keep: vi.fn(async () => ({ videoUrl: 'https://cdn/src.mp4', storagePath: 'o/src.mp4', storageProvider: 'supabase' })),
+  del: vi.fn(async (..._a: unknown[]) => undefined),
 }))
 const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 const cropMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
+/** ENG-1176 — a montage's other clips, by candidate id. */
+const memberRows = vi.hoisted(() => ({ value: {} as Record<string, Record<string, unknown>> }))
+const joinMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
+vi.mock('../montage', async (orig) => ({ ...(await orig<typeof import('../montage')>()), joinMontage: joinMock }))
 const styleMock = vi.hoisted(() => ({ resolve: null as null | ((...a: unknown[]) => Promise<unknown>) }))
 vi.mock('../reel-style-store', async (orig) => {
   const actual = await orig<typeof import('../reel-style-store')>()
   return { ...actual, resolveReelStyle: (...a: unknown[]) => (styleMock.resolve ? styleMock.resolve(...a) : (actual.resolveReelStyle as (...x: unknown[]) => Promise<unknown>)(...a)) }
 })
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: cropMock }))
-vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async () => candidateRow.value }))
+vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async (_s: unknown, id: string) => memberRows.value[id] ?? candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
 vi.mock('@/lib/ingest/social-post-media', () => { const classify = () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }); return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
@@ -69,7 +74,7 @@ vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
 vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
 vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create, updateClipReelContentOutput: mocks.updateOutput }))
-vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep, deleteVideoFromStorage: vi.fn(async () => undefined) }))
+vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep, deleteVideoFromStorage: mocks.del }))
 vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4'), stat: async () => ({ size: 1234 }) }))
 vi.mock('../reel-brand', async (orig) => ({
   ...(await orig<typeof import('../reel-brand')>()),
@@ -89,7 +94,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: usage.refund,
 }))
 
-import { prepareReel } from '../prepare-reel'
+import { montageClipsLeftOut, prepareReel } from '../prepare-reel'
 import { ComposeError } from '../compose-seventy-thirty'
 
 const REEL = {
@@ -224,6 +229,134 @@ describe('prepareReel', () => {
       expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['openrouter', 'ffmpeg'])
     } finally {
       candidateRow.value = null
+    }
+  })
+
+  it('ENG-1176 — a montage joins the lead and its other clips, credits every creator, and frees their files', async () => {
+    const row = (id: string, account: string, extra: Record<string, unknown> = {}) => ({
+      id, platform: 'instagram', post_url: `https://www.instagram.com/reel/${id}/`, account, caption: `caption ${id}`, source_caption: `own caption ${id}`,
+      analysis: { ...okWatch.analysis, spoken_words: `words ${id}` }, window_start: 2, window_end: 32, window_reason: 'watched', trim_checked: true, trim_adjustments: [],
+      source_storage_path: `owner-1/${id}.mp4`, source_storage_provider: 'supabase', source_video_url: `https://cdn/${id}.mp4`, ...extra,
+    })
+    candidateRow.value = row('cand-1', '@lead')
+    memberRows.value = {
+      'cand-2': row('cand-2', '@second', { platform: 'x', post_url: 'https://x.com/second/status/1111111111111111113' }),
+      // Its file is gone: left out, the montage goes on with the rest.
+      'cand-3': row('cand-3', '@gone', { source_storage_path: null }),
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2', 'cand-3'] })
+    try {
+      const { svc, downloads, itemUpdates } = service()
+      expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+      expect(downloads).toEqual(expect.arrayContaining(['ai_videos/owner-1/cand-1.mp4', 'ai_videos/owner-1/cand-2.mp4']))
+      expect(mocks.acquire).not.toHaveBeenCalled()
+      expect(mocks.watch).not.toHaveBeenCalled()
+      // Two 30 s windows: each kept whole (60 s), joined once.
+      expect(joinMock).toHaveBeenCalledTimes(1)
+      expect((joinMock.mock.calls[0] as unknown[])[1]).toEqual([{ start: 2, end: 32 }, { start: 2, end: 32 }])
+      // The joined file is drawn on as one clip, from its start.
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 60 })
+      // Both creators are given to the caption writer, with both clips' words.
+      const facts = ((mocks.copy.mock.calls.at(-1) as unknown[])[0] as { facts: Record<string, unknown> }).facts
+      expect(facts).toMatchObject({ account: 'lead', alsoBy: [{ account: 'second', platform: 'x' }] })
+      expect(facts.spokenWords).toMatch(/words cand-1[\s\S]*words cand-2/)
+      // The joined file is the reel's own kept source; both clips' files are freed.
+      expect(mocks.keep).toHaveBeenCalledTimes(1)
+      const freed = itemUpdates.filter((u) => (u as { table: string }).table === 'editorial_video_candidates')
+      // The lead's and the other clip's (the fake store does not remember a file already freed).
+      expect(freed.length).toBeGreaterThanOrEqual(2)
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ status: 'ready', window_start: 0, window_end: 60, window_reason: 'Cut from 2 clips of the same story.' })
+      expect(ready.montage_clips).toEqual([
+        { account: '@lead', platform: 'instagram', post_url: 'https://www.instagram.com/reel/cand-1/', start: 2, end: 32 },
+        { account: '@second', platform: 'x', post_url: 'https://x.com/second/status/1111111111111111113', start: 2, end: 32 },
+      ])
+      // The join's compute is recorded like a render's.
+      expect((ready.cost_refs as Array<{ external_id: string }>).some((r) => r.external_id.includes(':reel-montage:'))).toBe(true)
+    } finally {
+      candidateRow.value = null
+      memberRows.value = {}
+    }
+  })
+
+  it('ENG-1176 — a montage whose join fails is the lead clip alone, not a failed video', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lead', caption: 'c', source_caption: 'c',
+      analysis: okWatch.analysis, window_start: 4, window_end: 28, window_reason: 'watched', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/lead.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/lead.mp4',
+    }
+    memberRows.value = { 'cand-2': { ...candidateRow.value, id: 'cand-2', account: '@second', source_storage_path: 'owner-1/second.mp4' } }
+    joinMock.mockRejectedValueOnce(new Error('ffmpeg exited 1'))
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2'] })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ window_start: 4, window_end: 28 })
+      expect(ready.montage_clips).toBeUndefined()
+      expect(((mocks.copy.mock.calls.at(-1) as unknown[])[0] as { facts: Record<string, unknown> }).facts.alsoBy).toBeUndefined()
+      // Review: the other clip's kept file is not left behind.
+      expect(mocks.del).toHaveBeenCalledWith('owner-1/second.mp4', 'supabase', expect.anything())
+    } finally {
+      candidateRow.value = null
+      memberRows.value = {}
+    }
+  })
+
+  it('ENG-1176 review — the same footage is never cut in twice, and a montage under the minimum is the lead alone', async () => {
+    const row = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, platform: 'instagram', post_url: 'https://www.instagram.com/reel/same/', account: '@a', caption: 'c', source_caption: 'c',
+      analysis: okWatch.analysis, window_start: 0, window_end: 30, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: `owner-1/${id}.mp4`, source_storage_provider: 'supabase', source_video_url: `https://cdn/${id}.mp4`, ...extra,
+    })
+    candidateRow.value = row('cand-1')
+    memberRows.value = { 'cand-2': row('cand-2') }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2'] })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(joinMock).not.toHaveBeenCalled()
+      // Two 3.5 s windows would be a 7 s reel: under the minimum, so the lead is used alone.
+      candidateRow.value = row('cand-1', { window_end: 3.5 })
+      memberRows.value = { 'cand-2': row('cand-2', { post_url: 'https://www.instagram.com/reel/other/', window_end: 3.5 }) }
+      mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2'] })
+      await prepareReel(service().svc, 'reel-1')
+      expect(joinMock).not.toHaveBeenCalled()
+    } finally {
+      candidateRow.value = null
+      memberRows.value = {}
+    }
+  })
+
+  it('ENG-1176 review — a trim that cuts out a whole credited clip is refused', async () => {
+    const clips = [{ account: '@a', platform: 'instagram' as const, post_url: 'u1', start: 0, end: 20 }, { account: '@b', platform: 'x' as const, post_url: 'u2', start: 5, end: 25 }]
+    expect(montageClipsLeftOut(clips, { startSeconds: 0, endSeconds: 40 })).toBe(0)
+    expect(montageClipsLeftOut(clips, { startSeconds: 10, endSeconds: 25 })).toBe(0)
+    expect(montageClipsLeftOut(clips, { startSeconds: 0, endSeconds: 15 })).toBe(1)
+    expect(montageClipsLeftOut(null, { startSeconds: 0, endSeconds: 5 })).toBe(0)
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 0, window_end: 40, source_seconds: 40, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', montage_clips: clips,
+      edit: { kind: 'trim', start: 0, end: 15, requested_by: 'u', requested_at: 'now' },
+    })
+    mocks.probe.mockResolvedValue({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('failed')
+    expect(mocks.render).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1176 review — a style switch never cuts a montage short (its last clips would go, still credited)', async () => {
+    const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'whole', seconds: 4, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'as_written' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 30 }, seenOnScreenSourceTag: false }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Short' }))
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 0, window_end: 55, source_seconds: 55, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      montage_clips: [{ account: '@a', platform: 'instagram', post_url: 'u1', start: 0, end: 30 }, { account: '@b', platform: 'x', post_url: 'u2', start: 0, end: 25 }],
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      const out = await prepareReel(service().svc, 'reel-1')
+      expect(out.status).toBe('failed')
+      expect(mocks.render).not.toHaveBeenCalled()
+    } finally {
+      styleMock.resolve = null
     }
   })
 

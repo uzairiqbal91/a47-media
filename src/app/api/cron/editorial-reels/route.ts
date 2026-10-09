@@ -1,7 +1,7 @@
 import { NextResponse, after } from 'next/server'
 import { z } from 'zod'
 
-import { PREPARE_BUDGET_MS, prepareReel } from '@/lib/clip-reel/prepare-reel'
+import { PREPARE_BUDGET_MS, freeMontageClips, prepareReel } from '@/lib/clip-reel/prepare-reel'
 import { dispatchCandidateVets } from '@/lib/clip-reel/reel-dispatch'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
 import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
@@ -101,13 +101,13 @@ export async function GET(request: Request) {
   //     saved stay on the row, plus one UNKNOWN entry for the step it died in — never read as $0.
   const { data: staleRows } = await service
     .from('editorial_reels')
-    .select('id, plan_id, cost_refs, edit, content_output_id')
+    .select('id, plan_id, cost_refs, edit, content_output_id, candidate_id, montage_candidate_ids')
     .eq('status', 'making')
     .lt('claimed_at', new Date(now.getTime() - REEL_STALE_AFTER_MS).toISOString())
     .limit(20)
   const touchedPlans = new Set<string>()
   let failedStale = 0
-  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown; edit: unknown; content_output_id: string | null }>) {
+  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown; edit: unknown; content_output_id: string | null; candidate_id: string | null; montage_candidate_ids: string[] | null }>) {
     const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
     const costs = [...kept, { provider: 'unknown', external_id: null, cost_usd: null, recorded: false }]
     // ENG-1039 — a reviewer's change that died keeps the previous, finished video.
@@ -126,6 +126,8 @@ export async function GET(request: Request) {
     if (failed) {
       failedStale += 1
       touchedPlans.add(row.plan_id)
+      // ENG-1176 — a first make that died never uses its montage's other clips: their files are freed.
+      if (!wasEdit) await freeMontageClips(service, row).catch(() => undefined)
     }
   }
 

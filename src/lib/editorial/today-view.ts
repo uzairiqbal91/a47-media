@@ -129,6 +129,8 @@ export interface TodayReel {
   version: number
   /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
   style: { ref: string; name: string } | null
+  /** ENG-1176 — a montage's OTHER clips (the lead is `account`), each credited in the caption. Empty for one clip. */
+  alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; postUrl: string }>
 }
 
 async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanItemRow[]): Promise<Record<string, TodayReel> | undefined> {
@@ -136,7 +138,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, montage_clips')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
@@ -178,6 +180,9 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
         : typeof row.template === 'string' && row.template in BUILT_IN_NAMES
           ? { ref: `builtin:${row.template}`, name: BUILT_IN_NAMES[row.template as keyof typeof BUILT_IN_NAMES] }
           : null,
+      alsoFrom: Array.isArray(row.montage_clips)
+        ? (row.montage_clips as Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; post_url: string }>).slice(1).map((c) => ({ account: c.account, platform: c.platform, postUrl: c.post_url }))
+        : [],
     }
   }
   await signReelMedia(client, reels)

@@ -46,3 +46,12 @@ describe('the card keeps one signed link per video version', () => {
     expect(view.container.querySelector('video')!.getAttribute('src')).toBe('https://s/object/sign/ai_videos/u/v.mp4?token=fresh')
   })
 })
+
+describe('ENG-1176 — a montage card', () => {
+  it('says how many clips it was cut from and credits every creator with a link to their post', () => {
+    const view = render(card({ ...REEL, windowStart: 0, windowEnd: 48, alsoFrom: [{ account: '@second', platform: 'x' as const, postUrl: 'https://x.com/second/status/1' }] } as typeof REEL))
+    expect(view.getByTestId('video-montage').textContent).toContain('Cut from 2 clips of the same story (48 s)')
+    expect(view.getByText(/Also credited: @second on X/)).toBeTruthy()
+    expect(view.getByText('See their post').getAttribute('href')).toBe('https://x.com/second/status/1')
+  })
+})

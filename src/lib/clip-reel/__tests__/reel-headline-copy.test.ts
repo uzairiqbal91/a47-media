@@ -39,6 +39,9 @@ describe('the credit lives in the caption only', () => {
     expect(creditLine('@LovinDubai', 'instagram')).toBe('🎥 @LovinDubai on Instagram')
     expect(creditLine('gulfnews', 'tiktok')).toBe('🎥 @gulfnews on TikTok')
     expect(reelCaption('A rider helps a driver.', 'lovindubai', 'instagram')).toBe('A rider helps a driver.\n\n🎥 @lovindubai on Instagram')
+    // ENG-1176 — a montage credits every creator, the lead first, each once.
+    expect(reelCaption('Rain floods a car park.', 'lead', 'instagram', [{ account: '@second', platform: 'x' }, { account: 'lead', platform: 'instagram' }]))
+      .toBe('Rain floods a car park.\n\n🎥 @lead on Instagram\n🎥 @second on X')
   })
 })
 

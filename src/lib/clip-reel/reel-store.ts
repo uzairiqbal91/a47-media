@@ -13,6 +13,19 @@ export type ReelSourcePlatform = 'instagram' | 'tiktok' | 'x'
 /** The reason a video is skipped when its story was dropped, swapped out or cancelled. */
 export const STORY_GONE_REASON = 'This story was dropped, so its video is not made.'
 
+/** ENG-1176 — a montage cuts 2 to 5 clips of one story into one reel (the lead and up to 4 more). */
+export const MONTAGE_MAX_CLIPS = 5
+
+/** ENG-1176 — one clip of a montage, as the finished reel used it. */
+export interface MontageClipRecord {
+  account: string
+  platform: ReelSourcePlatform
+  post_url: string
+  /** Seconds inside that clip. */
+  start: number
+  end: number
+}
+
 export interface EditorialReelRow {
   id: string
   plan_item_id: string
@@ -60,6 +73,10 @@ export interface EditorialReelRow {
   version: number
   /** ENG-1171 — the watched candidate this reel is made from (its kept download and watch). */
   candidate_id: string | null
+  /** ENG-1176 — the other watched clips cut in after the lead (`candidate_id`), in order. */
+  montage_candidate_ids: string[] | null
+  /** ENG-1176 — what the finished montage used, per clip (every creator is credited in the caption). */
+  montage_clips: MontageClipRecord[] | null
   /** ENG-1175 — the learned style it was made in; null = the built-in named in `template`. */
   style_id: string | null
 }
@@ -83,7 +100,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version, candidate_id, style_id
+  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {
@@ -101,6 +118,8 @@ export interface NewReel {
   sourceCaption: string | null
   sourceSeconds: number | null
   candidateId?: string | null
+  /** ENG-1176 — the other clips cut in after the lead. */
+  montageCandidateIds?: readonly string[]
 }
 
 /** One row per video item. A second insert for the same item is a no-op (`plan_item_id` UNIQUE). */
@@ -120,6 +139,7 @@ export async function insertReels(service: SupabaseClient, reels: readonly NewRe
         source_caption: reel.sourceCaption,
         source_seconds: reel.sourceSeconds,
         candidate_id: reel.candidateId ?? null,
+        ...(reel.montageCandidateIds && reel.montageCandidateIds.length > 0 ? { montage_candidate_ids: reel.montageCandidateIds } : {}),
       })),
       { onConflict: 'plan_item_id', ignoreDuplicates: true },
     )

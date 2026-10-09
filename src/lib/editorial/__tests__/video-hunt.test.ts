@@ -47,7 +47,7 @@ vi.mock('@/lib/clip-reel/candidate-store', () => ({
 vi.mock('../plan-store', () => ({ appendVideoItems: m.append }))
 vi.mock('../never-repost', async (orig) => ({ ...(await orig<typeof import('../never-repost')>()), loadNeverRepostKeys: async () => m.neverRepost }))
 vi.mock('../video-topup', async (orig) => ({ ...(await orig<typeof import('../video-topup')>()), topUpHunt: m.topUp }))
-vi.mock('@/lib/clip-reel/reel-store', () => ({ insertReels: m.insertReels }))
+vi.mock('@/lib/clip-reel/reel-store', () => ({ MONTAGE_MAX_CLIPS: 5, insertReels: m.insertReels }))
 vi.mock('@/lib/clip-reel/reel-dispatch', () => ({ dispatchReelPrep: m.dispatchReels, dispatchCandidateVets: m.dispatchVets }))
 vi.mock('../reel-card-notice', () => ({ notifyWhenVideosSettle: m.notify }))
 vi.mock('@/lib/clip-reel/video-budget', async (orig) => ({ ...(await orig<typeof import('@/lib/clip-reel/video-budget')>()), videoSpendForDay: m.spend }))
@@ -103,7 +103,10 @@ beforeEach(() => {
   m.neverRepost = new Set()
   m.topics = ['Dubai life']
   m.gate = { run: true }
-  m.recordChoice.mockImplementation(async (_s: unknown, _p: string, ids: readonly string[]) => [...ids])
+  m.recordChoice.mockImplementation(async (_s: unknown, _p: string, ids: readonly string[], montage?: Record<string, string[]>) => {
+    m.hunt = { ...m.hunt, chosen_candidate_ids: [...ids], montage: montage ?? null }
+    return [...ids]
+  })
   m.claim.mockImplementation(async () => ({ ...m.hunt, stage: 'choosing' }))
   m.append.mockImplementation(async (_s: unknown, _p: string, drafts: Array<{ material: { video: { candidate_id: string } } }>) => ({
     written: true,
@@ -113,6 +116,49 @@ beforeEach(() => {
 })
 
 describe('advanceVideoHunt', () => {
+  it('ENG-1176: other clips of the same story are recorded WITH the choice, cut into one reel, kept, and not "passed over"', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit'), candidate('c', 'fit'), candidate('d', 'fit')]
+    const callModel = answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'Flood', bucket: 'local_flavor', reason: 'r', with: ['c2', 'c3'] }], passed: [{ id: 'c4', reason: 'weaker' }] }))
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['a'], { a: ['b', 'c'] })
+    expect(m.insertReels).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ candidateId: 'a', montageCandidateIds: ['b', 'c'] })])
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'b', { status: 'chosen' })
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'c', { status: 'chosen' })
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'd', expect.objectContaining({ status: 'not_chosen' }))
+    const outcome = (m.updateHunt.mock.calls.at(-1) as unknown[])[2] as { outcome: { chosen: number; passed: Array<{ account: string }> } }
+    expect(outcome.outcome.chosen).toBe(1)
+    expect(outcome.outcome.passed.map((p) => p.account)).toEqual(['@acct_d'])
+    // The prompt offers the montage, and says it is the exception.
+    expect(((callModel.mock.calls[0] as unknown[])[0] as string)).toMatch(/MONTAGE/)
+  })
+
+  it('ENG-1176 review: a slot whose choice lost to the same videos uses the STORED montage (never frees its clips)', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit'), candidate('c', 'fit')]
+    // Another slot already recorded [a] with b cut in; this slot's model picks [a] with nothing.
+    m.recordChoice.mockImplementationOnce(async () => { m.hunt = { ...m.hunt, chosen_candidate_ids: ['a'], montage: { a: ['b'] } }; return ['a'] })
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never })
+    expect(m.insertReels).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ candidateId: 'a', montageCandidateIds: ['b'] })])
+    expect(m.updateCandidate).not.toHaveBeenCalledWith(expect.anything(), 'b', expect.objectContaining({ status: 'not_chosen' }))
+  })
+
+  it('ENG-1176: a montage never takes another pick, an unknown id, or itself', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
+    await advanceVideoHunt(service as never, 'plan-1', NOW, {
+      callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r', with: ['c2', 'c9', 'c1'] }, { id: 'c2', headline: 'B', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never,
+    })
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['a', 'b'])
+    expect(m.insertReels).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ candidateId: 'a', montageCandidateIds: [] }), expect.objectContaining({ candidateId: 'b', montageCandidateIds: [] })])
+  })
+
+  it('ENG-1176: a slot that takes over rebuilds the recorded montage; a clip since put on the never-repost list is left out', async () => {
+    m.hunt = { ...HUNT, stage: 'choosing', chosen_candidate_ids: ['a'], montage: { a: ['b', 'c'] } }
+    m.claim.mockImplementation(async () => ({ ...m.hunt }))
+    m.candidates = [candidate('a', 'chosen'), candidate('b', 'fit'), candidate('c', 'fit')]
+    m.neverRepost = new Set(['instagram:@acct_c'])
+    await advanceVideoHunt(service as never, 'plan-1', NOW)
+    expect(m.insertReels).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ candidateId: 'a', montageCandidateIds: ['b'] })])
+  })
+
   it('waits while a contender is still being watched, before the deadline', async () => {
     m.candidates = [candidate('a', 'fit'), candidate('b', 'watching')]
     expect(await advanceVideoHunt(service as never, 'plan-1', NOW)).toBe('waiting')

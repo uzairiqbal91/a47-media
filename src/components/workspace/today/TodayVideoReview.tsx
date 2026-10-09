@@ -32,6 +32,10 @@ export type VideoReviewAction =
   | { action: 'style'; ref: string }
 
 /** `1:02` from seconds. */
+
+function platformName(platform: string): string {
+  return platform === 'tiktok' ? 'TikTok' : platform === 'x' ? 'X' : 'Instagram'
+}
 export function clock(seconds: number | null | undefined): string {
   const s = Math.max(0, Math.round(seconds ?? 0))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -290,6 +294,7 @@ export function TodayVideoReview({
     else setEnd((value) => Math.max(Math.min(sourceLength, value + by), start + 1))
   }
   const handle = reel.account.startsWith('@') ? reel.account : `@${reel.account}`
+  const montage = reel.alsoFrom ?? []
   const changing = reel.changing !== null || reel.status === 'queued' || reel.status === 'making'
   const canChange = editable && !changing && !busy
 
@@ -316,16 +321,30 @@ export function TodayVideoReview({
             {reel.headline ?? <span className="text-muted-foreground">none</span>}
           </p>
           {reel.headlineNote && <p className="text-muted-foreground">{reel.headlineNote}</p>}
-          <p className="text-muted-foreground">
-            Uses {clock(reel.windowStart)}–{clock(reel.windowEnd)} ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s) of a {clock(sourceLength)} clip.
-          </p>
+          {montage.length > 0 ? (
+            <p className="text-muted-foreground" data-testid="video-montage">
+              Cut from {montage.length + 1} clips of the same story ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s).
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              Uses {clock(reel.windowStart)}–{clock(reel.windowEnd)} ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s) of a {clock(sourceLength)} clip.
+            </p>
+          )}
           {reel.style && <p className="text-muted-foreground">Style: {reel.style.name}.</p>}
           <p className="text-muted-foreground">
-            Credited in the caption to {handle} on {reel.platform === 'tiktok' ? 'TikTok' : reel.platform === 'x' ? 'X' : 'Instagram'}.{' '}
+            Credited in the caption to {handle} on {platformName(reel.platform)}.{' '}
             <a href={reel.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
               See the original post
             </a>
           </p>
+          {montage.map((clip, index) => (
+            <p key={`${index}-${clip.postUrl}`} className="text-muted-foreground">
+              Also credited: {clip.account.startsWith('@') ? clip.account : `@${clip.account}`} on {platformName(clip.platform)}.{' '}
+              <a href={clip.postUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
+                See their post
+              </a>
+            </p>
+          ))}
         </div>
       </div>
 
