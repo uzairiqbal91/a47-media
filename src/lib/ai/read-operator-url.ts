@@ -325,7 +325,7 @@ export interface OperatorVideoRead {
    * centred" would put our reading of a font into a cited excerpt.
    */
   onScreenText?: string
-  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook'
+  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook' | 'x'
   /** `@handle` or the channel/author name, used as the outlet label. */
   author?: string
   /** The platform's own caption. Context that rides ahead of the transcript, never a claim. */
@@ -386,6 +386,7 @@ const VIDEO_PLATFORM_LABELS: Record<OperatorVideoRead['platform'], string> = {
   tiktok: 'TikTok',
   instagram: 'Instagram',
   facebook: 'Facebook',
+  x: 'X',
 }
 
 /** "@handle on TikTok" — a video's closest thing to a headline, and what the excerpt scores against. */

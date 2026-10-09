@@ -296,7 +296,7 @@ export function TodayVideoReview({
             Uses {clock(reel.windowStart)}–{clock(reel.windowEnd)} ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s) of a {clock(sourceLength)} clip.
           </p>
           <p className="text-muted-foreground">
-            Credited in the caption to {handle} on {reel.platform === 'tiktok' ? 'TikTok' : 'Instagram'}.{' '}
+            Credited in the caption to {handle} on {reel.platform === 'tiktok' ? 'TikTok' : reel.platform === 'x' ? 'X' : 'Instagram'}.{' '}
             <a href={reel.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
               See the original post
             </a>

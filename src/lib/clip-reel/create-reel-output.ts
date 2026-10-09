@@ -78,7 +78,7 @@ export interface CreateReelOutputParams {
   /** ENG-1040 — where in the reel its cover frame is; the publisher hands it to Instagram. */
   coverSeconds?: number | null
   /** ENG-1033 — where the clip came from. Instagram when not said (every reel before this). */
-  platform?: 'instagram' | 'tiktok'
+  platform?: 'instagram' | 'tiktok' | 'x'
 }
 
 export type CreateReelOutputResult =
@@ -109,7 +109,7 @@ export function buildReelContent(params: {
   thumbnailUrl?: string | null
   planItemId?: string | null
   coverSeconds?: number | null
-  platform?: 'instagram' | 'tiktok'
+  platform?: 'instagram' | 'tiktok' | 'x'
 }): Record<string, unknown> {
   return {
     kind: CLIP_REEL_KIND,

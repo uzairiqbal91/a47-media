@@ -32,7 +32,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
-import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-media'
+import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 
 import type { ReelTemplateId } from './brand-reel-layout'
 import { ComposeError, FFMPEG_TIMEOUT_MS, probeMedia } from './compose-seventy-thirty'
@@ -42,7 +42,7 @@ import { loadReelBranding, loadReelTemplate } from './reel-brand'
 import { writeReelCopy } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
-import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow } from './reel-store'
+import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
@@ -205,7 +205,7 @@ export async function prepareReel(
     const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, planItemId: reel.plan_item_id }
 
     // ── The source, the window and the words ──
-    let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: 'instagram' | 'tiktok'; postUrl: string }
+    let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelSourcePlatform; postUrl: string }
     let window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
     let analysis: ReelWatchResult['analysis']
     let headline: string | null
@@ -229,16 +229,16 @@ export async function prepareReel(
       // ENG-569 — a file the reviewer uploaded (a post Instagram would not let us download). No paid
       // download; read from the video bucket with the service client. The link is still the
       // provenance, and the credit is the handle they named or the one the link carries.
-      const target = classifyWatchUrl(swap.url)
-      if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok')) {
-        return finish('failed', 'That post link could not be read as an Instagram or TikTok video.')
+      const target = classifyReelSourceUrl(swap.url)
+      if (!target.ok || !isReelSourcePlatform(target.platform)) {
+        return finish('failed', 'That post link could not be read as an Instagram, TikTok or X video.')
       }
       // The link's own handle wins; a typed one only fills in for a link that names nobody.
       const account = handleFromUrl(swap.url) ?? swap.account
       if (!account) return finish('failed', 'Say whose video it is (their @handle), so it can be credited.')
       const uploaded = await readUploadedSource(service, swap.storage_path, reel.client_workspace_id, join(workDir, 'source.mp4'))
       if (!uploaded) return finish('failed', 'The uploaded video could not be read. Try uploading it again.')
-      source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as 'instagram' | 'tiktok', postUrl: swap.url }
+      source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as ReelSourcePlatform, postUrl: swap.url }
       window = { startSeconds: 0, endSeconds: 0, reason: '', trimChecked: false, adjustments: [] }
       analysis = null
       headline = null
@@ -257,15 +257,16 @@ export async function prepareReel(
       //     still be running and charging, and an `unavailable` post is private or gone: neither
       //     is retried.
       const postUrl = swap ? swap.url : reel.source_post_url
-      const target = classifyWatchUrl(postUrl)
-      if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok')) {
-        return finish('failed', 'That post link could not be read as an Instagram or TikTok video.')
+      const target = classifyReelSourceUrl(postUrl)
+      if (!target.ok || !isReelSourcePlatform(target.platform)) {
+        return finish('failed', 'That post link could not be read as an Instagram, TikTok or X video.')
       }
       // A fetch that THROWS (a dataset read after a paid run) still cost a run: counted as unknown.
       const download = async () => {
         const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
           .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
-        costRefs.push(apifyRef(result))
+        // ENG-1170 — an X download is free (no vendor run): nothing to count, and never an unknown.
+        if (target.platform !== 'x') costRefs.push(apifyRef(result))
         await saveCosts()
         return result
       }
@@ -276,7 +277,7 @@ export async function prepareReel(
         if (isApifyQuotaError(acquired.reason)) await reportApifyQuotaExhausted(service, acquired.reason)
         return finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
       }
-      const platform = target.platform as 'instagram' | 'tiktok'
+      const platform = target.platform as ReelSourcePlatform
       // A swapped clip is credited to ITS creator, not the first one's.
       // The creator the platform reports wins; a typed handle only fills in when nothing else names them.
       const swapAccount = swap ? (acquired.authorHandle ?? handleFromUrl(postUrl) ?? swap.account ?? null) : null
@@ -524,7 +525,7 @@ export async function prepareReel(
 }
 
 interface Prewatched {
-  source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: 'instagram' | 'tiktok'; postUrl: string }
+  source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: ReelSourcePlatform; postUrl: string }
   window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
   analysis: ReelWatchResult['analysis']
   kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
@@ -537,7 +538,7 @@ interface Prewatched {
 async function loadPrewatched(service: SupabaseClient, candidateId: string, dest: string): Promise<Prewatched | null> {
   const candidate = await getCandidate(service, candidateId).catch(() => null)
   if (!candidate?.analysis || !candidate.source_storage_path || !candidate.source_storage_provider || !candidate.source_video_url) return null
-  if (candidate.window_start == null || candidate.window_end == null || candidate.platform === 'x') return null
+  if (candidate.window_start == null || candidate.window_end == null) return null
   const file = await fetchKeptSource(service, candidate, dest)
   if (!file) return null
   return {
@@ -562,6 +563,10 @@ function readCostRefs(rows: EditorialReelRow['cost_refs']): ReelCostRef[] {
     costUsd: row.cost_usd,
     recorded: row.recorded,
   }))
+}
+
+function isReelSourcePlatform(platform: string): platform is ReelSourcePlatform {
+  return platform === 'instagram' || platform === 'tiktok' || platform === 'x'
 }
 
 /** `@handle` from an Instagram or TikTok post link, when the link names one. */

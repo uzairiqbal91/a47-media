@@ -50,7 +50,8 @@ export interface MorningVideoCandidate {
   postUrl: string
   /** `@handle`, as the platform spells it. */
   account: string
-  platform: WatchedAccountPlatform
+  /** ENG-1170 — `x` for a video found by the X search (ENG-1172); the watch list is Instagram and TikTok. */
+  platform: WatchedAccountPlatform | 'x'
   caption: string
   postedAt: string | null
   views: number | null

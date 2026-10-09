@@ -54,7 +54,7 @@ const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> 
 vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async () => candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
-vi.mock('@/lib/ingest/social-post-media', () => ({ classifyWatchUrl: () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }), acquireSocialVideo: mocks.acquire }))
+vi.mock('@/lib/ingest/social-post-media', () => { const classify = () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }); return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))

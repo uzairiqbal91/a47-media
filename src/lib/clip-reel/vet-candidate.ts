@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
-import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-media'
+import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 
@@ -78,7 +78,7 @@ export async function vetCandidate(
       return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
     }
 
-    const target = classifyWatchUrl(candidate.post_url)
+    const target = classifyReelSourceUrl(candidate.post_url)
     if (!target.ok || target.platform === 'youtube') return finish('failed', 'That post link could not be read as a video.')
     workDir = await mkdtemp(join(tmpdir(), `vet-${candidate.id.slice(0, 8)}-`))
     const sink = { service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId }
@@ -87,7 +87,8 @@ export async function vetCandidate(
     const download = async () => {
       const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
         .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
-      costRefs.push(apifyRef(result))
+      // An X download is free (no vendor run): nothing to count, and never an unknown.
+      if (target.platform !== 'x') costRefs.push(apifyRef(result))
       await saveCosts()
       return result
     }

@@ -7,6 +7,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ReelCostRef } from './reel-watch'
 
 export type ReelStatus = 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
+/** Where a reposted clip comes from. ENG-1170 added X. */
+export type ReelSourcePlatform = 'instagram' | 'tiktok' | 'x'
 
 /** The reason a video is skipped when its story was dropped, swapped out or cancelled. */
 export const STORY_GONE_REASON = 'This story was dropped, so its video is not made.'
@@ -19,7 +21,7 @@ export interface EditorialReelRow {
   plan_date: string
   status: ReelStatus
   source_post_url: string
-  platform: 'instagram' | 'tiktok'
+  platform: ReelSourcePlatform
   account: string
   source_caption: string | null
   source_seconds: number | null
@@ -90,7 +92,7 @@ export interface NewReel {
   workspaceId: string
   planDate: string
   sourcePostUrl: string
-  platform: 'instagram' | 'tiktok'
+  platform: ReelSourcePlatform
   account: string
   sourceCaption: string | null
   sourceSeconds: number | null

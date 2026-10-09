@@ -1131,7 +1131,7 @@ export const itemMaterialSchema = z
       .object({
         post_url: z.string().max(2000),
         account: z.string().max(200),
-        platform: z.enum(['instagram', 'tiktok']),
+        platform: z.enum(['instagram', 'tiktok', 'x']),
         caption: z.string().max(2000),
         views: z.number().nullish(),
         likes: z.number().nullish(),

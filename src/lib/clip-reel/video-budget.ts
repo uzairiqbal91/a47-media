@@ -24,7 +24,7 @@ export interface VideoSpend {
 }
 
 /** ENG-1032 review — the calls that CHOOSE a morning's videos belong to its video spend too. */
-export const VIDEO_CHOICE_OPERATIONS = ['reel_pick', 'reel_candidate_screen', 'reel_choose'] as const
+export const VIDEO_CHOICE_OPERATIONS = ['reel_pick', 'reel_candidate_screen', 'reel_choose', 'reel_search'] as const
 
 export async function videoSpendForDay(
   service: SupabaseClient,

@@ -29,6 +29,7 @@ import {
   fetchFacebookPost,
   fetchFacebookPostViaMonid,
   fetchYouTubeTranscriptViaMonid,
+  type WatchPlatform,
   type WatchTarget,
 } from '@/lib/ingest/social-post-media'
 import { fetchYouTubeVideoInfo } from '@/lib/ingest/youtube-metadata'
@@ -45,7 +46,7 @@ export interface WatchedVideo {
   analysis: WatchVideoAnalysis
   /** The canonical PUBLIC url of what was watched — never a signed or token-bearing one (R20). */
   sourceUrl: string
-  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook'
+  platform: WatchPlatform
   /** `@handle`, when the platform reports one. */
   author?: string
   /** The platform's own caption. Untrusted text, carried as context. */

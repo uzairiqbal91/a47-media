@@ -163,6 +163,7 @@ import {
   classifyWatchUrl,
   type SocialPostMedia,
   type SocialPostSlide,
+  type WatchPlatform,
   type WatchTarget,
 } from '@/lib/ingest/social-post-media'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
@@ -4644,7 +4645,7 @@ export async function executeWatchVideo(
     // For an upload the identity IS the workspace path — never the signed URL, whose token must not
     // reach the transcript (R20).
     let sourceUrl = uploaded ? uploaded.path : target!.url
-    let platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook' | 'upload' = uploaded ? 'upload' : target!.platform
+    let platform: WatchPlatform | 'upload' = uploaded ? 'upload' : target!.platform
     let platformMeta: { author?: string; caption?: string; duration_seconds?: number } = {}
 
     if (uploaded) {

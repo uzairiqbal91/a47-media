@@ -317,7 +317,7 @@ async function materialize(
 
   const reels = await insertReels(service, chosen.flatMap((c) => {
     const itemId = itemByCandidate.get(c.id)
-    return itemId && c.platform !== 'x' ? [{
+    return itemId ? [{
       planItemId: itemId,
       planId: hunt.plan_id,
       workspaceId: hunt.client_workspace_id,
@@ -344,7 +344,7 @@ function toChoice(c: VideoCandidateRow, choice?: { headline: string; bucket: Ite
       id: c.id,
       postUrl: c.post_url,
       account: c.account,
-      platform: c.platform === 'tiktok' ? 'tiktok' : 'instagram',
+      platform: c.platform,
       caption: c.caption ?? '',
       postedAt: c.posted_at,
       views: c.views,

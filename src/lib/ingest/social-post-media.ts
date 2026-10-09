@@ -44,6 +44,7 @@ import {
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { validateYouTubeUrl } from '@/lib/agent/watch-video'
+import { canonicalXStatusUrl, fetchXVideo } from './x-video'
 import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
 
 /**
@@ -811,7 +812,7 @@ export async function resolveSocialPostMedia(
 
 /* ────────────────────────── ENG-83: which video links we can watch ────────────────────────── */
 
-export type WatchPlatform = 'youtube' | 'tiktok' | 'instagram' | 'facebook'
+export type WatchPlatform = 'youtube' | 'tiktok' | 'instagram' | 'facebook' | 'x'
 
 export type WatchTarget =
   | {
@@ -910,6 +911,22 @@ export function classifyWatchUrl(raw: string): WatchTarget {
     code: 'bad_host',
     message: `Only YouTube, TikTok, Instagram and Facebook video links can be watched right now (got "${host}").`,
   }
+}
+
+/**
+ * ENG-1170 — a reposted reel's source link: an X post with a video, or anything
+ * {@link classifyWatchUrl} reads.
+ *
+ * ⚠ X is deliberately NOT in `classifyWatchUrl`. That function is also "can chat and research watch
+ * this paste", and claiming X there would send every pasted X post — mostly text news — to the paid
+ * video reader ahead of the X text adapter, and re-route bare X pastes in chat. Only the reel
+ * pipeline (morning top-ups, swaps, chat reels) reads X posts as video.
+ */
+export function classifyReelSourceUrl(raw: string): WatchTarget {
+  const trimmed = (raw ?? '').trim()
+  const x = canonicalXStatusUrl(trimmed)
+  if (x) return { ok: true, platform: 'x', url: x }
+  return classifyWatchUrl(trimmed)
 }
 
 const BROWSER_UA =
@@ -1305,6 +1322,23 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     return { ok: false, code: 'vendor_error', reason: 'YouTube is watched by URL, not downloaded.' }
   }
   const destPath = join(options.destDir, 'source.mp4')
+
+  // ENG-1170 — X: free, no vendor run, so no cost to record.
+  if (target.platform === 'x') {
+    const fetched = await fetchXVideo(target.url, { destDir: options.destDir, maxBytes: options.maxBytes })
+    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason }
+    return {
+      ok: true,
+      platform: 'x',
+      path: fetched.path,
+      bytes: fetched.bytes,
+      sourceUrl: target.url,
+      ...(fetched.video.authorHandle ? { authorHandle: fetched.video.authorHandle } : {}),
+      ...(fetched.video.text ? { caption: fetched.video.text } : {}),
+      ...(fetched.video.durationSeconds != null ? { durationSeconds: fetched.video.durationSeconds } : {}),
+      ...(fetched.video.postedAt ? { postedAt: fetched.video.postedAt } : {}),
+    }
+  }
 
   if (target.platform === 'tiktok') {
     const postUrl = target.needsResolve ? await resolveTikTokShortLink(target.url) : target.url

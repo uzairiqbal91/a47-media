@@ -117,7 +117,7 @@ export interface TodayReel {
   /** True when the headline is burned into the video; false when it was left off (the note says why). */
   headlineOnVideo: boolean
   account: string
-  platform: 'instagram' | 'tiktok'
+  platform: 'instagram' | 'tiktok' | 'x'
   sourcePostUrl: string
   sourceSeconds: number | null
   windowStart: number | null
