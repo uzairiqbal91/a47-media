@@ -60,7 +60,10 @@ export async function executeMakeReel(
   if (roundup && postUrl) {
     return { success: false, error: 'A roundup finds a clip for each story itself. Make the pasted video its own reel, or leave the link out of the roundup.' }
   }
-  const offeredTarget = offeredUrl && !roundup ? classifyReelSourceUrl(offeredUrl) : null
+  // Only a link the operator pasted is checked: a made-up one is ignored above and the story is
+  // searched (production, 10 Oct: the model sent "https://x.com/none/status/0" with a story, and
+  // checking that placeholder refused the reel before any search ran).
+  const offeredTarget = postUrl && !roundup ? classifyReelSourceUrl(postUrl) : null
   if (offeredTarget && (!offeredTarget.ok || (offeredTarget.platform !== 'instagram' && offeredTarget.platform !== 'tiktok' && offeredTarget.platform !== 'x'))) {
     return { success: false, error: 'That link is not an Instagram, TikTok or X video, so a reel cannot be made from it.' }
   }

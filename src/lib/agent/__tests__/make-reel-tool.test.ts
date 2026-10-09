@@ -101,7 +101,9 @@ describe('make_reel', () => {
     delete process.env.CHAT_REELS_ENABLED
     expect((await executeMakeReel({ story: 'x' }, SCOPE, service(), KEY, null)).success).toBe(false)
     process.env.CHAT_REELS_ENABLED = 'true'
-    expect((await executeMakeReel({ post_url: 'https://www.youtube.com/watch?v=abc' }, SCOPE, service(), KEY, null)).error).toMatch(/not an Instagram, TikTok or X video/)
+    m.pasted = true
+    expect((await executeMakeReel({ post_url: 'https://www.youtube.com/watch?v=abc' }, SCOPE, service(), KEY, 'conv-1')).error).toMatch(/not an Instagram, TikTok or X video/)
+    m.pasted = false
     expect((await executeMakeReel({}, SCOPE, service(), KEY, null)).error).toMatch(/Say what the reel is about/)
     expect(m.charge).not.toHaveBeenCalled()
   })
@@ -137,6 +139,20 @@ describe('a link the operator did not paste (staging, 9 Oct: the model supplied 
     const { operatorPasted } = await import('@/lib/agent/make-reel-tool')
     expect(await operatorPasted(svc, 'conv-1', 'https://x.com/L_ThinkTank/status/1806592432856871312')).toBe(true)
     expect(patterns[0]).toBe('%/l_thinktank/status/1806592432856871312%')
+  })
+
+  it('a made-up placeholder link with a story is ignored and the story is searched (production, 10 Oct)', async () => {
+    const dispatch = vi.fn(async () => ({ started: ['r'], failed: [] }))
+    const result = await executeMakeReel({ story: 'Wizz Air cancels winter flights to the UAE', post_url: 'https://x.com/none/status/0', style: 'breaking-news' }, SCOPE, service(), KEY, 'conv-1', null, { dispatch })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ chat_request: { postUrl: null, story: 'Wizz Air cancels winter flights to the UAE' }, source_post_url: '' })
+    expect(m.charge).toHaveBeenCalledTimes(1)
+  })
+
+  it('a made-up link that is not a reel source, with a story, is ignored too', async () => {
+    const result = await executeMakeReel({ story: 'Global Village opens', post_url: 'https://www.youtube.com/watch?v=made-up' }, SCOPE, service(), KEY, 'conv-1', null, { dispatch: vi.fn(async () => ({ started: ['r'], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ chat_request: { postUrl: null } })
   })
 
   it('only a link with no story and not pasted: asks for one the operator pasted', async () => {
