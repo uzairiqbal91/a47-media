@@ -77,6 +77,14 @@ export interface EditorialReelRow {
   montage_candidate_ids: string[] | null
   /** ENG-1176 — what the finished montage used, per clip (every creator is credited in the caption). */
   montage_clips: MontageClipRecord[] | null
+  /** ENG-1177 — the cover is the AI-cleaned frame (sent to Instagram as the cover image). */
+  cover_cleaned: boolean | null
+  /** ENG-1177 — the card's line about the cover. */
+  cover_note: string | null
+  /** ENG-1177 — the cleaned cover frame (before the brand layer), kept for later changes; its time in the kept source; what was cleared. */
+  cover_source_path: string | null
+  cover_source_seconds: number | string | null
+  cover_cleared: { bands: Array<{ top: number; bottom: number }>; corners: Array<'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'> } | null
   /** ENG-1175 — the learned style it was made in; null = the built-in named in `template`. */
   style_id: string | null
 }
@@ -100,7 +108,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips
+  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {

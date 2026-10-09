@@ -331,6 +331,7 @@ export function TodayVideoReview({
             </p>
           )}
           {reel.style && <p className="text-muted-foreground">Style: {reel.style.name}.</p>}
+          {reel.coverNote && <p className="text-muted-foreground" data-testid="video-cover-note">Cover: {reel.coverNote}</p>}
           <p className="text-muted-foreground">
             Credited in the caption to {handle} on {platformName(reel.platform)}.{' '}
             <a href={reel.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">

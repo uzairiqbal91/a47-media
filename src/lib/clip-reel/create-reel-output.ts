@@ -77,6 +77,8 @@ export interface CreateReelOutputParams {
   language?: string | null
   /** ENG-1040 — where in the reel its cover frame is; the publisher hands it to Instagram. */
   coverSeconds?: number | null
+  /** ENG-1177 — the poster is a cleaned frame: the publisher sends it as the cover IMAGE. */
+  coverCleaned?: boolean
   /** ENG-1033 — where the clip came from. Instagram when not said (every reel before this). */
   platform?: 'instagram' | 'tiktok' | 'x'
 }
@@ -109,6 +111,7 @@ export function buildReelContent(params: {
   thumbnailUrl?: string | null
   planItemId?: string | null
   coverSeconds?: number | null
+  coverCleaned?: boolean
   platform?: 'instagram' | 'tiktok' | 'x'
 }): Record<string, unknown> {
   return {
@@ -129,6 +132,8 @@ export function buildReelContent(params: {
     ...(params.thumbnailUrl ? { thumbnail_url: params.thumbnailUrl } : {}),
     // ENG-1040 — the cover's place in the reel, for the publisher (Post for Me thumbnail_timestamp_ms).
     ...(typeof params.coverSeconds === 'number' ? { cover_seconds: params.coverSeconds } : {}),
+    // ENG-1177 — the poster (`thumbnail_url`) is the cleaned cover; it goes to Instagram as the cover image.
+    ...(params.coverCleaned && params.thumbnailUrl ? { cover_cleaned: true } : {}),
     // Provenance for the review checklist's third-party-media item.
     footage: {
       platform: params.platform ?? 'instagram',
@@ -296,6 +301,7 @@ export async function updateClipReelContentOutput(
     thumbnailUrl: params.thumbnailUrl,
     planItemId: params.planItemId,
     coverSeconds: params.coverSeconds,
+    coverCleaned: params.coverCleaned,
     platform: params.platform,
   })
   const { error } = await service

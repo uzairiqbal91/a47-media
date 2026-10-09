@@ -41,6 +41,17 @@ export function coverSampleTimes(durationSeconds: number, samples = COVER_SAMPLE
   return Array.from({ length: samples }, (_, i) => Math.round((lo + i * step) * 100) / 100)
 }
 
+/**
+ * ENG-1177 — sample times around the moment the watch named as the main action (inside the reel),
+ * so the cover shows who or what the story is about; sharpness picks among them. PURE.
+ */
+export function coverTimesNear(preferSeconds: number, durationSeconds: number): number[] {
+  const lo = Math.min(EDGE_SECONDS, durationSeconds / 2)
+  const hi = Math.max(lo, durationSeconds - EDGE_SECONDS)
+  const times = [-1, -0.5, 0, 0.5, 1].map((d) => Math.round(Math.min(hi, Math.max(lo, preferSeconds + d)) * 100) / 100)
+  return [...new Set(times)]
+}
+
 /** Sharpness and flatness of one frame. Exported for tests. */
 export async function scoreFrame(png: Buffer): Promise<{ sharpness: number; flat: boolean }> {
   const grey = sharp(png).greyscale()
@@ -52,7 +63,7 @@ export async function scoreFrame(png: Buffer): Promise<{ sharpness: number; flat
 }
 
 /** The sharpest non-flat frame of the reel; the middle frame if every sample is flat. */
-export async function pickCoverFrame(reelPath: string, durationSeconds: number, workDir: string): Promise<CoverPick | null> {
+export async function pickCoverFrame(reelPath: string, durationSeconds: number, workDir: string, preferSeconds?: number | null): Promise<CoverPick | null> {
   const binary = ffmpegBinaryPath()
   if (!binary) return null
   const grab = async (seconds: number, out: string, small: boolean) => {
@@ -65,7 +76,10 @@ export async function pickCoverFrame(reelPath: string, durationSeconds: number, 
 
   let best: { seconds: number; sharpness: number } | null = null
   let fallback: number | null = null
-  for (const [i, seconds] of coverSampleTimes(durationSeconds).entries()) {
+  // ENG-1177 — the main action first; the whole reel only when none of those frames will do.
+  const near = typeof preferSeconds === 'number' && preferSeconds >= 0 && preferSeconds <= durationSeconds ? coverTimesNear(preferSeconds, durationSeconds) : []
+  for (const [i, seconds] of [...near, ...coverSampleTimes(durationSeconds)].entries()) {
+    if (best && i >= near.length && near.length > 0) break
     try {
       const frame = await grab(seconds, join(workDir, `cover-sample-${i}.png`), true)
       const score = await scoreFrame(frame)

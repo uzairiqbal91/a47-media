@@ -131,6 +131,8 @@ export interface TodayReel {
   style: { ref: string; name: string } | null
   /** ENG-1176 — a montage's OTHER clips (the lead is `account`), each credited in the caption. Empty for one clip. */
   alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; postUrl: string }>
+  /** ENG-1177 — about the cover: cleaned of text and logos, or why the plain frame was kept. */
+  coverNote?: string | null
 }
 
 async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanItemRow[]): Promise<Record<string, TodayReel> | undefined> {
@@ -138,7 +140,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, montage_clips')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, montage_clips, cover_note')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
@@ -180,6 +182,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
         : typeof row.template === 'string' && row.template in BUILT_IN_NAMES
           ? { ref: `builtin:${row.template}`, name: BUILT_IN_NAMES[row.template as keyof typeof BUILT_IN_NAMES] }
           : null,
+      coverNote: (row.cover_note as string | null) ?? null,
       alsoFrom: Array.isArray(row.montage_clips)
         ? (row.montage_clips as Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; post_url: string }>).slice(1).map((c) => ({ account: c.account, platform: c.platform, postUrl: c.post_url }))
         : [],

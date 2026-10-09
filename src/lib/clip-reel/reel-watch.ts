@@ -77,6 +77,8 @@ export const reelWatchReplySchema = z.object({
   reason: z.string().trim().min(1).transform((s) => s.slice(0, 600)),
   story_point: text(600),
   payoff_seconds: nullableNum,
+  /** ENG-1177 — the moment that best shows the main person or action: the reel's cover. */
+  main_action_seconds: nullableNum,
   outro_starts_seconds: nullableNum,
   sentence_end_seconds: z.array(num).catch([]).transform((a) => a.slice(0, 200)).default([]),
   language: text(60).transform((s) => s || 'unknown'),
@@ -127,6 +129,7 @@ export const REEL_WATCH_EXAMPLE = {
   reason: 'Opens on the reveal and ends as the crowd reacts; the intro before 12 s is a logo sting.',
   story_point: 'Employees are surprised with new phones by their manager.',
   payoff_seconds: 33,
+  main_action_seconds: 31.5,
   outro_starts_seconds: 52,
   sentence_end_seconds: [15.2, 19.8, 27.4, 40.6],
   language: 'English',
@@ -153,6 +156,8 @@ export const REEL_WATCH_SYSTEM = [
   '',
   'Also report, for the whole video:',
   '- payoff_seconds: when the payoff happens (null if there is none);',
+  '- main_action_seconds: inside your window, the moment whose single frame best shows the main person or action',
+  '  (a clear, sharp view of who or what the story is about) — it becomes the cover; null if no frame does;',
   '- outro_starts_seconds: when an outro / end card starts (null if there is none);',
   '- sentence_end_seconds: the times at which spoken sentences end (empty if nobody speaks);',
   '- language: the main spoken language (e.g. "English", "Arabic"), or "none";',
@@ -400,6 +405,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       analysis: {
         story_point: reply.story_point,
         payoff_seconds: reply.payoff_seconds,
+        main_action_seconds: reply.main_action_seconds ?? null,
         outro_starts_seconds: reply.outro_starts_seconds,
         sentence_end_seconds: reply.sentence_end_seconds,
         language: reply.language,

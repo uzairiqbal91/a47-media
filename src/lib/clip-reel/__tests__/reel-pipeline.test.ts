@@ -50,7 +50,10 @@ const mocks = vi.hoisted(() => ({
   updateOutput: vi.fn(async () => ({ ok: true })),
   keep: vi.fn(async () => ({ videoUrl: 'https://cdn/src.mp4', storagePath: 'o/src.mp4', storageProvider: 'supabase' })),
   del: vi.fn(async (..._a: unknown[]) => undefined),
+  frame: vi.fn(async (..._a: unknown[]): Promise<Buffer | null> => Buffer.from('frame')),
+  clean: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', costUsd: 0.016, called: true, cleared: { bands: [], corners: ['bottom_right'] } })),
 }))
+vi.mock('../reel-cover-clean', async (orig) => ({ ...(await orig<typeof import('../reel-cover-clean')>()), cleanCoverFrame: mocks.clean, stillToClip: vi.fn(async () => undefined) }))
 const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 const cropMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
 /** ENG-1176 — a montage's other clips, by candidate id. */
@@ -67,7 +70,7 @@ vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('.
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
 vi.mock('@/lib/ingest/social-post-media', () => { const classify = () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }); return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
-vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe }))
+vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe, extractClipFrame: mocks.frame }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
@@ -135,7 +138,10 @@ function service() {
   }
   const downloads: string[] = []
   ;(svc as Record<string, unknown>).storage = {
-    from: (bucket: string) => ({ download: async (path: string) => { downloads.push(`${bucket}/${path}`); return { data: new Blob([new Uint8Array(10)]), error: null } } }),
+    from: (bucket: string) => ({
+      download: async (path: string) => { downloads.push(`${bucket}/${path}`); return { data: new Blob([new Uint8Array(10)]), error: null } },
+      upload: async () => ({ data: {}, error: null }),
+    }),
   }
   return { svc: svc as never, itemUpdates, ledgerInserts, downloads }
 }
@@ -324,6 +330,78 @@ describe('prepareReel', () => {
       candidateRow.value = null
       memberRows.value = {}
     }
+  })
+
+  it('ENG-1177 — the cover is taken at the main action, cleaned of the clip\'s logo, branded, and sent as the cover image', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, main_action_seconds: 10.5, ownLogoCorners: ['bottom_right'], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] },
+      window_start: 4, window_end: 28, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.cover.mockResolvedValueOnce({ seconds: 6.4, png: Buffer.from('plain'), sharpness: 900 })
+    mocks.frame.mockResolvedValueOnce(Buffer.from('source-frame')).mockResolvedValueOnce(Buffer.from('branded-cover'))
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      // The main action, in reel time (10.5 s in the clip, the reel starting at 4 s).
+      expect((mocks.cover.mock.calls.at(-1) as unknown[])[3]).toBe(6.5)
+      // The SOURCE frame at that moment is what gets cleaned (not the branded reel).
+      expect((mocks.frame.mock.calls[0] as unknown[])[2]).toBeCloseTo(4 + 6.4)
+      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ mask: { bands: [], corners: ['bottom_right'] }, faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
+      // The brand layer is drawn on the cleaned frame by the same renderer, headline shown.
+      expect(mocks.render).toHaveBeenCalledTimes(2)
+      expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 8, ownLogoCorners: [], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] })
+      expect(mocks.store).toHaveBeenCalledWith(expect.objectContaining({ stillBytes: Buffer.from('branded-cover') }))
+      expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ coverCleaned: true, coverSeconds: 6.4 })
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ cover_cleaned: true, cover_note: 'Cover cleaned of text and logos.', cover_source_seconds: 4 + 6.4 })
+      expect(String(ready.cover_source_path)).toMatch(/^owner-1\/reel-cover-src-reel-1-/)
+      // The clean-up's cost is on the reel (so it counts toward the $2 cap).
+      expect((ready.cost_refs as Array<{ external_id: string | null; cost_usd: number | null }>).some((r) => r.cost_usd === 0.016)).toBe(true)
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1177 review — a headline change re-brands the KEPT cleaned frame (no second clean-up); outside a new trim, the plain frame', async () => {
+    const kept = {
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 30, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      analysis: { ...okWatch.analysis, ownLogoCorners: ['bottom_right'] },
+      cover_cleaned: true, cover_source_path: 'owner-1/reel-cover-src-1.png', cover_source_seconds: 12, cover_cleared: { bands: [], corners: ['bottom_right'] },
+    }
+    mocks.claim.mockResolvedValueOnce({ ...kept, edit: { kind: 'headline', headline: 'New words', requested_by: 'u', requested_at: 'now' } })
+    mocks.frame.mockResolvedValueOnce(Buffer.from('branded-cover'))
+    const { svc, downloads } = service()
+    expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+    expect(mocks.clean).not.toHaveBeenCalled()
+    expect(downloads).toContain('ai_videos/owner-1/reel-cover-src-1.png')
+    expect((mocks.cover.mock.calls.at(-1) as unknown[])[3]).toBe(10)
+    // The cover's layout may use the cleared corner.
+    expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ ownLogoCorners: [] })
+    // The cover's time is the kept frame's own (12 s in the source, the reel from 2 s), not a nearby pick.
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: true, cover_seconds: 10 })
+
+    vi.clearAllMocks()
+    mocks.claim.mockResolvedValueOnce({ ...kept, edit: { kind: 'trim', start: 20, end: 40, requested_by: 'u', requested_at: 'now' } })
+    mocks.probe.mockResolvedValue({ durationSeconds: 60, width: 1080, height: 1920, hasAudio: true })
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect(mocks.clean).not.toHaveBeenCalled()
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: 'The cleaned cover is outside the new trim, so the plain frame is used.' })
+  })
+
+  it('ENG-1177 — a clean frame needs no clean-up (no model call); a refused clean-up keeps the plain frame with the reason', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect(mocks.clean).not.toHaveBeenCalled()
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: null })
+
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, analysis: { ...okWatch.analysis, ownLogoCorners: ['top_left'] } })
+    mocks.clean.mockResolvedValueOnce({ png: null, note: 'The clean-up changed a face, so the plain frame is used.', costUsd: 0.016, called: true })
+    mocks.claim.mockResolvedValueOnce({ ...REEL })
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: 'The clean-up changed a face, so the plain frame is used.' })
   })
 
   it('ENG-1176 review — a trim that cuts out a whole credited clip is refused', async () => {

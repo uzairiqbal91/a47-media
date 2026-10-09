@@ -1050,20 +1050,30 @@ export async function publishContentOutputHeadless(
 
 // ─── Helpers ─────────────────────────────────────────────────
 
-async function resolveMedia(
+export async function resolveMedia(
   output: ContentOutputDetails,
   postType: PostType,
-): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number }>> {
+): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number; thumbnail_url?: string }>> {
   const items: Array<{ url: string }> = []
 
   if (VIDEO_POST_TYPES.has(postType) && output.video_url) {
     const signedUrl = await prepareMediaForPostForMe(output.video_url)
     // ENG-1040 — a morning reel names its sharpest frame as the cover; Instagram otherwise takes the
     // first frame. Only a video that recorded one sends it, so every other video posts as before.
-    const coverSeconds = (output.content as { cover_seconds?: unknown } | null | undefined)?.cover_seconds
-    return typeof coverSeconds === 'number' && Number.isFinite(coverSeconds) && coverSeconds >= 0
-      ? [{ url: signedUrl, thumbnail_timestamp_ms: Math.round(coverSeconds * 1000) }]
-      : [{ url: signedUrl }]
+    const content = output.content as { cover_seconds?: unknown; cover_cleaned?: unknown; thumbnail_url?: unknown } | null | undefined
+    // ENG-1177 — a cleaned cover is its own image (the frame with text and logos removed), sent as
+    // the cover image itself; it is signed like the video (the bucket is private).
+    // The frame time goes too: where a platform takes no cover image, it still picks that frame.
+    const coverSeconds = content?.cover_seconds
+    const timestamp = typeof coverSeconds === 'number' && Number.isFinite(coverSeconds) && coverSeconds >= 0
+      ? { thumbnail_timestamp_ms: Math.round(coverSeconds * 1000) }
+      : {}
+    if (content?.cover_cleaned === true && typeof content.thumbnail_url === 'string') {
+      // A cover image that cannot be signed never stops the post: the frame time stands in.
+      const cover = await prepareMediaForPostForMe(content.thumbnail_url).catch(() => null)
+      if (cover) return [{ url: signedUrl, ...timestamp, thumbnail_url: cover }]
+    }
+    return [{ url: signedUrl, ...timestamp }]
   }
   if (!IMAGE_POST_TYPES.has(postType)) return items
 
