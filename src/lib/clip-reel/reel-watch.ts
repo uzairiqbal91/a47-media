@@ -265,7 +265,7 @@ export function fallbackReelWindow(durationSeconds: number): ReelWindow {
 }
 
 export interface ReelCostRef {
-  provider: 'openrouter' | 'apify' | 'ffmpeg'
+  provider: 'openrouter' | 'apify' | 'ffmpeg' | 'fal'
   externalId: string | null
   /** The figure seen at call time. The ledger's own figure is authoritative for the cap. */
   costUsd: number | null

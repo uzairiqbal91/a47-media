@@ -60,6 +60,8 @@ export interface BrandReelArgsParams {
   afterOverlay?: { path: string; fromSeconds: number } | null
   /** ENG-1175 — a closing card (a full 1080×1920 PNG) held for this long, silent, after the clip. */
   endCard?: { path: string; seconds: number } | null
+  /** ENG-1180 — the subtitles' track (an ffconcat list of band-sized PNGs) and the band's top. */
+  subtitles?: { listPath: string; y: number } | null
 }
 
 /** The full argv. PURE — no filesystem, no process, no clock. */
@@ -91,6 +93,8 @@ export function buildBrandReelArgs(params: BrandReelArgsParams): string[] {
     )
   }
   let nextInput = layout.mode === 'full' ? 2 : 3
+  const subs = params.subtitles ?? null
+  const layered = subs ? 'branded' : 'v'
   const after = params.afterOverlay && params.afterOverlay.fromSeconds > 0 && params.afterOverlay.fromSeconds < duration ? params.afterOverlay : null
   if (after) {
     // ENG-1175 — the headline's layer until `fromSeconds`, then the same layer without it.
@@ -98,11 +102,20 @@ export function buildBrandReelArgs(params: BrandReelArgsParams): string[] {
     inputs.push('-i', after.path)
     steps.push(
       `[base][1:v]overlay=0:0:eof_action=repeat:format=auto:enable='lt(t,${at})'[withHeadline]`,
-      `[withHeadline][${nextInput}:v]overlay=0:0:eof_action=repeat:format=auto:enable='gte(t,${at})'[v]`,
+      `[withHeadline][${nextInput}:v]overlay=0:0:eof_action=repeat:format=auto:enable='gte(t,${at})'[${layered}]`,
     )
     nextInput += 1
   } else {
-    steps.push(`[base][1:v]overlay=0:0:eof_action=repeat:format=auto[v]`)
+    steps.push(`[base][1:v]overlay=0:0:eof_action=repeat:format=auto[${layered}]`)
+  }
+  if (subs) {
+    // ENG-1180 — the subtitles, one track of timed images, over everything the brand drew.
+    inputs.push('-f', 'concat', '-safe', '0', '-i', subs.listPath)
+    steps.push(
+      `[${nextInput}:v]format=rgba,setpts=PTS-STARTPTS[subs]`,
+      `[${layered}][subs]overlay=0:${Math.round(subs.y)}:eof_action=pass:format=auto[v]`,
+    )
+    nextInput += 1
   }
 
   const ceiling = duration > LONG_WINDOW_SECONDS ? BITRATE_CEILING.long : BITRATE_CEILING.normal
@@ -163,6 +176,8 @@ export interface ComposeBrandReelParams {
   afterOverlay?: { png: Buffer; fromSeconds: number } | null
   /** ENG-1175 — a closing card PNG and how long it holds. */
   endCard?: { png: Buffer; seconds: number } | null
+  /** ENG-1180 — the subtitles' track (written by `buildSubtitleTrack`) and its band's top. */
+  subtitles?: { listPath: string; y: number } | null
 }
 
 export interface ComposeBrandReelResult {
@@ -220,6 +235,7 @@ export async function composeBrandReel(params: ComposeBrandReelParams): Promise<
     hdr,
     ...(afterPath && params.afterOverlay ? { afterOverlay: { path: afterPath, fromSeconds: params.afterOverlay.fromSeconds } } : {}),
     ...(cardPath && params.endCard ? { endCard: { path: cardPath, seconds: params.endCard.seconds } } : {}),
+    ...(params.subtitles ? { subtitles: params.subtitles } : {}),
   })
   try {
     await withToneMapFallback(

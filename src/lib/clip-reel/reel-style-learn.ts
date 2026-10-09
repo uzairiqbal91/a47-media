@@ -37,7 +37,7 @@ import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { probeMedia } from './compose-seventy-thirty'
 import { z } from 'zod'
 
-import { BUILT_IN_RECIPES, RECIPE_COLOURS, describeRecipe, reelStyleRecipeSchema, type ReelStyleRecipe } from './reel-style-recipe'
+import { BUILT_IN_RECIPES, NO_SUBTITLES, RECIPE_COLOURS, describeRecipe, reelStyleRecipeSchema, type ReelStyleRecipe } from './reel-style-recipe'
 
 export const STYLE_LEARN_LEDGER_OPERATION = 'reel_style_learn'
 export const STYLE_LEARN_TAG = 'reel.style_learn'
@@ -61,7 +61,9 @@ export const STYLE_READ_SYSTEM = [
   "You study ONE example reel from a news brand's Instagram to copy its LOOK onto other videos.",
   "Report only the PUBLISHER'S added layer: the headline box and text the brand put on top, its colour,",
   'shape and position, when it shows, the brand logo, and an end card. IGNORE the footage itself: text that',
-  'is part of the filmed scene, the original creator\'s captions or subtitles, and other accounts\' logos.',
+  'is part of the filmed scene, the original creator\'s captions, and other accounts\' logos. Subtitles are the',
+  'one exception: report them under subtitles when the BRAND adds them in its own style (the same look as its',
+  'headline layer), never when they came with the creator\'s footage.',
   '',
   'Answer in exactly this vocabulary (anything else is dropped):',
   '- layout: "full" (the video fills the screen), "boxed" (the video sits in a box on a plain colour), "framed" (a coloured frame around the video)',
@@ -75,6 +77,9 @@ export const STYLE_READ_SYSTEM = [
   '- endCard.show: a closing card in the brand colour; endCard.seconds',
   '- pacing.maxSeconds: how long the reel runs',
   '- seenOnScreenSourceTag: does the brand print a "Source:" or "Video:" credit on screen?',
+  '- subtitles.show: does the brand add subtitles of what people say? subtitles.style: "lines" (a few words at a time) or',
+  '  "word_highlight" (the word being spoken lights up); subtitles.box: "box" (on a dark box) or "none" (bare text with an',
+  '  outline); subtitles.highlight: the lit-up word\'s colour, in the colour words above; subtitles.case: "upper" or "as_written"',
   '',
   'Reply with JSON only, exactly this shape:',
   JSON.stringify(READ_EXAMPLE),
@@ -160,7 +165,22 @@ export function mergeStyleReads(reads: readonly ReelStyleRecipe[]): ReelStyleRec
     endCard: { show: pick((r) => r.endCard.show, false), seconds: withEndCard.length > 0 ? median(withEndCard.map((r) => r.endCard.seconds)) : 2 },
     pacing: { maxSeconds: median(reads.map((r) => r.pacing.maxSeconds)) },
     seenOnScreenSourceTag: pick((r) => r.seenOnScreenSourceTag, false),
+    // ENG-1180 — only a majority showing the brand's own subtitles turns them on.
+    subtitles: subtitlesFrom(reads),
   })
+}
+
+function subtitlesFrom(reads: readonly ReelStyleRecipe[]): ReelStyleRecipe['subtitles'] {
+  if (majority(reads.map((r) => r.subtitles.show)) !== true) return NO_SUBTITLES
+  const shown = reads.filter((r) => r.subtitles.show)
+  const s = <T>(get: (r: ReelStyleRecipe['subtitles']) => T, fallback: T): T => majority(shown.map((r) => get(r.subtitles))) ?? fallback
+  return {
+    show: true,
+    style: s((x) => x.style, NO_SUBTITLES.style),
+    box: s((x) => x.box, NO_SUBTITLES.box),
+    highlight: s((x) => x.highlight, NO_SUBTITLES.highlight),
+    case: s((x) => x.case, NO_SUBTITLES.case),
+  }
 }
 
 export interface LearnDeps {

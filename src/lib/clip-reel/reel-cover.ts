@@ -63,7 +63,7 @@ export async function scoreFrame(png: Buffer): Promise<{ sharpness: number; flat
 }
 
 /** The sharpest non-flat frame of the reel; the middle frame if every sample is flat. */
-export async function pickCoverFrame(reelPath: string, durationSeconds: number, workDir: string, preferSeconds?: number | null): Promise<CoverPick | null> {
+export async function pickCoverFrame(reelPath: string, durationSeconds: number, workDir: string, preferSeconds?: number | null, avoid: ReadonlyArray<{ from: number; to: number }> = []): Promise<CoverPick | null> {
   const binary = ffmpegBinaryPath()
   if (!binary) return null
   const grab = async (seconds: number, out: string, small: boolean) => {
@@ -78,8 +78,15 @@ export async function pickCoverFrame(reelPath: string, durationSeconds: number, 
   let fallback: number | null = null
   // ENG-1177 — the main action first; the whole reel only when none of those frames will do.
   const near = typeof preferSeconds === 'number' && preferSeconds >= 0 && preferSeconds <= durationSeconds ? coverTimesNear(preferSeconds, durationSeconds) : []
-  for (const [i, seconds] of [...near, ...coverSampleTimes(durationSeconds)].entries()) {
-    if (best && i >= near.length && near.length > 0) break
+  // ENG-1180 — never a frame with a subtitle on it, unless every sample has one.
+  const clear = (t: number) => !avoid.some((span) => t >= span.from - 0.05 && t <= span.to + 0.05)
+  const nearClear = near.filter(clear)
+  const samples = coverSampleTimes(durationSeconds)
+  const samplesClear = samples.filter(clear)
+  const times = nearClear.length + samplesClear.length > 0 ? [...nearClear, ...samplesClear] : [...near, ...samples]
+  const nearCount = nearClear.length + samplesClear.length > 0 ? nearClear.length : near.length
+  for (const [i, seconds] of times.entries()) {
+    if (best && i >= nearCount && nearCount > 0) break
     try {
       const frame = await grab(seconds, join(workDir, `cover-sample-${i}.png`), true)
       const score = await scoreFrame(frame)
@@ -90,7 +97,8 @@ export async function pickCoverFrame(reelPath: string, durationSeconds: number, 
       // A frame that will not decode is skipped, not fatal: the reel itself is fine.
     }
   }
-  const chosen = best ?? (fallback !== null ? { seconds: coverSampleTimes(durationSeconds, 1)[0], sharpness: 0 } : null)
+  // Every frame flat: the middle one — or, with subtitles to avoid, the first clear frame read.
+  const chosen = best ?? (fallback !== null ? { seconds: avoid.length > 0 ? fallback : coverSampleTimes(durationSeconds, 1)[0], sharpness: 0 } : null)
   if (!chosen) return null
   try {
     const png = await grab(chosen.seconds, join(workDir, 'cover.png'), false)

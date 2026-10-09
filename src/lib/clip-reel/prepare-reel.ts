@@ -47,7 +47,7 @@ import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanv
 import { pickCoverFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, cleanCoverFrame, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
@@ -59,6 +59,7 @@ import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
+import { subtitleSkipReason, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 
 /** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
 const CROP_PAD_SECONDS = 3
@@ -100,6 +101,8 @@ const COPY_RETRY_NEEDS_MS = 150_000
  */
 const AFTER_RENDER_MS = 40_000
 const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
+/** ENG-1180 — the transcription's own share: cut, upload, Whisper, delete. */
+const SUBTITLES_NEED_MS = 30_000
 /** What must be left once the join is done: keeping the joined file, the copy and the render. */
 const MONTAGE_AFTER_JOIN_MS = RENDER_NEEDS_MS + COPY_NEEDS_MS + 20_000
 /** ENG-1177 — the cover clean-up starts only with room for the edit, the cover's own render and the store. */
@@ -279,6 +282,8 @@ export async function prepareReel(
     let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelSourcePlatform; postUrl: string }
     let window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
     let analysis: ReelWatchResult['analysis']
+    /** ENG-1180 — the clip's burned-in captions as they stand after any crop (a cropped-off one is gone). */
+    let captionsLeft: ClutterItem[] | null = null
     let headline: string | null
     let caption: string
     let headlineError: string | undefined
@@ -393,6 +398,11 @@ export async function prepareReel(
             keepClear: shiftBands(analysis.keepClear, crop),
             sentence_end_seconds: (analysis.sentence_end_seconds ?? []).map((t) => t - spanStart).filter((t) => t > 0),
           }
+          captionsLeft = shiftBands(analysis.clutter ?? [], crop).map((item) => ({
+            ...item,
+            from_seconds: item.from_seconds == null ? null : item.from_seconds - spanStart,
+            to_seconds: item.to_seconds == null ? null : item.to_seconds - spanStart,
+          }))
         }
         keepOwnSource = true
       }
@@ -553,6 +563,42 @@ export async function prepareReel(
     // 5 — the branded reel.
     const branding = await loadReelBranding(service, reel.client_workspace_id)
     const outPath = join(workDir, 'reel.mp4')
+    const renderSeconds = Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds
+    // ENG-1180 — subtitles of what people say, when the style shows them: one clip's speech (a
+    // montage's joins would need each clip's words mapped), never over captions already burned in.
+    let spokenWords: SpokenWord[] | null = null
+    const subtitleStyle = context.style.recipe?.subtitles
+    if (subtitleStyle?.show && !montage && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
+      const skip = subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
+      if (skip) {
+        console.info('[prepare-reel] no subtitles', { reelId: reel.id, why: skip })
+      } else {
+        try {
+          const heard = await transcribeReelWindow(service, {
+            clipPath: source.path,
+            startSeconds: window.startSeconds,
+            durationSeconds: renderSeconds,
+            workDir,
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            planItemId: reel.plan_item_id,
+            externalId: `${costKey}:reel-subtitles:${reel.version}:${reel.attempts}`,
+            language: analysis?.language ?? null,
+            // The render must still fit: whatever the transcription does not use is the render's.
+            budgetMs: timeLeft() - RENDER_NEEDS_MS - 5_000,
+          })
+          if (heard.cost) {
+            costRefs.push(heard.cost)
+            await saveCosts()
+          }
+          // Subtitles are an extra: a failed transcription makes the reel without them, never fails it.
+          if (heard.ok) spokenWords = heard.words
+          else console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, reason: heard.reason })
+        } catch (error) {
+          console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, error: (error as Error).message })
+        }
+      }
+    }
     const renderParams = {
       clipPath: source.path,
       workDir,
@@ -560,13 +606,15 @@ export async function prepareReel(
       sourceWidth: probed.width,
       sourceHeight: probed.height,
       startSeconds: window.startSeconds,
-      durationSeconds: Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds,
+      durationSeconds: renderSeconds,
       template: context.template,
       recipe: context.style.recipe,
       branding,
       headline: headline ?? '',
       keepClear: analysis?.keepClear,
       ownLogoCorners: analysis?.ownLogoCorners,
+      spokenWords,
+      sentenceEnds: (analysis?.sentence_end_seconds ?? []).map((t) => t - window.startSeconds).filter((t) => t > 0),
     }
     if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
@@ -622,7 +670,8 @@ export async function prepareReel(
     const mainAction = keptCover
       ? keptCover.seconds - window.startSeconds
       : freshWatch && typeof analysis?.main_action_seconds === 'number' ? analysis.main_action_seconds - timeline.start : null
-    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir, mainAction)
+    const subtitleSpansOn = rendered.subtitles && 'spans' in rendered.subtitles ? rendered.subtitles.spans : []
+    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir, mainAction, subtitleSpansOn)
     let coverPng = cover?.png ?? null
     let coverCleaned = false
     // The cover's place in the reel (sent with the image, and alone where a platform takes no image).
@@ -901,6 +950,8 @@ async function brandCoverStill(
         sourceHeight: still.height ?? params.sourceHeight,
         startSeconds: 0,
         durationSeconds: 8,
+        // The cover is a still: no one speaks in it.
+        spokenWords: null,
         timeoutMs: Math.max(5_000, Math.min(COVER_STILL_RENDER_MS, timeLeft() - AFTER_RENDER_MS)),
       })
     })

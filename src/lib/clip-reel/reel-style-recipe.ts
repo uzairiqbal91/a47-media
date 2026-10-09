@@ -53,7 +53,22 @@ export const reelStyleRecipeSchema = z.object({
   }).catch({ maxSeconds: 60 }),
   /** Recorded from the examples, never drawn (credit is in the caption only). */
   seenOnScreenSourceTag: z.boolean().catch(false),
+  /**
+   * ENG-1180 (A10) — subtitles of what people SAY, burned in (Instagram ignores subtitle files on
+   * Reels). Off unless the brand's examples show the brand adding them. lines = a few words at a
+   * time; word_highlight = the same, with the word being spoken lit up in `highlight`.
+   */
+  subtitles: z.object({
+    show: z.boolean().catch(false),
+    style: z.enum(['lines', 'word_highlight']).catch('lines'),
+    /** box = on a dark box; none = bare text with a dark outline. */
+    box: z.enum(['box', 'none']).catch('none'),
+    highlight: z.enum(RECIPE_COLOURS).catch('accent'),
+    case: z.enum(['as_written', 'upper']).catch('as_written'),
+  }).catch({ show: false, style: 'lines', box: 'none', highlight: 'accent', case: 'as_written' }),
 })
+
+export const NO_SUBTITLES: ReelStyleRecipe['subtitles'] = { show: false, style: 'lines', box: 'none', highlight: 'accent', case: 'as_written' }
 export type ReelStyleRecipe = z.infer<typeof reelStyleRecipeSchema>
 
 /** The three Phase 1 templates, as recipes. */
@@ -65,6 +80,7 @@ export const BUILT_IN_RECIPES: Record<ReelTemplateId, ReelStyleRecipe> = {
     endCard: { show: false, seconds: 2 },
     pacing: { maxSeconds: 60 },
     seenOnScreenSourceTag: false,
+    subtitles: NO_SUBTITLES,
   },
   headline_strip: {
     layout: 'boxed',
@@ -73,6 +89,7 @@ export const BUILT_IN_RECIPES: Record<ReelTemplateId, ReelStyleRecipe> = {
     endCard: { show: false, seconds: 2 },
     pacing: { maxSeconds: 60 },
     seenOnScreenSourceTag: false,
+    subtitles: NO_SUBTITLES,
   },
   brand_frame: {
     layout: 'framed',
@@ -81,6 +98,7 @@ export const BUILT_IN_RECIPES: Record<ReelTemplateId, ReelStyleRecipe> = {
     endCard: { show: false, seconds: 2 },
     pacing: { maxSeconds: 60 },
     seenOnScreenSourceTag: false,
+    subtitles: NO_SUBTITLES,
   },
 }
 
@@ -124,5 +142,8 @@ export function describeRecipe(recipe: ReelStyleRecipe): string {
     : `${h.text.case === 'upper' ? 'an UPPERCASE' : 'a'} headline in a ${h.box.shape === 'none' ? 'plain' : h.box.shape} ${h.box.fill === 'accent' ? 'accent-colour' : h.box.fill === 'ground' ? 'brand-colour' : h.box.fill} box ${h.position === 'auto' ? 'where the picture is clear' : `at the ${h.position}`}${h.timing === 'first_seconds' ? ` for the first ${h.seconds} seconds` : ''}`
   const logo = recipe.logo.show ? `, the logo ${recipe.logo.corner === 'auto' ? 'in a clear corner' : `${recipe.logo.corner.replace('_', ' ')}`}` : ', no logo'
   const end = recipe.endCard.show ? `, and a ${recipe.endCard.seconds}-second end card` : ''
-  return `${where}, ${headline}${logo}${end}.`
+  const sub = recipe.subtitles.show
+    ? ` Subtitles of what people say${recipe.subtitles.style === 'word_highlight' ? ', the spoken word lit up' : ''}${recipe.subtitles.box === 'box' ? ', on a dark box' : ''}.`
+    : ''
+  return `${where}, ${headline}${logo}${end}.${sub}`
 }

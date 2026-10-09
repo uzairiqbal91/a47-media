@@ -18,10 +18,12 @@ import {
 import sharp from 'sharp'
 
 import { composeBrandReel, type ComposeBrandReelResult } from './compose-brand-reel'
+import { ComposeError } from './compose-seventy-thirty'
 import { fitReelHeadline, renderReelOverlay, sanitizeReelHeadline, styledHeadline, type ReelHeadlineFit } from './render-brand-reel-overlay'
 import type { ReelBranding } from './reel-brand'
 import { REEL_FRAME, REEL_SAFE_RECT } from './reel-safe-zone'
 import { plannerPrefsFor, type ReelStyleRecipe } from './reel-style-recipe'
+import { buildSubtitleTrack, type SpokenWord } from './reel-subtitles'
 
 export interface RenderBrandReelParams {
   clipPath: string
@@ -43,6 +45,12 @@ export interface RenderBrandReelParams {
    * template drawn exactly as Phase 1 drew it.
    */
   recipe?: ReelStyleRecipe | null
+  /**
+   * ENG-1180 — what people say, timed from the reel's start, when the style shows subtitles (the
+   * caller transcribed them). Placed once the layout is known; none when no band is clear.
+   */
+  spokenWords?: SpokenWord[] | null
+  sentenceEnds?: number[]
 }
 
 export interface RenderBrandReelResult extends ComposeBrandReelResult {
@@ -52,6 +60,8 @@ export interface RenderBrandReelResult extends ComposeBrandReelResult {
   headlineLeftOut: 'no_clear_spot' | 'no_room' | 'too_long' | null
   /** The overlay PNG, for the cover frame and the card preview. */
   overlayPng: Buffer
+  /** ENG-1180 — the subtitle cues burned in (and when they show), or why none were. */
+  subtitles: { cues: number; spans: Array<{ from: number; to: number }> } | { leftOut: 'no_words' | 'no_clear_band' | 'failed' } | null
 }
 
 const HEADLINE_TEXT_WIDTH = REEL_SAFE_RECT.width - 2 * TEXT_PAD
@@ -100,7 +110,15 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       : null
     if (afterOverlay && !afterOverlay.ok) console.warn('[render-brand-reel] the no-headline layer could not be drawn; the headline stays the whole reel')
     const endCard = recipe?.endCard.show && params.branding.logo ? { png: await drawEndCard(params.branding), seconds: recipe.endCard.seconds } : null
-    const composed = await composeBrandReel({
+    // Subtitles are an extra: a track that cannot be drawn leaves them out, never the reel.
+    let track = recipe?.subtitles.show && params.spokenWords?.length
+      ? await buildSubtitleTrack({ words: params.spokenWords, sentenceEnds: params.sentenceEnds, recipe: recipe.subtitles, colors: params.branding.colors, layout, keepClear: params.keepClear, durationSeconds, workDir: params.workDir })
+        .catch((error: unknown) => {
+          console.warn('[render-brand-reel] subtitles left out', { error: (error as Error).message })
+          return { listPath: null, reason: 'failed' as const }
+        })
+      : null
+    const compose = (subtitles: { listPath: string; y: number } | null, timeoutMs = params.timeoutMs) => composeBrandReel({
       clipPath: params.clipPath,
       outPath: params.outPath,
       workDir: params.workDir,
@@ -109,16 +127,36 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       layout,
       overlayPng: overlay.png,
       groundHex: params.branding.colors.groundHex,
-      ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(afterOverlay?.ok ? { afterOverlay: { png: afterOverlay.png, fromSeconds: recipe!.headline.seconds } } : {}),
       ...(endCard ? { endCard } : {}),
+      ...(subtitles ? { subtitles } : {}),
     })
+    let composed: Awaited<ReturnType<typeof composeBrandReel>>
+    if (track && 'spans' in track) {
+      const startedAt = Date.now()
+      try {
+        composed = await compose({ listPath: track.listPath, y: track.y })
+      } catch (error) {
+        // A timeout is the slot's, not the subtitles': it is not tried again here. The second try gets
+        // only what the first one left of this render's limit.
+        if (error instanceof ComposeError && /timed out/i.test(error.message)) throw error
+        const left = params.timeoutMs === undefined ? undefined : params.timeoutMs - (Date.now() - startedAt)
+        if (left !== undefined && left < 5_000) throw error
+        console.warn('[render-brand-reel] the reel with subtitles failed; made without them', { error: (error as Error).message })
+        track = { listPath: null, reason: 'failed' }
+        composed = await compose(null, left)
+      }
+    } else {
+      composed = await compose(null)
+    }
     return {
       ...composed,
       layout,
       headlineFit: fit,
       headlineLeftOut: leftOut ?? layout.headlineLeftOut,
       overlayPng: overlay.png,
+      subtitles: !track ? null : 'spans' in track ? { cues: track.cues, spans: track.spans } : { leftOut: track.reason },
     }
   }
 }

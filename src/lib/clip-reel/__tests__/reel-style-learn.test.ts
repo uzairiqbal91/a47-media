@@ -45,6 +45,13 @@ describe('the recipe', () => {
 })
 
 describe('keeping only what repeats', () => {
+  it('ENG-1180 — subtitles only when most examples show the brand adding them; their look by majority', () => {
+    const sub = (style: 'lines' | 'word_highlight', box: 'box' | 'none' = 'none') => roundedRed({ subtitles: { show: true, style, box, highlight: 'accent', case: 'upper' } })
+    expect(mergeStyleReads([sub('word_highlight'), sub('word_highlight', 'box'), roundedRed()]).subtitles).toEqual({ show: true, style: 'word_highlight', box: 'none', highlight: 'accent', case: 'upper' })
+    expect(mergeStyleReads([sub('lines'), roundedRed(), roundedRed()]).subtitles.show).toBe(false)
+    expect(STYLE_READ_SYSTEM).toMatch(/subtitles\.show/)
+  })
+
   it('a field most examples share is kept; a lone quirk is not', () => {
     const merged = mergeStyleReads([roundedRed(), roundedRed(), roundedRed({ layout: 'framed' })])
     expect(merged.layout).toBe('full')

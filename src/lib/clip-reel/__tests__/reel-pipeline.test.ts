@@ -76,6 +76,8 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
+const subtitleMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hello', start: 0.4, end: 0.8 }], cost: { provider: 'fal', externalId: 'sub-1', costUsd: 0.002, recorded: true } })))
+vi.mock('../reel-subtitles', async (orig) => ({ ...(await orig<typeof import('../reel-subtitles')>()), transcribeReelWindow: subtitleMock }))
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
 vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
 vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create, updateClipReelContentOutput: mocks.updateOutput }))
@@ -212,6 +214,31 @@ describe('prepareReel', () => {
     expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ template: 'brand_frame' })
     await prepareReel(service().svc, 'reel-1')
     expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ template: 'headline_top' })
+  })
+
+  it('ENG-1180 — a style with subtitles: the window\'s speech is transcribed (its cost on the reel) and drawn; a failure only leaves them out', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'word_highlight' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).toHaveBeenCalledTimes(1)
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: [{ text: 'Hello', start: 0.4, end: 0.8 }] })
+      expect(mocks.update.mock.calls.some((call) => JSON.stringify((call as unknown[])[2]).includes('sub-1'))).toBe(true)
+      subtitleMock.mockResolvedValueOnce({ ok: false, reason: 'transcription failed: HTTP 500' })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: null })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1180 — no subtitles in the style, no transcription', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    subtitleMock.mockClear()
+    await prepareReel(service().svc, 'reel-1')
+    expect(subtitleMock).not.toHaveBeenCalled()
   })
 
   it('ENG-1171 — a chosen candidate\'s reel reuses its kept download and its watch: nothing is paid twice', async () => {
