@@ -134,6 +134,10 @@ describe('findChatReelClip', () => {
     expect(out.status).toBe('found')
     expect(search).not.toHaveBeenCalled()
     expect(m.updates.at(-1)).toMatchObject({ account: '@creator', platform: 'instagram' })
+    // Andre, 10 Oct: the operator chose it, so it is judged on the hard rules and red lines, not the beat.
+    const fit = ((m.watch.mock.calls.at(-1) as unknown[])[0] as { brandFit: { operatorChose?: boolean; story?: string } }).brandFit
+    expect(fit.operatorChose).toBe(true)
+    expect(fit.story).toBeUndefined()
   })
 
   it('review: a pasted link from an account on the never-repost list is not used', async () => {

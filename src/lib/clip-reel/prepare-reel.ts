@@ -101,6 +101,14 @@ const COPY_RETRY_NEEDS_MS = 150_000
  */
 const AFTER_RENDER_MS = 40_000
 const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
+/**
+ * A render's ffmpeg limit grows with the reel: production renders at ~2 s per second of reel (a
+ * 60 s chat reel timed out at 120 s, 10 Oct), so a long reel gets 3 s a second, still inside the slot.
+ */
+const RENDER_MS_PER_REEL_SECOND = 3_000
+export function renderLimitMs(reelSeconds: number, timeLeftMs: number): number {
+  return Math.min(Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND)), timeLeftMs - AFTER_RENDER_MS)
+}
 /** ENG-1180 — the transcription's own share: cut, upload, Whisper, delete. */
 const SUBTITLES_NEED_MS = 30_000
 /** What must be left once the join is done: keeping the joined file, the copy and the render. */
@@ -642,7 +650,7 @@ export async function prepareReel(
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
       try {
-        return await renderBrandReel({ ...renderParams, timeoutMs: Math.min(FFMPEG_TIMEOUT_MS, timeLeft() - AFTER_RENDER_MS) })
+        return await renderBrandReel({ ...renderParams, timeoutMs: renderLimitMs(renderSeconds, timeLeft()) })
       } finally {
         costRefs.push(await recordComposeCost(service, {
           workspaceId: reel.client_workspace_id,

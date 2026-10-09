@@ -69,3 +69,30 @@ describe('the verdict', () => {
     expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, hard_rule: 'weather' })?.hardRule).toBeNull()
   })
 })
+
+describe('ENG-1182 — a video the operator pasted (Andre, 10 Oct)', () => {
+  const base: BrandFitBrief = { brandName: 'Torchlight 10', beat: 'Dubai lifestyle', profile: null, audience: 'UAE residents', regionLines: [], offLimits: [], bannedBeats: ['party politics'], redLines: [], thingsWeNeverDo: [] }
+
+  it('not judged on the beat; the hard rules and the brand\'s banned topics still apply', () => {
+    const block = brandFitPromptBlock({ ...base, operatorChose: true })
+    expect(block).toMatch(/do NOT judge whether its topic is on the brand's beat/)
+    expect(block).not.toMatch(/The brand covers: Dubai lifestyle/)
+    expect(block).toMatch(/Never covered: party politics/)
+    expect(block).toMatch(/advert/)
+  })
+
+  it('a pasted video is never refused for relevance, nor for a writing-style "we never" rule', () => {
+    const block = brandFitPromptBlock({ ...base, thingsWeNeverDo: ['Never use metaphors.'], operatorChose: true })
+    expect(block).toMatch(/We never: Never use metaphors\./)
+    expect(block).toMatch(/a reposted clip cannot break those/)
+    expect(block).toMatch(/Never refuse for relevance, newsworthiness/)
+  })
+
+  it('an off-beat (low-score) pasted video fits; a hard rule never does', () => {
+    const offBeat = { fits: true, score: 2, reason: 'off beat but breaks no rule', hard_rule: 'none', viral_score: 5 }
+    expect(readBrandFit(offBeat)?.fits).toBe(false)
+    expect(readBrandFit(offBeat, { operatorChose: true })?.fits).toBe(true)
+    expect(readBrandFit({ ...offBeat, hard_rule: 'advert' }, { operatorChose: true })?.fits).toBe(false)
+    expect(readBrandFit({ ...offBeat, fits: false, reason: 'party politics' }, { operatorChose: true })?.fits).toBe(false)
+  })
+})

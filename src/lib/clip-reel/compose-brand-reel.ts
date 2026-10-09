@@ -240,7 +240,9 @@ export async function composeBrandReel(params: ComposeBrandReelParams): Promise<
   try {
     await withToneMapFallback(
       hdrSource(source),
-      (hdr) => execFileAsync(binary, argsFor(hdr), { timeout: params.timeoutMs ?? FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }),
+      // SIGKILL: a timed-out render stops at its limit. On SIGTERM ffmpeg finished its frames first and
+      // ran ~60 s past a 120 s limit on production (10 Oct), so its retry outlived the slot.
+      (hdr) => execFileAsync(binary, argsFor(hdr), { timeout: params.timeoutMs ?? FFMPEG_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 }),
       'brand-reel',
     )
   } catch (error) {

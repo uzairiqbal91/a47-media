@@ -43,6 +43,11 @@ export interface BrandFitBrief {
    * story was matched when it was picked.) Absent for a link the operator pasted.
    */
   story?: string | null
+  /**
+   * ENG-1182 — the operator pasted this video themselves (Andre, 10 Oct): it is not judged on the
+   * brand's beat, only on the hard rules and the brand's own red lines.
+   */
+  operatorChose?: boolean
 }
 
 export interface BrandFitVerdict {
@@ -76,6 +81,7 @@ export const BRAND_FIT_EXAMPLE = {
 } satisfies z.input<typeof brandFitReplySchema>
 
 export function brandFitPromptBlock(brief: BrandFitBrief): string {
+  if (brief.operatorChose) return operatorChoseBlock(brief)
   const what = brief.beat
     ? `The brand covers: ${brief.beat}`
     : brief.profile
@@ -106,12 +112,41 @@ export function brandFitPromptBlock(brief: BrandFitBrief): string {
   ].filter((line) => line !== '').join('\n')
 }
 
+/**
+ * ENG-1182 — a video the operator pasted: the topic is their choice, so the beat is not judged
+ * (Andre, 10 Oct). It is still refused for the hard rules, and for the brand's own red lines,
+ * banned topics and the "we never" rules a clip can break — not the writing-style ones, and never
+ * for relevance (10 Oct: a pasted clip was refused as "no journalistic relevance").
+ */
+function operatorChoseBlock(brief: BrandFitBrief): string {
+  return [
+    `ALSO judge whether this video may be reposted on ${brief.brandName}'s Instagram, credited to its creator.`,
+    'The operator chose this video themselves: do NOT judge whether its topic is on the brand\'s beat or for its audience.',
+    'Judge what the video SHOWS and SAYS, not its caption.',
+    ...brief.regionLines,
+    brief.offLimits.length > 0 ? `Off limits: ${brief.offLimits.join('; ')}` : '',
+    brief.bannedBeats.length > 0 ? `Never covered: ${brief.bannedBeats.join('; ')}` : '',
+    brief.redLines.length > 0 ? `Red lines: ${brief.redLines.join('; ')}` : '',
+    brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
+    'Hard rules — fits is false whatever else is true: an advert, sponsored post, giveaway or a company promoting',
+    'its own product or event ("advert"); an accident, a crime, a death or a disaster shown or described.',
+    'The "we never" rules are mostly about how we WRITE stories (voice, punctuation, metaphors, sourcing, layout): a reposted clip cannot break those; apply only a "we never" rule the video itself can break.',
+    'Never refuse for relevance, newsworthiness, quality, taste or audience: those are the operator\'s call.',
+    'fits is true unless the video breaks a hard rule, the off-limits, the never-covered topics, a red line or a "we never" rule.',
+    `score is 0–10 brand fit; viral_score is 0–10: how likely people watch to the end and share.`,
+    'reason is one plain sentence: the rule it breaks, or that it breaks none.',
+    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
+    'hard_rule is one of "none", ' + BRAND_FIT_HARD_RULES.map((r) => `"${r}"`).join(', ') + '.',
+  ].filter((line) => line !== '').join('\n')
+}
+
 /** The model's verdict, or null when it gave none we can use (the caller fails closed). */
-export function readBrandFit(raw: unknown): BrandFitVerdict | null {
+export function readBrandFit(raw: unknown, options: { operatorChose?: boolean } = {}): BrandFitVerdict | null {
   const parsed = brandFitReplySchema.safeParse(raw)
   if (!parsed.success) return null
   const reply = parsed.data
-  // The code enforces what the prompt asks: a hard rule or a low score is never a fit.
-  const fits = reply.fits && reply.hard_rule === null && reply.score >= BRAND_FIT_MIN_SCORE
+  // The code enforces what the prompt asks: a hard rule or a low score is never a fit — except that
+  // a video the operator chose is not held to the beat's score (its rules still decide `fits`).
+  const fits = reply.fits && reply.hard_rule === null && (options.operatorChose || reply.score >= BRAND_FIT_MIN_SCORE)
   return { fits, score: reply.score, reason: reply.reason, hardRule: reply.hard_rule, viralScore: reply.viral_score }
 }

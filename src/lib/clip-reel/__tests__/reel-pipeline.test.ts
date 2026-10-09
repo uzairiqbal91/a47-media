@@ -101,7 +101,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: usage.refund,
 }))
 
-import { montageClipsLeftOut, prepareReel } from '../prepare-reel'
+import { montageClipsLeftOut, prepareReel, renderLimitMs } from '../prepare-reel'
 import { ComposeError } from '../compose-seventy-thirty'
 
 const REEL = {
@@ -676,6 +676,12 @@ describe('prepareReel', () => {
     expect(mocks.render).toHaveBeenCalledTimes(2)
     const composes = (ledgerInserts as Array<{ operation?: string; external_id?: string }>).filter((row) => row.operation === 'reel_compose')
     expect(composes.map((row) => row.external_id)).toEqual([expect.stringMatching(/:reel-compose:\d+:\d+$/), expect.stringMatching(/:reel-compose:\d+:\d+:retry$/)])
+  })
+
+  it('a long reel gets 3 s of render a second (a 60 s chat reel timed out at 120 s, 10 Oct), never past the slot', () => {
+    expect(renderLimitMs(20, 270_000)).toBe(120_000)
+    expect(renderLimitMs(60, 270_000)).toBe(180_000)
+    expect(renderLimitMs(60, 150_000)).toBe(110_000)
   })
 
   it('ENG-1154 — each render gets an ffmpeg limit that fits the slot, never more than 120 s', async () => {

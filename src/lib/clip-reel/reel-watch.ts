@@ -419,7 +419,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       },
       costRefs,
       attempts,
-      ...(params.brandFit ? { fit: readBrandFit((raw as { brand_fit?: unknown } | null)?.brand_fit) } : {}),
+      ...(params.brandFit ? { fit: readBrandFit((raw as { brand_fit?: unknown } | null)?.brand_fit, { operatorChose: params.brandFit.operatorChose }) } : {}),
     }
   }
   return { window: fallbackReelWindow(params.durationSeconds), analysis: null, costRefs, attempts, error: lastError, ...unjudged }

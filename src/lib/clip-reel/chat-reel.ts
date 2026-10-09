@@ -157,7 +157,7 @@ export async function findChatReelClip(
     // ── Watch the best two at once: the brand verdict and the clutter plan ──
     const brief = await chatBrandFitBrief(service, reel.client_workspace_id)
     const reasons: string[] = []
-    const watchOne = async (candidate: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }, story: string | null): Promise<Watched | null> => {
+    const watchOne = async (candidate: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }, story: string | null, operatorChose = false): Promise<Watched | null> => {
       const target = classifyReelSourceUrl(candidate.postUrl)
       if (!target.ok || !isReelPlatform(target.platform)) return null
       // A clip is only started with room to download, watch and keep it inside the slot.
@@ -189,8 +189,9 @@ export async function findChatReelClip(
         platform: candidate.platform,
         caption: acquired.caption ?? candidate.caption,
         seedTranscript: acquired.seedTranscript ?? null,
-        // A searched clip must show the story asked for; a pasted one was chosen by the operator.
-        brandFit: story ? { ...brief, story } : brief,
+        // A searched clip must show the story asked for and fit the brand's beat; a pasted one was
+        // chosen by the operator: only the hard rules and the brand's red lines (Andre, 10 Oct).
+        brandFit: operatorChose ? { ...brief, operatorChose: true } : story ? { ...brief, story } : brief,
         mayRetry: () => timeLeft() > 100_000,
         attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
       })
@@ -316,7 +317,7 @@ export async function findChatReelClip(
     }
 
     const searchedStory = request.postUrl ? null : (request.story ?? null)
-    const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchOne(c, searchedStory).catch((error: unknown) => {
+    const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchOne(c, searchedStory, Boolean(request.postUrl)).catch((error: unknown) => {
       console.error('[chat-reel] a clip could not be watched', { reelId, error: (error as Error).message })
       return null
     })))).filter((w): w is Watched => Boolean(w))
