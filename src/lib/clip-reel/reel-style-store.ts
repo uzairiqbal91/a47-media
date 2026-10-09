@@ -50,6 +50,8 @@ export interface ResolvedReelStyle {
   recipe: ReelStyleRecipe | null
   styleId: string | null
   name: string
+  /** A specific learned style was asked for and is gone (deleted or unconfirmed): this is the default instead. */
+  wantedMissing?: boolean
 }
 
 /**
@@ -64,19 +66,28 @@ export async function resolveReelStyle(service: SupabaseClient, workspaceId: str
   const learned = async (filter: { id: string } | { is_default: true }): Promise<ResolvedReelStyle | null> => {
     let query = service.from('brand_reel_styles').select(REEL_STYLE_COLUMNS).eq('client_workspace_id', workspaceId).eq('status', 'confirmed')
     query = 'id' in filter ? query.eq('id', filter.id) : query.eq('is_default', true)
-    const { data } = await query.limit(1).maybeSingle()
+    const { data, error } = await query.limit(1).maybeSingle()
+    if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)
     const row = data as unknown as ReelStyleRow | null
     const recipe = row?.recipe ? reelStyleRecipeSchema.safeParse(row.recipe) : null
     return row && recipe?.success ? { ref: row.id, template: plannerTemplateFor(recipe.data), recipe: recipe.data, styleId: row.id, name: row.name } : null
   }
+  const wantedLearned = wanted && /^[0-9a-f-]{36}$/i.test(wanted) ? wanted : null
   try {
-    // A wanted style that is gone, unconfirmed or another brand's falls back to THIS brand's default.
-    const found = (wanted && /^[0-9a-f-]{36}$/i.test(wanted) ? await learned({ id: wanted }) : null) ?? await learned({ is_default: true })
-    if (found) return found
+    // A wanted style that is gone, unconfirmed or another brand's falls back to THIS brand's default
+    // (and says so: a reviewer's switch to it must not quietly re-make the video in another look).
+    const exact = wantedLearned ? await learned({ id: wantedLearned }) : null
+    if (exact) return exact
+    const fallback = await learned({ is_default: true })
+    if (fallback) return { ...fallback, ...(wantedLearned ? { wantedMissing: true } : {}) }
   } catch (error) {
+    // A read that FAILED is not "no style": a change asked for a particular look is refused (the
+    // caller keeps the previous video) rather than made in the wrong one.
+    if (wanted) throw error
     console.error('[reel-style-store] learned style read failed; built-in used', { workspaceId, error: (error as Error).message })
   }
-  return builtIn(await loadReelTemplate(service, brandKitId).catch(() => DEFAULT_REEL_TEMPLATE))
+  const template = await loadReelTemplate(service, brandKitId).catch(() => DEFAULT_REEL_TEMPLATE)
+  return { ...builtIn(template), ...(wantedLearned ? { wantedMissing: true } : {}) }
 }
 
 export const BUILT_IN_NAMES: Record<ReelTemplateId, string> = {

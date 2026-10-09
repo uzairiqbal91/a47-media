@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import { BUILT_IN_NAMES } from '@/lib/clip-reel/reel-style-store'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import type {
   DailyPlanEventRow,
@@ -123,9 +124,11 @@ export interface TodayReel {
   windowStart: number | null
   windowEnd: number | null
   /** A change is waiting or being made; the video shown is the previous one. */
-  changing: 'headline' | 'trim' | 'swap' | null
+  changing: 'headline' | 'trim' | 'swap' | 'style' | null
   changeError: string | null
   version: number
+  /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
+  style: { ref: string; name: string } | null
 }
 
 async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanItemRow[]): Promise<Record<string, TodayReel> | undefined> {
@@ -133,14 +136,22 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
     return undefined
   }
+  // ENG-1175 — the learned styles' names (a built-in is named from code).
+  const rows = (data ?? []) as Array<Record<string, unknown>>
+  const styleIds = [...new Set(rows.map((row) => row.style_id).filter((id): id is string => typeof id === 'string'))]
+  const styleNames = new Map<string, string>()
+  if (styleIds.length > 0) {
+    const { data: styles } = await client.from('brand_reel_styles').select('id, name').in('id', styleIds)
+    for (const style of (styles ?? []) as Array<{ id: string; name: string }>) styleNames.set(style.id, style.name)
+  }
   const reels: Record<string, TodayReel> = {}
-  for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of rows) {
     const edit = row.edit as { kind?: TodayReel['changing'] } | null
     reels[row.plan_item_id as string] = {
       id: row.id as string,
@@ -162,6 +173,11 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       changing: edit?.kind ?? null,
       changeError: (row.edit_error as string | null) ?? null,
       version: (row.version as number | null) ?? 1,
+      style: typeof row.style_id === 'string'
+        ? { ref: row.style_id, name: styleNames.get(row.style_id) ?? 'A learned style' }
+        : typeof row.template === 'string' && row.template in BUILT_IN_NAMES
+          ? { ref: `builtin:${row.template}`, name: BUILT_IN_NAMES[row.template as keyof typeof BUILT_IN_NAMES] }
+          : null,
     }
   }
   await signReelMedia(client, reels)

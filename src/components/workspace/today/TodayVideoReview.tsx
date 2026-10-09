@@ -28,6 +28,8 @@ export type VideoReviewAction =
   | { action: 'headline'; headline: string }
   | { action: 'trim'; start: number; end: number }
   | { action: 'swap'; url: string; storagePath?: string; account?: string }
+  /** ENG-1175 — re-make the video in another of the brand's styles. */
+  | { action: 'style'; ref: string }
 
 /** `1:02` from seconds. */
 export function clock(seconds: number | null | undefined): string {
@@ -39,6 +41,7 @@ const CHANGE_LABEL: Record<NonNullable<TodayReel['changing']>, string> = {
   headline: 'Making the video with your new headline',
   trim: 'Making the video with your new trim',
   swap: 'Making a new video from the clip you chose',
+  style: 'Making the video in the style you chose',
 }
 
 /** A story with no video row this long after it was planned had its video never started. */
@@ -67,7 +70,28 @@ export function TodayVideoReview({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [editing, setEditing] = useState<'headline' | 'trim' | 'swap' | null>(null)
+  const [editing, setEditing] = useState<'headline' | 'trim' | 'swap' | 'style' | null>(null)
+  // ENG-1175 — the brand's styles, loaded when "Change style" is opened.
+  const [styles, setStyles] = useState<Array<{ ref: string; name: string }> | null>(null)
+  const [styleRef, setStyleRef] = useState<string>('')
+  async function openStyles() {
+    setEditing('style')
+    setStyleRef('')
+    // Read fresh each time: a style confirmed since the card opened belongs in the list.
+    setStyles(null)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/reel-styles`, { cache: 'no-store' })
+      if (!res.ok) throw new Error('read')
+      const data = (await res.json()) as { builtIns?: Array<{ ref: string; name: string }>; styles?: Array<{ id: string; name: string; status: string }> }
+      setStyles([
+        ...(data.styles ?? []).filter((style) => style.status === 'confirmed').map((style) => ({ ref: style.id, name: style.name })),
+        ...(data.builtIns ?? []).map((style) => ({ ref: style.ref, name: style.name })),
+      ])
+    } catch {
+      setError('Your reel styles could not be loaded. Try again.')
+      setEditing(null)
+    }
+  }
   const [headline, setHeadline] = useState(reel?.headline ?? '')
   const [start, setStart] = useState(reel?.windowStart ?? 0)
   const [end, setEnd] = useState(reel?.windowEnd ?? 0)
@@ -295,6 +319,7 @@ export function TodayVideoReview({
           <p className="text-muted-foreground">
             Uses {clock(reel.windowStart)}–{clock(reel.windowEnd)} ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s) of a {clock(sourceLength)} clip.
           </p>
+          {reel.style && <p className="text-muted-foreground">Style: {reel.style.name}.</p>}
           <p className="text-muted-foreground">
             Credited in the caption to {handle} on {reel.platform === 'tiktok' ? 'TikTok' : reel.platform === 'x' ? 'X' : 'Instagram'}.{' '}
             <a href={reel.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
@@ -344,6 +369,31 @@ export function TodayVideoReview({
 
       {editing === 'swap' && swapForm(reel.id)}
 
+      {editing === 'style' && (
+        <div className="space-y-1.5">
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`style-${reel.id}`}>
+            Make this video in another of your styles{reel.style ? ` (now: ${reel.style.name})` : ''}
+          </label>
+          {!styles ? (
+            <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading your styles…</p>
+          ) : (
+            <select
+              id={`style-${reel.id}`}
+              value={styleRef}
+              onChange={(event) => setStyleRef(event.target.value)}
+              className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
+            >
+              <option value="">Choose a style</option>
+              {styles.filter((style) => style.ref !== reel.style?.ref).map((style) => (
+                <option key={style.ref} value={style.ref}>{style.name}</option>
+              ))}
+            </select>
+          )}
+          <p className="text-[11px] text-muted-foreground">Same clip, trim and headline; only the look changes. Add styles in Brand Setup.</p>
+          <EditButtons busy={busy} disabled={!styleRef} onSave={() => void run({ action: 'style', ref: styleRef })} onCancel={() => setEditing(null)} />
+        </div>
+      )}
+
       {editable && !editing && (
         <div className="flex flex-wrap gap-1.5">
           {(['headline', 'trim', 'swap'] as const).map((kind) => (
@@ -364,6 +414,17 @@ export function TodayVideoReview({
               {kind === 'headline' ? 'Edit headline' : kind === 'trim' ? 'Change trim' : 'Use a different video'}
             </button>
           ))}
+          <button
+            type="button"
+            disabled={!canChange}
+            onClick={() => {
+              setError(null)
+              void openStyles()
+            }}
+            className="min-h-[44px] rounded-md border border-black/15 bg-card px-3 text-[12px] font-semibold text-foreground disabled:opacity-50"
+          >
+            Change style
+          </button>
         </div>
       )}
 

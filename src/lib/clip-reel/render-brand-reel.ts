@@ -15,10 +15,13 @@ import {
   type ReelLayout,
   type ReelTemplateId,
 } from './brand-reel-layout'
+import sharp from 'sharp'
+
 import { composeBrandReel, type ComposeBrandReelResult } from './compose-brand-reel'
-import { fitReelHeadline, renderReelOverlay, sanitizeReelHeadline, type ReelHeadlineFit } from './render-brand-reel-overlay'
+import { fitReelHeadline, renderReelOverlay, sanitizeReelHeadline, styledHeadline, type ReelHeadlineFit } from './render-brand-reel-overlay'
 import type { ReelBranding } from './reel-brand'
-import { REEL_SAFE_RECT } from './reel-safe-zone'
+import { REEL_FRAME, REEL_SAFE_RECT } from './reel-safe-zone'
+import { plannerPrefsFor, type ReelStyleRecipe } from './reel-style-recipe'
 
 export interface RenderBrandReelParams {
   clipPath: string
@@ -35,6 +38,11 @@ export interface RenderBrandReelParams {
   ownLogoCorners?: OwnLogoCorner[]
   /** ENG-1154 — ffmpeg's limit for this render (default: `FFMPEG_TIMEOUT_MS`). */
   timeoutMs?: number
+  /**
+   * ENG-1175 — a learned style: its headline box, case and timing, its logo, its end card. Null = the
+   * template drawn exactly as Phase 1 drew it.
+   */
+  recipe?: ReelStyleRecipe | null
 }
 
 export interface RenderBrandReelResult extends ComposeBrandReelResult {
@@ -49,10 +57,15 @@ export interface RenderBrandReelResult extends ComposeBrandReelResult {
 const HEADLINE_TEXT_WIDTH = REEL_SAFE_RECT.width - 2 * TEXT_PAD
 
 export async function renderBrandReel(params: RenderBrandReelParams): Promise<RenderBrandReelResult> {
-  let fits = fitReelHeadline(params.headline, HEADLINE_TEXT_WIDTH)
+  const recipe = params.recipe ?? null
+  // A style with no headline draws none, and that is the style, not a failure to fit one.
+  const headlineText = recipe && !recipe.headline.show ? '' : styledHeadline(params.headline, recipe)
+  let fits = fitReelHeadline(headlineText, HEADLINE_TEXT_WIDTH)
   // A headline that was only emoji has nothing to draw; that is not "too long".
-  const offered = sanitizeReelHeadline(params.headline).length > 0
+  const offered = sanitizeReelHeadline(headlineText).length > 0
   let leftOut: RenderBrandReelResult['headlineLeftOut'] = offered && fits.length === 0 ? 'too_long' : null
+  const logo = params.branding.logo && (recipe ? recipe.logo.show : true) ? params.branding.logo : null
+  const durationSeconds = params.durationSeconds
 
   for (;;) {
     const layout = planReelLayout({
@@ -60,9 +73,10 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       sourceWidth: params.sourceWidth,
       sourceHeight: params.sourceHeight,
       headlineHeights: fits.map((fit) => fit.blockHeight),
-      logo: params.branding.logo ? { width: params.branding.logo.width, height: params.branding.logo.height, clearSpace: params.branding.logo.clearSpace } : null,
+      logo: logo ? { width: logo.width, height: logo.height, clearSpace: logo.clearSpace } : null,
       keepClear: params.keepClear,
       ownLogoCorners: params.ownLogoCorners,
+      ...(recipe ? { prefer: plannerPrefsFor(recipe) } : {}),
     })
     const fit = layout.headline ? fits[layout.headline.sizeIndex] : null
     const overlay = await renderReelOverlay({
@@ -70,7 +84,8 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       fit,
       colors: params.branding.colors,
       fontFamily: params.branding.fontFamily,
-      logoPng: params.branding.logo?.png ?? null,
+      logoPng: logo?.png ?? null,
+      recipe,
     })
     if (!overlay.ok) {
       // Drop this size and every larger one, then lay out again.
@@ -78,16 +93,25 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       if (fits.length === 0) leftOut = 'too_long'
       continue
     }
+    // ENG-1175 — a "first seconds" headline: the same layer without it takes over after.
+    const timed = recipe && layout.headline && recipe.headline.timing === 'first_seconds' && recipe.headline.seconds < durationSeconds
+    const afterOverlay = timed
+      ? await renderReelOverlay({ layout: { ...layout, headline: null }, fit: null, colors: params.branding.colors, fontFamily: params.branding.fontFamily, logoPng: logo?.png ?? null, recipe })
+      : null
+    if (afterOverlay && !afterOverlay.ok) console.warn('[render-brand-reel] the no-headline layer could not be drawn; the headline stays the whole reel')
+    const endCard = recipe?.endCard.show && params.branding.logo ? { png: await drawEndCard(params.branding), seconds: recipe.endCard.seconds } : null
     const composed = await composeBrandReel({
       clipPath: params.clipPath,
       outPath: params.outPath,
       workDir: params.workDir,
       startSeconds: params.startSeconds,
-      durationSeconds: params.durationSeconds,
+      durationSeconds,
       layout,
       overlayPng: overlay.png,
       groundHex: params.branding.colors.groundHex,
       ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
+      ...(afterOverlay?.ok ? { afterOverlay: { png: afterOverlay.png, fromSeconds: recipe!.headline.seconds } } : {}),
+      ...(endCard ? { endCard } : {}),
     })
     return {
       ...composed,
@@ -97,4 +121,19 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       overlayPng: overlay.png,
     }
   }
+}
+
+/**
+ * ENG-1175 — the closing card: the brand's ground colour with its logo in the middle, twice the size
+ * it sits on the video. A brand with no logo gets no card (a blank card says nothing).
+ */
+export async function drawEndCard(branding: ReelBranding): Promise<Buffer> {
+  const logo = branding.logo
+  const ground = sharp({ create: { width: REEL_FRAME.width, height: REEL_FRAME.height, channels: 4, background: branding.colors.groundHex } })
+  if (!logo) return ground.png().toBuffer()
+  const scaled = await sharp(logo.png).resize({ width: Math.min(REEL_FRAME.width - 240, logo.width * 2) }).png().toBuffer()
+  const meta = await sharp(scaled).metadata()
+  const left = Math.round((REEL_FRAME.width - (meta.width ?? 0)) / 2)
+  const top = Math.round((REEL_FRAME.height - (meta.height ?? 0)) / 2)
+  return ground.composite([{ input: scaled, left, top }]).png().toBuffer()
 }

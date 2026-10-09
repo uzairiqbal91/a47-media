@@ -39,7 +39,8 @@ import { ComposeError, FFMPEG_TIMEOUT_MS, probeMedia } from './compose-seventy-t
 import { getCandidate, updateCandidate } from './candidate-store'
 import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
-import { loadReelBranding, loadReelTemplate } from './reel-brand'
+import { loadReelBranding } from './reel-brand'
+import { resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
 import { writeReelCopy } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
@@ -103,6 +104,8 @@ interface ItemContext {
   ownerUserId: string
   brandName: string
   template: ReelTemplateId
+  /** ENG-1175 — the style this video is made in (the brand's default, or the reviewer's switch). */
+  style: ResolvedReelStyle
   /** The story was dropped, or the day paused or cancelled: the video is not worth paying for. */
   storyGone: boolean
   /** The story is still to come (pending, queued or held), so its video may still change. */
@@ -122,11 +125,19 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
   const story = item as { execution_status?: string; decision?: string | null } | null
   // ENG-1036 — the brand's chosen reel style, read by the workspace's own kit id
   // (`client_workspaces.brand_kit_id`, the key Brand Setup writes by). Template 1 when none is chosen.
-  const template = await loadReelTemplate(service, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null)
+  // ENG-1175 — the style: a reviewer's switch, else the style this reel was already made in (an edit
+  // keeps its look), else the brand's default (a learned style or the built-in template).
+  const edit = reel.content_output_id ? reel.edit : null
+  const wanted = edit?.kind === 'style'
+    ? edit.ref
+    : edit ? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null) : null
+  const style = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
+  const template = style.template
   return {
     ownerUserId: owner,
     brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
     template,
+    style,
     // `swap` = a backup is standing in for this story, so its video is not wanted either.
     storyGone: !story || story.execution_status === 'cancelled' || story.decision === 'drop' || story.decision === 'swap',
     storyOpen: Boolean(story && ['pending', 'queued', 'held'].includes(story.execution_status ?? '')),
@@ -204,6 +215,8 @@ export async function prepareReel(
 
     const context = await loadItemContext(service, reel)
     ownerUserId = context.ownerUserId
+    // ENG-1175 — a switch to a style that is gone since it was asked for is refused, not made in another look.
+    if (edit?.kind === 'style' && context.style.wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
@@ -418,6 +431,18 @@ export async function prepareReel(
       return finish('failed', 'That trim is outside the clip.')
     }
 
+    // ENG-1175 — a learned style's own length limit: the window is shortened (never stretched), and
+    // the stored trim says so.
+    // A reviewer's own trim is never cut (they chose it).
+    const maxSeconds = context.style.recipe?.pacing.maxSeconds
+    if (maxSeconds && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > maxSeconds) {
+      const limit = window.startSeconds + maxSeconds
+      // End on the last complete sentence inside the limit when the watch reported any.
+      const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + 8 && t <= limit)
+      const end = sentenceEnds.length > 0 ? Math.max(...sentenceEnds) : limit
+      window = { ...window, endSeconds: end, adjustments: [...window.adjustments, `cut to the style's ${maxSeconds} s`] }
+    }
+
     // 5 — the branded reel.
     const branding = await loadReelBranding(service, reel.client_workspace_id)
     const outPath = join(workDir, 'reel.mp4')
@@ -430,6 +455,7 @@ export async function prepareReel(
       startSeconds: window.startSeconds,
       durationSeconds: Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds,
       template: context.template,
+      recipe: context.style.recipe,
       branding,
       headline: headline ?? '',
       keepClear: analysis?.keepClear,
@@ -464,12 +490,18 @@ export async function prepareReel(
       }
     })
     // A reviewer's headline that cannot be placed is refused, not silently left out.
-    if (edit?.kind === 'headline' && rendered.headlineLeftOut) {
+    // A reviewer's headline (or a style switch that loses it) that cannot be placed is refused.
+    if ((edit?.kind === 'headline' || edit?.kind === 'style') && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
     }
 
     // 6 — the cover: the sharpest frame of the finished reel (ENG-1040).
-    const cover = await pickCoverFrame(outPath, rendered.durationSeconds, workDir)
+    // The cover comes from the clip itself, while the headline is on it — never the end card.
+    const coverSpan = Math.min(
+      window.endSeconds - window.startSeconds,
+      context.style.recipe?.headline.timing === 'first_seconds' ? context.style.recipe.headline.seconds : Infinity,
+    )
+    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir)
 
     // 7 — store and record. An edit updates the SAME piece in place; a first make creates it.
     stored = await storeClipReel({
@@ -542,7 +574,9 @@ export async function prepareReel(
       headline_note: headline
         ? (rendered.headlineLeftOut ? headlineNote(rendered.headlineLeftOut) : null)
         : (headlineError ?? null),
-      template: context.template,
+      // A learned style's planner template is not its name: `template` names a BUILT-IN only.
+      template: context.style.styleId ? null : context.template,
+      style_id: context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
       layout: { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText) },
       content_output_id: contentOutputId,
       video_url: finished.videoUrl,
@@ -609,6 +643,12 @@ async function loadPrewatched(service: SupabaseClient, candidateId: string, dest
     analysis: candidate.analysis as unknown as ReelWatchResult['analysis'],
     kept: { source_storage_path: candidate.source_storage_path, source_storage_provider: candidate.source_storage_provider, source_video_url: candidate.source_video_url },
   }
+}
+
+/** A style deleted while this video was made is not recorded (the column would refuse it). */
+async function styleStillExists(service: SupabaseClient, styleId: string): Promise<boolean> {
+  const { data } = await service.from('brand_reel_styles').select('id').eq('id', styleId).maybeSingle()
+  return Boolean(data)
 }
 
 /** The kept source's cost refs, carried so an edit adds to them rather than replacing them. */

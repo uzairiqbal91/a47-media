@@ -52,6 +52,11 @@ const mocks = vi.hoisted(() => ({
 }))
 const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 const cropMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
+const styleMock = vi.hoisted(() => ({ resolve: null as null | ((...a: unknown[]) => Promise<unknown>) }))
+vi.mock('../reel-style-store', async (orig) => {
+  const actual = await orig<typeof import('../reel-style-store')>()
+  return { ...actual, resolveReelStyle: (...a: unknown[]) => (styleMock.resolve ? styleMock.resolve(...a) : (actual.resolveReelStyle as (...x: unknown[]) => Promise<unknown>)(...a)) }
+})
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: cropMock }))
 vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async () => candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
@@ -95,6 +100,8 @@ const REEL = {
 
 const storyStatus: { value: string; decision: string | null } = { value: 'pending', decision: null }
 const kitStyle: { value: string | null } = { value: null }
+/** Saved styles the database still holds (ENG-1175: a style deleted mid-render is not recorded). */
+const savedStyles = new Set<string>(['style-9'])
 
 function service() {
   const itemUpdates: unknown[] = []
@@ -108,6 +115,7 @@ function service() {
           if (table === 'daily_plans') return { data: { routine_id: 'r1', editorial_routines: { owner_user_id: 'owner-1' } }, error: null }
           if (table === 'client_workspaces') return { data: { name: 'Torchlight 10', brand_kit_id: kitStyle.value ? 'kit-1' : null }, error: null }
           if (table === 'brand_kits') return { data: { reel_template: kitStyle.value }, error: null }
+          if (table === 'brand_reel_styles') return { data: savedStyles.size > 0 ? { id: [...savedStyles][0] } : null, error: null }
           if (table === 'daily_plan_items') {
             if (storyStatus.value === 'read-error') return { data: null, error: { message: 'timeout' } }
             return { data: { execution_status: storyStatus.value, decision: storyStatus.decision }, error: null }
@@ -242,6 +250,57 @@ describe('prepareReel', () => {
       expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ account: '@creator', platform: 'x', source_post_url: 'https://x.com/creator/status/1111111111111111112' })
     } finally {
       candidateRow.value = null
+    }
+  })
+
+  it('ENG-1175 — a style switch re-renders the kept clip in the chosen style, and the reel records it', async () => {
+    const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'first_seconds', seconds: 3, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'upper' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 20 }, seenOnScreenSourceTag: false }
+    const resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Breaking' }))
+    styleMock.resolve = resolve
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 40, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(resolve).toHaveBeenCalledWith(expect.anything(), 'ws-1', null, 'style-9')
+      // No download and no watch: the kept clip; the style's 20 s limit shortens the 38 s window.
+      expect(mocks.acquire).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, startSeconds: 2, durationSeconds: 20 })
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', window_end: 22 })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1175 review — a switch to a style that is gone is refused, not made in another look', async () => {
+    styleMock.resolve = vi.fn(async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: null, styleId: null, name: 'Headline on top', wantedMissing: true }))
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 40, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      edit: { kind: 'style', ref: 'style-gone', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      const out = await prepareReel(service().svc, 'reel-1')
+      expect(out.status).toBe('failed')
+      expect(mocks.render).not.toHaveBeenCalled()
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1175 review — a style deleted while the video was made is not recorded on it', async () => {
+    const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'whole', seconds: 4, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'upper' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 60 }, seenOnScreenSourceTag: false }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Breaking' }))
+    savedStyles.clear()
+    mocks.acquire.mockResolvedValue(okAcquire)
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ style_id: null, template: null })
+    } finally {
+      styleMock.resolve = null
+      savedStyles.add('style-9')
     }
   })
 

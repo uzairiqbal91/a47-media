@@ -13,7 +13,7 @@ const REEL = {
   videoUrl: 'https://s/object/sign/ai_videos/u/v.mp4?token=1', coverUrl: 'https://s/object/sign/ai_videos/u/c.png?token=1',
   headline: 'A rider stops to help a stranded driver.', caption: 'c', headlineNote: null, headlineOnVideo: true,
   account: '@lovindubai', platform: 'instagram' as const, sourcePostUrl: 'https://www.instagram.com/reel/aaa/',
-  sourceSeconds: 62, windowStart: 10, windowEnd: 34, changing: null, changeError: null, version: 1,
+  sourceSeconds: 62, windowStart: 10, windowEnd: 34, changing: null, changeError: null, version: 1, style: null,
 }
 
 function card(reel: typeof REEL) {

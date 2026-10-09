@@ -60,6 +60,8 @@ export interface EditorialReelRow {
   version: number
   /** ENG-1171 — the watched candidate this reel is made from (its kept download and watch). */
   candidate_id: string | null
+  /** ENG-1175 — the learned style it was made in; null = the built-in named in `template`. */
+  style_id: string | null
 }
 
 /** ENG-1039 — what a reviewer asked to change. Applied by the next making slot. */
@@ -72,6 +74,8 @@ export type ReelEdit =
    * when the link does not name them.
    */
   | { kind: 'swap'; url: string; storage_path?: string; account?: string; requested_by: string; requested_at: string }
+  /** ENG-1175 — re-make the finished video in another of the brand's styles (`builtin:<template>` or a learned style's id). */
+  | { kind: 'style'; ref: string; requested_by: string; requested_at: string }
 
 export const REEL_COLUMNS = `
   id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,
@@ -79,7 +83,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version, candidate_id
+  edit, edit_error, version, candidate_id, style_id
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {

@@ -166,3 +166,14 @@ describe('videoChangeProblem', () => {
     else expect(problem).toMatch(expected)
   })
 })
+
+describe('ENG-1175 — a style change', () => {
+  const reel = { source_seconds: 40, headline: 'h', window_start: 0, window_end: 20, style_id: null, template: 'headline_top', source_video_url: 'https://cdn/src.mp4' }
+  it('the style it already has is refused; another is fine; a reel with no kept clip cannot change', () => {
+    expect(videoChangeProblem({ kind: 'style', ref: 'builtin:headline_top' }, reel as never)).toMatch(/already in that style/)
+    expect(videoChangeProblem({ kind: 'style', ref: 'builtin:brand_frame' }, reel as never)).toBeNull()
+    expect(videoChangeProblem({ kind: 'style', ref: '7c9e6679-7425-40de-944b-e07fc1f90ae7' }, { ...reel, style_id: '7c9e6679-7425-40de-944b-e07fc1f90ae7' } as never)).toMatch(/already/)
+    expect(videoChangeProblem({ kind: 'style', ref: 'builtin:brand_frame' }, { ...reel, source_video_url: null } as never)).toMatch(/not kept/)
+  })
+})
+

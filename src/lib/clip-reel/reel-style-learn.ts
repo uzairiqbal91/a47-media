@@ -137,7 +137,9 @@ export function mergeStyleReads(reads: readonly ReelStyleRecipe[]): ReelStyleRec
     layout: pick((r) => r.layout, base.layout),
     headline: {
       show: headlineShows,
-      position: h((r) => r.headline.position, base.headline.position),
+      // No agreement on WHERE: wherever the picture is clear, never a position nobody showed us
+      // (staging, 9 Oct: three outlets' reels, bottom / auto / top).
+      position: h((r) => r.headline.position, 'auto'),
       timing,
       seconds: timing === 'first_seconds' && firstSeconds.length > 0 ? median(firstSeconds) : base.headline.seconds,
       box: {

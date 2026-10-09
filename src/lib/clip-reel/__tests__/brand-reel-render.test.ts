@@ -162,6 +162,36 @@ describe('buildBrandReelArgs — the window, not the first N seconds (ENG-1035)'
   })
 })
 
+describe('ENG-1175 — a learned style: a headline for the first seconds, an end card', () => {
+  const portrait = planReelLayout({ template: 'headline_top', sourceWidth: 1080, sourceHeight: 1920, headlineHeights: [140], logo: null })
+  const landscape = planReelLayout({ template: 'headline_top', sourceWidth: 1920, sourceHeight: 1080, headlineHeights: [140], logo: null })
+  const base = { clipPath: 'in.mp4', overlayPath: 'o.png', outPath: 'out.mp4', groundHex: '#14213d', startSeconds: 0, durationSeconds: 20 }
+
+  it('the headline layer until its seconds, then the layer without it (the right input on either layout)', () => {
+    const full = buildBrandReelArgs({ ...base, layout: portrait, afterOverlay: { path: 'after.png', fromSeconds: 3 } }).join(' ')
+    expect(full).toContain("[base][1:v]overlay=0:0:eof_action=repeat:format=auto:enable='lt(t,3.000)'[withHeadline]")
+    expect(full).toContain("[withHeadline][2:v]overlay=0:0:eof_action=repeat:format=auto:enable='gte(t,3.000)'[v]")
+    const box = buildBrandReelArgs({ ...base, layout: landscape, afterOverlay: { path: 'after.png', fromSeconds: 3 } }).join(' ')
+    expect(box).toContain('[withHeadline][3:v]overlay')
+  })
+
+  it('an end card is joined after the clip, silent, and the reel runs that much longer', () => {
+    const args = buildBrandReelArgs({ ...base, layout: portrait, endCard: { path: 'card.png', seconds: 2 } })
+    const joined = args.join(' ')
+    expect(joined).toContain('-loop 1 -t 2.000 -i card.png')
+    expect(joined).toContain('anullsrc=r=44100:cl=stereo')
+    expect(joined).toContain('concat=n=2:v=1:a=1[outv][outa]')
+    expect(args[args.indexOf('-t', args.indexOf('-map')) + 1]).toBe('22.000')
+    expect(args).not.toContain('-af')
+  })
+
+  it('without a style, the arguments are exactly Phase 1\'s', () => {
+    const plain = buildBrandReelArgs({ ...base, layout: portrait })
+    expect(plain.join(' ')).toContain('[base][1:v]overlay=0:0:eof_action=repeat:format=auto[v]')
+    expect(plain).toContain('-af')
+  })
+})
+
 describe('review fixes — the window, the seam, the invisible logo', () => {
   it('the centred clip is placed exactly (yuv444 overlay), so template 3 has no seam', () => {
     const layout = planReelLayout({ template: 'brand_frame', sourceWidth: 1920, sourceHeight: 1080, headlineHeights: [140], logo: null })

@@ -53,6 +53,13 @@ export interface BrandReelArgsParams {
   layout: ReelLayout
   groundHex: string
   hdr?: HdrSource | null
+  /**
+   * ENG-1175 — a learned style that shows its headline only at the start: from this many seconds the
+   * second overlay (the same layer without the headline) takes over.
+   */
+  afterOverlay?: { path: string; fromSeconds: number } | null
+  /** ENG-1175 — a closing card (a full 1080×1920 PNG) held for this long, silent, after the clip. */
+  endCard?: { path: string; seconds: number } | null
 }
 
 /** The full argv. PURE — no filesystem, no process, no clock. */
@@ -70,34 +77,65 @@ export function buildBrandReelArgs(params: BrandReelArgsParams): string[] {
     '-ss', start.toFixed(3), '-t', duration.toFixed(3), '-i', params.clipPath,
     '-i', params.overlayPath,
   ]
-  let filter: string
+  const steps: string[] = []
   if (layout.mode === 'full') {
-    filter = [
-      `[0:v]fps=${OUTPUT_FPS},scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}${toneMap.length ? `,${toneMap.join(',')}` : ''},setsar=1[base]`,
-      `[base][1:v]overlay=0:0:eof_action=repeat:format=auto[v]`,
-    ].join(';')
+    steps.push(`[0:v]fps=${OUTPUT_FPS},scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}${toneMap.length ? `,${toneMap.join(',')}` : ''},setsar=1[base]`)
   } else {
     inputs.push('-f', 'lavfi', '-t', duration.toFixed(3), '-i', `color=c=${ground}:s=${W}x${H}:r=${OUTPUT_FPS}`)
     const v = layout.video
-    filter = [
+    steps.push(
       `[0:v]fps=${OUTPUT_FPS},scale=${v.width}:${v.height}${toneMap.length ? `,${toneMap.join(',')}` : ''},setsar=1[clip]`,
       // yuv444 for this overlay: in yuv420 ffmpeg rounds an odd x/y down, leaving a 1 px seam inside
       // template 3's frame and pushing a full-width clip a pixel past the safe edge.
       `[2:v][clip]overlay=${v.x}:${v.y}:shortest=1:format=yuv444[base]`,
-      `[base][1:v]overlay=0:0:eof_action=repeat:format=auto[v]`,
-    ].join(';')
+    )
+  }
+  let nextInput = layout.mode === 'full' ? 2 : 3
+  const after = params.afterOverlay && params.afterOverlay.fromSeconds > 0 && params.afterOverlay.fromSeconds < duration ? params.afterOverlay : null
+  if (after) {
+    // ENG-1175 — the headline's layer until `fromSeconds`, then the same layer without it.
+    const at = after.fromSeconds.toFixed(3)
+    inputs.push('-i', after.path)
+    steps.push(
+      `[base][1:v]overlay=0:0:eof_action=repeat:format=auto:enable='lt(t,${at})'[withHeadline]`,
+      `[withHeadline][${nextInput}:v]overlay=0:0:eof_action=repeat:format=auto:enable='gte(t,${at})'[v]`,
+    )
+    nextInput += 1
+  } else {
+    steps.push(`[base][1:v]overlay=0:0:eof_action=repeat:format=auto[v]`)
   }
 
   const ceiling = duration > LONG_WINDOW_SECONDS ? BITRATE_CEILING.long : BITRATE_CEILING.normal
   const fadeAt = Math.max(0, duration - AUDIO_FADE_SECONDS)
+  const fade = `afade=t=out:st=${fadeAt.toFixed(3)}:d=${AUDIO_FADE_SECONDS}`
+  let maps: string[]
+  let total = duration
+  const card = params.endCard && params.endCard.seconds > 0 ? params.endCard : null
+  if (card) {
+    // ENG-1175 — the closing card: a still held for its seconds, silent, joined after the clip.
+    const seconds = card.seconds.toFixed(3)
+    inputs.push('-loop', '1', '-t', seconds, '-i', card.path, '-f', 'lavfi', '-t', seconds, '-i', 'anullsrc=r=44100:cl=stereo')
+    const cardIn = nextInput
+    const silenceIn = nextInput + 1
+    steps.push(
+      `[v]format=yuv420p,setsar=1[mainv]`,
+      `[0:a]${fade},aformat=sample_rates=44100:channel_layouts=stereo[maina]`,
+      `[${cardIn}:v]fps=${OUTPUT_FPS},scale=${W}:${H},format=yuv420p,setsar=1[cardv]`,
+      `[${silenceIn}:a]aformat=sample_rates=44100:channel_layouts=stereo[carda]`,
+      `[mainv][maina][cardv][carda]concat=n=2:v=1:a=1[outv][outa]`,
+    )
+    maps = ['-map', '[outv]', '-map', '[outa]']
+    total = duration + card.seconds
+  } else {
+    maps = ['-map', '[v]', '-map', '0:a?', '-af', fade]
+  }
+  const filter = steps.join(';')
   return [
     '-hide_banner', '-nostdin', '-y',
     ...inputs,
     '-filter_complex', filter,
-    '-map', '[v]',
-    '-map', '0:a?',
-    '-af', `afade=t=out:st=${fadeAt.toFixed(3)}:d=${AUDIO_FADE_SECONDS}`,
-    '-t', duration.toFixed(3),
+    ...maps,
+    '-t', total.toFixed(3),
     '-r', String(OUTPUT_FPS),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
     '-maxrate', ceiling.max, '-bufsize', ceiling.buf,
@@ -121,6 +159,10 @@ export interface ComposeBrandReelParams {
   maxOutputBytes?: number
   /** ENG-1154 — ffmpeg's limit for this render; the caller sizes it to the slot it has left. */
   timeoutMs?: number
+  /** ENG-1175 — the layer without the headline, from this second (a "first seconds" headline). */
+  afterOverlay?: { png: Buffer; fromSeconds: number } | null
+  /** ENG-1175 — a closing card PNG and how long it holds. */
+  endCard?: { png: Buffer; seconds: number } | null
 }
 
 export interface ComposeBrandReelResult {
@@ -143,6 +185,10 @@ export async function composeBrandReel(params: ComposeBrandReelParams): Promise<
 
   const overlayPath = join(params.workDir, 'reel-overlay.png')
   await writeFile(overlayPath, params.overlayPng)
+  const afterPath = params.afterOverlay ? join(params.workDir, 'reel-overlay-after.png') : null
+  if (afterPath && params.afterOverlay) await writeFile(afterPath, params.afterOverlay.png)
+  const cardPath = params.endCard ? join(params.workDir, 'reel-end-card.png') : null
+  if (cardPath && params.endCard) await writeFile(cardPath, params.endCard.png)
 
   const source = await probeMedia(params.clipPath)
   if (source.durationSeconds == null || source.width == null || source.height == null) {
@@ -172,6 +218,8 @@ export async function composeBrandReel(params: ComposeBrandReelParams): Promise<
     layout: params.layout,
     groundHex: params.groundHex,
     hdr,
+    ...(afterPath && params.afterOverlay ? { afterOverlay: { path: afterPath, fromSeconds: params.afterOverlay.fromSeconds } } : {}),
+    ...(cardPath && params.endCard ? { endCard: { path: cardPath, seconds: params.endCard.seconds } } : {}),
   })
   try {
     await withToneMapFallback(
@@ -189,8 +237,9 @@ export async function composeBrandReel(params: ComposeBrandReelParams): Promise<
   if (written.width !== REEL_FRAME.width || written.height !== REEL_FRAME.height) {
     throw new ComposeError(`Composition produced ${written.width}x${written.height}, not ${REEL_FRAME.width}x${REEL_FRAME.height}.`)
   }
-  if (written.durationSeconds != null && written.durationSeconds < params.durationSeconds - 0.3) {
-    throw new ComposeError(`The finished reel is ${written.durationSeconds.toFixed(1)} s, shorter than the ${params.durationSeconds.toFixed(1)} s window.`)
+  const expected = params.durationSeconds + (params.endCard?.seconds ?? 0)
+  if (written.durationSeconds != null && written.durationSeconds < expected - 0.3) {
+    throw new ComposeError(`The finished reel is ${written.durationSeconds.toFixed(1)} s, shorter than the ${expected.toFixed(1)} s it should be.`)
   }
   const info = await stat(params.outPath)
   const ceiling = params.maxOutputBytes ?? REEL_MAX_OUTPUT_BYTES

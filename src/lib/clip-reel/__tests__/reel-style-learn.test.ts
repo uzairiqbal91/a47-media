@@ -59,6 +59,10 @@ describe('keeping only what repeats', () => {
     expect(tied.layout).toBe(BUILT_IN_RECIPES.headline_top.layout)
     expect(mergeStyleReads([roundedRed({ layout: 'framed' }), roundedRed({ layout: 'boxed' })]).layout).toBe(BUILT_IN_RECIPES.headline_top.layout)
     expect(mergeStyleReads([roundedRed({ layout: 'boxed' }), roundedRed({ layout: 'boxed' }), roundedRed({ layout: 'full' })]).layout).toBe('boxed')
+    // Staging, 9 Oct: three examples, three headline positions — no agreement means "wherever it's clear".
+    const at = (position: string) => roundedRed({ headline: { ...roundedRed().headline, position } })
+    expect(mergeStyleReads([at('bottom'), at('auto'), at('top')]).headline.position).toBe('auto')
+    expect(mergeStyleReads([at('bottom'), at('bottom'), at('top')]).headline.position).toBe('bottom')
     const split = mergeStyleReads([roundedRed({ layout: 'framed' }), roundedRed({ layout: 'boxed' }), roundedRed({ layout: 'full' })])
     expect(split.layout).toBe(BUILT_IN_RECIPES.headline_top.layout)
   })
