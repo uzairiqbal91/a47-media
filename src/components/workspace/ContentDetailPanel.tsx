@@ -11,6 +11,7 @@ import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
 import { PieceSources } from './PieceSources'
 import { SlideshowButton } from './SlideshowButton'
+import { VideoCarouselButton } from './VideoCarouselButton'
 import { PieceBrandClaims } from './PieceBrandClaims'
 import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
@@ -260,6 +261,10 @@ interface ContentDetail {
   /** ENG-1002 — the chat that made it (none for a routine/automation piece). */
   chatLinks?: PieceChatLinksData | null
   generatedImageUrls: string[]
+  /** ENG-1179 — a video carousel: slide 1 is the video, then `generatedImageUrls`. */
+  videoCarousel?: boolean
+  /** Why the video carousel's copied slides may no longer post (its carousel changed), or null. */
+  videoCarouselStale?: string | null
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
   /** ENG-859 — `body_images` is `pending` while the pictures inside the article are still landing. */
@@ -665,6 +670,28 @@ function DetailBody({
 
   const caption = detail.carouselCopy?.caption?.trim()
   const slides = detail.carouselCopy?.slides ?? []
+
+  // ENG-1179 — a video carousel is reviewed as a video (a person watches it before Approve), then
+  // its slides, in posting order. Its slides were already approved on their own carousel.
+  if (detail.videoCarousel && detail.videoUrl) {
+    return (
+      <div className="space-y-3">
+        {detail.videoCarouselStale && (
+          <p className="mx-auto max-w-[520px] rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">{detail.videoCarouselStale}</p>
+        )}
+        <VideoDetail detail={detail} onApproveBlockedReasonChange={onApproveBlockedReasonChange} />
+        <div className="mx-auto max-w-[520px]">
+          <p className="mb-2 text-[12px] text-muted-foreground">Then slides 2 to {detail.generatedImageUrls.length + 1}, from the approved carousel:</p>
+          <div className="grid grid-cols-3 gap-2">
+            {detail.generatedImageUrls.map((url, i) => (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img key={url} src={url} alt={`Slide ${i + 2}`} className="aspect-[4/5] w-full rounded-lg border border-black/10 object-cover" />
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   // Carousel / graphic — per-slide, with a regenerate control on each slide.
   const isCarousel = slides.length > 0 || detail.generatedImageUrls.length > 0
@@ -1767,6 +1794,8 @@ function CarouselDetail({
           <PieceSources sources={sources} slidePhotos={slidePhotos} />
           {/* ENG-1178 — an approved carousel can become a photo slideshow video. */}
           {reviewStatus && <SlideshowButton contentId={contentId} reviewStatus={reviewStatus} />}
+          {/* ENG-1179 — an approved carousel can take a reel as slide 1. */}
+          {reviewStatus && <VideoCarouselButton contentId={contentId} reviewStatus={reviewStatus} />}
         </div>
       </div>
       </div>

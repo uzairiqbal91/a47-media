@@ -34,6 +34,11 @@ export async function dispatchSlideshow(carouselId: string, workspaceId: string,
   return dispatch([carouselId], (slideshowCarouselId) => ({ slideshowCarouselId, workspaceId, ownerUserId, ...(conversationId ? { conversationId } : {}) }))
 }
 
+/** ENG-1179 — cut a reel to 4:5 and make it slide 1 of an approved carousel, in a slot of its own (ffmpeg). */
+export async function dispatchVideoCarousel(carouselId: string, reelPieceId: string, workspaceId: string, ownerUserId: string): Promise<{ started: string[]; failed: string[] }> {
+  return dispatch([carouselId], (videoCarouselOf) => ({ videoCarouselOf, reelPieceId, workspaceId, ownerUserId }))
+}
+
 /** ENG-1182 — a chat reel's find step (search, watch, choose) or make step, each in a slot of its own. */
 export async function dispatchChatReel(reelId: string, step: 'find' | 'make'): Promise<{ started: string[]; failed: string[] }> {
   return dispatch([reelId], (chatReelId) => ({ chatReelId, step }))

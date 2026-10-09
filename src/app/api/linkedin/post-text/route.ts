@@ -19,6 +19,7 @@ import {
 import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-limit"
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { isVideoCarouselContent } from "@/lib/content/agent-media-kinds"
 
 export const maxDuration = 300
 
@@ -125,6 +126,10 @@ export async function POST(req: NextRequest) {
     const serviceClient = await createServiceClient()
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
+    // ENG-1179 — a video carousel posts only as an Instagram carousel (video first).
+    if (isVideoCarouselContent(owned.content)) {
+      return NextResponse.json({ error: "A video carousel posts to Instagram only." }, { status: 422 })
+    }
 
     // Research-source provenance gate (#provenance / AE9): the LinkedIn routes take CLIENT-SUPPLIED
     // text, so the sources are appended here (not to the stored caption). Runs BEFORE the compliance

@@ -114,6 +114,8 @@ import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/con
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
+import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
 import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { HELD_REASONS, type PublishReviewHold } from '@/lib/editorial/types'
@@ -480,6 +482,13 @@ export async function preparePublish(
       `${platformName} is not available for this output format.`,
       { status: 422, body: { error: `${platformName} is not available for this output format.` } },
     )
+  }
+
+  // ─── ENG-1179 — a video carousel posts its carousel's slides as that carousel stands NOW ───
+  // Rejected, or re-rendered since (new slides, a new QA run), the copy here is stale: refused.
+  if (isVideoCarouselContent(output.content)) {
+    const stale = await staleVideoCarouselReason(service, output)
+    if (stale) return refuse('not_postable', 'format', stale, { status: 409, body: { error: stale } })
   }
 
   // ─── ENG-893 — the client's own copy, with a claim no source supports ───
@@ -1055,6 +1064,15 @@ export async function resolveMedia(
   postType: PostType,
 ): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number; thumbnail_url?: string }>> {
   const items: Array<{ url: string }> = []
+
+  // ENG-1179 — a video carousel: the 4:5 video first (Instagram sizes every item to the first),
+  // then the carousel's slides. Only as a carousel; the registry offers nothing else for it.
+  if (isVideoCarouselContent(output.content)) {
+    if (postType !== 'carousel' || !output.video_url) return items
+    items.push({ url: await prepareMediaForPostForMe(output.video_url) })
+    for (const imgUrl of output.generated_image_urls ?? []) items.push({ url: await prepareMediaForPostForMe(imgUrl) })
+    return items
+  }
 
   if (VIDEO_POST_TYPES.has(postType) && output.video_url) {
     const signedUrl = await prepareMediaForPostForMe(output.video_url)

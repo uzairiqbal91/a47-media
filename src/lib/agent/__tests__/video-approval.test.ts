@@ -82,6 +82,8 @@ describe('review_content — the agent never approves a video', () => {
     expect(agentVideoApprovalRefusal(REEL)).toMatch(/Not approved/)
     // ENG-1178 — a photo slideshow is a finished video too.
     expect(agentVideoApprovalRefusal({ kind: 'slideshow_reel' })).toMatch(/photo slideshow video, and only a person may approve one/)
+    // ENG-1179 — a carousel whose first slide is a video is a finished video too.
+    expect(agentVideoApprovalRefusal({ kind: 'video_carousel' })).toMatch(/first slide is a video, and only a person may approve one/)
     expect(agentVideoApprovalRefusal({ kind: 'carousel' })).toBeNull()
     expect(agentVideoApprovalRefusal('CAROUSEL_FORMAT')).toBeNull()
     expect(agentVideoApprovalRefusal(null)).toBeNull()

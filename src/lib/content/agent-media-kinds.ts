@@ -33,9 +33,22 @@ export const CLIP_REEL_KIND = 'clip_reel'
  */
 export const SLIDESHOW_REEL_KIND = 'slideshow_reel'
 
-/** A finished video we MADE (a reposted clip or a slideshow): titled from `content`, posters its own still, approved by a person only. */
-export function isMadeVideoKind(kind: unknown): kind is typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND {
-  return kind === CLIP_REEL_KIND || kind === SLIDESHOW_REEL_KIND
+/**
+ * ENG-1179 — an Instagram carousel whose slide 1 is a reel cut to 4:5 and whose other slides are an
+ * approved carousel's images. It carries a video, so a person approves it like any video we made.
+ */
+export const VIDEO_CAROUSEL_KIND = 'video_carousel'
+
+export type MadeVideoKind = typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND | typeof VIDEO_CAROUSEL_KIND
+
+/** A finished video we MADE (a reposted clip, a slideshow, a video carousel): titled from `content`, posters its own still, approved by a person only. */
+export function isMadeVideoKind(kind: unknown): kind is MadeVideoKind {
+  return kind === CLIP_REEL_KIND || kind === SLIDESHOW_REEL_KIND || kind === VIDEO_CAROUSEL_KIND
+}
+
+/** ENG-1179 — is this piece's `content` a video carousel? */
+export function isVideoCarouselContent(content: unknown): boolean {
+  return (content as { kind?: unknown } | null | undefined)?.kind === VIDEO_CAROUSEL_KIND
 }
 
 /**

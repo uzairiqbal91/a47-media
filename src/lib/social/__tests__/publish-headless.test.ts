@@ -1047,3 +1047,11 @@ describe('ENG-1177 — a reel\'s cover', () => {
       .toEqual([{ url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r.mp4?signed=1', thumbnail_timestamp_ms: 3200 }])
   })
 })
+
+describe('ENG-1179 — a video carousel', () => {
+  const piece = { video_url: 'https://cdn/feed.mp4', generated_image_urls: ['https://img/2.png', 'https://img/3.png'], content: { kind: 'video_carousel' } } as never
+  it('the 4:5 video first, then the slides, all signed; never as a reel', async () => {
+    expect(await resolveMedia(piece, 'carousel')).toEqual([{ url: 'https://cdn/feed.mp4?signed=1' }, { url: 'https://img/2.png?signed=1' }, { url: 'https://img/3.png?signed=1' }])
+    expect(await resolveMedia(piece, 'reel')).toEqual([])
+  })
+})

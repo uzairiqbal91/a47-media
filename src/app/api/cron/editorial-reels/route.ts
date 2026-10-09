@@ -6,6 +6,7 @@ import { dispatchCandidateVets, dispatchChatReel } from '@/lib/clip-reel/reel-di
 import { findChatReelClip } from '@/lib/clip-reel/chat-reel'
 import { freeRoundupClips, makeChatRoundup } from '@/lib/clip-reel/roundup'
 import { makeSlideshowFromCarousel } from '@/lib/clip-reel/slideshow'
+import { makeVideoCarousel } from '@/lib/clip-reel/video-carousel'
 import { refundChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
 import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
@@ -53,6 +54,7 @@ const bodySchema = z.union([
   z.object({ huntPlanId: z.string().uuid() }),
   z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
   z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), conversationId: z.string().uuid().optional() }),
+  z.object({ videoCarouselOf: z.string().uuid(), reelPieceId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
 ])
 
 export async function POST(request: Request) {
@@ -61,6 +63,15 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: 'reelId, candidateId or huntPlanId required' }, { status: 400 })
 
   const service = await createServiceClient()
+  if ('videoCarouselOf' in parsed.data) {
+    // ENG-1179 — a reel cut to 4:5 as slide 1 of an approved carousel (the starting route checked the person).
+    const { videoCarouselOf, reelPieceId, workspaceId, ownerUserId } = parsed.data
+    after(async () => {
+      const outcome = await makeVideoCarousel(service, { workspaceId, carouselId: videoCarouselOf, reelPieceId, ownerUserId })
+      if (!outcome.ok) console.warn('[editorial-reels] video carousel not made', { carouselId: videoCarouselOf, reason: outcome.reason })
+    })
+    return NextResponse.json({ started: true }, { status: 202 })
+  }
   if ('slideshowCarouselId' in parsed.data) {
     // ENG-1178 — a photo slideshow of an approved carousel (the starting route checked the person).
     const { slideshowCarouselId, workspaceId, ownerUserId, conversationId } = parsed.data

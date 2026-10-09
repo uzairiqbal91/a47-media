@@ -85,3 +85,18 @@ describe('format-aware social publishing registry', () => {
     expect(platforms).not.toContain('x')
   })
 })
+
+describe('ENG-1179 — a video carousel', () => {
+  const vc = (slides: number, extra: Partial<ContentOutputDetails> = {}) => output({
+    content: { kind: 'video_carousel' }, video_status: 'completed', video_url: 'https://cdn/feed.mp4',
+    generated_image_urls: Array.from({ length: slides }, (_, i) => `https://img/${i}.png`), ...extra,
+  })
+  it('posts only as an Instagram carousel, whatever its stored format', () => {
+    expect(getPostablePlatforms('video', 'Vertical Video', vc(4))).toEqual([{ platform: 'instagram', postType: 'carousel', label: expect.stringMatching(/video first/) }])
+  })
+  it('nothing without the finished video, without slides, or past Instagram\'s 10 items', () => {
+    expect(getPostablePlatforms('video', 'Vertical Video', vc(4, { video_status: 'processing' }))).toEqual([])
+    expect(getPostablePlatforms('video', 'Vertical Video', vc(0))).toEqual([])
+    expect(getPostablePlatforms('video', 'Vertical Video', vc(10))).toEqual([])
+  })
+})

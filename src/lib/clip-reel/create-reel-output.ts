@@ -33,7 +33,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { resolveRunAnchors } from '@/lib/agent/media-bridge'
-import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND, SLIDESHOW_REEL_KIND } from '@/lib/content/agent-media-kinds'
+import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND, SLIDESHOW_REEL_KIND, type MadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { categoryForModality, presetSpecNameForMediaModality } from '@/lib/content/format-intent'
@@ -82,10 +82,15 @@ export interface CreateReelOutputParams {
   /** ENG-1033 — where the clip came from. Instagram when not said (every reel before this). */
   platform?: 'instagram' | 'tiktok' | 'x'
   /** ENG-1178 — a slideshow: its own kind, and its carousel's content class (never recomputed). */
-  kind?: typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND
+  kind?: MadeVideoKind
   contentClass?: string | null
   /** ENG-1178 — the carousel a slideshow was made from (one slideshow per carousel at a time). */
   slideshowOf?: string | null
+  /** ENG-1179 — a video carousel: the carousel and the reel it was made from, and the carousel's slide images. */
+  videoCarouselOf?: { carouselId: string; reelPieceId: string } | null
+  imageUrls?: string[] | null
+  /** ENG-1179 — the carousel's copy, so every carousel publish check runs on a video carousel too. */
+  carouselCopy?: unknown
 }
 
 export type CreateReelOutputResult =
@@ -118,12 +123,14 @@ export function buildReelContent(params: {
   coverSeconds?: number | null
   coverCleaned?: boolean
   platform?: 'instagram' | 'tiktok' | 'x'
-  kind?: typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND
+  kind?: MadeVideoKind
   slideshowOf?: string | null
+  videoCarouselOf?: { carouselId: string; reelPieceId: string } | null
 }): Record<string, unknown> {
   return {
     kind: params.kind ?? CLIP_REEL_KIND,
     ...(params.slideshowOf ? { slideshow_of: params.slideshowOf } : {}),
+    ...(params.videoCarouselOf ? { video_carousel_of: params.videoCarouselOf.carouselId, reel_of: params.videoCarouselOf.reelPieceId } : {}),
     // Inside the closed ContentModality union. The sub-kind above is what says "clip reel".
     modality: 'video',
     agent_media_kind: AGENT_MEDIA_CONTENT_KIND,
@@ -262,6 +269,9 @@ export async function createClipReelContentOutput(
       // The registry's Instagram/reel validator reads exactly these two fields.
       video_url: params.videoUrl,
       video_status: 'completed',
+      // ENG-1179 — a video carousel's slides 2+ (the publisher sends the video first, then these).
+      ...(params.imageUrls?.length ? { generated_image_urls: params.imageUrls } : {}),
+      ...(params.carouselCopy ? { carousel_copy: params.carouselCopy } : {}),
       sources,
       research_derived: sources.length > 0,
       content_class: contentClass,
