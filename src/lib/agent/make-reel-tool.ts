@@ -55,10 +55,12 @@ export async function executeMakeReel(
     return { success: false, error: 'A roundup reel fits at most 4 stories in 60 seconds. Make separate reels, or pick the 4 that matter most.' }
   }
   const roundup = stories.length >= 2 ? stories : null
-  if (roundup && offeredUrl) {
+  // Only a link the operator PASTED stops a roundup; one the model supplied is ignored, as for one
+  // story (staging, 9 Oct: the model added an invented link to a roundup and the roundup was refused).
+  if (roundup && postUrl) {
     return { success: false, error: 'A roundup finds a clip for each story itself. Make the pasted video its own reel, or leave the link out of the roundup.' }
   }
-  const offeredTarget = offeredUrl ? classifyReelSourceUrl(offeredUrl) : null
+  const offeredTarget = offeredUrl && !roundup ? classifyReelSourceUrl(offeredUrl) : null
   if (offeredTarget && (!offeredTarget.ok || (offeredTarget.platform !== 'instagram' && offeredTarget.platform !== 'tiktok' && offeredTarget.platform !== 'x'))) {
     return { success: false, error: 'That link is not an Instagram, TikTok or X video, so a reel cannot be made from it.' }
   }

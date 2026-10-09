@@ -148,6 +148,13 @@ describe('ENG-1183 — a roundup', () => {
     expect((await executeMakeReel({ stories: ['a', 'b'], post_url: 'https://www.instagram.com/reel/abc/' }, SCOPE, service(), 'k3', 'conv-1')).success).toBe(false)
     expect(m.charge).not.toHaveBeenCalled()
   })
+
+  it('a link the model added to a roundup (not pasted) is ignored and the roundup made (staging, 9 Oct)', async () => {
+    const dispatch = vi.fn(async () => ({ started: ['r'], failed: [] }))
+    const result = await executeMakeReel({ stories: ['Miracle Garden reopens', 'Global Village opens'], post_url: 'https://www.youtube.com/watch?v=made-up' }, SCOPE, service(), 'k4', 'conv-1', null, { dispatch })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ chat_request: { stories: ['Miracle Garden reopens', 'Global Village opens'], postUrl: null } })
+  })
 })
 
 describe('reel_status', () => {
