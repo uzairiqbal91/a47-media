@@ -1160,6 +1160,8 @@ export function createAgentToolRegistry(
         story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
         post_url: workflowHttpUrl('ONLY a video link the OPERATOR pasted in this conversation (Instagram, TikTok or X). Never a link you found, remember or guess — leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
+        stories: z.array(z.string().trim().min(1).max(300)).max(4).optional()
+          .describe('ONLY after the operator chose "One roundup reel": the 2 to 4 stories, one sentence each. They play back to back, each with its own headline card. For "A separate reel for each story", call make_reel once per story instead.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-1182 — offered only where switched on: the price awaits Andre's written OK.

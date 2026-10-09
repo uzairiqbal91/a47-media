@@ -122,9 +122,10 @@ export async function refundChatReel(service: SupabaseClient, reel: { id: string
 export async function settleChatReelCharge(service: SupabaseClient, reelId: string, contentOutputId: string): Promise<void> {
   const { data } = await service.from('editorial_reels').select('chat_charge').eq('id', reelId).maybeSingle()
   const charge = (data as { chat_charge?: Record<string, unknown> | null } | null)?.chat_charge
-  await service.from('editorial_reels')
+  const { error } = await service.from('editorial_reels')
     .update({ content_output_id: contentOutputId, ...(charge && charge.status === 'ok' ? { chat_charge: { ...charge, status: 'settled' } } : {}) })
     .eq('id', reelId)
+  if (error) throw new Error(`chat reel settle failed: ${error.message}`)
 }
 
 /** Claim a chat reel for its make step (queued + making → making). Null when another slot has it. */

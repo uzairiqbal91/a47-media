@@ -41,17 +41,28 @@ export async function executeMakeReel(
   deps: { dispatch?: typeof dispatchChatReel } = {},
 ): Promise<ToolResult> {
   if (!chatReelsEnabled()) return { success: false, error: 'Making reels in chat is not switched on yet.' }
-  const story = typeof args.story === 'string' ? args.story.trim() : ''
+  // A one-story "roundup" is a single reel about that story.
+  const loneStory = Array.isArray(args.stories) && args.stories.length === 1 && typeof args.stories[0] === 'string' ? (args.stories[0] as string).trim() : ''
+  const story = typeof args.story === 'string' && args.story.trim() ? args.story.trim() : loneStory
   const offeredUrl = typeof args.post_url === 'string' && args.post_url.trim() ? args.post_url.trim() : null
   // A link counts only if the PERSON pasted it in this conversation (staging, 9 Oct: the model
   // supplied an Instagram link nobody gave). Any other link is ignored and the story is searched.
   const postUrl = offeredUrl && await operatorPasted(service, conversationId, offeredUrl) ? offeredUrl : null
   const style = typeof args.style === 'string' && args.style.trim() ? args.style.trim() : null
+  // ENG-1183 — a roundup: the operator chose "one roundup reel" for several stories.
+  const stories = Array.isArray(args.stories) ? (args.stories as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim() !== '').map((s) => s.trim()) : []
+  if (stories.length > 4) {
+    return { success: false, error: 'A roundup reel fits at most 4 stories in 60 seconds. Make separate reels, or pick the 4 that matter most.' }
+  }
+  const roundup = stories.length >= 2 ? stories : null
+  if (roundup && offeredUrl) {
+    return { success: false, error: 'A roundup finds a clip for each story itself. Make the pasted video its own reel, or leave the link out of the roundup.' }
+  }
   const offeredTarget = offeredUrl ? classifyReelSourceUrl(offeredUrl) : null
   if (offeredTarget && (!offeredTarget.ok || (offeredTarget.platform !== 'instagram' && offeredTarget.platform !== 'tiktok' && offeredTarget.platform !== 'x'))) {
     return { success: false, error: 'That link is not an Instagram, TikTok or X video, so a reel cannot be made from it.' }
   }
-  if (!story && !postUrl) {
+  if (!story && !postUrl && !roundup) {
     return { success: false, error: offeredUrl ? 'Use a video link the operator pasted in this chat, or say what the reel is about.' : 'Say what the reel is about, or give the video link to make it from.' }
   }
   const target = postUrl ? offeredTarget : null
@@ -83,7 +94,7 @@ export async function executeMakeReel(
       sourcePostUrl: postUrl ?? '',
       platform: target?.ok && (target.platform === 'instagram' || target.platform === 'tiktok' || target.platform === 'x') ? target.platform : 'x',
       account: '',
-      chatRequest: { story: story || null, postUrl, style },
+      chatRequest: roundup ? { story: story || roundup.join(' | '), stories: roundup, postUrl: null, style } : { story: story || null, postUrl, style },
       chatCharge: metered.charge,
       chatStage: 'finding',
     })

@@ -128,6 +128,28 @@ describe('a link the operator did not paste (staging, 9 Oct: the model supplied 
   })
 })
 
+describe('ENG-1183 — a roundup', () => {
+  it('2 to 4 stories are one roundup request (charged once); more than 4 is refused before any charge', async () => {
+    const dispatch = vi.fn(async () => ({ started: ['r'], failed: [] }))
+    await executeMakeReel({ stories: ['Garden reopens', 'Metro line opens', 'Rain alert'] }, SCOPE, service(), KEY, 'conv-1', null, { dispatch })
+    expect(m.charge).toHaveBeenCalledTimes(1)
+    expect(m.inserted[0]).toMatchObject({ chat_request: { stories: ['Garden reopens', 'Metro line opens', 'Rain alert'], postUrl: null } })
+    vi.clearAllMocks()
+    expect((await executeMakeReel({ stories: ['a', 'b', 'c', 'd', 'e'] }, SCOPE, service(), 'k2', 'conv-1')).error).toMatch(/at most 4 stories/)
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('a single entry in stories is one story; stories with a link is refused before any charge', async () => {
+    await executeMakeReel({ stories: ['Garden reopens'] }, SCOPE, service(), KEY, 'conv-1', null, { dispatch: vi.fn(async () => ({ started: ['r'], failed: [] })) })
+    expect(m.inserted[0]).toMatchObject({ chat_request: { story: 'Garden reopens' } })
+    expect((m.inserted[0].chat_request as Record<string, unknown>).stories).toBeUndefined()
+    vi.clearAllMocks()
+    m.pasted = true
+    expect((await executeMakeReel({ stories: ['a', 'b'], post_url: 'https://www.instagram.com/reel/abc/' }, SCOPE, service(), 'k3', 'conv-1')).success).toBe(false)
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+})
+
 describe('reel_status', () => {
   it('the step in plain words', () => {
     expect(chatReelStep({ status: 'queued', chat_stage: 'finding' })).toBe('finding a clip')

@@ -82,7 +82,8 @@ describe('chatShortlist', () => {
 describe('findChatReelClip', () => {
   it('watches the best two, keeps the best FIT on the row (credited to its creator) and hands the make step on', async () => {
     const search = vi.fn(async () => ({ videos: [found('1', { views: 500_000 }), found('2', { views: 400_000 }), found('3')], searches: [] }))
-    m.watch.mockResolvedValueOnce(fitWatch(5, false)).mockResolvedValueOnce(fitWatch(8))
+    // By account, not call order (the two are watched at once).
+    m.watch.mockImplementation(async (p: { account: string }) => (p.account === '@acct1' ? fitWatch(5, false) : fitWatch(8)))
     const dispatchMake = vi.fn(async () => undefined)
     const out = await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake })
     expect(out).toMatchObject({ status: 'found', postUrl: found('2').postUrl })
@@ -127,6 +128,29 @@ describe('findChatReelClip', () => {
     const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })
     expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/never-repost list/) })
     expect(m.watch).not.toHaveBeenCalled()
+    expect(m.refund).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1183 — a roundup: each story searched, its best clip kept; a story with none is left out (and said)', async () => {
+    m.row = { ...m.row, chat_request: { story: 'a | b | c', stories: ['Garden reopens', 'Metro opens', 'Quiet story'] } }
+    const search = vi.fn(async ({ topic }: { topic: string }) => ({ videos: topic === 'Quiet story' ? [] : [found(topic === 'Garden reopens' ? '1' : '2')], searches: [] }))
+    m.watch.mockResolvedValue(fitWatch(8))
+    const dispatchMake = vi.fn(async () => undefined)
+    const out = await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake })
+    expect(out.status).toBe('found')
+    expect(search).toHaveBeenCalledTimes(3)
+    const kept = m.updates.at(-1)!.chat_request as { roundup_clips: Array<{ story: string; account: string }>; left_out: Array<{ story: string; reason: string }> }
+    expect(kept.roundup_clips.map((c) => c.story)).toEqual(['Garden reopens', 'Metro opens'])
+    expect(kept.left_out).toEqual([{ story: 'Quiet story', reason: 'no recent video from a credible account' }])
+    expect(dispatchMake).toHaveBeenCalled()
+  })
+
+  it('ENG-1183 — fewer than two usable stories: no roundup, refunded, and it says what to do instead', async () => {
+    m.row = { ...m.row, chat_request: { story: 'a | b', stories: ['Garden reopens', 'Quiet story'] } }
+    const search = vi.fn(async ({ topic }: { topic: string }) => ({ videos: topic === 'Quiet story' ? [] : [found('1')], searches: [] }))
+    m.watch.mockResolvedValue(fitWatch(8))
+    const out = await findChatReelClip(service(), 'reel-1', { search: search as never })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/Fewer than two.*separate reels/) })
     expect(m.refund).toHaveBeenCalledTimes(1)
   })
 

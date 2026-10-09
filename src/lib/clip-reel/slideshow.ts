@@ -21,7 +21,7 @@ import sharp from 'sharp'
 
 import type { Source } from '@/lib/content/sources'
 
-import { planReelLayout } from './brand-reel-layout'
+import { planReelLayout, type KeepClearBand } from './brand-reel-layout'
 import { ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
 import { SLIDESHOW_REEL_KIND, createClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding, type ReelBranding } from './reel-brand'
@@ -77,7 +77,7 @@ export function kenBurns(index: number, seconds: number): string {
 }
 
 /** The caption layer of one slide: the brand's reel headline box (and logo), inside the safe zone. */
-async function captionLayer(caption: string, branding: ReelBranding, recipe: ReelStyleRecipe | null, template: Parameters<typeof planReelLayout>[0]['template']): Promise<Buffer | null> {
+export async function captionLayer(caption: string, branding: ReelBranding, recipe: ReelStyleRecipe | null, template: Parameters<typeof planReelLayout>[0]['template'], keepClear?: KeepClearBand[]): Promise<Buffer | null> {
   const textValue = styledHeadline(caption, recipe)
   let fits = sanitizeReelHeadline(textValue) ? fitReelHeadline(textValue, HEADLINE_TEXT_WIDTH) : []
   const logo = branding.logo && (recipe ? recipe.logo.show : true) ? branding.logo : null
@@ -88,6 +88,8 @@ async function captionLayer(caption: string, branding: ReelBranding, recipe: Ree
       sourceHeight: 1920,
       headlineHeights: fits.map((fit) => fit.blockHeight),
       logo: logo ? { width: logo.width, height: logo.height, clearSpace: logo.clearSpace } : null,
+      // ENG-1183 review — over real footage, the card keeps clear of its faces and burned-in text.
+      ...(keepClear?.length ? { keepClear } : {}),
       ...(recipe ? { prefer: plannerPrefsFor(recipe) } : {}),
     })
     const fit = layout.headline ? fits[layout.headline.sizeIndex] : null

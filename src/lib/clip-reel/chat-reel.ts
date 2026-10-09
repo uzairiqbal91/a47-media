@@ -36,6 +36,7 @@ import { apifyRef, keepSource } from './prepare-reel'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { refundChatReel } from './chat-reel-store'
+import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
 import { handleFromPostUrl } from './reel-limits'
 
 export const CHAT_REEL_SEARCH_OPERATION = 'chat_reel_search' as const
@@ -53,6 +54,8 @@ function isReelPlatform(platform: string): platform is ReelSourcePlatform {
 export interface ChatReelRequest {
   /** What the reel is about, in the operator's words. */
   story: string
+  /** ENG-1183 — a roundup: several stories (2–4), one reel. */
+  stories?: string[]
   /** A video link the operator gave (any of Instagram, TikTok, X). */
   postUrl?: string | null
   /** A reel style named in the ask ("our breaking-news style"); the default style otherwise. */
@@ -137,7 +140,7 @@ export async function findChatReelClip(
     return { status: 'failed', reelId, reason }
   }
   const request = reel.chat_request
-  if (!request?.story && !request?.postUrl) return fail('The request did not say what the reel is about.')
+  if (!request?.story && !request?.postUrl && !(request?.stories?.length)) return fail('The request did not say what the reel is about.')
   const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by }
 
   const workDirs: string[] = []
@@ -149,35 +152,10 @@ export async function findChatReelClip(
     } catch {
       return fail('The never-repost list could not be read, so no video was chosen. Try again in a minute.')
     }
-    let candidates: Array<{ postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }>
-    if (request.postUrl) {
-      const target = classifyReelSourceUrl(request.postUrl)
-      const account = handleFromPostUrl(request.postUrl)
-      if (!target.ok || !isReelPlatform(target.platform)) return fail('That link could not be read as an Instagram, TikTok or X video.')
-      candidates = [{ postUrl: request.postUrl, account: account ?? '', platform: target.platform as ReelSourcePlatform, caption: '' }]
-    } else {
-      const searched = await (deps.search ?? searchTopicVideos)({
-        topic: request.story,
-        platforms: ['x', 'tiktok'],
-        sinceHours: CHAT_SEARCH_HOURS,
-        sink,
-        operation: CHAT_REEL_SEARCH_OPERATION,
-        now: deps.now,
-      }).catch((error: unknown) => {
-        console.error('[chat-reel] search failed', { reelId, error: (error as Error).message })
-        return null
-      })
-      if (!searched) return fail('The video search failed. Try again in a minute.')
-      candidates = chatShortlist(searched.videos, blocked).map((video) => ({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }))
-      if (candidates.length === 0) {
-        return fail('No recent video of that story from a credible account turned up on X or TikTok. Paste a video link (Instagram, TikTok or X) to make it from that one.')
-      }
-    }
-
     // ── Watch the best two at once: the brand verdict and the clutter plan ──
     const brief = await chatBrandFitBrief(service, reel.client_workspace_id)
     const reasons: string[] = []
-    const watchOne = async (candidate: typeof candidates[number]): Promise<Watched | null> => {
+    const watchOne = async (candidate: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }): Promise<Watched | null> => {
       const target = classifyReelSourceUrl(candidate.postUrl)
       if (!target.ok || !isReelPlatform(target.platform)) return null
       // A clip is only started with room to download, watch and keep it inside the slot.
@@ -233,6 +211,89 @@ export async function findChatReelClip(
         analysis,
       }
     }
+    // ── ENG-1183: a roundup — each story searched at once, its best clip watched, at most 4 ──
+    if (Array.isArray(request.stories) && request.stories.length >= 2) {
+      const stories = request.stories.slice(0, ROUNDUP_MAX_STORIES)
+      const perStory = await Promise.all(stories.map(async (story) => {
+        const searched = await (deps.search ?? searchTopicVideos)({ topic: story, platforms: ['x', 'tiktok'], sinceHours: CHAT_SEARCH_HOURS, sink, operation: CHAT_REEL_SEARCH_OPERATION, now: deps.now }).catch(() => null)
+        const shortlist = searched ? chatShortlist(searched.videos, blocked) : []
+        // The best clip, and the next one if the best cannot be used.
+        for (const video of shortlist.slice(0, 2)) {
+          const watched = await watchOne({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }).catch(() => null)
+          if (watched) return { story, watched }
+        }
+        return { story, watched: null as Watched | null, reason: searched ? (shortlist.length ? 'no clip fit the brand' : 'no recent video from a credible account') : 'the search failed' }
+      }))
+      const found = perStory.filter((s): s is { story: string; watched: Watched } => Boolean(s.watched))
+      const leftOut = perStory.filter((s) => !s.watched).map((s) => ({ story: s.story, reason: (s as { reason?: string }).reason ?? 'no usable video' }))
+      await saveCosts()
+      if (found.length < 2) {
+        const { deleteVideoFromStorage: drop } = await import('@/lib/storage/upload-video')
+        for (const f of found) await drop(f.watched.kept.source_storage_path, f.watched.kept.source_storage_provider as never, service).catch(() => undefined)
+        return fail(`Fewer than two of the stories have a usable video, so there is no roundup. ${leftOut.map((l) => `"${l.story}": ${l.reason}.`).join(' ')} Make separate reels, or a slideshow for a story with no video.`)
+      }
+      const clips: RoundupClip[] = found.map(({ story, watched }) => {
+        const plan = watched.analysis.clean_plan as { kind?: string; top?: number; bottom?: number } | undefined
+        return {
+          story,
+          postUrl: watched.video.postUrl,
+          account: watched.video.account,
+          platform: watched.video.platform,
+          ...watched.kept,
+          width: watched.probed.width,
+          height: watched.probed.height,
+          window: { startSeconds: watched.window.startSeconds, endSeconds: watched.window.endSeconds },
+          sentenceEnds: (watched.analysis.sentence_end_seconds as number[] | undefined) ?? [],
+          crop: plan?.kind === 'crop' ? { top: plan.top ?? 0, bottom: plan.bottom ?? 0 } : null,
+          keepClear: (watched.analysis.keepClear as RoundupClip['keepClear']) ?? [],
+        }
+      })
+      const lead = clips[0]
+      const { data: handedOn, error: handError } = await service.from('editorial_reels').update({
+        status: 'queued',
+        chat_stage: 'making',
+        claimed_at: null,
+        source_post_url: lead.postUrl,
+        account: lead.account,
+        platform: lead.platform,
+        chat_request: { ...request, roundup_clips: clips, left_out: leftOut },
+        cost_refs: costRefRows(costRefs),
+        updated_at: new Date().toISOString(),
+      }).eq('id', reelId).eq('status', 'making').select('id').maybeSingle()
+      if (handError || !handedOn) {
+        // Not recorded: the clips are no one's (and a write error fails the reel, refunded).
+        await freeRoundupClips(service, clips)
+        return handError ? fail('The stories\' clips could not be recorded. Try again in a minute.') : { status: 'not_claimed', reelId }
+      }
+      if (deps.dispatchMake) await deps.dispatchMake(reelId).catch(() => undefined)
+      return { status: 'found', reelId, postUrl: lead.postUrl }
+    }
+
+    let candidates: Array<{ postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }>
+    if (request.postUrl) {
+      const target = classifyReelSourceUrl(request.postUrl)
+      const account = handleFromPostUrl(request.postUrl)
+      if (!target.ok || !isReelPlatform(target.platform)) return fail('That link could not be read as an Instagram, TikTok or X video.')
+      candidates = [{ postUrl: request.postUrl, account: account ?? '', platform: target.platform as ReelSourcePlatform, caption: '' }]
+    } else {
+      const searched = await (deps.search ?? searchTopicVideos)({
+        topic: request.story,
+        platforms: ['x', 'tiktok'],
+        sinceHours: CHAT_SEARCH_HOURS,
+        sink,
+        operation: CHAT_REEL_SEARCH_OPERATION,
+        now: deps.now,
+      }).catch((error: unknown) => {
+        console.error('[chat-reel] search failed', { reelId, error: (error as Error).message })
+        return null
+      })
+      if (!searched) return fail('The video search failed. Try again in a minute.')
+      candidates = chatShortlist(searched.videos, blocked).map((video) => ({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }))
+      if (candidates.length === 0) {
+        return fail('No recent video of that story from a credible account turned up on X or TikTok. Paste a video link (Instagram, TikTok or X) to make it from that one.')
+      }
+    }
+
     const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchOne(c).catch((error: unknown) => {
       console.error('[chat-reel] a clip could not be watched', { reelId, error: (error as Error).message })
       return null

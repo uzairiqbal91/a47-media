@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { PREPARE_BUDGET_MS, freeMontageClips, prepareReel } from '@/lib/clip-reel/prepare-reel'
 import { dispatchCandidateVets, dispatchChatReel } from '@/lib/clip-reel/reel-dispatch'
 import { findChatReelClip } from '@/lib/clip-reel/chat-reel'
+import { freeRoundupClips, makeChatRoundup } from '@/lib/clip-reel/roundup'
 import { makeSlideshowFromCarousel } from '@/lib/clip-reel/slideshow'
 import { refundChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
@@ -76,7 +77,15 @@ export async function POST(request: Request) {
     after(async () => {
       try {
         if (step === 'find') await findChatReelClip(service, chatReelId, { dispatchMake: (id) => dispatchChatReel(id, 'make') })
-        else await prepareReel(service, chatReelId, new Date(), { chat: true })
+        else {
+          // ENG-1183 — a roundup is joined story by story; a single reel goes through the reel maker.
+          const { data: row, error: readError } = await service.from('editorial_reels').select('chat_request').eq('id', chatReelId).maybeSingle()
+          // A failed read decides nothing (never a roundup made as one reel): the sweep hands it on again.
+          if (readError || !row) return
+          const roundup = Array.isArray((row as { chat_request?: { roundup_clips?: unknown } } | null)?.chat_request?.roundup_clips)
+          if (roundup) await makeChatRoundup(service, chatReelId)
+          else await prepareReel(service, chatReelId, new Date(), { chat: true })
+        }
       } catch (error) {
         console.error('[editorial-reels] chat reel threw', { chatReelId, step, error: (error as Error).message })
       }
@@ -247,7 +256,7 @@ export async function GET(request: Request) {
   // is handed on again (the step is in its row).
   const { data: chatRows } = await service
     .from('editorial_reels')
-    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs, source_storage_path, source_storage_provider, content_output_id')
+    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs, source_storage_path, source_storage_provider, content_output_id, chat_request')
     .eq('origin', 'chat')
     .in('status', ['queued', 'making'])
     .order('created_at', { ascending: true })
@@ -274,6 +283,9 @@ export async function GET(request: Request) {
           const { deleteVideoFromStorage } = await import('@/lib/storage/upload-video')
           await deleteVideoFromStorage(row.source_storage_path, row.source_storage_provider as never, service).catch(() => undefined)
         }
+        // ENG-1183 — a roundup's story clips too.
+        const roundupClips = (row as { chat_request?: { roundup_clips?: unknown } }).chat_request?.roundup_clips
+        if (!row.content_output_id && Array.isArray(roundupClips)) await freeRoundupClips(service, roundupClips as never).catch(() => undefined)
       }
     } else if (row.status === 'queued' && row.chat_stage && now.getTime() - new Date(row.updated_at).getTime() > QUEUED_GRACE_MS) {
       await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
