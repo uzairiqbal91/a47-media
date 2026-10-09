@@ -18,10 +18,11 @@ function service(rows: unknown[]) {
 }
 
 describe('the accounts', () => {
-  it('Instagram only, clips allowed and reposting on, deduplicated, at most 6', async () => {
+  it('Instagram only, read for ideas and reposting on (clips_allowed does not matter), deduplicated, at most 6', async () => {
     const accounts = [
       { handle: '@lovindubai', platform: 'instagram' },
-      { handle: 'dxbmediaoffice', platform: 'instagram', clips_allowed: false },
+      { handle: 'dxbmediaoffice', platform: 'instagram', read_for_ideas: false },
+      { handle: '@timeoutdubai', platform: 'instagram', clips_allowed: false, repost_videos: true },
       { handle: '@takedown', platform: 'instagram', repost_videos: false },
       { handle: '@tiktoker', platform: 'tiktok' },
       ...Array.from({ length: 8 }, (_, i) => ({ handle: `@more${i}` })),
@@ -31,6 +32,7 @@ describe('the accounts', () => {
     expect(handles).not.toContain('@dxbmediaoffice')
     expect(handles).not.toContain('@takedown')
     expect(handles).not.toContain('@tiktoker')
+    expect(handles).toContain('@timeoutdubai')
     expect(handles).toHaveLength(6)
   })
 })

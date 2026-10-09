@@ -5,8 +5,8 @@
  * posts), so until now a chat reel found Instagram videos only from a pasted link. Andre, 9 Oct:
  * read the recent posts of the Instagram accounts the client already watches, a few cents a search.
  *
- * Only accounts whose clips the client may use and whose reposting is on (the same switches the
- * morning's footage reader honours), at most {@link WATCH_LIST_ACCOUNTS}, the last 24 hours, a small
+ * Only accounts read for ideas and with reposting on (the same switches the morning's video hunt
+ * honours), at most {@link WATCH_LIST_ACCOUNTS}, the last 24 hours, a small
  * spend cap each. A post is offered when it is a video whose caption tells the same story
  * (`sameStory`, the matcher the watch list uses everywhere); the watch then checks the video itself
  * shows the story (ENG-1182) and fits the brand.
@@ -42,14 +42,16 @@ export interface WatchListVideo {
   likes: number | null
 }
 
-/** The Instagram handles (`@handle`) a chat reel may read and repost from: clips allowed, reposting on. Throws on a failed read. */
+/** The Instagram handles (`@handle`) a chat reel may read and repost from: read for ideas, reposting on. Throws on a failed read. */
 export async function watchListInstagramAccounts(service: SupabaseClient, workspaceId: string): Promise<string[]> {
   const { data, error } = await service.from('editorial_routines').select('cleared_footage_accounts').eq('client_workspace_id', workspaceId)
   if (error) throw new Error(`the watch list could not be read: ${error.message}`)
   const handles = new Set<string>()
   for (const row of (data ?? []) as Array<{ cleared_footage_accounts: unknown }>) {
     for (const account of readStoredFootageAccounts(row.cleared_footage_accounts)) {
-      if ((account.platform ?? 'instagram') !== 'instagram' || account.clips_allowed === false || account.repost_videos === false) continue
+      // The morning hunt's own switches (`video-candidates.ts`): read for ideas, reposting on. `clips_allowed`
+      // is ENG-557's licensed-footage tick for a different use, and is off on most lists.
+      if ((account.platform ?? 'instagram') !== 'instagram' || account.read_for_ideas === false || account.repost_videos === false) continue
       handles.add(normalizeFootageHandle(account.handle))
     }
   }
