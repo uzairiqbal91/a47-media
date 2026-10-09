@@ -98,9 +98,12 @@ describe('chooseMorningVideos', () => {
   it('reads the region\'s G4 gate, the off-limits list and the banned beats, word for word', () => {
     const system = videoPickSystemPrompt(PACK, 3)
     expect(system).toContain('never as the video')
-    expect(system).toContain('Off limits: No politics')
+    expect(system).toContain('Plainly off limits: No politics')
     expect(system).toContain('Never covered: celebrity gossip')
-    expect(system).toContain('The beat: UAE life')
+    expect(system).toContain('the beat is: UAE life')
+    // ENG-1171 — a shortlist for watching, never a brand-fit verdict from the caption.
+    expect(system).toContain('do NOT judge brand fit from the caption')
+    expect(system).toContain('when unsure, KEEP it')
   })
 })
 

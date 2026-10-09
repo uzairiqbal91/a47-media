@@ -840,7 +840,7 @@ describe('runMorningPlan — ENG-1032 / ENG-1171 the morning videos', () => {
   it('asks the shortlist for up to six contenders, not the day\'s three', async () => {
     const videoModel = vi.fn(async () => completion(JSON.stringify({ picks: [], passed: [] })))
     await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: videoModel as never } })
-    expect((videoModel.mock.calls[0] as unknown as [string])[0]).toContain('Choose AT MOST 6')
+    expect((videoModel.mock.calls[0] as unknown as [string])[0]).toContain('Keep AT MOST 6')
   })
 
   it('a video check that fails: no hunt, the carousels go out, and the card is announced now', async () => {
