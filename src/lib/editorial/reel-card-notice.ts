@@ -6,9 +6,13 @@
  * notice. `daily_plans.card_notified_at` is claimed with a compare-and-set, so two videos finishing
  * together still send one notice. A video that never finishes is failed by the sweep after
  * {@link REEL_STALE_AFTER_MS}, which settles the plan and sends the notice then.
+ *
+ * ENG-1171 — on a morning whose videos are watched before they are chosen, the notice also waits for
+ * that choice (the hunt). A hunt that chose nothing sends it itself, saying no video fit the brand.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { getHunt } from '@/lib/clip-reel/candidate-store'
 import { STORY_GONE_REASON, listReelsForPlan } from '@/lib/clip-reel/reel-store'
 
 import { notifyRoutine } from './notify'
@@ -18,7 +22,8 @@ export const REEL_STALE_AFTER_MS = 8 * 60_000
 export type CardNoticeOutcome = 'sent' | 'waiting' | 'already_sent' | 'not_proposed'
 
 export async function notifyWhenVideosSettle(service: SupabaseClient, planId: string, now = new Date()): Promise<CardNoticeOutcome> {
-  const reels = await listReelsForPlan(service, planId)
+  const [reels, hunt] = await Promise.all([listReelsForPlan(service, planId), getHunt(service, planId)])
+  if (hunt && hunt.stage !== 'done') return 'waiting'
   if (reels.some((reel) => reel.status === 'queued' || reel.status === 'making')) return 'waiting'
 
   const { data: planRow, error: planError } = await service
@@ -68,7 +73,9 @@ export async function notifyWhenVideosSettle(service: SupabaseClient, planId: st
       message: ready > 0
         ? `${ready} video${ready === 1 ? ' is' : 's are'} ready to watch. A video posts only after you approve the finished video.`
           + (notReady > 0 ? ` ${notReady} could not be made; the card says why.` : '')
-        : 'The videos for today could not be made; the card says why.',
+        : counted.length === 0 && hunt?.outcome?.note
+          ? hunt.outcome.note
+          : 'The videos for today could not be made; the card says why.',
       href: `/w/${plan.client_workspace_id}/today`,
       planId: plan.id,
     })
@@ -90,10 +97,20 @@ export async function notifyUnannouncedVideoPlans(service: SupabaseClient, now =
   const { data: reels, error } = await service
     .from('editorial_reels')
     .select('plan_id')
+    // ENG-1181 — a chat reel has no plan (and no card).
+    .eq('origin', 'morning')
     .gte('created_at', since)
     .limit(500)
   if (error) throw new Error(`editorial_reels read failed: ${error.message}`)
-  const planIds = [...new Set(((reels ?? []) as Array<{ plan_id: string }>).map((row) => row.plan_id))]
+  // ENG-1171 — a hunt that chose nothing has no reel to find its plan by.
+  const { data: hunts, error: huntsError } = await service
+    .from('editorial_video_hunts')
+    .select('plan_id')
+    .eq('stage', 'done')
+    .gte('created_at', since)
+    .limit(500)
+  if (huntsError) throw new Error(`editorial_video_hunts read failed: ${huntsError.message}`)
+  const planIds = [...new Set([...((reels ?? []) as Array<{ plan_id: string }>), ...((hunts ?? []) as Array<{ plan_id: string }>)].map((row) => row.plan_id))]
   if (planIds.length === 0) return 0
   const { data: plans, error: plansError } = await service
     .from('daily_plans')

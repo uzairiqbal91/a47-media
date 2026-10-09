@@ -4,6 +4,7 @@ import {
   carouselPhotoAsk,
   descriptionAsksForSingleCard,
   extractSlideCountFromDescription,
+  photoPolicyAfterLatestAsk,
   readFormatIntent,
 } from './format-intent'
 
@@ -69,5 +70,13 @@ describe('ENG-891 — one reading of "the operator asked for real photos"', () =
     expect(carouselPhotoAsk({ operatorPhotoCount: 2 })).toBe(true)
     expect(carouselPhotoAsk({ photoPolicy: 'illustrations_only' })).toBe(false)
     expect(carouselPhotoAsk({})).toBe(false)
+  })
+
+  it('ENG-1162 — a later photo ask on this paint outranks a stored illustrations-only policy', () => {
+    expect(photoPolicyAfterLatestAsk('illustrations_only', 3)).toBe('real_photos')
+    expect(photoPolicyAfterLatestAsk('illustrations_only', 0)).toBe('illustrations_only')
+    expect(photoPolicyAfterLatestAsk('real_photos_with_people', 2)).toBe('real_photos_with_people')
+    expect(photoPolicyAfterLatestAsk(undefined, 1)).toBe('real_photos')
+    expect(photoPolicyAfterLatestAsk(undefined, 0)).toBeUndefined()
   })
 })

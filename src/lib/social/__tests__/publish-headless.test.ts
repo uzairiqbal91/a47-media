@@ -65,6 +65,7 @@ import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import {
   preparePublish,
   publishContentOutputHeadless,
+  resolveMedia,
   type PublishHeadlessInput,
 } from '@/lib/social/publish-headless'
 
@@ -1028,5 +1029,29 @@ describe('the HTTP route delegates rather than keeping a second gate stack', () 
     // The two halves of the shipped defect, asserted as the whole statement each was part of.
     expect(src).not.toMatch(/from\('content_output_posts'\)\s*\n?\s*\.upsert\(/)
     expect(src).not.toMatch(/update\(\{\s*review_status:\s*'published'\s*\}\)/)
+  })
+})
+
+describe('ENG-1177 — a reel\'s cover', () => {
+  const reel = (content: Record<string, unknown>) => ({ video_url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r.mp4', content }) as never
+  it('a cleaned cover is sent as the cover IMAGE (signed); otherwise the frame time, as before', async () => {
+    expect(await resolveMedia(reel({ cover_cleaned: true, thumbnail_url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r-still.png', cover_seconds: 3.2 }), 'reel'))
+      .toEqual([{ url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r.mp4?signed=1', thumbnail_timestamp_ms: 3200, thumbnail_url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r-still.png?signed=1' }])
+    expect(await resolveMedia(reel({ thumbnail_url: 'https://x/still.png', cover_seconds: 3.2 }), 'reel'))
+      .toEqual([{ url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r.mp4?signed=1', thumbnail_timestamp_ms: 3200 }])
+  })
+
+  it('review: a cover image that cannot be signed never stops the post (the frame time stands in)', async () => {
+    vi.mocked(prepareMediaForPostForMe).mockImplementationOnce(async (url: string) => `${url}?signed=1`).mockRejectedValueOnce(new Error('sign failed'))
+    expect(await resolveMedia(reel({ cover_cleaned: true, thumbnail_url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r-still.png', cover_seconds: 3.2 }), 'reel'))
+      .toEqual([{ url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r.mp4?signed=1', thumbnail_timestamp_ms: 3200 }])
+  })
+})
+
+describe('ENG-1179 — a video carousel', () => {
+  const piece = { video_url: 'https://cdn/feed.mp4', generated_image_urls: ['https://img/2.png', 'https://img/3.png'], content: { kind: 'video_carousel' } } as never
+  it('the 4:5 video first, then the slides, all signed; never as a reel', async () => {
+    expect(await resolveMedia(piece, 'carousel')).toEqual([{ url: 'https://cdn/feed.mp4?signed=1' }, { url: 'https://img/2.png?signed=1' }, { url: 'https://img/3.png?signed=1' }])
+    expect(await resolveMedia(piece, 'reel')).toEqual([])
   })
 })

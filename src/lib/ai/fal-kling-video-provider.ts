@@ -16,6 +16,10 @@ const WEBHOOK_CLOCK_SKEW_SECONDS = 300
 const JWKS_CACHE_MS = 24 * 60 * 60 * 1000
 
 export type KlingTransport = 'fal' | 'direct'
+export type FalMinimaxEndpointId =
+  | 'minimax/h3-max/text-to-video'
+  | 'minimax/h3-max/image-to-video'
+  | 'minimax/h3-max/reference-to-video'
 export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/standard/text-to-video'
   | 'fal-ai/kling-video/v3/pro/text-to-video'
@@ -31,7 +35,12 @@ export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/standard/motion-control'
   | 'fal-ai/kling-video/v3/pro/motion-control'
 
-const FAL_KLING_ENDPOINTS = new Set<FalKlingEndpointId>([
+export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId
+
+const FAL_ENDPOINTS = new Set<FalEndpointId>([
+  'minimax/h3-max/text-to-video',
+  'minimax/h3-max/image-to-video',
+  'minimax/h3-max/reference-to-video',
   'fal-ai/kling-video/v3/standard/text-to-video',
   'fal-ai/kling-video/v3/pro/text-to-video',
   'fal-ai/kling-video/v3/4k/text-to-video',
@@ -246,8 +255,18 @@ export async function submitFalKlingJob(args: {
 }): Promise<string> {
   assertLiveVendorCallsAllowed('fal')
   const input = buildFalKlingInput(args.endpointId, args.prompt, await signKlingSubmitMedia(args.options), args.negativePrompt)
-  const url = new URL(`${FAL_QUEUE_BASE}/${args.endpointId}`)
-  if (args.webhookUrl) url.searchParams.set('fal_webhook', args.webhookUrl)
+  return submitFalQueueInput(args.endpointId, input, args.webhookUrl)
+}
+
+/** Posts one prepared input to a FAL queue endpoint and returns the request id. */
+export async function submitFalQueueInput(
+  endpointId: FalEndpointId,
+  input: Record<string, unknown>,
+  webhookUrl?: string,
+): Promise<string> {
+  assertLiveVendorCallsAllowed('fal')
+  const url = new URL(`${FAL_QUEUE_BASE}/${endpointId}`)
+  if (webhookUrl) url.searchParams.set('fal_webhook', webhookUrl)
 
   let response: Response
   try {
@@ -275,12 +294,21 @@ export async function submitFalKlingJob(args: {
   return payload.request_id
 }
 
-export function falKlingEndpointFromStored(stored: Record<string, unknown>): FalKlingEndpointId {
+export function falKlingEndpointFromStored(stored: Record<string, unknown>): FalEndpointId {
   const endpoint = stored.falEndpointId
-  if (typeof endpoint !== 'string' || !FAL_KLING_ENDPOINTS.has(endpoint as FalKlingEndpointId)) {
-    throw new FalKlingApiError('Missing stored FAL Kling endpoint', 'config')
+  if (typeof endpoint !== 'string' || !FAL_ENDPOINTS.has(endpoint as FalEndpointId)) {
+    throw new FalKlingApiError('Missing stored FAL endpoint', 'config')
   }
-  return endpoint as FalKlingEndpointId
+  return endpoint as FalEndpointId
+}
+
+/**
+ * FAL queue lifecycle URLs hang off the model family, not the inference endpoint: Kling
+ * under `fal-ai/kling-video`, MiniMax H3 Max under its first two path segments.
+ */
+export function falQueueIdForEndpoint(endpointId: FalEndpointId): string {
+  if (endpointId.startsWith('fal-ai/kling-video/')) return FAL_KLING_QUEUE_ID
+  return endpointId.split('/').slice(0, 2).join('/')
 }
 
 function readJsonObject(raw: string): Record<string, unknown> | null {
@@ -295,8 +323,12 @@ function readJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-export async function cancelFalKlingJob(requestId: string): Promise<'cancelled' | 'already-terminal'> {
-  const response = await fetch(`${FAL_QUEUE_BASE}/${FAL_KLING_QUEUE_ID}/requests/${encodeURIComponent(requestId)}/cancel`, {
+export async function cancelFalKlingJob(
+  requestId: string,
+  endpointId?: FalEndpointId,
+): Promise<'cancelled' | 'already-terminal'> {
+  const queueId = endpointId ? falQueueIdForEndpoint(endpointId) : FAL_KLING_QUEUE_ID
+  const response = await fetch(`${FAL_QUEUE_BASE}/${queueId}/requests/${encodeURIComponent(requestId)}/cancel`, {
     method: 'PUT',
     headers: { Authorization: `Key ${getFalKey()}` },
     signal: AbortSignal.timeout(20_000),
@@ -323,11 +355,8 @@ export async function cancelFalKlingJob(requestId: string): Promise<'cancelled' 
   )
 }
 
-export async function pollFalKlingJob(endpointId: FalKlingEndpointId, requestId: string): Promise<KlingTaskState> {
-  // Keep endpointId in the signature so callers must still load and validate the endpoint
-  // persisted with the row; queue status/result URLs themselves use the family queue ID.
-  void endpointId
-  const base = `${FAL_QUEUE_BASE}/${FAL_KLING_QUEUE_ID}/requests/${encodeURIComponent(requestId)}`
+export async function pollFalKlingJob(endpointId: FalEndpointId, requestId: string): Promise<KlingTaskState> {
+  const base = `${FAL_QUEUE_BASE}/${falQueueIdForEndpoint(endpointId)}/requests/${encodeURIComponent(requestId)}`
   const statusResponse = await fetch(`${base}/status`, {
     headers: { Authorization: `Key ${getFalKey()}` },
     signal: AbortSignal.timeout(20_000),

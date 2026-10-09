@@ -31,9 +31,12 @@ describe('Next.js server package configuration', () => {
   it('packages the ffmpeg binary for API routes and durable workflow steps', async () => {
     const config = await buildConfig('phase-production-server', { defaultConfig: {} })
     expect(config.serverExternalPackages).toContain('ffmpeg-static')
-    for (const route of ['/api/**', '/.well-known/workflow/**']) {
-      expect(config.outputFileTracingIncludes?.[route]).toContain('./node_modules/ffmpeg-static/ffmpeg')
-    }
+    expect(config.outputFileTracingIncludes?.['/api/**']).toContain('./node_modules/ffmpeg-static/ffmpeg')
+    expect(config.outputFileTracingIncludes?.['/.well-known/workflow/**']).toContain('./node_modules/ffmpeg-static/ffmpeg')
+    expect(config.outputFileTracingExcludes?.['*']).toContain('./node_modules/ffmpeg-static/ffmpeg')
+    expect(config.serverExternalPackages).toContain('showcase-ffmpeg')
+    expect(config.outputFileTracingIncludes?.['/api/internal/showcase-logo']).toEqual(['./node_modules/showcase-ffmpeg/ffmpeg'])
+    expect(config.outputFileTracingExcludes?.['*']).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
   })
 
   it('keeps the Seed Audio credential out of routes, client entry points, and exposed config', async () => {

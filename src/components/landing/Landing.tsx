@@ -256,7 +256,7 @@ export function Landing() {
             <span className="mc-rule"></span>
             <h2>We help you run your&nbsp;socials</h2>
             <p className="lede">Mission Control plans your week, drafts the posts and gets them ready to go. Nothing is posted until you approve it.</p>
-            <Link className="pill mc-cta" href="/for-business/mission-control">
+            <Link className="pill mc-cta" href="/mission-control/demo">
               View Demo{' '}
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 8h11M9 3.5 13.5 8 9 12.5" /></svg>
             </Link>

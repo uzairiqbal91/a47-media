@@ -50,7 +50,7 @@ describe('Landing — signed-out homepage', () => {
     expect(within(header).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/auth/login')
     expect(within(header).getByRole('link', { name: 'Start free' })).toHaveAttribute('href', '/auth/sign-up')
     expect(screen.getByRole('link', { name: 'For business' })).toHaveAttribute('href', '/for-business')
-    expect(screen.getByRole('link', { name: /View Demo/ })).toHaveAttribute('href', '/for-business/mission-control')
+    expect(screen.getByRole('link', { name: /View Demo/ })).toHaveAttribute('href', '/mission-control/demo')
   })
 
   it('fills the wall in its calm-first order', () => {

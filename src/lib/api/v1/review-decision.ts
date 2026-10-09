@@ -26,9 +26,11 @@ import {
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { approvalStartsPaidRender } from '@/lib/content/agent-media-kinds'
 import { ownCopyApprovalRefusal } from '@/lib/agent/own-copy-grounding'
+import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
 
 const COMPLIANCE_REQUIRED = { error: 'compliance_gate_required' as const }
 
@@ -145,6 +147,13 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
       return NextResponse.json({ error: 'own_copy_person_approval_required', message: ownCopyRefused }, { status: 403 })
     }
 
+    // ENG-1181 — a reposted video reel is approved by a person who watched it; an API key is not one.
+    const videoRefused = parsed.data.action === 'approve' ? agentVideoApprovalRefusal(row.content) : null
+    if (videoRefused) {
+      opened.log(403)
+      return NextResponse.json({ error: 'video_person_approval_required', message: videoRefused }, { status: 403 })
+    }
+
     // ENG-859 — an article whose pictures are still being made is not approved until they land.
     if (parsed.data.action === 'approve' && articlePicturesPending(row.hero_image)) {
       opened.log(409)
@@ -182,6 +191,9 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
       opened.log(500)
       return serverErrorResponse()
     }
+
+    // ENG-1197 — an approved carousel whose photo slideshow a person accepted on the card is made now.
+    if (parsed.data.action === 'approve') startAcceptedSlideshowAfterResponse(opened.supabase, contentOutputId)
 
     if (parsed.data.action === 'reject' && parsed.data.rejection_reason) {
       const workspaceId = row.client_workspace_id

@@ -1,3 +1,9 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { accountConcurrencyLimit, getAccountCount, getAccountCounts } from '@/lib/ai/byteplus-accounts'
+import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
+import { countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS } from '@/lib/ai/seedance-face-route'
+
 /**
  * ENG-731 — vendor prepaid remaining + threshold math.
  *
@@ -368,6 +374,123 @@ export function alarmKey(provider: string, arm: 'warn' | 'critical' | 'could_not
   dedupeKey: string
 } {
   return { kind: WALLET_KIND, dedupeKey: `vendor_wallet:${provider}:${arm}` }
+}
+
+const QUEUE_PROVIDERS = ['byteplus', 'higgsfield', 'fal', 'kling', 'dashscope'] as const
+const SEEDANCE_25_PROVIDERS = ['byteplus', 'higgsfield', 'fal'] as const
+
+export interface ProviderSlot {
+  provider: string
+  /** Jobs holding a slot. Null when the count query failed. */
+  active: number | null
+  cap: number | null
+}
+
+export interface Seedance25Slot {
+  provider: (typeof SEEDANCE_25_PROVIDERS)[number]
+  /** status=processing. BytePlus still holds the account slot here. */
+  rendering: number | null
+  /** status=downloading. The provider slot is already free for BytePlus. */
+  saving: number | null
+}
+
+export interface ByteplusAccountSlot {
+  index: number
+  active: number
+  cap: number | null
+}
+
+export interface VideoConcurrencySnapshot {
+  seedance25: Seedance25Slot[]
+  providers: ProviderSlot[]
+  byteplusAccounts: ByteplusAccountSlot[]
+}
+
+/**
+ * Live queue occupancy, read on the same daily credit check as the vendor wallets.
+ * Seedance 2.5 is split by the providers that can render it. Provider caps count every
+ * model on that provider, because the ceiling is shared.
+ */
+async function readSeedance25Rows(client: SupabaseClient): Promise<{
+  data: Array<{ provider?: string | null; status?: string | null }> | null
+  error: { message: string } | null
+}> {
+  try {
+    const rows = await client
+      .from('ai_video_generations')
+      .select('provider, status')
+      .eq('model', 'seedance-2-5')
+      .in('status', ['processing', 'downloading'])
+    return rows
+  } catch {
+    return { data: null, error: { message: 'seedance count failed' } }
+  }
+}
+
+export async function readVideoConcurrency(client: SupabaseClient): Promise<VideoConcurrencySnapshot> {
+  const emptyAccounts = new Map<number, number>()
+  const [activeByProvider, higgsfieldActive, accountCounts, seedanceRows] = await Promise.all([
+    countActiveByProvider(client).catch(() => null),
+    countHiggsfieldActive(client).catch(() => null),
+    getAccountCounts(client).catch(() => emptyAccounts),
+    readSeedance25Rows(client),
+  ])
+
+  // `seedanceUnreadable` is a boolean, so it does not narrow `seedanceRows.data`.
+  // The nullish fallback is the guard that makes the array safe to filter.
+  const seedanceUnreadable = Boolean(seedanceRows.error) || seedanceRows.data == null
+  const seedanceData = seedanceRows.data ?? []
+
+  const seedance25 = SEEDANCE_25_PROVIDERS.map((provider) => {
+    const rows = seedanceData.filter((row) => row.provider === provider)
+    if (seedanceUnreadable) return { provider, rendering: null, saving: null }
+    return {
+      provider,
+      rendering: rows.filter((row) => row.status === 'processing').length,
+      saving: rows.filter((row) => row.status === 'downloading').length,
+    }
+  })
+
+  const providers = QUEUE_PROVIDERS.map((provider) => {
+    if (provider === 'higgsfield') {
+      return { provider, active: higgsfieldActive, cap: HIGGSFIELD_SHARED_SLOTS }
+    }
+    return {
+      provider,
+      active: activeByProvider ? (activeByProvider.get(provider) ?? 0) : null,
+      cap: getProviderConcurrencyCap(provider),
+    }
+  })
+
+  const byteplusAccounts: ByteplusAccountSlot[] = []
+  for (let index = 0; index < getAccountCount(); index += 1) {
+    byteplusAccounts.push({
+      index,
+      active: accountCounts.get(index) ?? 0,
+      cap: accountConcurrencyLimit(index),
+    })
+  }
+
+  return { seedance25, providers, byteplusAccounts }
+}
+
+export function formatVideoConcurrency(snapshot: VideoConcurrencySnapshot): string {
+  const seedance = snapshot.seedance25
+    .map((slot) => {
+      const rendering = slot.rendering == null ? '?' : String(slot.rendering)
+      const saving = slot.saving == null ? '?' : String(slot.saving)
+      return `${slot.provider} ${rendering} rendering, ${saving} saving`
+    })
+    .join('; ')
+  const providers = snapshot.providers
+    .map((slot) => `${slot.provider} ${slot.active == null ? '?' : slot.active}/${slot.cap ?? '?'}`)
+    .join('; ')
+  const accounts = snapshot.byteplusAccounts.length === 0
+    ? 'no BytePlus accounts configured'
+    : snapshot.byteplusAccounts
+      .map((slot) => `account ${slot.index} ${slot.active}/${slot.cap ?? 'stopped'}`)
+      .join('; ')
+  return `Seedance 2.5: ${seedance}. Provider slots in use: ${providers}. BytePlus accounts: ${accounts}.`
 }
 
 export function walletRunbook(): string {

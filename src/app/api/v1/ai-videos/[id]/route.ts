@@ -4,6 +4,7 @@ import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
+import { contentBlockedMessage } from '@/lib/ai/ai-video-models'
 import { cancelFalKlingJob, falKlingEndpointFromStored, getKlingTransport, pollFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
@@ -241,7 +242,7 @@ export async function GET(
           // reconcileGenerationFailure — that carries the BytePlus retry/fallback
           // machinery, and Kling is outside the moderation-fallback chain (R16).
           const errMsg = klingResult.failureClass === 'moderation'
-            ? `Content blocked by Kling's content policy: ${(klingResult.errorMessage ?? '').slice(0, 150)}`
+            ? contentBlockedMessage(row.model, klingResult.errorMessage ?? '')
             : (klingResult.errorMessage ?? 'Generation failed')
           const { data: claimedFail } = await serviceClient
             .from('ai_video_generations')
@@ -409,7 +410,11 @@ export async function DELETE(
     }
     if (row.provider === 'fal' && row.external_task_id) {
       try {
-        const outcome = await cancelFalKlingJob(row.external_task_id)
+        const cancelOptions = row.options && typeof row.options === 'object' ? row.options as Record<string, unknown> : {}
+        const outcome = await cancelFalKlingJob(
+          row.external_task_id,
+          typeof cancelOptions.falEndpointId === 'string' ? falKlingEndpointFromStored(cancelOptions) : undefined,
+        )
         if (outcome === 'already-terminal') {
           return NextResponse.json({ error: 'Generation is already completing; refresh its status before cancelling.' }, { status: 409 })
         }

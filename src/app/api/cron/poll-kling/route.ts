@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { pollKlingJobs, type KlingTaskState } from '@/lib/ai/kling-video-provider'
+import { contentBlockedMessage } from '@/lib/ai/ai-video-models'
 import { falKlingEndpointFromStored, getKlingTransport, pollFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -150,7 +151,7 @@ export async function GET(request: NextRequest) {
           }
 
           const errMsg = state.failureClass === 'moderation'
-            ? `Content blocked by Kling's content policy: ${(state.errorMessage ?? '').slice(0, 150)}`
+            ? contentBlockedMessage(row.model as string, state.errorMessage ?? '')
             : (state.errorMessage ?? 'Generation failed')
           const { data: claimedFail } = await client.from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })

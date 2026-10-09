@@ -204,9 +204,17 @@ export type VideoChange =
   | { kind: 'headline'; headline: string }
   | { kind: 'trim'; start: number; end: number }
   | { kind: 'swap'; url: string; storagePath?: string; account?: string }
+  /** ENG-1175 — the route has checked the style is the brand's own (built-in, or learned and confirmed). */
+  | { kind: 'style'; ref: string }
 
 /** The change, checked against the kept facts of the reel. Null when it is fine. */
-export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'>): string | null {
+export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url'>>): string | null {
+  if (change.kind === 'style') {
+    const current = reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null)
+    if (change.ref === current) return 'The video is already in that style.'
+    if (reel.source_video_url === null) return 'The original clip was not kept, so the style cannot be changed. Swap in the clip again instead.'
+    return null
+  }
   if (change.kind === 'headline') {
     const headline = change.headline.trim()
     if (!headline) return 'Write a headline, or keep the one it has.'
@@ -265,7 +273,9 @@ export async function requestVideoChange(
     ? { kind: 'headline', headline: params.change.headline.trim(), ...requested }
     : params.change.kind === 'trim'
       ? { kind: 'trim', start: Math.round(params.change.start * 10) / 10, end: Math.round(params.change.end * 10) / 10, ...requested }
-      : {
+      : params.change.kind === 'style'
+        ? { kind: 'style', ref: params.change.ref, ...requested }
+        : {
           kind: 'swap',
           url: params.change.url.trim(),
           ...(params.change.storagePath ? { storage_path: params.change.storagePath } : {}),

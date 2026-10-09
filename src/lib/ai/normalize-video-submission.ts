@@ -97,7 +97,11 @@ function stringArrayOption(options: Record<string, unknown>, key: string): strin
   return Array.isArray(options[key]) ? options[key].filter((value): value is string => typeof value === 'string') : []
 }
 
-function normalizeSeedanceReferences(options: Record<string, unknown>, extend = false): VideoNormalizationResult | Seedance2Reference[] {
+function normalizeSeedanceReferences(
+  options: Record<string, unknown>,
+  extend = false,
+  allowFramesWithReferences = false,
+): VideoNormalizationResult | Seedance2Reference[] {
   if (!Array.isArray(options.references)) return []
 
   const refs = options.references as unknown[]
@@ -140,7 +144,7 @@ function normalizeSeedanceReferences(options: Record<string, unknown>, extend = 
     })
   }
 
-  if (hasFirstLastFrame && hasReferenceRoles) return invalid('invalid_media', 'First/last frame mode and multimodal reference mode cannot be combined')
+  if (!allowFramesWithReferences && hasFirstLastFrame && hasReferenceRoles) return invalid('invalid_media', 'First/last frame mode and multimodal reference mode cannot be combined')
   if (imageCount > 9) return invalid('invalid_media', 'Maximum 9 reference images allowed')
   if (videoCount > 3) return invalid('invalid_media', 'Maximum 3 reference videos allowed')
   if (audioCount > 3) return invalid('invalid_media', 'Maximum 3 reference audio files allowed')
@@ -288,6 +292,32 @@ export function normalizeVideoSubmission(
       }
       for (const url of [firstFrameUrl, lastFrameUrl, ...referenceImageUrls]) if (url) referencedUploads.push({ url, type: 'image' })
     }
+  } else if (modelConfig.provider === 'minimax') {
+    const h3Mode = 'minimaxH3' in modelConfig ? modelConfig.minimaxH3 : 'frames'
+    const parsed = normalizeSeedanceReferences(options, false, true)
+    if (!Array.isArray(parsed)) return parsed
+    const roleCount = (role: Seedance2ReferenceRole) => parsed.filter(ref => ref.role === role).length
+    if (roleCount('first_frame') > 1 || roleCount('last_frame') > 1) {
+      return invalid('invalid_media', 'Use at most one first frame and one last frame')
+    }
+    if (roleCount('last_frame') > 0 && roleCount('first_frame') === 0) {
+      return invalid('invalid_media', 'Last frame requires a first frame')
+    }
+    const hasReferenceRoles = parsed.some(ref => ref.role.startsWith('reference_'))
+    if (h3Mode === 'frames' && hasReferenceRoles) {
+      return invalid('invalid_media', 'This model takes a first frame and an optional last frame only')
+    }
+    if (h3Mode === 'reference' && !hasReferenceRoles) {
+      return invalid('invalid_media', 'Add at least one reference image, clip, or audio file')
+    }
+    const ratioChoices = (modelConfig.options as { ratio: { choices: readonly string[] } }).ratio.choices
+    providerOptions = {
+      duration, resolution,
+      ratio: ratioChoices.includes(options.ratio as string) ? options.ratio : '16:9',
+      promptExpansionMode: 'disabled',
+      references: parsed,
+    }
+    referencedUploads.push(...parsed.map(({ url, type, durationSec }) => ({ url, type, ...(durationSec !== undefined && { durationSec }) })))
   } else if (modelConfig.provider === 'google') {
     const firstFrameUrl = stringOption(options, 'firstFrameUrl')
     const editVideoUrl = stringOption(options, 'editVideoUrl')

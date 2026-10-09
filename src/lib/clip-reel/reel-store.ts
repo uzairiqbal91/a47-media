@@ -7,9 +7,27 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ReelCostRef } from './reel-watch'
 
 export type ReelStatus = 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
+/** Where a reposted clip comes from. ENG-1170 added X. */
+export type ReelSourcePlatform = 'instagram' | 'tiktok' | 'x'
 
 /** The reason a video is skipped when its story was dropped, swapped out or cancelled. */
 export const STORY_GONE_REASON = 'This story was dropped, so its video is not made.'
+
+/** ENG-1176 — a montage cuts 2 to 5 clips of one story into one reel (the lead and up to 4 more). */
+export const MONTAGE_MAX_CLIPS = 5
+
+/** ENG-1176 — one clip of a montage, as the finished reel used it. */
+export interface MontageClipRecord {
+  account: string
+  platform: ReelSourcePlatform
+  post_url: string
+  /** Seconds inside that clip. */
+  start: number
+  end: number
+}
+
+/** ENG-1181 — a morning reel belongs to a plan item; a chat reel to a conversation (no plan). */
+export type ReelOrigin = 'morning' | 'chat'
 
 export interface EditorialReelRow {
   id: string
@@ -19,7 +37,7 @@ export interface EditorialReelRow {
   plan_date: string
   status: ReelStatus
   source_post_url: string
-  platform: 'instagram' | 'tiktok'
+  platform: ReelSourcePlatform
   account: string
   source_caption: string | null
   source_seconds: number | null
@@ -56,6 +74,32 @@ export interface EditorialReelRow {
   /** ENG-1039 — why the last change could not be made; the previous video stays. */
   edit_error: string | null
   version: number
+  /** ENG-1171 — the watched candidate this reel is made from (its kept download and watch). */
+  candidate_id: string | null
+  origin: ReelOrigin
+  /** ENG-1181 — a chat reel's conversation and the person who asked for it. */
+  conversation_id: string | null
+  requested_by: string | null
+  /** ENG-1182 — a chat reel's request, its usage charge (for the refund) and its step. */
+  chat_request: Record<string, unknown> | null
+  chat_charge: Record<string, unknown> | null
+  chat_stage: 'finding' | 'making' | null
+  /** ENG-1176 — the other watched clips cut in after the lead (`candidate_id`), in order. */
+  montage_candidate_ids: string[] | null
+  /** ENG-1176 — what the finished montage used, per clip (every creator is credited in the caption). */
+  montage_clips: MontageClipRecord[] | null
+  /** ENG-1177 — the cover is the AI-cleaned frame (sent to Instagram as the cover image). */
+  cover_cleaned: boolean | null
+  /** ENG-1177 — the card's line about the cover. */
+  cover_note: string | null
+  /** ENG-1177 — the cleaned cover frame (before the brand layer), kept for later changes; its time in the kept source; what was cleared. */
+  cover_source_path: string | null
+  cover_source_seconds: number | string | null
+  cover_cleared: { bands: Array<{ top: number; bottom: number }>; corners: Array<'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'> } | null
+  /** ENG-1175 — the learned style it was made in; null = the built-in named in `template`. */
+  style_id: string | null
+  /** ENG-1202 — the spoken words, kept once transcribed (see `SubtitleWordsCache`). */
+  subtitle_words?: unknown
 }
 
 /** ENG-1039 — what a reviewer asked to change. Applied by the next making slot. */
@@ -68,6 +112,8 @@ export type ReelEdit =
    * when the link does not name them.
    */
   | { kind: 'swap'; url: string; storage_path?: string; account?: string; requested_by: string; requested_at: string }
+  /** ENG-1175 — re-make the finished video in another of the brand's styles (`builtin:<template>` or a learned style's id). */
+  | { kind: 'style'; ref: string; requested_by: string; requested_at: string }
 
 export const REEL_COLUMNS = `
   id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,
@@ -75,7 +121,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version
+  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared, origin, conversation_id, requested_by, chat_request, chat_charge, chat_stage, subtitle_words
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {
@@ -88,10 +134,13 @@ export interface NewReel {
   workspaceId: string
   planDate: string
   sourcePostUrl: string
-  platform: 'instagram' | 'tiktok'
+  platform: ReelSourcePlatform
   account: string
   sourceCaption: string | null
   sourceSeconds: number | null
+  candidateId?: string | null
+  /** ENG-1176 — the other clips cut in after the lead. */
+  montageCandidateIds?: readonly string[]
 }
 
 /** One row per video item. A second insert for the same item is a no-op (`plan_item_id` UNIQUE). */
@@ -110,6 +159,8 @@ export async function insertReels(service: SupabaseClient, reels: readonly NewRe
         account: reel.account,
         source_caption: reel.sourceCaption,
         source_seconds: reel.sourceSeconds,
+        candidate_id: reel.candidateId ?? null,
+        ...(reel.montageCandidateIds && reel.montageCandidateIds.length > 0 ? { montage_candidate_ids: reel.montageCandidateIds } : {}),
       })),
       { onConflict: 'plan_item_id', ignoreDuplicates: true },
     )
@@ -127,6 +178,8 @@ export async function claimReel(service: SupabaseClient, reelId: string, now: Da
     .update({ status: 'making', claimed_at: now.toISOString(), attempts, updated_at: now.toISOString() })
     .eq('id', reelId)
     .eq('status', 'queued')
+    // ENG-1181 — the morning maker never claims a chat reel (chat makes its own, B1).
+    .eq('origin', 'morning')
     .select(REEL_COLUMNS)
     .maybeSingle()
   if (error) throw new Error(`editorial_reels claim failed: ${error.message}`)

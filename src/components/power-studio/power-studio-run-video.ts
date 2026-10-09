@@ -13,7 +13,7 @@ import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjuts
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import type { Edge } from '@xyflow/react'
-import { seedanceCanvasPorts } from './power-studio-catalog'
+import { seedanceCanvasPorts, videoCanvasPorts } from './power-studio-catalog'
 import {
   FIRST_FRAME_HANDLE,
   isFrameHandle,
@@ -91,6 +91,7 @@ export function hideCanvasVideoSetting(
     (modelId === 'kling-3-0' ||
       modelId === 'kling-3-0-turbo' ||
       modelId === 'kling-3-0-omni' ||
+      modelId === 'minimax-h3-max' ||
       modelId.endsWith('-t2v'))
   ) {
     return true
@@ -465,7 +466,7 @@ export function resolveVideoRunRequest(
 
   const model = AI_VIDEO_MODELS[modelId as ModelId]
   const prompt = resolvePromptForNode(nodeId, nodes, edges)
-  const canvasPorts = seedanceCanvasPorts(node.data.catalogId)
+  const canvasPorts = videoCanvasPorts(node.data.catalogId)
   const firstFrame =
     canvasPorts === 'frames' ? imageOnHandle(nodeId, nodes, edges, FIRST_FRAME_HANDLE) : null
   const lastFrame =
@@ -591,8 +592,8 @@ export function resolveVideoRunRequest(
           ]
         : []),
     ]
-    options.ratio = 'adaptive'
-  } else if (isSeedance2(modelId) && (imageUrls.length > 0 || videoUrls.length > 0)) {
+    if (isSeedance2(modelId)) options.ratio = 'adaptive'
+  } else if ((isSeedance2(modelId) || model.provider === 'minimax') && (imageUrls.length > 0 || videoUrls.length > 0)) {
     const videoRefs: Array<{
       type: 'video'
       url: string

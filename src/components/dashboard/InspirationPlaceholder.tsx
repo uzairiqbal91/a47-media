@@ -15,6 +15,7 @@ interface InspirationPlaceholderProps {
   className?: string
   mediaClassName?: string
   showDetails?: boolean
+  controls?: boolean
 }
 
 export function InspirationPlaceholder({
@@ -29,6 +30,7 @@ export function InspirationPlaceholder({
   className,
   mediaClassName,
   showDetails = true,
+  controls = false,
 }: InspirationPlaceholderProps) {
   const accessibleName = alt ?? `${type} inspiration: ${title}`
   const visualSrc = type === 'audio' ? posterSrc : previewSrc
@@ -39,7 +41,8 @@ export function InspirationPlaceholder({
     <div
       style={width && height ? { aspectRatio: `${width} / ${height}` } : undefined}
       className={cn(
-        'group relative overflow-hidden rounded-[14px] bg-muted lg:h-full',
+        'group relative overflow-hidden rounded-[14px] lg:h-full',
+        type === 'video' ? 'bg-black' : 'bg-muted',
         featured && 'lg:!aspect-auto',
         className,
       )}
@@ -50,12 +53,13 @@ export function InspirationPlaceholder({
           src={previewSrc}
           poster={posterSrc}
           autoPlay
-          muted
+          muted={!controls}
           loop
           playsInline
+          controls={controls}
           preload="metadata"
           className={cn(
-            'h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02]',
+            'h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02] bg-black',
             mediaClassName,
           )}
         />
@@ -73,7 +77,7 @@ export function InspirationPlaceholder({
         />
       )}
 
-      {(type === 'video' || type === 'audio') && (
+      {(!controls && (type === 'video' || type === 'audio')) && (
         <span className="absolute left-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
           {type === 'audio'
             ? <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />

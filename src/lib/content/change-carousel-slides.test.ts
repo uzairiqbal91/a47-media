@@ -453,7 +453,8 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [1], search_again: true, own_photo_path: 'Huawei Mate phone' }, WORKSPACE, OWNER)).not.toHaveProperty('operatorPhoto')
     expect(await refusal(prepareCarouselSlideChange(client, add({ own_photo_path: PHOTO })))).toContain('goes with action "redo"')
     const illustrated = world({ files, runMetadata: { format_intent: { modality: 'carousel', description: 'x', photoPolicy: 'illustrations_only' } } })
-    expect(await refusal(prepareCarouselSlideChange(illustrated.client, redo({ slides: [2], search_again: true })))).toContain('illustrations only')
+    await expect(prepareCarouselSlideChange(illustrated.client, redo({ slides: [2], search_again: true })))
+      .resolves.toMatchObject({ photo: { kind: 'search_again' } })
     const endCard = storedCopy()
     ;(endCard.slides[2] as Row).copy_policy = { archetype_role: 'close_cta' }
     const closing = world({ copy: endCard, files })

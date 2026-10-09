@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ImageIcon,
   Minus,
+  Pause,
+  Play,
   Plus,
   RectangleHorizontal,
   RectangleVertical,
   Square,
   Video,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { InspirationPlaceholder } from "@/components/dashboard/InspirationPlaceholder";
 import {
@@ -26,6 +30,8 @@ import { maxBatchFor, VALID_GPT_SIZES } from "@/lib/ai/ai-image-models";
 import { AI_VIDEO_MODELS } from "@/lib/ai/ai-video-models";
 import { cn } from "@/lib/utils";
 import type { InspirationItem } from "@/lib/dashboard/inspiration-catalog";
+import { openShowcaseCanvas } from "@/app/dashboard/showcase-review/actions";
+import { modelDisplayTitle } from "@/components/dashboard/CreatorNewDirectionHome";
 
 export type InspirationVariation = {
   mode: "image" | "video";
@@ -109,7 +115,7 @@ export function InspirationVariationSheet({
       >
         <section
           aria-label="Inspiration preview"
-          className="relative min-h-0 overflow-hidden bg-neutral-950"
+          className="relative min-h-0 overflow-hidden bg-black flex items-center justify-center"
         >
           <InspirationPlaceholder
             type={item.type}
@@ -120,8 +126,9 @@ export function InspirationVariationSheet({
             width={item.width}
             height={item.height}
             showDetails={false}
-            className="h-full !aspect-auto rounded-none"
-            mediaClassName="object-cover group-hover:scale-100"
+            controls={item.type === 'video'}
+            className="h-full !aspect-auto rounded-none w-full flex items-center justify-center bg-black"
+            mediaClassName={item.type === 'video' ? 'object-contain max-h-full max-w-full bg-black' : 'object-cover group-hover:scale-100'}
           />
           {isAudio && <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-14 sm:px-6">
             <audio aria-label={`Play ${item.title}`} src={item.audioSrc} controls preload="none" className="h-11 w-full" />
@@ -145,19 +152,59 @@ export function InspirationVariationSheet({
                 : 'Use this as a starting point. Adjust the prompt or settings and make it your own.'}
             </DialogDescription>
 
-            <div className="mt-6 space-y-2">
-              <label htmlFor="variation-prompt" className="text-sm font-semibold text-foreground">
-                {isAudio ? 'Prompt used' : 'Your variation'}
-              </label>
+            {(() => {
+              const assetList = item.assets && item.assets.length > 0
+                ? item.assets
+                : item.referenceUrl
+                  ? [{ type: 'image' as const, url: item.referenceUrl, label: 'Reference Image' }]
+                  : [];
+              if (assetList.length === 0) return null;
+              return (
+                <div className="mt-5 space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                    Assets used
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {assetList.map((asset, index) => (
+                      <AssetItem
+                        key={index}
+                        asset={asset}
+                        index={index}
+                        fallbackLabel={assetList.length > 1 ? `Asset ${index + 1}` : 'Reference Image'}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="mt-5 space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor="variation-prompt" className="text-sm font-semibold text-foreground">
+                  {isAudio ? 'Prompt used' : 'Your variation'}
+                </label>
+                {!isAudio && (
+                  <span className="text-[11px] font-medium text-muted-foreground">Prompt used</span>
+                )}
+              </div>
               <textarea
                 id="variation-prompt"
-                aria-label={isAudio ? 'Prompt used' : undefined}
+                aria-label={isAudio ? 'Prompt used' : 'Your variation'}
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
                 readOnly={isAudio}
                 className={cn("min-h-24 w-full resize-none rounded-2xl border border-input bg-transparent px-4 py-3 text-sm leading-relaxed focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30", isAudio && "min-h-48 bg-muted/35")}
               />
             </div>
+
+            {item.videoPrefill && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-full bg-primary/10 px-3 py-1 font-medium text-primary">
+                  {modelDisplayTitle(item.videoPrefill.model)}
+                </span>
+                <span className="rounded-full bg-muted px-3 py-1 text-muted-foreground">{item.videoPrefill.duration}s · {item.videoPrefill.ratio || '16:9'}</span>
+              </div>
+            )}
 
             {isAudio && <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <span className="rounded-full bg-muted px-3 py-1.5">{item.durationSeconds} seconds</span>
@@ -251,6 +298,15 @@ export function InspirationVariationSheet({
           </div>
 
           <div className="flex-shrink-0 px-5 pb-5 sm:px-7 sm:pb-7 lg:px-8 lg:pb-8">
+            {item.id.startsWith('showcase-') ? (
+              <form action={openShowcaseCanvas} className="mb-2">
+                <input type="hidden" name="id" value={item.id.slice('showcase-'.length)} />
+                <input type="hidden" name="prompt" value={prompt} />
+                <Button type="submit" variant="outline" className="min-h-11 w-full rounded-full">
+                  Open in Power Studio
+                </Button>
+              </form>
+            ) : null}
             <Button
               variant="ghost"
               className="mb-2 min-h-11 w-full rounded-full text-muted-foreground hover:text-foreground"
@@ -273,17 +329,19 @@ export function InspirationVariationSheet({
                 shape,
                 count: 1,
                 model: item.videoPrefill.model,
+                ...(item.referenceUrl ? { referenceUrl: item.referenceUrl } : {}),
                 options: {
                   duration: item.videoPrefill.duration,
                   ratio: shape,
                   ...(item.videoPrefill.generateAudio !== null ? { generateAudio: item.videoPrefill.generateAudio } : {}),
+                  ...(item.videoPrefill.options || {}),
                 },
               } : {
                 mode,
                 prompt,
                 shape,
                 count,
-                referenceUrl: item.type === 'video' ? item.posterSrc : item.previewSrc,
+                referenceUrl: item.referenceUrl || (item.type === 'video' ? item.posterSrc : item.previewSrc),
               })}
             >
               Create {isAudio ? 'audio' : mode}
@@ -292,5 +350,166 @@ export function InspirationVariationSheet({
         </section>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function AssetItem({
+  asset,
+  index: _index,
+  fallbackLabel,
+}: {
+  asset: { type?: "image" | "video"; url: string; label?: string };
+  index: number;
+  fallbackLabel: string;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const isVideo = asset.type === "video";
+  const label = asset.label || fallbackLabel;
+  const isEnlarged = isVideo && (isHovered || isPlaying);
+
+  const togglePlay = (e?: React.MouseEvent) => {
+    if (!isVideo) return;
+    if (e) e.stopPropagation();
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (isPlaying) {
+      video.pause();
+      setIsPlaying(false);
+      setIsLocked(false);
+    } else {
+      setIsLocked(true);
+      video.play().then(() => {
+        setIsPlaying(true);
+      }).catch(() => {});
+    }
+  };
+
+  const handleMouseEnter = () => {
+    setIsHovered(true);
+    if (!isVideo || isLocked) return;
+    const video = videoRef.current;
+    if (!video) return;
+    video.play().then(() => {
+      setIsPlaying(true);
+    }).catch(() => {});
+  };
+
+  const handleMouseLeave = () => {
+    setIsHovered(false);
+    if (!isVideo || isLocked) return;
+    const video = videoRef.current;
+    if (!video) return;
+    video.pause();
+    setIsPlaying(false);
+  };
+
+  return (
+    <div
+      className={cn(
+        "group/card flex items-center gap-2.5 rounded-xl border border-border bg-muted/40 p-1.5 pr-3 shadow-xs transition-all duration-300 ease-out",
+        isVideo && "hover:bg-muted/60"
+      )}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      {isVideo ? (
+        <button
+          type="button"
+          onClick={togglePlay}
+          aria-label={isPlaying ? `Pause ${label}` : `Play ${label}`}
+          className={cn(
+            "group/thumb relative shrink-0 overflow-hidden rounded-lg text-left transition-all duration-300 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            isEnlarged ? "h-16 w-28 bg-black shadow-sm ring-1 ring-border/80" : "h-12 w-12 bg-black/10"
+          )}
+        >
+          <video
+            ref={videoRef}
+            src={asset.url}
+            aria-label={label}
+            muted={isMuted}
+            playsInline
+            loop
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              try {
+                e.currentTarget.currentTime = 0.05;
+              } catch {}
+            }}
+            onEnded={() => {
+              setIsPlaying(false);
+              setIsLocked(false);
+            }}
+            className="h-full w-full object-cover transition-all duration-300"
+          />
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30 transition-opacity",
+              isPlaying
+                ? "opacity-0 group-hover/thumb:opacity-100 group-hover/card:opacity-100"
+                : "opacity-100"
+            )}
+          >
+            <div className="flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white shadow-xs backdrop-blur-xs">
+              {isPlaying ? (
+                <Pause className="h-2.5 w-2.5 fill-current" />
+              ) : (
+                <Play className="h-2.5 w-2.5 fill-current ml-0.5" />
+              )}
+            </div>
+          </div>
+        </button>
+      ) : (
+        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-black/10">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={asset.url}
+            alt={label}
+            className="h-full w-full object-cover"
+          />
+        </div>
+      )}
+
+      <div className="flex flex-col text-left">
+        <span className="text-xs font-medium text-foreground">{label}</span>
+        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          {isVideo ? (
+            <>
+              <button
+                type="button"
+                onClick={togglePlay}
+                className="hover:text-foreground text-left transition-colors"
+              >
+                {isPlaying ? "Playing preview" : "Click to play"}
+              </button>
+              {isPlaying && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!videoRef.current) return;
+                    const next = !isMuted;
+                    videoRef.current.muted = next;
+                    setIsMuted(next);
+                  }}
+                  className="inline-flex items-center rounded p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  title={isMuted ? "Unmute" : "Mute"}
+                  aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+                >
+                  {isMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                </button>
+              )}
+            </>
+          ) : (
+            <span>Attached asset</span>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

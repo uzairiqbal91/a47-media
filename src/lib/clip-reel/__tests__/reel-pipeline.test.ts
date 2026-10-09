@@ -49,19 +49,40 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(async () => ({ ok: true })),
   updateOutput: vi.fn(async () => ({ ok: true })),
   keep: vi.fn(async () => ({ videoUrl: 'https://cdn/src.mp4', storagePath: 'o/src.mp4', storageProvider: 'supabase' })),
+  del: vi.fn(async (..._a: unknown[]) => undefined),
+  frame: vi.fn(async (..._a: unknown[]): Promise<Buffer | null> => Buffer.from('frame')),
+  clean: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', costUsd: 0.016, called: true, cleared: { bands: [], corners: ['bottom_right'] } })),
 }))
+vi.mock('../reel-cover-clean', async (orig) => ({ ...(await orig<typeof import('../reel-cover-clean')>()), cleanCoverFrame: mocks.clean, stillToClip: vi.fn(async () => undefined) }))
+const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
+const cropMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
+/** ENG-1176 — a montage's other clips, by candidate id. */
+const memberRows = vi.hoisted(() => ({ value: {} as Record<string, Record<string, unknown>> }))
+const joinMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
+vi.mock('../montage', async (orig) => ({ ...(await orig<typeof import('../montage')>()), joinMontage: joinMock }))
+const styleMock = vi.hoisted(() => ({ resolve: null as null | ((...a: unknown[]) => Promise<unknown>) }))
+vi.mock('../reel-style-store', async (orig) => {
+  const actual = await orig<typeof import('../reel-style-store')>()
+  return { ...actual, resolveReelStyle: (...a: unknown[]) => (styleMock.resolve ? styleMock.resolve(...a) : (actual.resolveReelStyle as (...x: unknown[]) => Promise<unknown>)(...a)) }
+})
+vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: cropMock }))
+vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async (_s: unknown, id: string) => memberRows.value[id] ?? candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
+const chatMocks = vi.hoisted(() => ({ claim: vi.fn(), refund: vi.fn(async (..._a: unknown[]) => undefined), settle: vi.fn(async (..._a: unknown[]) => undefined) }))
+vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: chatMocks.claim, refundChatReel: chatMocks.refund, settleChatReelCharge: chatMocks.settle }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
-vi.mock('@/lib/ingest/social-post-media', () => ({ classifyWatchUrl: () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }), acquireSocialVideo: mocks.acquire }))
-vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe }))
+vi.mock('@/lib/ingest/social-post-media', () => { const classify = () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }); return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
+vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe, extractClipFrame: mocks.frame }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
+const subtitleMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hello', start: 0.4, end: 0.8 }], cost: { provider: 'fal', externalId: 'sub-1', costUsd: 0.002, recorded: true } })))
+vi.mock('../reel-subtitles', async (orig) => ({ ...(await orig<typeof import('../reel-subtitles')>()), transcribeReelWindow: subtitleMock }))
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
 vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
 vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create, updateClipReelContentOutput: mocks.updateOutput }))
-vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep }))
-vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4') }))
+vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep, deleteVideoFromStorage: mocks.del }))
+vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4'), stat: async () => ({ size: 1234 }) }))
 vi.mock('../reel-brand', async (orig) => ({
   ...(await orig<typeof import('../reel-brand')>()),
   loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }),
@@ -80,7 +101,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: usage.refund,
 }))
 
-import { prepareReel } from '../prepare-reel'
+import { montageClipsLeftOut, prepareReel } from '../prepare-reel'
 import { ComposeError } from '../compose-seventy-thirty'
 
 const REEL = {
@@ -91,6 +112,8 @@ const REEL = {
 
 const storyStatus: { value: string; decision: string | null } = { value: 'pending', decision: null }
 const kitStyle: { value: string | null } = { value: null }
+/** Saved styles the database still holds (ENG-1175: a style deleted mid-render is not recorded). */
+const savedStyles = new Set<string>(['style-9'])
 
 function service() {
   const itemUpdates: unknown[] = []
@@ -104,6 +127,7 @@ function service() {
           if (table === 'daily_plans') return { data: { routine_id: 'r1', editorial_routines: { owner_user_id: 'owner-1' } }, error: null }
           if (table === 'client_workspaces') return { data: { name: 'Torchlight 10', brand_kit_id: kitStyle.value ? 'kit-1' : null }, error: null }
           if (table === 'brand_kits') return { data: { reel_template: kitStyle.value }, error: null }
+          if (table === 'brand_reel_styles') return { data: savedStyles.size > 0 ? { id: [...savedStyles][0] } : null, error: null }
           if (table === 'daily_plan_items') {
             if (storyStatus.value === 'read-error') return { data: null, error: { message: 'timeout' } }
             return { data: { execution_status: storyStatus.value, decision: storyStatus.decision }, error: null }
@@ -118,7 +142,10 @@ function service() {
   }
   const downloads: string[] = []
   ;(svc as Record<string, unknown>).storage = {
-    from: (bucket: string) => ({ download: async (path: string) => { downloads.push(`${bucket}/${path}`); return { data: new Blob([new Uint8Array(10)]), error: null } } }),
+    from: (bucket: string) => ({
+      download: async (path: string) => { downloads.push(`${bucket}/${path}`); return { data: new Blob([new Uint8Array(10)]), error: null } },
+      upload: async () => ({ data: {}, error: null }),
+    }),
   }
   return { svc: svc as never, itemUpdates, ledgerInserts, downloads }
 }
@@ -187,6 +214,436 @@ describe('prepareReel', () => {
     expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ template: 'brand_frame' })
     await prepareReel(service().svc, 'reel-1')
     expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ template: 'headline_top' })
+  })
+
+  it('ENG-1180 — a style with subtitles: the window\'s speech is transcribed (its cost on the reel) and drawn; a failure only leaves them out', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'word_highlight' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).toHaveBeenCalledTimes(1)
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: [{ text: 'Hello', start: 0.4, end: 0.8 }] })
+      expect(mocks.update.mock.calls.some((call) => JSON.stringify((call as unknown[])[2]).includes('sub-1'))).toBe(true)
+      // ENG-1202 — the words are kept on the reel, in the kept clip's time.
+      expect(mocks.update.mock.calls.some((call) => JSON.stringify((call as unknown[])[2]).includes('"subtitle_words"'))).toBe(true)
+      subtitleMock.mockResolvedValueOnce({ ok: false, reason: 'transcription failed: HTTP 500' })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: null })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1180 — no subtitles in the style, no transcription', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    subtitleMock.mockClear()
+    await prepareReel(service().svc, 'reel-1')
+    expect(subtitleMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1171 — a chosen candidate\'s reel reuses its kept download and its watch: nothing is paid twice', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'own caption',
+      analysis: okWatch.analysis, window_start: 4, window_end: 28, window_reason: 'watched', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    try {
+      const { svc, downloads } = service()
+      const out = await prepareReel(svc, 'reel-1')
+      expect(out.status).toBe('ready')
+      expect(mocks.acquire).not.toHaveBeenCalled()
+      expect(mocks.watch).not.toHaveBeenCalled()
+      expect(mocks.keep).not.toHaveBeenCalled()
+      expect(downloads).toEqual(['ai_videos/owner-1/vet-src.mp4'])
+      // Still charged as a reel (the watching itself is not charged to the client).
+      expect(usage.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'reel', cents: 4 }))
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ status: 'ready', window_start: 4, window_end: 28, window_reason: 'watched' })
+      // Only the reel's own costs: the candidate's download and watch are counted on the candidate.
+      expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['openrouter', 'ffmpeg'])
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1176 — a montage joins the lead and its other clips, credits every creator, and frees their files', async () => {
+    const row = (id: string, account: string, extra: Record<string, unknown> = {}) => ({
+      id, platform: 'instagram', post_url: `https://www.instagram.com/reel/${id}/`, account, caption: `caption ${id}`, source_caption: `own caption ${id}`,
+      analysis: { ...okWatch.analysis, spoken_words: `words ${id}` }, window_start: 2, window_end: 32, window_reason: 'watched', trim_checked: true, trim_adjustments: [],
+      source_storage_path: `owner-1/${id}.mp4`, source_storage_provider: 'supabase', source_video_url: `https://cdn/${id}.mp4`, ...extra,
+    })
+    candidateRow.value = row('cand-1', '@lead')
+    memberRows.value = {
+      'cand-2': row('cand-2', '@second', { platform: 'x', post_url: 'https://x.com/second/status/1111111111111111113' }),
+      // Its file is gone: left out, the montage goes on with the rest.
+      'cand-3': row('cand-3', '@gone', { source_storage_path: null }),
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2', 'cand-3'] })
+    try {
+      const { svc, downloads, itemUpdates } = service()
+      expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+      expect(downloads).toEqual(expect.arrayContaining(['ai_videos/owner-1/cand-1.mp4', 'ai_videos/owner-1/cand-2.mp4']))
+      expect(mocks.acquire).not.toHaveBeenCalled()
+      expect(mocks.watch).not.toHaveBeenCalled()
+      // Two 30 s windows: each kept whole (60 s), joined once.
+      expect(joinMock).toHaveBeenCalledTimes(1)
+      expect((joinMock.mock.calls[0] as unknown[])[1]).toEqual([{ start: 2, end: 32 }, { start: 2, end: 32 }])
+      // The joined file is drawn on as one clip, from its start.
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 60 })
+      // Both creators are given to the caption writer, with both clips' words.
+      const facts = ((mocks.copy.mock.calls.at(-1) as unknown[])[0] as { facts: Record<string, unknown> }).facts
+      expect(facts).toMatchObject({ account: 'lead', alsoBy: [{ account: 'second', platform: 'x' }] })
+      expect(facts.spokenWords).toMatch(/words cand-1[\s\S]*words cand-2/)
+      // The joined file is the reel's own kept source; both clips' files are freed.
+      expect(mocks.keep).toHaveBeenCalledTimes(1)
+      const freed = itemUpdates.filter((u) => (u as { table: string }).table === 'editorial_video_candidates')
+      // The lead's and the other clip's (the fake store does not remember a file already freed).
+      expect(freed.length).toBeGreaterThanOrEqual(2)
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ status: 'ready', window_start: 0, window_end: 60, window_reason: 'Cut from 2 clips of the same story.' })
+      expect(ready.montage_clips).toEqual([
+        { account: '@lead', platform: 'instagram', post_url: 'https://www.instagram.com/reel/cand-1/', start: 2, end: 32 },
+        { account: '@second', platform: 'x', post_url: 'https://x.com/second/status/1111111111111111113', start: 2, end: 32 },
+      ])
+      // The join's compute is recorded like a render's.
+      expect((ready.cost_refs as Array<{ external_id: string }>).some((r) => r.external_id.includes(':reel-montage:'))).toBe(true)
+    } finally {
+      candidateRow.value = null
+      memberRows.value = {}
+    }
+  })
+
+  it('ENG-1176 — a montage whose join fails is the lead clip alone, not a failed video', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lead', caption: 'c', source_caption: 'c',
+      analysis: okWatch.analysis, window_start: 4, window_end: 28, window_reason: 'watched', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/lead.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/lead.mp4',
+    }
+    memberRows.value = { 'cand-2': { ...candidateRow.value, id: 'cand-2', account: '@second', source_storage_path: 'owner-1/second.mp4' } }
+    joinMock.mockRejectedValueOnce(new Error('ffmpeg exited 1'))
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2'] })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ window_start: 4, window_end: 28 })
+      expect(ready.montage_clips).toBeUndefined()
+      expect(((mocks.copy.mock.calls.at(-1) as unknown[])[0] as { facts: Record<string, unknown> }).facts.alsoBy).toBeUndefined()
+      // Review: the other clip's kept file is not left behind.
+      expect(mocks.del).toHaveBeenCalledWith('owner-1/second.mp4', 'supabase', expect.anything())
+    } finally {
+      candidateRow.value = null
+      memberRows.value = {}
+    }
+  })
+
+  it('ENG-1176 review — the same footage is never cut in twice, and a montage under the minimum is the lead alone', async () => {
+    const row = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, platform: 'instagram', post_url: 'https://www.instagram.com/reel/same/', account: '@a', caption: 'c', source_caption: 'c',
+      analysis: okWatch.analysis, window_start: 0, window_end: 30, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: `owner-1/${id}.mp4`, source_storage_provider: 'supabase', source_video_url: `https://cdn/${id}.mp4`, ...extra,
+    })
+    candidateRow.value = row('cand-1')
+    memberRows.value = { 'cand-2': row('cand-2') }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2'] })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(joinMock).not.toHaveBeenCalled()
+      // Two 3.5 s windows would be a 7 s reel: under the minimum, so the lead is used alone.
+      candidateRow.value = row('cand-1', { window_end: 3.5 })
+      memberRows.value = { 'cand-2': row('cand-2', { post_url: 'https://www.instagram.com/reel/other/', window_end: 3.5 }) }
+      mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1', montage_candidate_ids: ['cand-2'] })
+      await prepareReel(service().svc, 'reel-1')
+      expect(joinMock).not.toHaveBeenCalled()
+    } finally {
+      candidateRow.value = null
+      memberRows.value = {}
+    }
+  })
+
+  it('ENG-1177 — the cover is taken at the main action, cleaned of the clip\'s logo, branded, and sent as the cover image', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, main_action_seconds: 10.5, ownLogoCorners: ['bottom_right'], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] },
+      window_start: 4, window_end: 28, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.cover.mockResolvedValueOnce({ seconds: 6.4, png: Buffer.from('plain'), sharpness: 900 })
+    mocks.frame.mockResolvedValueOnce(Buffer.from('source-frame')).mockResolvedValueOnce(Buffer.from('branded-cover'))
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      // The main action, in reel time (10.5 s in the clip, the reel starting at 4 s).
+      expect((mocks.cover.mock.calls.at(-1) as unknown[])[3]).toBe(6.5)
+      // The SOURCE frame at that moment is what gets cleaned (not the branded reel).
+      expect((mocks.frame.mock.calls[0] as unknown[])[2]).toBeCloseTo(4 + 6.4)
+      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ mask: { bands: [], corners: ['bottom_right'] }, faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
+      // The brand layer is drawn on the cleaned frame by the same renderer, headline shown.
+      expect(mocks.render).toHaveBeenCalledTimes(2)
+      expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 8, ownLogoCorners: [], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] })
+      expect(mocks.store).toHaveBeenCalledWith(expect.objectContaining({ stillBytes: Buffer.from('branded-cover') }))
+      expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ coverCleaned: true, coverSeconds: 6.4 })
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ cover_cleaned: true, cover_note: 'Cover cleaned of text and logos.', cover_source_seconds: 4 + 6.4 })
+      expect(String(ready.cover_source_path)).toMatch(/^owner-1\/reel-cover-src-reel-1-/)
+      // The clean-up's cost is on the reel (so it counts toward the $2 cap).
+      expect((ready.cost_refs as Array<{ external_id: string | null; cost_usd: number | null }>).some((r) => r.cost_usd === 0.016)).toBe(true)
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1177 review — a headline change re-brands the KEPT cleaned frame (no second clean-up); outside a new trim, the plain frame', async () => {
+    const kept = {
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 30, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      analysis: { ...okWatch.analysis, ownLogoCorners: ['bottom_right'] },
+      cover_cleaned: true, cover_source_path: 'owner-1/reel-cover-src-1.png', cover_source_seconds: 12, cover_cleared: { bands: [], corners: ['bottom_right'] },
+    }
+    mocks.claim.mockResolvedValueOnce({ ...kept, edit: { kind: 'headline', headline: 'New words', requested_by: 'u', requested_at: 'now' } })
+    mocks.frame.mockResolvedValueOnce(Buffer.from('branded-cover'))
+    const { svc, downloads } = service()
+    expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+    expect(mocks.clean).not.toHaveBeenCalled()
+    expect(downloads).toContain('ai_videos/owner-1/reel-cover-src-1.png')
+    expect((mocks.cover.mock.calls.at(-1) as unknown[])[3]).toBe(10)
+    // The cover's layout may use the cleared corner.
+    expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ ownLogoCorners: [] })
+    // The cover's time is the kept frame's own (12 s in the source, the reel from 2 s), not a nearby pick.
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: true, cover_seconds: 10 })
+
+    vi.clearAllMocks()
+    mocks.claim.mockResolvedValueOnce({ ...kept, edit: { kind: 'trim', start: 20, end: 40, requested_by: 'u', requested_at: 'now' } })
+    mocks.probe.mockResolvedValue({ durationSeconds: 60, width: 1080, height: 1920, hasAudio: true })
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect(mocks.clean).not.toHaveBeenCalled()
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: 'The cleaned cover is outside the new trim, so the plain frame is used.' })
+  })
+
+  it('ENG-1177 — a clean frame needs no clean-up (no model call); a refused clean-up keeps the plain frame with the reason', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect(mocks.clean).not.toHaveBeenCalled()
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: null })
+
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, analysis: { ...okWatch.analysis, ownLogoCorners: ['top_left'] } })
+    mocks.clean.mockResolvedValueOnce({ png: null, note: 'The clean-up changed a face, so the plain frame is used.', costUsd: 0.016, called: true })
+    mocks.claim.mockResolvedValueOnce({ ...REEL })
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: 'The clean-up changed a face, so the plain frame is used.' })
+  })
+
+  it('ENG-1182 — a chat reel is made from its kept clip: no morning charge or cap, no plan item, its piece in the conversation', async () => {
+    chatMocks.claim.mockResolvedValueOnce({
+      ...REEL, plan_item_id: null, plan_id: null, plan_date: null, origin: 'chat', requested_by: 'user-9', conversation_id: 'conv-1',
+      chat_request: { story: 'Rain' }, chat_charge: { status: 'ok' }, chat_stage: 'making',
+      source_post_url: 'https://x.com/creator/status/1111111111111111112', platform: 'x', account: '@creator',
+      source_storage_path: 'user-9/chat-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/chat-src.mp4',
+      window_start: 3, window_end: 27, window_reason: 'w', trim_checked: true, trim_adjustments: [], analysis: okWatch.analysis,
+    })
+    const { svc, itemUpdates, downloads } = service()
+    const out = await prepareReel(svc, 'reel-1', new Date(), { chat: true })
+    expect(out.status).toBe('ready')
+    expect(mocks.claim).not.toHaveBeenCalled()
+    expect(mocks.spend).not.toHaveBeenCalled()
+    expect(usage.charge).not.toHaveBeenCalled()
+    expect(mocks.acquire).not.toHaveBeenCalled()
+    expect(mocks.watch).not.toHaveBeenCalled()
+    expect(downloads).toEqual(['ai_videos/user-9/chat-src.mp4'])
+    expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ conversationId: 'conv-1', ownerUserId: 'user-9', planItemId: null })
+    // No plan item to link, and the cost keys name the reel.
+    expect(itemUpdates.filter((u) => (u as { table: string }).table === 'daily_plan_items')).toHaveLength(0)
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect((ready.cost_refs as Array<{ external_id: string | null }>).some((r) => r.external_id?.startsWith('reel-1:reel-compose:'))).toBe(true)
+    expect(chatMocks.refund).not.toHaveBeenCalled()
+    // Review: the piece exists → the charge is settled at once (no later failure can refund it).
+    expect(chatMocks.settle).toHaveBeenCalledWith(expect.anything(), 'reel-1', 'out-9')
+  })
+
+  it('ENG-1182 — a chat reel that cannot be made is refunded', async () => {
+    chatMocks.claim.mockResolvedValueOnce({
+      ...REEL, plan_item_id: null, plan_id: null, plan_date: null, origin: 'chat', requested_by: 'user-9', conversation_id: 'conv-1',
+      chat_request: { story: 'Rain' }, chat_charge: { status: 'ok' }, chat_stage: 'making',
+      source_storage_path: 'user-9/chat-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/chat-src.mp4',
+      window_start: 3, window_end: 27, analysis: okWatch.analysis,
+    })
+    mocks.render.mockRejectedValueOnce(new ComposeError('That clip has no sound'))
+    const out = await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })
+    expect(out.status).toBe('failed')
+    expect(chatMocks.refund).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1176 review — a trim that cuts out a whole credited clip is refused', async () => {
+    const clips = [{ account: '@a', platform: 'instagram' as const, post_url: 'u1', start: 0, end: 20 }, { account: '@b', platform: 'x' as const, post_url: 'u2', start: 5, end: 25 }]
+    expect(montageClipsLeftOut(clips, { startSeconds: 0, endSeconds: 40 })).toBe(0)
+    expect(montageClipsLeftOut(clips, { startSeconds: 10, endSeconds: 25 })).toBe(0)
+    expect(montageClipsLeftOut(clips, { startSeconds: 0, endSeconds: 15 })).toBe(1)
+    expect(montageClipsLeftOut(null, { startSeconds: 0, endSeconds: 5 })).toBe(0)
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 0, window_end: 40, source_seconds: 40, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', montage_clips: clips,
+      edit: { kind: 'trim', start: 0, end: 15, requested_by: 'u', requested_at: 'now' },
+    })
+    mocks.probe.mockResolvedValue({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('failed')
+    expect(mocks.render).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1176 review — a style switch never cuts a montage short (its last clips would go, still credited)', async () => {
+    const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'whole', seconds: 4, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'as_written' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 30 }, seenOnScreenSourceTag: false }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Short' }))
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 0, window_end: 55, source_seconds: 55, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      montage_clips: [{ account: '@a', platform: 'instagram', post_url: 'u1', start: 0, end: 30 }, { account: '@b', platform: 'x', post_url: 'u2', start: 0, end: 25 }],
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      const out = await prepareReel(service().svc, 'reel-1')
+      expect(out.status).toBe('failed')
+      expect(mocks.render).not.toHaveBeenCalled()
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1173 — a clean copy is credited to the ORIGINAL creator, and planned clutter is cropped off first', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@cluttered', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, keepClear: [{ top: 0.2, bottom: 0.6, kind: 'face' }], credit: { account: '@creator', post_url: 'https://x.com/creator/status/1111111111111111112', platform: 'x' }, clean_plan: { kind: 'crop', top: 0, bottom: 0.22, note: 'n' } },
+      window_start: 4, window_end: 28, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      // Only the window (4–28 s) with 3 s either side is encoded…
+      expect(cropMock).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/cropped\.mp4$/), { top: 0, bottom: 0.22 }, expect.any(Number), { startSeconds: 1, durationSeconds: 30 })
+      // …the window moves with it, and the cropped file is the reel's own kept source.
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ startSeconds: 3 })
+      expect(mocks.keep).toHaveBeenCalledTimes(1)
+      expect((mocks.copy.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ facts: { account: 'creator', platform: 'x' } })
+      const render = (mocks.render.mock.calls.at(-1) as unknown[])[0] as { keepClear: Array<{ top: number }> }
+      expect(render.keepClear[0].top).toBeCloseTo(0.2 / 0.78)
+      expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ footage: { source_post_url: 'https://x.com/creator/status/1111111111111111112', owner_handle: '@creator' } })
+      // The card names whom the caption credits.
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ account: '@creator', platform: 'x', source_post_url: 'https://x.com/creator/status/1111111111111111112' })
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1175 — a style switch re-renders the kept clip in the chosen style, and the reel records it', async () => {
+    const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'first_seconds', seconds: 3, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'upper' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 20 }, seenOnScreenSourceTag: false }
+    const resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Breaking' }))
+    styleMock.resolve = resolve
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 40, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(resolve).toHaveBeenCalledWith(expect.anything(), 'ws-1', null, 'style-9')
+      // No download and no watch: the kept clip; the style's 20 s limit shortens the 38 s window.
+      expect(mocks.acquire).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, startSeconds: 2, durationSeconds: 20 })
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', window_end: 22 })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1202 — a style switch on a subtitled reel reuses its kept words: no second transcription', async () => {
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'lines' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    subtitleMock.mockClear()
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 30, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      analysis: okWatch.analysis,
+      subtitle_words: { storage_path: 'o/src.mp4', from: 2, to: 30, words: [{ text: 'Kept', start: 3, end: 3.4 }] },
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: [{ text: 'Kept', start: 1, end: 1.4 }] })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1199 review — a change to a finished montage never decides subtitles from the lead alone: kept words or none', async () => {
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'lines' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    const montageReel = {
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 0, window_end: 30, source_seconds: 30, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      analysis: okWatch.analysis,
+      montage_clips: [{ account: '@a', platform: 'instagram', post_url: 'u1', start: 0, end: 15 }, { account: '@b', platform: 'x', post_url: 'u2', start: 0, end: 15 }],
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    }
+    try {
+      subtitleMock.mockClear()
+      mocks.claim.mockResolvedValueOnce({ ...montageReel })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: null })
+      mocks.claim.mockResolvedValueOnce({ ...montageReel, subtitle_words: { storage_path: 'o/src.mp4', from: 0, to: 30, words: [{ text: 'Joined', start: 2, end: 2.5 }] } })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: [{ text: 'Joined', start: 2 }] })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1175 review — a switch to a style that is gone is refused, not made in another look', async () => {
+    styleMock.resolve = vi.fn(async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: null, styleId: null, name: 'Headline on top', wantedMissing: true }))
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 40, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      edit: { kind: 'style', ref: 'style-gone', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      const out = await prepareReel(service().svc, 'reel-1')
+      expect(out.status).toBe('failed')
+      expect(mocks.render).not.toHaveBeenCalled()
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1175 review — a style deleted while the video was made is not recorded on it', async () => {
+    const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'whole', seconds: 4, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'upper' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 60 }, seenOnScreenSourceTag: false }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Breaking' }))
+    savedStyles.clear()
+    mocks.acquire.mockResolvedValue(okAcquire)
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ style_id: null, template: null })
+    } finally {
+      styleMock.resolve = null
+      savedStyles.add('style-9')
+    }
+  })
+
+  it('ENG-1171 — a candidate whose kept download is gone falls back to downloading and watching', async () => {
+    candidateRow.value = { id: 'cand-1', platform: 'instagram', analysis: null, source_storage_path: null }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.acquire.mockResolvedValue(okAcquire)
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(mocks.acquire).toHaveBeenCalledTimes(1)
+      expect(mocks.watch).toHaveBeenCalledTimes(1)
+    } finally {
+      candidateRow.value = null
+    }
   })
 
   it('a failed download is retried once, and BOTH runs are on the row', async () => {

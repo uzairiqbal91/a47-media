@@ -125,6 +125,9 @@ const COPY_WORDS = String.raw`(?:copy|text|words|wording|lines|draft|post)`
 const EXACT_COPY_ASK = new RegExp([
   // Review round 1 — "the exact words FROM the CEO quote" is a quote, not their copy.
   String.raw`\bexact(?:\s+same)?\s+(?:copy|text|words|wording|lines|draft)\b(?!\s+(?:from|of|in)\b)`,
+  // ENG-1163 — "Use only this copy" locks the slides to their sentences. "use only my figures" is
+  // ENG-977 (MATERIAL, not COPY_WORDS) and still lets the writer run.
+  String.raw`\b(?:use|using|keep|paste|put)\s+only\s+(?:${THEIRS}\s+)*${COPY_WORDS}\b`,
   String.raw`\b(?:use|follow|keep|copy|take|paste|stick\s+to)\s+(?:(?:my|our|the|this|these|that|it)\s+)?(?:own\s+)?(?:${COPY_WORDS}\s+)?exactly\b`,
   String.raw`\bword[\s-]for[\s-]word\b`,
   // Review round 1 — never a bare "verbatim" ("quote him verbatim on slide 3").

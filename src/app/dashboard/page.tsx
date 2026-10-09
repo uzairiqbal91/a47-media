@@ -13,8 +13,8 @@ export default async function DashboardPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
   const audioFeature = getAudioSceneFeature()
-  const publishedCardsPromise = loadPublishedShowcaseCards().catch(() => [] as PublishedShowcaseCard[])
   if (isCreatorNewDirectionEnabled()) {
+    const publishedCardsPromise = loadPublishedShowcaseCards().catch(() => [] as PublishedShowcaseCard[])
     return (
       <CreatorNewDirectionHome
         soundSceneEnabled={audioFeature.soundScene}
@@ -27,7 +27,6 @@ export default async function DashboardPage() {
     <DashboardCreatorHome
       soundSceneEnabled={audioFeature.soundScene}
       soundSceneTimingEnabled={audioFeature.timing}
-      publishedCardsPromise={publishedCardsPromise}
     />
   )
 }

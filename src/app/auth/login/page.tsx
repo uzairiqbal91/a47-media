@@ -12,6 +12,7 @@ import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff } from 'lucide-react'
 import { trackEvent } from '@/lib/analytics/gtag'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 function LoginForm() {
   const ui = useAuthLook()
@@ -221,7 +222,7 @@ function LoginForm() {
       <p className={ui.footnote}>
         Don&apos;t have an account?{' '}
         <Link
-          href="/auth/sign-up"
+          href={next === DEFAULT_DASHBOARD_ROUTE ? '/auth/sign-up' : `/auth/sign-up?next=${encodeURIComponent(next)}`}
           className={ui.link}
         >
           Create account

@@ -25,6 +25,12 @@
  * an optional parameter that silently disables the gate when a caller forgets it, or a `null` jsonb
  * treated as "not configured, allow", is how an unlicensed clip ships.
  *
+ * ⚠ This gate is for FOOTAGE inside a carousel or 70/30 piece. The morning's REPOSTED videos
+ * (`clip_reel`) are a separate, wider path since ENG-1172: watch-list accounts with "repost videos"
+ * on, then X and TikTok accounts found by topic search (credible accounts only, owner confirmed,
+ * never one on the brand's never-repost list), every one watched against the brand, credited in the
+ * caption, and approved by a person as a finished video (`video-topup.ts`, `video-hunt.ts`).
+ *
  * ─── The owner is not who you asked for ───
  *
  * Measured: asking for @nasa's three most recent reels returned rows owned by `jeopardy`,
@@ -82,6 +88,8 @@ export const INSTAGRAM_MEDIA_HOST_SUFFIXES = [
 
 export interface InstagramClip {
   videoUrl: string
+  /** ENG-1212 — the separate sound track, when Instagram keeps one (the video file is then silent). */
+  audioUrl?: string
   thumbnailUrl?: string
   /** The handle the ACTOR reports as the owner — never the account that was queried. */
   ownerHandle: string
@@ -300,6 +308,8 @@ export function parseReelItem(row: unknown): InstagramReelCandidate | null {
 
   const videoUrl = str('videoUrl')
   if (!videoUrl) return null
+  // ENG-1212 — some posts keep the sound in a separate file (the picture-only `videoUrl` is silent).
+  const audioUrl = str('audioUrl')
 
   const shortCode = str('shortCode')
   const postUrl = str('url') ?? str('inputUrl')
@@ -311,6 +321,7 @@ export function parseReelItem(row: unknown): InstagramReelCandidate | null {
 
   return {
     videoUrl,
+    ...(audioUrl ? { audioUrl } : {}),
     postUrl,
     ownerHandle,
     thumbnailUrl: str('displayUrl'),

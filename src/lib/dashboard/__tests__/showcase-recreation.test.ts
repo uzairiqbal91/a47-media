@@ -1,0 +1,404 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const {
+  generateGptImage,
+  submitSeedance2Job,
+  submitSeedance25DraftFinal,
+  pollSeedanceJob,
+  downloadAndUploadVideo,
+  uploadImageToStorage,
+  uploadVideoToStorage,
+  safeFetch,
+  burnShowcaseLogo,
+  extractShowcaseFrame,
+  registerOwnedVirtualPortrait,
+  settlePendingLibraryOptions,
+  submitGeneration,
+  getGenerationStatus,
+  studioUrlForVendorFetch,
+} = vi.hoisted(() => ({
+  generateGptImage: vi.fn(),
+  submitSeedance2Job: vi.fn(),
+  submitSeedance25DraftFinal: vi.fn(),
+  pollSeedanceJob: vi.fn(),
+  downloadAndUploadVideo: vi.fn(),
+  uploadImageToStorage: vi.fn(),
+  uploadVideoToStorage: vi.fn(),
+  safeFetch: vi.fn(),
+  burnShowcaseLogo: vi.fn(),
+  extractShowcaseFrame: vi.fn().mockResolvedValue(Buffer.from('frame')),
+  registerOwnedVirtualPortrait: vi.fn(),
+  settlePendingLibraryOptions: vi.fn(),
+  submitGeneration: vi.fn(),
+  getGenerationStatus: vi.fn(),
+  studioUrlForVendorFetch: vi.fn((url: string) => Promise.resolve(url)),
+}))
+
+vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage }))
+vi.mock('@/lib/studio/higgsfield-client', () => ({ submitGeneration, getGenerationStatus }))
+vi.mock('@/lib/storage/studio-signed-playback', () => ({ studioUrlForVendorFetch }))
+vi.mock('@/lib/ai/ai-video-providers', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/ai/ai-video-providers')>('@/lib/ai/ai-video-providers')
+  return {
+    ...actual,
+    submitSeedance2Job,
+    submitSeedance25DraftFinal,
+    pollSeedanceJob,
+    isAllowedVideoUrl: (url: string) => url.startsWith('https://'),
+  }
+})
+vi.mock('@/lib/ai/image-storage', () => ({ uploadImageToStorage }))
+vi.mock('@/lib/ai/byteplus-library', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/ai/byteplus-library')>('@/lib/ai/byteplus-library')
+  return { ...actual, registerOwnedVirtualPortrait, settlePendingLibraryOptions }
+})
+vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch }))
+vi.mock('@/lib/storage/upload-video', () => ({ downloadAndUploadVideo, uploadVideoToStorage }))
+vi.mock('@/lib/dashboard/showcase-logo', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/dashboard/showcase-logo')>('@/lib/dashboard/showcase-logo')
+  return { ...actual, burnShowcaseLogo, extractShowcaseFrame }
+})
+vi.mock('@/lib/dashboard/showcase-logo-exec', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/dashboard/showcase-logo-exec')>('@/lib/dashboard/showcase-logo-exec')
+  return { ...actual, burnShowcaseLogo, extractShowcaseFrame }
+})
+
+import { advanceShowcaseRecreations, hasShowcaseRecreationWork, referencePhotoType } from '../showcase-recreation'
+
+type Row = Record<string, unknown>
+
+function client(rows: Row[]) {
+  return {
+    from() {
+      const filters: Array<(row: Row) => boolean> = []
+      let op: 'select' | 'update' = 'select'
+      let patch: Row = {}
+      let limitN = 100
+      let sortKey: string | null = null
+      const api = {
+        select() { return api },
+        insert(data: Row) { return Promise.resolve({ data, error: null }) },
+        update(next: Row) { op = 'update'; patch = next; return api },
+        eq(col: string, value: unknown) { filters.push((row) => row[col] === value); return api },
+        in(col: string, values: unknown[]) { filters.push((row) => values.includes(row[col])); return api },
+        is(col: string, value: null) { filters.push((row) => row[col] == value); return api },
+        not(col: string, operator: string, value: unknown) {
+          if (operator === 'is') filters.push((row) => row[col] != value)
+          return api
+        },
+        or(expr: string) {
+          filters.push((row) => {
+            if (!expr.includes('generation_claimed_at')) return true
+            if (row.generation_claimed_at == null) return true
+            const quoted = expr.match(/lt\."([^"]+)"/)
+            return quoted ? String(row.generation_claimed_at) < quoted[1] : false
+          })
+          return api
+        },
+        order(col: string) { sortKey = col; return api },
+        limit(count: number) { limitN = count; return api },
+        maybeSingle() {
+          const result = run()
+          return Promise.resolve({ data: result.data[0] ?? null, error: null })
+        },
+        then(resolve: (value: { data: Row[]; error: null }) => void, reject?: (reason: unknown) => void) {
+          return Promise.resolve(run()).then(resolve, reject)
+        },
+      }
+      function run() {
+        let matched = rows.filter((row) => filters.every((filter) => filter(row)))
+        if (sortKey) {
+          const key = sortKey
+          matched = [...matched].sort((a, b) => String(a[key] ?? '').localeCompare(String(b[key] ?? '')))
+        }
+        if (op === 'update') {
+          for (const row of matched) Object.assign(row, patch)
+        }
+        return { data: matched.slice(0, limitN), error: null }
+      }
+      return api
+    },
+  }
+}
+
+function row(overrides: Row = {}): Row {
+  return {
+    id: 'row-1',
+    status: 'generating',
+    prompt: 'Jennifer Lopez walks through the market',
+    settings: {
+      aspectRatio: '9:16',
+      prefillDuration: 9,
+      generateAudio: true,
+      referenceImageUrls: ['https://cdn.example/a.png', 'https://cdn.example/b.png'],
+    },
+    reference_image_url: 'https://cdn.example/a.png',
+    owned_poster_path: '/inspiration/posters/showcase-recipe.webp',
+    owned_prompt: null,
+    byteplus_task_id: null,
+    draft_task_id: null,
+    preview_video_url: null,
+    final_video_url: null,
+    owned_video_url: null,
+    reviewed_by: 'user-1',
+    reviewed_at: '2026-10-05T00:00:00.000Z',
+    generation_claimed_at: null,
+    logo_corner: null,
+    logo_width_ratio: null,
+    logo_margin_px: null,
+    ...overrides,
+  }
+}
+
+describe('showcase recreation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    safeFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'image/png' },
+      arrayBuffer: async () => Uint8Array.from([1, 2, 3]).buffer,
+    })
+    generateGptImage.mockResolvedValue({ buffer: Buffer.from('png'), contentType: 'image/png' })
+    uploadImageToStorage.mockResolvedValue('https://cdn.example/our-still.png')
+    submitSeedance2Job.mockResolvedValue('draft-task-1')
+    submitSeedance25DraftFinal.mockResolvedValue('final-task-1')
+    downloadAndUploadVideo.mockImplementation(async ({ rowId }: { rowId: string }) => ({
+      ok: true,
+      videoUrl: String(rowId).includes('-final') ? 'https://cdn.example/final.mp4' : 'https://cdn.example/preview.mp4',
+    }))
+    uploadVideoToStorage.mockResolvedValue({ videoUrl: 'https://cdn.example/logo.mp4' })
+    burnShowcaseLogo.mockResolvedValue(Buffer.from('mp4'))
+  })
+
+  it('submits a 480p draft from every source still and does not publish', async () => {
+    const stored = row()
+    const result = await advanceShowcaseRecreations(client([stored]) as never)
+    expect(result).toEqual({ published: 0, failed: 0, preview: 0, held: 0 })
+    expect(generateGptImage.mock.calls[0]?.[4]).toHaveLength(2)
+    expect(submitSeedance2Job).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringMatching(/do not copy a name/i),
+      expect.objectContaining({
+        draft: true,
+        resolution: '480p',
+        watermark: false,
+        references: [{ type: 'image', role: 'reference_image', url: 'https://cdn.example/our-still.png' }],
+      }),
+    )
+    expect(submitSeedance25DraftFinal).not.toHaveBeenCalled()
+    expect(stored.status).toBe('generating')
+    expect(stored.byteplus_task_id).toBe('draft-task-1')
+    expect(stored.draft_task_id).toBe('draft-task-1')
+    expect(stored.owned_video_url).toBeNull()
+  })
+
+  it('retries a real-person block once through a virtual portrait', async () => {
+    submitSeedance2Job
+      .mockRejectedValueOnce(new Error('Seedance 2.0 submit failed: 400 {"error":{"code":"InputImageSensitiveContentDetected.PrivacyInformation"}}'))
+      .mockResolvedValueOnce('draft-task-portrait')
+    registerOwnedVirtualPortrait.mockResolvedValue({ id: 'lib-1', status: 'active', reused: false, rejected: false })
+    settlePendingLibraryOptions.mockResolvedValue({
+      state: 'ready',
+      options: { references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }] },
+    })
+    const stored = row({ owned_poster_path: 'https://cdn.example/storage/v1/object/public/ai-generated-images/showcase/row-1.png' })
+    const db = client([stored]) as ReturnType<typeof client> & {
+      storage: { from: (bucket: string) => { download: () => Promise<{ data: Blob; error: null }>; upload: () => Promise<{ error: null }>; createSignedUrl: () => Promise<{ data: { signedUrl: string }; error: null }> } }
+    }
+    db.storage = {
+      from() {
+        return {
+          download: async () => ({ data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }),
+          upload: async () => ({ error: null }),
+          createSignedUrl: async () => ({ data: { signedUrl: 'https://cdn.example/signed-sheet.png' }, error: null }),
+        }
+      },
+    }
+    const result = await advanceShowcaseRecreations(db as never)
+    expect(result).toEqual({ published: 0, failed: 0, preview: 0, held: 0 })
+    expect(registerOwnedVirtualPortrait).toHaveBeenCalledTimes(1)
+    expect(submitSeedance2Job).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({
+        draft: true,
+        references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
+      }),
+    )
+    expect(stored.status).toBe('generating')
+    expect(stored.byteplus_task_id).toBe('draft-task-portrait')
+  })
+
+  it('stores the finished draft as a preview and leaves Home empty', async () => {
+    pollSeedanceJob.mockResolvedValue({ status: 'succeeded', videoUrl: 'https://vendor.example/draft.mp4' })
+    const stored = row({
+      owned_poster_path: 'https://cdn.example/our-still.png',
+      byteplus_task_id: 'draft-task-1',
+      draft_task_id: 'draft-task-1',
+    })
+    const result = await advanceShowcaseRecreations(client([stored]) as never)
+    expect(result.preview).toBe(1)
+    expect(result.published).toBe(0)
+    expect(stored.status).toBe('preview')
+    expect(stored.preview_video_url).toBe('https://cdn.example/preview.mp4')
+    expect(stored.owned_video_url).toBeNull()
+    expect(submitSeedance2Job).not.toHaveBeenCalled()
+  })
+
+  it('promotes the saved draft id to 1080p without sending the prompt again', async () => {
+    const stored = row({
+      status: 'finalizing',
+      owned_poster_path: 'https://cdn.example/our-still.png',
+      draft_task_id: 'draft-task-1',
+      byteplus_task_id: null,
+    })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(submitSeedance2Job).not.toHaveBeenCalled()
+    expect(submitSeedance25DraftFinal).toHaveBeenCalledWith('dreamina-seedance-2-5-260628', 'draft-task-1', {
+      safetyIdentifier: 'user-1',
+    })
+    expect(stored.byteplus_task_id).toBe('final-task-1')
+    expect(stored.status).toBe('finalizing')
+  })
+
+  it('submits a 1080p job for genjutsu motion transfer', async () => {
+    submitGeneration.mockResolvedValue({ requestId: 'higgs-req-1' })
+    const stored = row({
+      status: 'finalizing',
+      model_key: 'genjutsu-motion-transfer',
+      preview_video_url: 'https://cdn.example/draft.mp4',
+      settings: {
+        sourceVideoUrl: 'https://cdn.example/source.mp4',
+        referenceImageUrls: ['https://cdn.example/ref.png'],
+      },
+    })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(submitGeneration).toHaveBeenCalledWith(
+      'higgsfield/genjutsu/motion-transfer/v1.0',
+      expect.objectContaining({
+        video_url: 'https://cdn.example/source.mp4',
+        resolution: '1080p',
+        image_urls: ['https://cdn.example/ref.png'],
+      }),
+      undefined,
+      { allowMissingPrompt: true },
+    )
+    expect(stored.byteplus_task_id).toBe('higgs-req-1')
+    expect(stored.status).toBe('finalizing')
+  })
+
+  it('finishes a 1080p genjutsu job into held status off Home', async () => {
+    getGenerationStatus.mockResolvedValue({
+      status: 'completed',
+      outputUrls: ['https://vendor.example/genjutsu-1080p.mp4'],
+      error: null,
+      raw: {},
+    })
+    const stored = row({
+      status: 'finalizing',
+      model_key: 'genjutsu-motion-transfer',
+      byteplus_task_id: 'higgs-req-1',
+    })
+    const result = await advanceShowcaseRecreations(client([stored]) as never)
+    expect(result).toMatchObject({ published: 0, held: 1 })
+    expect(stored.status).toBe('held')
+    expect(stored.final_video_url).toBe('https://cdn.example/final.mp4')
+    expect(stored.owned_video_url).toBeNull()
+  })
+
+  it('holds the 1080p file off Home when the logo is not confirmed', async () => {
+    pollSeedanceJob.mockResolvedValue({ status: 'succeeded', videoUrl: 'https://vendor.example/final.mp4' })
+    const stored = row({
+      status: 'finalizing',
+      byteplus_task_id: 'final-task-1',
+      draft_task_id: 'draft-task-1',
+      owned_poster_path: 'https://cdn.example/our-still.png',
+    })
+    const result = await advanceShowcaseRecreations(client([stored]) as never)
+    expect(result).toMatchObject({ published: 0, held: 1 })
+    expect(stored.status).toBe('held')
+    expect(stored.final_video_url).toBe('https://cdn.example/final.mp4')
+    expect(stored.owned_video_url).toBeNull()
+    expect(stored.logo_corner).toBe('top-right')
+    expect(stored.logo_width_ratio).toBe(0.3)
+    expect(stored.logo_margin_px).toBe(48)
+    expect(burnShowcaseLogo).not.toHaveBeenCalled()
+    expect((stored.settings as { resolution?: string; width?: number; height?: number }).resolution).toBe('1080p')
+    expect((stored.settings as { width?: number; height?: number }).width).toBe(1080)
+    expect((stored.settings as { height?: number }).height).toBe(1920)
+  })
+
+  it('reads a supabase reference whose url is missing /storage/v1', async () => {
+    const broken = 'https://proj.supabase.co/object/public/ai-generated-images/showcase/ref.png'
+    const repaired = 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/showcase/ref.png'
+    const stored = row({
+      reference_image_url: broken,
+      settings: {
+        aspectRatio: '16:9',
+        prefillDuration: 5,
+        generateAudio: true,
+        referenceImageUrls: [broken],
+      },
+    })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(safeFetch).toHaveBeenCalledWith(repaired, expect.anything())
+    expect(submitSeedance2Job).toHaveBeenCalled()
+  })
+
+  it('marks a missing still or a thrown submit as failed', async () => {
+    const missing = row({ reference_image_url: null, settings: { aspectRatio: '9:16', prefillDuration: 9, generateAudio: true } })
+    await advanceShowcaseRecreations(client([missing]) as never)
+    expect(missing.status).toBe('failed')
+
+    submitSeedance2Job.mockRejectedValueOnce(new Error('Seedance timed out'))
+    const thrown = row({ id: 'row-2', owned_poster_path: 'https://cdn.example/our-still.png' })
+    await advanceShowcaseRecreations(client([thrown]) as never)
+    expect(thrown.status).toBe('failed')
+    expect(submitSeedance2Job).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the row generating when the poll cannot be reached', async () => {
+    pollSeedanceJob.mockRejectedValue(new Error('network'))
+    const stored = row({ byteplus_task_id: 'draft-task-1', draft_task_id: 'draft-task-1' })
+    const result = await advanceShowcaseRecreations(client([stored]) as never)
+    expect(result.failed).toBe(0)
+    expect(stored.status).toBe('generating')
+  })
+
+  it('publishes only after the logo settings are stored and the mark is burned', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => Uint8Array.from([9, 9]).buffer,
+    })))
+    const stored = row({
+      status: 'held',
+      final_video_url: 'https://v3b.fal.media/files/final.mp4',
+      logo_corner: 'bottom-right',
+      logo_width_ratio: 0.12,
+      logo_margin_px: 16,
+      byteplus_task_id: 'final-task-1',
+      model_key: 'seedance-2-5',
+    })
+    const result = await advanceShowcaseRecreations(client([stored]) as never)
+    expect(result.published).toBe(1)
+    expect(burnShowcaseLogo).toHaveBeenCalledWith(expect.objectContaining({ corner: 'bottom-right', widthRatio: 0.12, marginPx: 16, modelKey: 'seedance-2-5' }))
+    expect(stored.status).toBe('published')
+    expect(stored.owned_video_url).toBe('https://cdn.example/logo.mp4')
+    vi.unstubAllGlobals()
+  })
+
+  it('does not treat a held file without a logo as work', async () => {
+    const stored = row({ status: 'held', final_video_url: 'https://cdn.example/final.mp4' })
+    await expect(hasShowcaseRecreationWork(client([stored]) as never)).resolves.toBe(false)
+  })
+})
+
+describe('reference photo type', () => {
+  it('accepts a PNG that a CDN labels as binary', () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    expect(referencePhotoType(png, 'binary/octet-stream')).toBe('image/png')
+    expect(referencePhotoType(Buffer.from('not-a-photo'), 'binary/octet-stream')).toBeNull()
+  })
+})

@@ -14,8 +14,8 @@ import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 const { accountCount } = vi.hoisted(() => ({ accountCount: vi.fn(() => 2) }))
 vi.mock('@/lib/ai/byteplus-accounts', () => ({ getAccountCount: accountCount }))
 
-const allAvailable = { byteplus: true, google: true, dashscope: true, kling: true, higgsfield: false }
-const noneAvailable = { byteplus: false, google: false, dashscope: false, kling: false, higgsfield: false }
+const allAvailable = { byteplus: true, google: true, dashscope: true, kling: true, minimax: false, higgsfield: false }
+const noneAvailable = { byteplus: false, google: false, dashscope: false, kling: false, minimax: false, higgsfield: false }
 function inputs(...types: Array<'image' | 'video' | 'audio'>): AutoVideoInputs {
   return {
     prompt: 'A quiet tracking shot',
@@ -92,8 +92,8 @@ describe('Auto capability policy', () => {
 
   it('makes an explicit decision for every visible model', () => {
     const visible = getVisibleModelGroups().flatMap(group => group.models)
-    const manualOnly = visible.filter(id => id.startsWith('genjutsu-'))
-    expect(manualOnly).toEqual(['genjutsu-motion-transfer', 'genjutsu-object-swap', 'genjutsu-restyle'])
+    const manualOnly = visible.filter(id => id.startsWith('genjutsu-') || id.startsWith('minimax-'))
+    expect(manualOnly).toEqual(['minimax-h3-max', 'minimax-h3-max-reference', 'genjutsu-motion-transfer', 'genjutsu-object-swap', 'genjutsu-restyle'])
     expect(visible.filter(id => !manualOnly.includes(id)).sort()).toEqual(Object.keys(AUTO_VIDEO_CAPABILITIES).sort())
     expect(() => normalizeAutoVideoCandidate(candidate('genjutsu-restyle', 'create'), inputs(), allAvailable)).toThrow()
     const fixtures = [
@@ -127,12 +127,12 @@ describe('Auto capability policy', () => {
     vi.stubEnv('DASHSCOPE_API_KEY', '')
     vi.stubEnv('GEMINI_API_KEY', 'gemini-test-key')
     vi.stubEnv('KLING_API_KEY', '')
-    expect(getAutoVideoModelAvailability()).toEqual({ byteplus: true, google: true, dashscope: false, kling: false, higgsfield: false })
+    expect(getAutoVideoModelAvailability()).toEqual({ byteplus: true, google: true, dashscope: false, kling: false, minimax: false, higgsfield: false })
     accountCount.mockReturnValue(0)
     vi.stubEnv('DASHSCOPE_API_KEY', 'dashscope-test-key')
     vi.stubEnv('GEMINI_API_KEY', '')
     vi.stubEnv('KLING_API_KEY', 'kling-test-key')
-    expect(getAutoVideoModelAvailability()).toEqual({ byteplus: false, google: false, dashscope: true, kling: true, higgsfield: false })
+    expect(getAutoVideoModelAvailability()).toEqual({ byteplus: false, google: false, dashscope: true, kling: true, minimax: false, higgsfield: false })
   })
 
   it('rejects omitted, duplicate, out-of-range, wrong-type and mismatched-operation assignments', () => {

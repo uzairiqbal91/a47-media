@@ -1,7 +1,7 @@
 import { Fraunces, Inter, Roboto } from 'next/font/google'
 
-// The Mission Control client preview brings its own header and footer, so it sits outside the
-// (marketing) group and its B2B chrome, like the signed-out homepage in (landing).
+// The Mission Control client preview brings its own header and footer. It lives under /mission-control
+// but outside the (staff) group, so the staff gate and its chrome never wrap it.
 // Fraunces carries the headlines, with italics for the rust words; Inter adds its italic for the closing
 // line and the channel labels; Roboto is only for the LinkedIn post preview. Only this route loads them.
 const fraunces = Fraunces({

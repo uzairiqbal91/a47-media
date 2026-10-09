@@ -319,8 +319,8 @@ export interface ProbedMedia {
  * NON-ZERO by design ("At least one output file must be specified"), so a throw here is the normal
  * path and the stderr it carries is the payload.
  */
-export async function probeMedia(path: string): Promise<ProbedMedia> {
-  const binary = ffmpegBinaryPath()
+export async function probeMedia(path: string, binaryPath?: string | null): Promise<ProbedMedia> {
+  const binary = (binaryPath && existsSync(binaryPath) ? binaryPath : null) ?? ffmpegBinaryPath()
   if (!binary) throw new Error('ffmpeg binary is unavailable')
   let stderr = ''
   try {

@@ -714,3 +714,62 @@ describe('runVideoGeneration', () => {
     expect(result).toEqual({ ok: false, message: 'moderation' })
   })
 })
+
+describe('MiniMax H3 blocks', () => {
+  it('builds a prompt-only H3 Max request with no references', () => {
+    const entry = findCatalogEntry('video-minimax-h3-max')!
+    expect(entry.modelId).toBe('minimax-h3-max')
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'a lighthouse at dusk'
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.model).toBe('minimax-h3-max')
+    expect(resolved.request.options.references).toBeUndefined()
+  })
+
+  it('sends H3 Max first and last frames as frame roles without forcing adaptive ratio', () => {
+    const entry = findCatalogEntry('video-minimax-h3-max')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'from both stills'
+    const nodes = [
+      node('v', data),
+      node('start', { kind: 'uploadImage', previewUrl: 'https://cdn/start.png', status: 'done' }),
+      node('end', { kind: 'uploadImage', previewUrl: 'https://cdn/end.png', status: 'done' }),
+    ]
+    const resolved = resolveVideoRunRequest('v', nodes, [
+      { id: 'e1', source: 'start', target: 'v', targetHandle: 'first-frame' },
+      { id: 'e2', source: 'end', target: 'v', targetHandle: 'last-frame' },
+    ])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.ratio).not.toBe('adaptive')
+    expect(resolved.request.options.references).toEqual([
+      { type: 'image', url: 'https://cdn/start.png', role: 'first_frame', fileName: 'first_frame.jpg' },
+      { type: 'image', url: 'https://cdn/end.png', role: 'last_frame', fileName: 'last_frame.jpg' },
+    ])
+  })
+
+  it('sends H3 Reference images and clips from reference ports', () => {
+    const entry = findCatalogEntry('video-minimax-h3-max-reference')!
+    expect(entry.modelId).toBe('minimax-h3-max-reference')
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'in the style of the clip'
+    const nodes = [
+      node('v', data),
+      node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/ref.png', status: 'done' }),
+      node('vid', { kind: 'uploadVideo', previewUrl: 'https://cdn/clip.mp4', status: 'done', durationSec: 6 }),
+    ]
+    const resolved = resolveVideoRunRequest('v', nodes, [
+      { id: 'e1', source: 'img', target: 'v', targetHandle: 'ref-1' },
+      { id: 'e2', source: 'vid', target: 'v', targetHandle: 'ref-2' },
+    ])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.model).toBe('minimax-h3-max-reference')
+    expect(resolved.request.options.references).toEqual([
+      { type: 'image', url: 'https://cdn/ref.png', role: 'reference_image', fileName: 'ref_1.jpg' },
+      { type: 'video', url: 'https://cdn/clip.mp4', role: 'reference_video', fileName: 'ref_video_1.mp4', durationSec: 6 },
+    ])
+  })
+})

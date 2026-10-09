@@ -9,6 +9,7 @@ import {
   Heart,
   Pencil,
   RotateCcw,
+  Sparkles,
   Video,
   WandSparkles,
   X,
@@ -36,6 +37,10 @@ import { referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
 import { cn } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
+import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl";
+import { canOpenShowcaseReview, canReviewShowcase } from "@/lib/dashboard/showcase-reviewers";
+import { promoteToShowcaseAction } from "@/app/dashboard/showcase-review/actions";
 
 export type VideoPreviewItem = Omit<MediaLibraryItem, "type"> & {
   type: "video";
@@ -56,6 +61,8 @@ export type VideoPreviewDialogProps = {
   onPrefill: (item: VideoPreviewItem) => void | Promise<void>;
   onPromoted?: (videoId: string) => void | Promise<void>;
   onCloseAutoFocus?: PreviewDialogShellProps["onCloseAutoFocus"];
+  canShowcase?: boolean;
+  onPromoteToShowcase?: (item: VideoPreviewItem) => Promise<void>;
   /** New Direction: the prompt sits in the shared recipe box (copy in its corner) and settings read as chips (ENG-1064). */
   appearance?: "live" | "new-direction";
 };
@@ -101,13 +108,39 @@ function videoReferences(
     references.push({ kind, label, url });
   };
 
-  add(
-    "image",
-    "First frame",
-    options.firstFrameUrl ?? options.referenceImageUrl,
-  );
+  add("image", "First frame", options.firstFrameUrl);
   add("image", "Last frame", options.lastFrameUrl);
   add("image", "Input image", options.imgUrl ?? options.img_url);
+
+  // Uploaded / source video (e.g. Genjutsu motion transfer, Kling motion, etc.)
+  add(
+    "video",
+    "Uploaded video",
+    options.videoUrl ??
+      options.sourceVideoUrl ??
+      options.inputVideoUrl ??
+      options.source_video_url ??
+      options.input_video_url,
+  );
+
+  // Uploaded images (e.g. Genjutsu face/character images, multiple reference images)
+  const imageUrls = options.imageUrls;
+  if (Array.isArray(imageUrls)) {
+    imageUrls.forEach((url, index) => {
+      add(
+        "image",
+        imageUrls.length === 1
+          ? "Uploaded image"
+          : `Uploaded image ${index + 1}`,
+        url,
+      );
+    });
+  }
+  add(
+    "image",
+    "Uploaded image",
+    options.imageUrl ?? options.inputImageUrl ?? options.referenceImageUrl,
+  );
 
   if (Array.isArray(options.media)) {
     options.media.forEach((value, index) => {
@@ -201,8 +234,32 @@ function callbackMessage(reason: unknown, fallback: string): string {
 function ReferencePreview({ reference, tone = "light" }: { reference: VideoReference; tone?: "light" | "stage" }) {
   const stage = tone === "stage";
   const [unavailable, setUnavailable] = useState(false);
+  const [displayUrl, setDisplayUrl] = useState(reference.url);
 
-  useEffect(() => setUnavailable(false), [reference.url]);
+  useEffect(() => {
+    setUnavailable(false);
+    setDisplayUrl(reference.url);
+
+    if (
+      reference.url &&
+      reference.url.includes("/ai_videos/") &&
+      !reference.url.includes("token=")
+    ) {
+      const { bucket, path } = parseSupabaseVideoUrl(reference.url);
+      if (bucket && path && path !== reference.url) {
+        try {
+          const supabase = createClient();
+          void supabase.storage
+            .from(bucket)
+            .createSignedUrl(path, 3600)
+            .then(({ data }) => {
+              if (data?.signedUrl) setDisplayUrl(data.signedUrl);
+            })
+            .catch(() => {});
+        } catch {}
+      }
+    }
+  }, [reference.url]);
 
   const fallback = (
     <span
@@ -218,7 +275,7 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
     </span>
   );
 
-  if (!reference.url) {
+  if (!displayUrl) {
     return (
       <div className="flex w-16 flex-col items-center gap-1 text-center">
         {fallback}
@@ -231,7 +288,7 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
 
   return (
     <a
-      href={reference.url}
+      href={displayUrl}
       target="_blank"
       rel="noopener noreferrer"
       className="flex w-16 flex-col items-center gap-1 text-center"
@@ -239,7 +296,7 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
       {reference.kind === "image" && !unavailable ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={reference.url}
+          src={displayUrl}
           alt={reference.label}
           loading="lazy"
           decoding="async"
@@ -248,11 +305,16 @@ function ReferencePreview({ reference, tone = "light" }: { reference: VideoRefer
         />
       ) : reference.kind === "video" && !unavailable ? (
         <video
-          src={reference.url}
+          src={displayUrl}
           aria-label={reference.label}
           muted
           playsInline
           preload="metadata"
+          onLoadedMetadata={(e) => {
+            try {
+              e.currentTarget.currentTime = 0.05;
+            } catch {}
+          }}
           onError={() => setUnavailable(true)}
           className={stage ? "h-14 w-14 rounded-control object-cover" : "h-14 w-14 rounded-[12px] border border-border object-cover"}
         />
@@ -278,6 +340,8 @@ export function VideoPreviewDialog({
   onPrefill,
   onPromoted,
   onCloseAutoFocus,
+  canShowcase: canShowcaseProp,
+  onPromoteToShowcase,
   appearance = "live",
 }: VideoPreviewDialogProps) {
   const newDirection = appearance === "new-direction";
@@ -291,10 +355,35 @@ export function VideoPreviewDialog({
   const [prefilling, setPrefilling] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [elapsed, setElapsed] = useState("");
+  const [canShowcaseUser, setCanShowcaseUser] = useState(Boolean(canShowcaseProp));
+  const [showcaseState, setShowcaseState] = useState<"idle" | "promoting" | "success">("idle");
+  const [showcaseMessage, setShowcaseMessage] = useState<string | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savingTitleRef = useRef(false);
   const skipBlurRef = useRef(false);
   const prefillingRef = useRef(false);
+
+  useEffect(() => {
+    if (canShowcaseProp != null) {
+      setCanShowcaseUser(canShowcaseProp);
+      return;
+    }
+    try {
+      const supabase = createClient();
+      void supabase.auth.getUser().then(async ({ data }) => {
+        const email = data?.user?.email
+        if (email && canReviewShowcase(email)) {
+          setCanShowcaseUser(true)
+          return
+        }
+        if (!data?.user) return
+        const { data: isStaff } = await supabase.rpc('is_staff', { uid: data.user.id })
+        if (canOpenShowcaseReview({ email, isStaff: isStaff === true })) {
+          setCanShowcaseUser(true)
+        }
+      }).catch(() => {});
+    } catch {}
+  }, [canShowcaseProp]);
 
   useEffect(() => {
     setEditing(false);
@@ -306,6 +395,8 @@ export function VideoPreviewDialog({
     setCancelling(false);
     setPrefilling(false);
     setPromoting(false);
+    setShowcaseState("idle");
+    setShowcaseMessage(null);
     prefillingRef.current = false;
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
   }, [item.isFavorite, item.key, item.title]);
@@ -466,6 +557,42 @@ export function VideoPreviewDialog({
     }
   }
 
+  const promoteToShowcase = async () => {
+    if (showcaseState === "promoting") return;
+    setShowcaseState("promoting");
+    setShowcaseMessage(null);
+    setActionError(null);
+    try {
+      if (onPromoteToShowcase) {
+        await onPromoteToShowcase(item);
+      } else {
+        const formData = new FormData();
+        formData.set("generationId", item.id);
+        formData.set("modelKey", item.model || "");
+        formData.set("title", item.title || "");
+        formData.set("prompt", item.prompt || "");
+        if (item.durationSeconds) formData.set("duration", String(item.durationSeconds));
+        const opts = (item.videoOptions || {}) as Record<string, unknown>;
+        const ratio =
+          typeof opts.ratio === "string"
+            ? opts.ratio
+            : typeof opts.aspect_ratio === "string"
+              ? opts.aspect_ratio
+              : null;
+        if (ratio) formData.set("aspectRatio", ratio);
+
+        await promoteToShowcaseAction(formData);
+      }
+      setShowcaseState("success");
+      setShowcaseMessage("Added to showcase! Logo branded and published.");
+    } catch (reason) {
+      setShowcaseState("idle");
+      setActionError(
+        callbackMessage(reason, "Could not put video into showcase."),
+      );
+    }
+  };
+
   const deleteVideo = async () => {
     setActionError(null);
     await onDelete(item);
@@ -604,6 +731,30 @@ export function VideoPreviewDialog({
           }}
           variant="default"
         />
+      )}
+      {canShowcaseUser && completed && item.mediaUrl && (
+        <div className="mt-2">
+          <PreviewActionButton
+            action={{
+              label:
+                showcaseState === "promoting"
+                  ? "Branding & adding to showcase…"
+                  : showcaseState === "success"
+                    ? "In Showcase ✓"
+                    : "Put into Showcase",
+              icon: Sparkles,
+              onSelect: () => void promoteToShowcase(),
+              disabled:
+                showcaseState === "promoting" || showcaseState === "success",
+            }}
+            variant={showcaseState === "success" ? "outline" : "default"}
+          />
+          {showcaseMessage && (
+            <p className="mt-1 text-center text-xs font-medium text-primary">
+              {showcaseMessage}
+            </p>
+          )}
+        </div>
       )}
       {canPromote && (
         <div className={cn(item.mediaUrl && "mt-2")}>

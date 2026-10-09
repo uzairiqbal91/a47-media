@@ -117,6 +117,8 @@ import {
   ownCopyUnresolvedRefusal,
   persistOwnCopyArticle,
 } from './own-copy-grounding'
+import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
+import { executeReelStatus } from '@/lib/agent/make-reel-tool'
 import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
@@ -163,6 +165,7 @@ import {
   classifyWatchUrl,
   type SocialPostMedia,
   type SocialPostSlide,
+  type WatchPlatform,
   type WatchTarget,
 } from '@/lib/ingest/social-post-media'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
@@ -943,6 +946,10 @@ export async function executeAgentTool(
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
+
+      // ENG-1182 — the chat reels asked for in this conversation, and how each is going.
+      case 'reel_status':
+        return await executeReelStatus(scoped, serviceClient, conversationId ?? null) as never
 
       case 'get_carousel_layer_decompositions':
         return await executeGetCarouselLayerDecompositions(validatedArgs, scoped)
@@ -2806,6 +2813,10 @@ async function executeReviewContent(
     : null
   if (ownCopyRefused) return { success: false, error: ownCopyRefused }
 
+  // ENG-1181 — a finished video (a clip reel, morning or chat) is approved by a person, never here.
+  const videoRefused = action === 'approve' ? agentVideoApprovalRefusal((contentOutput as { content?: unknown }).content) : null
+  if (videoRefused) return { success: false, error: videoRefused }
+
   const updates: Record<string, unknown> = {
     review_status: action === 'approve' ? 'approved' : 'rejected',
     reviewed_by: userId,
@@ -4644,7 +4655,7 @@ export async function executeWatchVideo(
     // For an upload the identity IS the workspace path — never the signed URL, whose token must not
     // reach the transcript (R20).
     let sourceUrl = uploaded ? uploaded.path : target!.url
-    let platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook' | 'upload' = uploaded ? 'upload' : target!.platform
+    let platform: WatchPlatform | 'upload' = uploaded ? 'upload' : target!.platform
     let platformMeta: { author?: string; caption?: string; duration_seconds?: number } = {}
 
     if (uploaded) {

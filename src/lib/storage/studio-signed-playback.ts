@@ -48,11 +48,96 @@ export function imageObjectPathForSign(row: {
   return studioObjectPathFromPublicUrl(row.image_url, AI_IMAGE_BUCKET, row.publisher_id)
 }
 
+function extractOptionStoragePaths(options: unknown): { bucket: string; path: string }[] {
+  if (!options || typeof options !== 'object') return []
+  const opts = options as Record<string, unknown>
+  const urls: string[] = []
+  if (typeof opts.videoUrl === 'string') urls.push(opts.videoUrl)
+  if (typeof opts.sourceVideoUrl === 'string') urls.push(opts.sourceVideoUrl)
+  if (typeof opts.inputVideoUrl === 'string') urls.push(opts.inputVideoUrl)
+  if (typeof opts.source_video_url === 'string') urls.push(opts.source_video_url)
+  if (typeof opts.input_video_url === 'string') urls.push(opts.input_video_url)
+  if (typeof opts.editVideoUrl === 'string') urls.push(opts.editVideoUrl)
+  if (typeof opts.motionVideoUrl === 'string') urls.push(opts.motionVideoUrl)
+  if (typeof opts.motionImageUrl === 'string') urls.push(opts.motionImageUrl)
+  if (typeof opts.firstFrameUrl === 'string') urls.push(opts.firstFrameUrl)
+  if (typeof opts.lastFrameUrl === 'string') urls.push(opts.lastFrameUrl)
+  if (typeof opts.imageUrl === 'string') urls.push(opts.imageUrl)
+  if (typeof opts.inputImageUrl === 'string') urls.push(opts.inputImageUrl)
+  if (typeof opts.referenceImageUrl === 'string') urls.push(opts.referenceImageUrl)
+  if (typeof opts.reference_image_url === 'string') urls.push(opts.reference_image_url)
+  if (typeof opts.imgUrl === 'string') urls.push(opts.imgUrl)
+  if (typeof opts.img_url === 'string') urls.push(opts.img_url)
+  if (Array.isArray(opts.imageUrls)) {
+    for (const u of opts.imageUrls) if (typeof u === 'string') urls.push(u)
+  }
+  if (Array.isArray(opts.referenceImageUrls)) {
+    for (const u of opts.referenceImageUrls) if (typeof u === 'string') urls.push(u)
+  }
+  if (Array.isArray(opts.references)) {
+    for (const r of opts.references) {
+      if (r && typeof r === 'object') {
+        const u = (r as Record<string, unknown>).url
+        if (typeof u === 'string') urls.push(u)
+      }
+    }
+  }
+
+  const items: { bucket: string; path: string }[] = []
+  for (const url of urls) {
+    if (url.includes('/storage/v1/object/sign/')) continue
+    const { bucket, path } = parseSupabaseVideoUrl(url)
+    if (path && path !== url && (bucket === AI_VIDEO_BUCKET || bucket === AI_IMAGE_BUCKET)) {
+      items.push({ bucket, path })
+    }
+  }
+  return items
+}
+
+function replaceOptionStorageUrls(options: unknown, signedUrls: Map<string, string>): unknown {
+  if (!options || typeof options !== 'object') return options
+  const opts = { ...(options as Record<string, unknown>) }
+  const swap = (url: unknown): unknown => {
+    if (typeof url !== 'string') return url
+    const { path } = parseSupabaseVideoUrl(url)
+    return signedUrls.get(path) ?? url
+  }
+
+  if (typeof opts.videoUrl === 'string') opts.videoUrl = swap(opts.videoUrl)
+  if (typeof opts.sourceVideoUrl === 'string') opts.sourceVideoUrl = swap(opts.sourceVideoUrl)
+  if (typeof opts.inputVideoUrl === 'string') opts.inputVideoUrl = swap(opts.inputVideoUrl)
+  if (typeof opts.source_video_url === 'string') opts.source_video_url = swap(opts.source_video_url)
+  if (typeof opts.input_video_url === 'string') opts.input_video_url = swap(opts.input_video_url)
+  if (typeof opts.editVideoUrl === 'string') opts.editVideoUrl = swap(opts.editVideoUrl)
+  if (typeof opts.motionVideoUrl === 'string') opts.motionVideoUrl = swap(opts.motionVideoUrl)
+  if (typeof opts.motionImageUrl === 'string') opts.motionImageUrl = swap(opts.motionImageUrl)
+  if (typeof opts.firstFrameUrl === 'string') opts.firstFrameUrl = swap(opts.firstFrameUrl)
+  if (typeof opts.lastFrameUrl === 'string') opts.lastFrameUrl = swap(opts.lastFrameUrl)
+  if (typeof opts.imageUrl === 'string') opts.imageUrl = swap(opts.imageUrl)
+  if (typeof opts.inputImageUrl === 'string') opts.inputImageUrl = swap(opts.inputImageUrl)
+  if (typeof opts.referenceImageUrl === 'string') opts.referenceImageUrl = swap(opts.referenceImageUrl)
+  if (typeof opts.reference_image_url === 'string') opts.reference_image_url = swap(opts.reference_image_url)
+  if (typeof opts.imgUrl === 'string') opts.imgUrl = swap(opts.imgUrl)
+  if (typeof opts.img_url === 'string') opts.img_url = swap(opts.img_url)
+  if (Array.isArray(opts.imageUrls)) opts.imageUrls = opts.imageUrls.map(swap)
+  if (Array.isArray(opts.referenceImageUrls)) opts.referenceImageUrls = opts.referenceImageUrls.map(swap)
+  if (Array.isArray(opts.references)) {
+    opts.references = opts.references.map((r) => {
+      if (!r || typeof r !== 'object') return r
+      const rec = { ...(r as Record<string, unknown>) }
+      if (typeof rec.url === 'string') rec.url = swap(rec.url)
+      return rec
+    })
+  }
+  return opts
+}
+
 export async function withStudioVideoPlayback<T extends {
   publisher_id: string
   storage_path?: string | null
   storage_provider?: string | null
   video_url?: string | null
+  options?: unknown
 }>(
   service: SupabaseClient,
   user: { id: string; email?: string | null },
@@ -60,16 +145,32 @@ export async function withStudioVideoPlayback<T extends {
 ): Promise<T[]> {
   if (!studioSignedPlaybackEnabled(user) || rows.length === 0) return rows
   const pathByIndex = rows.map((row) => videoObjectPathForSign(row))
-  const signed = await signStudioObjectUrls(
-    service,
-    AI_VIDEO_BUCKET,
-    pathByIndex.filter((path): path is string => Boolean(path)),
-    VIDEO_SIGNED_TTL_SECONDS,
-  )
+  const optionItems = rows.flatMap((row) => extractOptionStoragePaths(row.options))
+
+  const videoPaths = [
+    ...pathByIndex.filter((path): path is string => Boolean(path)),
+    ...optionItems.filter((i) => i.bucket === AI_VIDEO_BUCKET).map((i) => i.path),
+  ]
+  const imagePaths = optionItems.filter((i) => i.bucket === AI_IMAGE_BUCKET).map((i) => i.path)
+
+  const [signedVideos, signedImages] = await Promise.all([
+    signStudioObjectUrls(service, AI_VIDEO_BUCKET, videoPaths, VIDEO_SIGNED_TTL_SECONDS),
+    imagePaths.length > 0
+      ? signStudioObjectUrls(service, AI_IMAGE_BUCKET, imagePaths, VIDEO_SIGNED_TTL_SECONDS)
+      : Promise.resolve(new Map<string, string>()),
+  ])
+
+  const allSigned = new Map<string, string>([...signedVideos, ...signedImages])
+
   return rows.map((row, index) => {
     const path = pathByIndex[index]
-    const signedUrl = path ? signed.get(path) : undefined
-    return signedUrl ? { ...row, video_url: signedUrl } : row
+    const signedUrl = path ? signedVideos.get(path) : undefined
+    const signedOptions = row.options ? replaceOptionStorageUrls(row.options, allSigned) : row.options
+    return {
+      ...row,
+      ...(signedUrl ? { video_url: signedUrl } : {}),
+      ...(signedOptions ? { options: signedOptions } : {}),
+    }
   })
 }
 

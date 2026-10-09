@@ -35,6 +35,7 @@ export async function sendPromptChatTurn(args: {
       currentPrompt: args.currentPrompt,
       targetKind: args.target.kind,
       targetModelId: args.target.modelId,
+      options: args.target.options ?? {},
       references: args.target.references.map(ref => ({
         token: ref.token,
         kind: ref.kind,

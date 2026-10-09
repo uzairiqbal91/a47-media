@@ -49,6 +49,11 @@ export interface DownloadBoundedVideoOptions {
    * or a browser `User-Agent`. Never a substitute for the allowlist above.
    */
   headers?: Record<string, string>
+  /**
+   * ENG-1212 — the content-type prefixes accepted (default `video/`). Instagram's separate sound
+   * track of a video is served as `audio/…`.
+   */
+  acceptTypes?: readonly string[]
 }
 
 export type DownloadBoundedVideoResult =
@@ -98,7 +103,7 @@ export async function downloadBoundedVideo(
     }
 
     const contentType = response.headers.get('content-type') ?? ''
-    if (!contentType.startsWith('video/')) {
+    if (!(options.acceptTypes ?? ['video/']).some((prefix) => contentType.startsWith(prefix))) {
       await response.body?.cancel().catch(() => undefined)
       return { ok: false, reason: 'That link did not return a video.' }
     }

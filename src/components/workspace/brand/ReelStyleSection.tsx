@@ -10,11 +10,13 @@
  * Pattern: Higgsfield's "Choose a style" row of tall preview tiles, the selected one outlined and
  * ticked (Gemini Notebook's format picker) — Mobbin, 6 Oct.
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Check, Clapperboard, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import type { ReelTemplateId } from '@/lib/clip-reel/brand-reel-layout'
+
+import { LearnedReelStyles, type LearnedStyleSummary } from './LearnedReelStyles'
 
 interface Preview {
   template: ReelTemplateId
@@ -37,6 +39,30 @@ export function ReelStyleSection({ workspaceId, canEdit = true }: { workspaceId:
   const [hasLogo, setHasLogo] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState<ReelTemplateId | null>(null)
+  // ENG-1174 — the learned styles, and which style new videos use (a built-in or a learned one).
+  const [learned, setLearned] = useState<LearnedStyleSummary[]>([])
+  const [defaultRef, setDefaultRef] = useState<string | null>(null)
+
+  const loadLearned = useCallback(async () => {
+    const res = await fetch(`/api/w/${workspaceId}/brand-kit/reel-styles`, { cache: 'no-store' }).catch(() => null)
+    if (!res?.ok) return
+    const data = (await res.json().catch(() => ({}))) as { styles?: unknown; defaultRef?: unknown }
+    setLearned(Array.isArray(data.styles) ? (data.styles as LearnedStyleSummary[]) : [])
+    setDefaultRef(typeof data.defaultRef === 'string' ? data.defaultRef : null)
+  }, [workspaceId])
+
+  useEffect(() => {
+    void loadLearned()
+  }, [loadLearned])
+
+  // While a style is being learned (about a minute), look again every few seconds.
+  useEffect(() => {
+    if (!learned.some((style) => style.status === 'learning')) return
+    const timer = setInterval(() => void loadLearned(), 5_000)
+    return () => clearInterval(timer)
+  }, [learned, loadLearned])
+
+  const learnedDefault = learned.find((style) => style.isDefault) ?? null
 
   useEffect(() => {
     let cancelled = false
@@ -61,9 +87,18 @@ export function ReelStyleSection({ workspaceId, canEdit = true }: { workspaceId:
   }, [workspaceId])
 
   async function choose(template: ReelTemplateId) {
-    if (!canEdit || template === selected) return
+    if (!canEdit || (template === selected && !learnedDefault)) return
     setSaving(template)
     try {
+      // A learned default steps aside first, or new videos would keep using it.
+      if (learnedDefault) {
+        const cleared = await fetch(`/api/w/${workspaceId}/brand-kit/reel-styles/${learnedDefault.id}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'clear_default' }),
+        })
+        if (!cleared.ok) throw new Error('The reel style could not be saved.')
+      }
       const res = await fetch(`/api/w/${workspaceId}/brand-kit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -78,6 +113,8 @@ export function ReelStyleSection({ workspaceId, canEdit = true }: { workspaceId:
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'The reel style could not be saved.')
     } finally {
+      // Read back what the server now says, whichever step failed.
+      await loadLearned()
       setSaving(null)
     }
   }
@@ -90,7 +127,7 @@ export function ReelStyleSection({ workspaceId, canEdit = true }: { workspaceId:
       </div>
       <p className="font-sans text-sm text-muted-foreground">
         How your morning videos look. Each style uses your logo, colours and font, and adapts to upright and wide
-        videos. Your carousel styles are set separately above.
+        videos. Pick a built-in style, or teach one from reels you like below. Your carousel styles are set separately above.
         {!hasLogo && ' Add a logo above and it will appear on every video.'}
       </p>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -103,7 +140,7 @@ export function ReelStyleSection({ workspaceId, canEdit = true }: { workspaceId:
         <div role="radiogroup" aria-label="Reel style" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {REEL_STYLE_ORDER.map((template) => {
             const preview = previews?.find((p) => p.template === template) ?? null
-            const active = template === selected
+            const active = template === selected && !learnedDefault
             const copy = REEL_STYLE_COPY[template]
             return (
               <button
@@ -147,6 +184,9 @@ export function ReelStyleSection({ workspaceId, canEdit = true }: { workspaceId:
             )
           })}
         </div>
+      )}
+      {loaded && (
+        <LearnedReelStyles workspaceId={workspaceId} canEdit={canEdit} styles={learned} defaultRef={learnedDefault?.id ?? defaultRef} onChanged={() => void loadLearned()} />
       )}
     </section>
   )

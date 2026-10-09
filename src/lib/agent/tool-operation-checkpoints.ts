@@ -308,6 +308,14 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   watch_video: {
     analyze_video: z.object({ completed: z.literal(true) }).strict(),
   },
+  // ENG-1182 — charged, recorded and handed to the background; the reel is made there.
+  make_reel: {
+    start_reel: z.object({ completed: z.literal(true) }).strict(),
+  },
+  reel_status: {},
+  make_slideshow: {
+    start_slideshow: z.object({ completed: z.literal(true) }).strict(),
+  },
   remember_desk_habit: {},
   // No operation keys: the wait is durable in the workflow, not in the effect ledger.
   ask_operator: {},

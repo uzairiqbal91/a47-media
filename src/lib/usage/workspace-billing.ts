@@ -204,13 +204,16 @@ export async function chargeWorkspaceUsage(
   }
 }
 
-/** Give a charge back (the work failed before it cost anything). Only what was charged. */
+/**
+ * Give a charge back (the work failed before it cost anything). Only what was charged. Resolves
+ * false when the refund itself failed (ENG-1182: so a caller can try again), true otherwise.
+ */
 export async function refundWorkspaceCharge(
   service: SupabaseClient,
   charge: WorkspaceChargeResult,
   description: string,
-): Promise<void> {
-  if (charge.status !== 'ok' || !charge.chargedTo || charge.cents <= 0) return
+): Promise<boolean> {
+  if (charge.status !== 'ok' || !charge.chargedTo || charge.cents <= 0) return true
   const { error } = await service.rpc('refund_credits', {
     p_publisher_id: charge.chargedTo,
     p_amount: charge.cents,
@@ -221,6 +224,7 @@ export async function refundWorkspaceCharge(
     p_usage_ref: charge.usageRef,
   })
   if (error) console.error('[workspace-billing] refund failed:', error.message)
+  return !error
 }
 
 // ── Reading usage left (read-only — no row locks) ────────────────────────────────────────

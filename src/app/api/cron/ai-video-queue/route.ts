@@ -16,6 +16,7 @@ import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
 import { pollHiggsfieldCustomerVideos } from '@/lib/ai/higgsfield-customer-settle'
 import { advanceHiggsfieldPublisherJobs, hasHiggsfieldPublisherWork } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { hasGoogleNonterminalJobs, hasHiggsfieldCopyInFlight, hasPendingUnsubmittedJobs, hasProviderProcessingPolls } from '@/lib/ai/video-generation-idle'
+import { advanceShowcaseRecreations, hasShowcaseRecreationWork } from '@/lib/dashboard/showcase-recreation'
 
 // 300s (was 120): the stage-2 Gemini Omni fallback renders synchronously in-request (~generate +
 // reupload), like the AI-videos route (also 300). CAS claims mean overlapping cron runs never
@@ -39,7 +40,8 @@ export async function GET(request: NextRequest) {
   const hasPublisherHiggsfield = await hasHiggsfieldPublisherWork(client)
   const hasCustomerHiggsfield = (await hasProviderProcessingPolls(client, ['higgsfield']))
     || (await hasHiggsfieldCopyInFlight(client))
-  if (!hasPending && !hasGoogle && !hasPublisherHiggsfield && !hasCustomerHiggsfield) {
+  const showcaseDue = await hasShowcaseRecreationWork(client)
+  if (!hasPending && !hasGoogle && !hasPublisherHiggsfield && !hasCustomerHiggsfield && !showcaseDue) {
     console.log('[ai-video-queue] skipped_idle')
     return NextResponse.json({
       success: true,
@@ -82,6 +84,9 @@ export async function GET(request: NextRequest) {
   const customerHiggsfield = hasCustomerHiggsfield
     ? await pollHiggsfieldCustomerVideos(client)
     : { checked: 0, completed: 0, failed: 0 }
+  const showcase = showcaseDue
+    ? await advanceShowcaseRecreations(client)
+    : { published: 0, failed: 0, preview: 0, held: 0 }
 
   console.log('[ai-video-queue] Cron drain complete:', {
     ...result,
@@ -89,6 +94,7 @@ export async function GET(request: NextRequest) {
     ...googleRecovery,
     publisherHiggsfield,
     customerHiggsfield,
+    showcase,
   })
 
   return NextResponse.json({
@@ -102,5 +108,9 @@ export async function GET(request: NextRequest) {
     higgsfieldChecked: customerHiggsfield.checked,
     higgsfieldCompleted: publisherHiggsfield.completed + customerHiggsfield.completed,
     higgsfieldFailed: publisherHiggsfield.failed + customerHiggsfield.failed,
+    showcasePublished: showcase.published,
+    showcaseFailed: showcase.failed,
+    showcasePreview: showcase.preview ?? 0,
+    showcaseHeld: showcase.held ?? 0,
   })
 }

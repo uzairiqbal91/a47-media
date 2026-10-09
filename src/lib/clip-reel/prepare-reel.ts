@@ -24,7 +24,7 @@ import {
   refundWorkspaceCharge,
   type WorkspaceChargeResult,
 } from '@/lib/usage/workspace-billing'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -32,27 +32,43 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
-import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-media'
+import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 
 import type { ReelTemplateId } from './brand-reel-layout'
-import { ComposeError, FFMPEG_TIMEOUT_MS, probeMedia } from './compose-seventy-thirty'
+import { ComposeError, FFMPEG_TIMEOUT_MS, extractClipFrame, probeMedia } from './compose-seventy-thirty'
+import { getCandidate, updateCandidate } from './candidate-store'
+import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
-import { loadReelBranding, loadReelTemplate } from './reel-brand'
+import { loadReelBranding } from './reel-brand'
+import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
+import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { writeReelCopy } from './reel-copy'
+import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageClutter, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
 import { pickCoverFrame } from './reel-cover'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
-import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow } from './reel-store'
+import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, cleanCoverFrame, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
-import { uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { deleteVideoFromStorage, uploadVideoToStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
+import { cachedSubtitleWords, joinedSubtitleSkipReason, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 
+/** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
+const CROP_PAD_SECONDS = 3
+/** What a crop must leave for itself (up to a minute) and the copy writing after it (~60 s). */
+const COPY_NEEDS_MS = 60_000
+const CROP_AND_COPY_NEEDS_MS = 60_000 + COPY_NEEDS_MS
+/** ENG-1176 — the least time a montage join is started with (it is then given what is left, up to 90 s). */
+const MONTAGE_JOIN_NEEDS_MS = 30_000
+const MONTAGE_JOIN_MAX_MS = 90_000
 /** Vercel Fluid compute at 3009 MB, GB-seconds — the same rate the 70/30 compositor records. */
 const COMPOSE_USD_PER_SECOND = 0.0000185 * 3
 const GUIDELINES_MAX_CHARS = 3_000
@@ -85,6 +101,16 @@ const COPY_RETRY_NEEDS_MS = 150_000
  */
 const AFTER_RENDER_MS = 40_000
 const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
+/** ENG-1180 — the transcription's own share: cut, upload, Whisper, delete. */
+const SUBTITLES_NEED_MS = 30_000
+/** What must be left once the join is done: keeping the joined file, the copy and the render. */
+const MONTAGE_AFTER_JOIN_MS = RENDER_NEEDS_MS + COPY_NEEDS_MS + 20_000
+/** ENG-1177 — the cover clean-up starts only with room for the edit, the cover's own render and the store. */
+const COVER_EDIT_MIN_MS = 45_000
+const COVER_EDIT_MAX_MS = 90_000
+const COVER_STILL_RENDER_MS = 30_000
+const COVER_SLACK_MS = 15_000
+const COVER_CLEAN_NEEDS_MS = COVER_EDIT_MIN_MS + COVER_STILL_RENDER_MS + AFTER_RENDER_MS + COVER_SLACK_MS
 const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
 
 export type PrepareReelOutcome =
@@ -96,6 +122,8 @@ interface ItemContext {
   ownerUserId: string
   brandName: string
   template: ReelTemplateId
+  /** ENG-1175 — the style this video is made in (the brand's default, or the reviewer's switch). */
+  style: ResolvedReelStyle
   /** The story was dropped, or the day paused or cancelled: the video is not worth paying for. */
   storyGone: boolean
   /** The story is still to come (pending, queued or held), so its video may still change. */
@@ -103,6 +131,23 @@ interface ItemContext {
 }
 
 async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow): Promise<ItemContext> {
+  // ENG-1182 — a chat reel: the person who asked, the style they named (else the brand's default),
+  // and no story card to be dropped or posted from under it.
+  if (reel.origin === 'chat') {
+    const { data: workspace } = await service.from('client_workspaces').select('name, brand_kit_id').eq('id', reel.client_workspace_id).maybeSingle()
+    if (!reel.requested_by) throw new Error('the person who asked for this video could not be read')
+    const named = typeof reel.chat_request?.style === 'string' ? reel.chat_request.style : null
+    const wanted = named ? await styleRefByName(service, reel.client_workspace_id, named) : null
+    const style = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
+    return {
+      ownerUserId: reel.requested_by,
+      brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
+      template: style.template,
+      style,
+      storyGone: false,
+      storyOpen: true,
+    }
+  }
   const [{ data: routine }, { data: workspace }, { data: item, error: itemError }] = await Promise.all([
     service.from('daily_plans').select('routine_id, editorial_routines(owner_user_id)').eq('id', reel.plan_id).maybeSingle(),
     service.from('client_workspaces').select('name, brand_kit_id').eq('id', reel.client_workspace_id).maybeSingle(),
@@ -115,11 +160,19 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
   const story = item as { execution_status?: string; decision?: string | null } | null
   // ENG-1036 — the brand's chosen reel style, read by the workspace's own kit id
   // (`client_workspaces.brand_kit_id`, the key Brand Setup writes by). Template 1 when none is chosen.
-  const template = await loadReelTemplate(service, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null)
+  // ENG-1175 — the style: a reviewer's switch, else the style this reel was already made in (an edit
+  // keeps its look), else the brand's default (a learned style or the built-in template).
+  const edit = reel.content_output_id ? reel.edit : null
+  const wanted = edit?.kind === 'style'
+    ? edit.ref
+    : edit ? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null) : null
+  const style = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
+  const template = style.template
   return {
     ownerUserId: owner,
     brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
     template,
+    style,
     // `swap` = a backup is standing in for this story, so its video is not wanted either.
     storyGone: !story || story.execution_status === 'cancelled' || story.decision === 'drop' || story.decision === 'swap',
     storyOpen: Boolean(story && ['pending', 'queued', 'held'].includes(story.execution_status ?? '')),
@@ -130,12 +183,16 @@ export async function prepareReel(
   service: SupabaseClient,
   reelId: string,
   now = new Date(),
-  options: { deadlineMs?: number } = {},
+  options: { deadlineMs?: number; chat?: boolean } = {},
 ): Promise<PrepareReelOutcome> {
   const deadline = options.deadlineMs ?? Date.now() + PREPARE_BUDGET_MS
   const timeLeft = () => deadline - Date.now()
-  const reel = await claimReel(service, reelId, now)
+  // ENG-1182 — a chat reel's make step: the same maker, its clip already found and watched (B1).
+  const reel = options.chat ? await claimChatReelForMake(service, reelId, now) : await claimReel(service, reelId, now)
   if (!reel) return { status: 'not_claimed', reelId }
+  const chat = reel.origin === 'chat'
+  /** The key a reel's recorded costs are named by: its plan item, or (chat) the reel itself. */
+  const costKey = reel.plan_item_id ?? reel.id
 
   // ENG-1039 — a reviewer's change to a FINISHED video. Its failure keeps the previous video.
   const edit = reel.content_output_id ? reel.edit : null
@@ -152,6 +209,10 @@ export async function prepareReel(
   let ownerUserId: string | null = null
   /** ENG-1144 — this attempt's 4-cent charge, given back (same ref) if no reel comes of it. */
   let reelCharge: WorkspaceChargeResult | null = null
+  /** ENG-1176 — the clips this reel cut together (null for one clip). */
+  let montage: Montage | null = null
+  /** ENG-1182 — the piece exists (the chat offers it): a later failure never refunds a chat reel. */
+  let pieceMade = false
   const finish = async (status: 'skipped' | 'failed', reason: string): Promise<PrepareReelOutcome> => {
     if (stored) await removeStored(service, reel.id, stored)
     if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
@@ -163,6 +224,17 @@ export async function prepareReel(
       return { status: 'failed', reelId: reel.id, reason }
     }
     await updateReel(service, reel.id, { status, error: reason, cost_refs: costRefRows(costRefs), ...(rescue ? { edit: null, edit_error: null } : {}) })
+    // ENG-1182 — a chat reel's usage was charged when the operator asked: given back — unless its piece
+    // was already made (the chat offers it; a failure after that is bookkeeping, not a lost reel). Its
+    // kept clip is no one's once no reel will come of it.
+    if (chat && !pieceMade) {
+      await refundChatReel(service, reel as never, reason)
+      if (reel.source_storage_path && reel.source_storage_provider) {
+        await deleteVideoFromStorage(reel.source_storage_path, reel.source_storage_provider as StorageProvider, service).catch(() => undefined)
+      }
+    }
+    // ENG-1176 — the montage's other clips were kept only for this reel.
+    await freeMontageClips(service, reel)
     return { status, reelId: reel.id, reason }
   }
   // Written after every paid step, so a slot that dies part-way leaves the costs it caused on the row
@@ -171,19 +243,20 @@ export async function prepareReel(
 
   let workDir: string | null = null
   try {
-    // The cap, from what is already recorded today, BEFORE any spend.
-    const spend = await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date)
-    if (overVideoBudget(spend)) {
+    // The cap, from what is already recorded today, BEFORE any spend. A chat reel is outside the
+    // morning's cap, and its usage was charged when the operator asked (ENG-1182).
+    const spend = chat ? null : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string)
+    if (spend && overVideoBudget(spend)) {
       return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
     }
     // ENG-1144 — the client account pays for the reel (4 cents). Out of usage: this reel is skipped
     // with the reason on its card; tomorrow's reels run again once the week resets or extra usage
     // is added.
-    const usageGate = await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: REEL_CENTS, action: 'the morning video' })
-    if (!usageGate.run) return finish('skipped', usageGate.message)
+    const usageGate = chat ? null : await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: REEL_CENTS, action: 'the morning video' })
+    if (usageGate && !usageGate.run) return finish('skipped', usageGate.message)
     // Keyed per attempt: a retry after a refunded failure is charged again. A reviewer's edit of a
     // finished reel is the same reel and is not charged.
-    if (!edit) {
+    if (!edit && usageGate) {
       reelCharge = await chargeBackgroundWork(service, {
         workspaceId: reel.client_workspace_id,
         billing: usageGate.billing,
@@ -197,6 +270,8 @@ export async function prepareReel(
 
     const context = await loadItemContext(service, reel)
     ownerUserId = context.ownerUserId
+    // ENG-1175 — a switch to a style that is gone since it was asked for is refused, not made in another look.
+    if (edit?.kind === 'style' && context.style.wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
@@ -204,12 +279,22 @@ export async function prepareReel(
     const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, planItemId: reel.plan_item_id }
 
     // ── The source, the window and the words ──
-    let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: 'instagram' | 'tiktok'; postUrl: string }
+    let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelSourcePlatform; postUrl: string }
     let window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
     let analysis: ReelWatchResult['analysis']
+    /** ENG-1180 — the clip's burned-in captions as they stand after any crop (a cropped-off one is gone). */
+    let captionsLeft: ClutterItem[] | null = null
     let headline: string | null
     let caption: string
     let headlineError: string | undefined
+    let prewatched: Prewatched | null = null
+    /** ENG-1173 — the source was cropped here, so the reel keeps its own copy (not the candidate's). */
+    let keepOwnSource = false
+    /**
+     * ENG-1177 — where reel time 0 sits in the WATCH's timeline (the times `analysis` speaks in), and
+     * the crop applied since; null = the same as the window (no crop, no montage).
+     */
+    let coverTimeline: { start: number; end: number; crop: { top: number; bottom: number } | null } | null = null
 
     if (edit && edit.kind !== 'swap') {
       // A new headline or a new trim: the kept source, re-rendered. No download, no model.
@@ -227,35 +312,116 @@ export async function prepareReel(
       // ENG-569 — a file the reviewer uploaded (a post Instagram would not let us download). No paid
       // download; read from the video bucket with the service client. The link is still the
       // provenance, and the credit is the handle they named or the one the link carries.
-      const target = classifyWatchUrl(swap.url)
-      if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok')) {
-        return finish('failed', 'That post link could not be read as an Instagram or TikTok video.')
+      const target = classifyReelSourceUrl(swap.url)
+      if (!target.ok || !isReelSourcePlatform(target.platform)) {
+        return finish('failed', 'That post link could not be read as an Instagram, TikTok or X video.')
       }
       // The link's own handle wins; a typed one only fills in for a link that names nobody.
       const account = handleFromUrl(swap.url) ?? swap.account
       if (!account) return finish('failed', 'Say whose video it is (their @handle), so it can be credited.')
       const uploaded = await readUploadedSource(service, swap.storage_path, reel.client_workspace_id, join(workDir, 'source.mp4'))
       if (!uploaded) return finish('failed', 'The uploaded video could not be read. Try uploading it again.')
-      source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as 'instagram' | 'tiktok', postUrl: swap.url }
+      source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as ReelSourcePlatform, postUrl: swap.url }
       window = { startSeconds: 0, endSeconds: 0, reason: '', trimChecked: false, adjustments: [] }
       analysis = null
       headline = null
       caption = ''
+    } else if (!swap && (prewatched = chat
+      ? await chatPrewatched(service, reel, join(workDir, 'source.mp4'))
+      : reel.candidate_id ? await loadPrewatched(service, reel.candidate_id, join(workDir, 'source.mp4')) : null)) {
+      // ENG-1171 — chosen after it was watched: its kept download, its caption and its creator.
+      // The watch is reused below; nothing is downloaded or watched twice.
+      source = prewatched.source
+      window = prewatched.window
+      analysis = prewatched.analysis
+      headline = null
+      caption = ''
+      // ENG-1173 — clutter that no clean copy could replace is cropped off before anything is drawn;
+      // the bands the layout avoids are moved into the cropped frame.
+      // Only the window (and a few seconds either side) is encoded, one render at a time, and its
+      // compute is recorded like a render's. The cropped file becomes the reel's own kept source, so
+      // a reviewer's later headline or trim change re-renders it clean (review of ENG-1173).
+      // ENG-1176 — a montage: the other watched clips of this story are joined after this one (each
+      // cropped as its own clean-copy check said) into one file, drawn on below like one clip.
+      // Clips that cannot be read back are left out; with none left it is a one-clip reel.
+      // A lead with clutter to crop keeps room for that crop if the join falls back to it.
+      const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
+      if ((reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
+        montage = await buildMontage(service, reel, prewatched, context, workDir, timeLeft, afterJoin, async (seconds) => {
+          costRefs.push(await recordComposeCost(service, {
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            externalId: `${costKey}:reel-montage:${reel.version}:${reel.attempts}`,
+            seconds,
+            planItemId: reel.plan_item_id,
+          }))
+          await saveCosts()
+        })
+      }
+      if (montage) {
+        // The cover is cleaned only inside the lead's own cut (its watch is the one we hold).
+        coverTimeline = { start: montage.clips[0].start, end: montage.clips[0].end, crop: prewatched.crop }
+        source = { ...source, path: montage.path, bytes: montage.bytes }
+        window = { startSeconds: 0, endSeconds: montage.seconds, reason: `Cut from ${montage.clips.length} clips of the same story.`, trimChecked: true, adjustments: [] }
+        if (analysis) analysis = { ...analysis, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners, sentence_end_seconds: [] }
+        keepOwnSource = true
+      } else if (prewatched.crop) {
+        const crop = prewatched.crop
+        const spanStart = Math.max(0, window.startSeconds - CROP_PAD_SECONDS)
+        const spanSeconds = window.endSeconds + CROP_PAD_SECONDS - spanStart
+        const cropped = join(workDir, 'cropped.mp4')
+        let startedAt = Date.now()
+        try {
+          // The wait leaves room for the crop itself, the copy writing and the render after it.
+          await withRenderSlot(timeLeft() - RENDER_NEEDS_MS - CROP_AND_COPY_NEEDS_MS, () => {
+            startedAt = Date.now()
+            return cropClip(source.path, cropped, crop, Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS)), { startSeconds: spanStart, durationSeconds: spanSeconds })
+          })
+        } finally {
+          costRefs.push(await recordComposeCost(service, {
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            externalId: `${costKey}:reel-crop:${reel.version}:${reel.attempts}`,
+            seconds: (Date.now() - startedAt) / 1000,
+            planItemId: reel.plan_item_id,
+          }))
+          await saveCosts()
+        }
+        source = { ...source, path: cropped, bytes: (await stat(cropped)).size }
+        coverTimeline = { start: window.startSeconds, end: window.endSeconds, crop }
+        window = { ...window, startSeconds: window.startSeconds - spanStart, endSeconds: window.endSeconds - spanStart }
+        // The bands move into the cropped frame and the sentence ends into the cropped file's time
+        // (the style's length cut reads them against the shifted window).
+        if (analysis) {
+          analysis = {
+            ...analysis,
+            keepClear: shiftBands(analysis.keepClear, crop),
+            sentence_end_seconds: (analysis.sentence_end_seconds ?? []).map((t) => t - spanStart).filter((t) => t > 0),
+          }
+          captionsLeft = shiftBands(analysis.clutter ?? [], crop).map((item) => ({
+            ...item,
+            from_seconds: item.from_seconds == null ? null : item.from_seconds - spanStart,
+            to_seconds: item.to_seconds == null ? null : item.to_seconds - spanStart,
+          }))
+        }
+        keepOwnSource = true
+      }
     } else {
       // 1 — the clip (a swap reads the reviewer's link). A plain vendor failure is retried once
       //     (Phase 0: an Instagram read that failed and then worked). An `indeterminate` run may
       //     still be running and charging, and an `unavailable` post is private or gone: neither
       //     is retried.
       const postUrl = swap ? swap.url : reel.source_post_url
-      const target = classifyWatchUrl(postUrl)
-      if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok')) {
-        return finish('failed', 'That post link could not be read as an Instagram or TikTok video.')
+      const target = classifyReelSourceUrl(postUrl)
+      if (!target.ok || !isReelSourcePlatform(target.platform)) {
+        return finish('failed', 'That post link could not be read as an Instagram, TikTok or X video.')
       }
       // A fetch that THROWS (a dataset read after a paid run) still cost a run: counted as unknown.
       const download = async () => {
         const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
           .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
-        costRefs.push(apifyRef(result))
+        // ENG-1170 — an X download is free (no vendor run): nothing to count, and never an unknown.
+        if (target.platform !== 'x') costRefs.push(apifyRef(result))
         await saveCosts()
         return result
       }
@@ -266,7 +432,7 @@ export async function prepareReel(
         if (isApifyQuotaError(acquired.reason)) await reportApifyQuotaExhausted(service, acquired.reason)
         return finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
       }
-      const platform = target.platform as 'instagram' | 'tiktok'
+      const platform = target.platform as ReelSourcePlatform
       // A swapped clip is credited to ITS creator, not the first one's.
       // The creator the platform reports wins; a typed handle only fills in when nothing else names them.
       const swapAccount = swap ? (acquired.authorHandle ?? handleFromUrl(postUrl) ?? swap.account ?? null) : null
@@ -293,7 +459,17 @@ export async function prepareReel(
     if (!edit || edit.kind === 'swap') {
       // Kept so a later headline or trim change re-renders without paying for a second download.
       // A fresh name each time: a public URL is never reused for a different clip (CDN caches).
-      kept = await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
+      kept = (prewatched && !keepOwnSource ? prewatched.kept : null) ?? await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
+      // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
+      if (prewatched && keepOwnSource && kept && (reel.candidate_id || chat)) {
+        if (reel.candidate_id) await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+        await deleteVideoFromStorage(prewatched.kept.source_storage_path, prewatched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+        // ENG-1176 — the montage's other clips live on only inside the joined file.
+        for (const member of montage?.members ?? []) {
+          await updateCandidate(service, member.candidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+          await deleteVideoFromStorage(member.kept.source_storage_path, member.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+        }
+      }
       if (!edit) {
         await updateReel(service, reel.id, {
           source_seconds: probed.durationSeconds,
@@ -304,28 +480,30 @@ export async function prepareReel(
         })
       }
 
-      // 3 — watch and trim. Each attempt's timeout is sized from what is left of the slot, so the
-      //     steps after it still fit; with no room for even one honest attempt, the video is stopped
-      //     here rather than killed mid-step by the platform.
-      if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
-      const watched = await watchReel({
-        service,
-        workspaceId: reel.client_workspace_id,
-        actorUserId: context.ownerUserId,
-        videoPath: source.path,
-        durationSeconds: probed.durationSeconds,
-        bytes: source.bytes,
-        account: source.account,
-        platform: source.platform,
-        caption: source.caption,
-        seedTranscript: source.seedTranscript,
-        mayRetry: () => timeLeft() > AFTER_WATCH_MS + WATCH_RETRY_MIN_MS,
-        attemptTimeoutMs: () => Math.min(120_000, timeLeft() - AFTER_WATCH_MS),
-      })
-      costRefs.push(...watched.costRefs)
-      await saveCosts()
-      window = watched.window
-      analysis = watched.analysis
+      // 3 — watch and trim (already done for a watched candidate). Each attempt's timeout is sized
+      //     from what is left of the slot, so the steps after it still fit; with no room for even one
+      //     honest attempt, the video is stopped here rather than killed mid-step by the platform.
+      if (!prewatched) {
+        if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+        const watched = await watchReel({
+          service,
+          workspaceId: reel.client_workspace_id,
+          actorUserId: context.ownerUserId,
+          videoPath: source.path,
+          durationSeconds: probed.durationSeconds,
+          bytes: source.bytes,
+          account: source.account,
+          platform: source.platform,
+          caption: source.caption,
+          seedTranscript: source.seedTranscript,
+          mayRetry: () => timeLeft() > AFTER_WATCH_MS + WATCH_RETRY_MIN_MS,
+          attemptTimeoutMs: () => Math.min(120_000, timeLeft() - AFTER_WATCH_MS),
+        })
+        costRefs.push(...watched.costRefs)
+        await saveCosts()
+        window = watched.window
+        analysis = watched.analysis
+      }
 
       // 4 — headline and caption, in the brand's voice, credited in the caption.
       const identity = await loadBrandIdentity(reel.client_workspace_id, service).catch(() => null)
@@ -341,10 +519,12 @@ export async function prepareReel(
         facts: {
           account: source.account.replace(/^@+/, ''),
           platform: source.platform,
-          postCaption: source.caption ?? '',
-          spokenWords: analysis?.spoken_words ?? '',
-          onScreenText: analysis?.on_screen_text ?? '',
-          englishTranslation: analysis?.english_translation ?? '',
+          // ENG-1176 — a montage's words come from every clip in it, and every creator is credited.
+          postCaption: [source.caption ?? '', ...(montage?.members ?? []).map((m) => m.source.caption ?? '')].filter(Boolean).join('\n---\n'),
+          spokenWords: [analysis?.spoken_words ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.spoken_words ?? '')].filter(Boolean).join('\n---\n'),
+          onScreenText: [analysis?.on_screen_text ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.on_screen_text ?? '')].filter(Boolean).join('\n---\n'),
+          englishTranslation: [analysis?.english_translation ?? '', ...(montage?.members ?? []).map((m) => m.analysis?.english_translation ?? '')].filter(Boolean).join('\n---\n'),
+          ...(montage ? { alsoBy: montage.members.map((m) => ({ account: m.source.account.replace(/^@+/, ''), platform: m.source.platform })) } : {}),
           storyPoint: analysis?.story_point ?? '',
           language: analysis?.language ?? 'unknown',
           hasOwnHeadline: analysis?.has_own_headline ?? false,
@@ -358,11 +538,86 @@ export async function prepareReel(
       headlineError = copy.error
     } else if (window.endSeconds > probed.durationSeconds + 0.5 || window.startSeconds < 0 || window.endSeconds <= window.startSeconds) {
       return finish('failed', 'That trim is outside the clip.')
+    } else if (edit?.kind === 'trim' && montageClipsLeftOut(reel.montage_clips, window) > 0) {
+      // ENG-1176 — every creator in the caption must still be in the video.
+      return finish('failed', 'That trim cuts out a whole clip whose creator is credited. Trim less, or use a different video. The previous video is kept.')
+    }
+
+    // ENG-1175 — a learned style's own length limit: the window is shortened (never stretched), and
+    // the stored trim says so.
+    // A reviewer's own trim is never cut (they chose it).
+    const maxSeconds = context.style.recipe?.pacing.maxSeconds
+    // ENG-1176 — a montage is never cut short by a later style switch: its last clips would go while
+    // their creators stayed credited.
+    if (maxSeconds && edit?.kind === 'style' && (reel.montage_clips ?? []).length > 1 && window.endSeconds - window.startSeconds > maxSeconds + 0.5) {
+      return finish('failed', `This video is cut from several clips and runs longer than that style's ${maxSeconds} seconds. The previous video is kept.`)
+    }
+    if (maxSeconds && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > maxSeconds) {
+      const limit = window.startSeconds + maxSeconds
+      // End on the last complete sentence inside the limit when the watch reported any.
+      const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + 8 && t <= limit)
+      const end = sentenceEnds.length > 0 ? Math.max(...sentenceEnds) : limit
+      window = { ...window, endSeconds: end, adjustments: [...window.adjustments, `cut to the style's ${maxSeconds} s`] }
     }
 
     // 5 — the branded reel.
     const branding = await loadReelBranding(service, reel.client_workspace_id)
     const outPath = join(workDir, 'reel.mp4')
+    const renderSeconds = Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds
+    // ENG-1180 — subtitles of what people say, when the style shows them, never over captions already
+    // burned in. ENG-1199 — a montage is one joined file: its speech is transcribed from that file,
+    // and every clip is checked for captions it still shows.
+    let spokenWords: SpokenWord[] | null = null
+    const subtitleStyle = context.style.recipe?.subtitles
+    if (subtitleStyle?.show && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
+      // A change to a finished montage re-renders the kept joined file with only the lead's watch on the
+      // row: it never decides afresh — it uses what the first make kept (words, or none), else none.
+      const montageEdit = !montage && (reel.montage_clips ?? []).length > 1
+      const skip = montage && prewatched
+        // Each clip judged over the part the montage used (review, 9 Oct), not its whole watched window.
+        ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
+        : montageEdit ? null : subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
+      // ENG-1202 — the words kept from an earlier make of this same clip, when they cover the window.
+      const keptPath = kept?.source_storage_path ?? reel.source_storage_path ?? null
+      const cached = skip ? null : cachedSubtitleWords(reel.subtitle_words, keptPath, window.startSeconds, renderSeconds)
+      if (montageEdit) {
+        spokenWords = cached
+      } else if (skip) {
+        console.info('[prepare-reel] no subtitles', { reelId: reel.id, why: skip })
+        // A montage's "none" is kept too, so a later change of it never subtitles over a clip's captions.
+        if (montage && keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, []) }).catch(() => undefined)
+      } else if (cached) {
+        spokenWords = cached
+      } else {
+        try {
+          const heard = await transcribeReelWindow(service, {
+            clipPath: source.path,
+            startSeconds: window.startSeconds,
+            durationSeconds: renderSeconds,
+            workDir,
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            planItemId: reel.plan_item_id,
+            externalId: `${costKey}:reel-subtitles:${reel.version}:${reel.attempts}`,
+            language: analysis?.language ?? null,
+            // The render must still fit: whatever the transcription does not use is the render's.
+            budgetMs: timeLeft() - RENDER_NEEDS_MS - 5_000,
+          })
+          if (heard.cost) {
+            costRefs.push(heard.cost)
+            await saveCosts()
+          }
+          // Subtitles are an extra: a failed transcription makes the reel without them, never fails it.
+          if (heard.ok) {
+            spokenWords = heard.words
+            // Kept for later changes to this clip (a failed write only means paying again then).
+            if (keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, heard.words) }).catch(() => undefined)
+          } else console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, reason: heard.reason })
+        } catch (error) {
+          console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, error: (error as Error).message })
+        }
+      }
+    }
     const renderParams = {
       clipPath: source.path,
       workDir,
@@ -370,17 +625,20 @@ export async function prepareReel(
       sourceWidth: probed.width,
       sourceHeight: probed.height,
       startSeconds: window.startSeconds,
-      durationSeconds: Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds,
+      durationSeconds: renderSeconds,
       template: context.template,
+      recipe: context.style.recipe,
       branding,
       headline: headline ?? '',
       keepClear: analysis?.keepClear,
       ownLogoCorners: analysis?.ownLogoCorners,
+      spokenWords,
+      sentenceEnds: (analysis?.sentence_end_seconds ?? []).map((t) => t - window.startSeconds).filter((t) => t > 0),
     }
     if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
-    const composeKey = `${reel.plan_item_id}:reel-compose:${reel.version}:${reel.attempts}`
+    const composeKey = `${costKey}:reel-compose:${reel.version}:${reel.attempts}`
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
       try {
@@ -406,12 +664,133 @@ export async function prepareReel(
       }
     })
     // A reviewer's headline that cannot be placed is refused, not silently left out.
-    if (edit?.kind === 'headline' && rendered.headlineLeftOut) {
+    // A reviewer's headline (or a style switch that loses it) that cannot be placed is refused.
+    if ((edit?.kind === 'headline' || edit?.kind === 'style') && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
     }
 
     // 6 — the cover: the sharpest frame of the finished reel (ENG-1040).
-    const cover = await pickCoverFrame(outPath, rendered.durationSeconds, workDir)
+    // The cover comes from the clip itself, while the headline is on it — never the end card.
+    const coverSpan = Math.min(
+      window.endSeconds - window.startSeconds,
+      context.style.recipe?.headline.timing === 'first_seconds' ? context.style.recipe.headline.seconds : Infinity,
+    )
+    // ENG-1177 — the cover: at the moment the watch named as the main action, cleaned of the clip's
+    // own text and logos, then checked; the brand layer is drawn on the cleaned frame as on the video.
+    // Only a fresh watch (a first make, a swapped clip) speaks this window's timeline: a reviewer's
+    // later change re-brands the cleaned frame kept at the first make (no second clean-up), and a
+    // montage is not cleaned (its clips' text would need mapping onto the montage canvas).
+    const freshWatch = !edit || edit.kind === 'swap'
+    const timeline = coverTimeline ?? { start: window.startSeconds, end: window.endSeconds, crop: null }
+    const keptSeconds = reel.cover_source_seconds == null ? null : Number(reel.cover_source_seconds)
+    const keptCover = !freshWatch && reel.cover_source_path && keptSeconds !== null && keptSeconds >= window.startSeconds && keptSeconds <= window.endSeconds
+      ? { path: reel.cover_source_path, seconds: keptSeconds, cleared: readCleared(reel.cover_cleared) }
+      : null
+    const mainAction = keptCover
+      ? keptCover.seconds - window.startSeconds
+      : freshWatch && typeof analysis?.main_action_seconds === 'number' ? analysis.main_action_seconds - timeline.start : null
+    const subtitleSpansOn = rendered.subtitles && 'spans' in rendered.subtitles ? rendered.subtitles.spans : []
+    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir, mainAction, subtitleSpansOn)
+    let coverPng = cover?.png ?? null
+    let coverCleaned = false
+    // The cover's place in the reel (sent with the image, and alone where a platform takes no image).
+    let coverAt: number | null = cover?.seconds ?? null
+    let coverNote: string | null = null
+    let cleanedFrame: { png: Buffer; cleared: CoverMask; sourceSeconds: number } | null = null
+    if (keptCover) {
+      const png = await readCoverSource(service, keptCover.path)
+      if (png) cleanedFrame = { png, cleared: keptCover.cleared, sourceSeconds: keptCover.seconds }
+      else coverNote = 'The cleaned cover could not be read back, so the plain frame is used.'
+    } else if (!freshWatch && reel.cover_cleaned) {
+      coverNote = reel.cover_source_path
+        ? 'The cleaned cover is outside the new trim, so the plain frame is used.'
+        : 'The cleaned cover was not kept, so the plain frame is used.'
+    } else if (freshWatch && cover) {
+      // ENG-1200 — a montage's cover is cleaned too: its frame is the joined file's, so its clutter is
+      // every clip's, placed on the canvas and the joined timeline (`montage.clutter`).
+      const watchSeconds = montage ? cover.seconds : timeline.start + cover.seconds
+      const cropAware = montage
+        ? { clutter: montage.clutter, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners }
+        : analysis && timeline.crop
+          ? { ...analysis, clutter: shiftBands(analysis.clutter ?? [], timeline.crop) }
+          : analysis
+      const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds) : null
+      if (mask) {
+        const spendNow = chat ? { totalUsd: 0 } : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string).catch(() => null)
+        const frame = timeLeft() >= COVER_CLEAN_NEEDS_MS && spendNow && !overVideoBudget({ totalUsd: spendNow.totalUsd + COVER_CLEAN_ESTIMATE_USD })
+          ? await extractClipFrame(source.path, join(workDir, 'cover-source.png'), window.startSeconds + cover.seconds)
+          : null
+        // Sized AFTER the frame grab: the clean-up only starts with room for the cover's render and the store after it.
+        const editMs = Math.min(COVER_EDIT_MAX_MS, timeLeft() - COVER_STILL_RENDER_MS - AFTER_RENDER_MS - COVER_SLACK_MS)
+        if (!spendNow || overVideoBudget({ totalUsd: (spendNow?.totalUsd ?? Infinity) + COVER_CLEAN_ESTIMATE_USD })) {
+          coverNote = "Today's video budget is nearly used, so the cover was not cleaned."
+        } else if (!frame || editMs < COVER_EDIT_MIN_MS) {
+          coverNote = 'There was no time to clean the cover, so the plain frame is used.'
+        } else {
+          const cleaned = await cleanCoverFrame({
+            frame,
+            mask,
+            faces: analysis?.keepClear ?? [],
+            timeoutMs: editMs,
+            workspaceId: reel.client_workspace_id,
+            planItemId: reel.plan_item_id,
+          })
+          if (cleaned.called) {
+            const coverKey = `${costKey}:reel-cover:${reel.version}:${reel.attempts}`
+            const recorded = cleaned.costUsd !== null
+              ? await recordOpenRouterCost(service, {
+                workspaceId: reel.client_workspace_id,
+                actorUserId: context.ownerUserId,
+                operation: COVER_CLEAN_LEDGER_OPERATION,
+                completion: { costUsd: cleaned.costUsd, requestId: coverKey },
+                planItemId: reel.plan_item_id,
+              }).catch(() => ({ recorded: false as const }))
+              : { recorded: false as const }
+            costRefs.push({ provider: 'openrouter', externalId: recorded.recorded ? coverKey : null, costUsd: cleaned.costUsd, recorded: recorded.recorded })
+            await saveCosts()
+          }
+          coverNote = cleaned.note
+          if (cleaned.png) cleanedFrame = { png: cleaned.png, cleared: cleaned.cleared ?? { bands: [], corners: [] }, sourceSeconds: window.startSeconds + cover.seconds }
+        }
+      }
+    }
+    if (cleanedFrame) {
+      const cleared = cleanedFrame.cleared
+      const branded = timeLeft() > COVER_STILL_RENDER_MS + AFTER_RENDER_MS
+        ? await brandCoverStill(cleanedFrame.png, {
+          ...renderParams,
+          // Only what was really cleared may be used by the headline and logo.
+          keepClear: (renderParams.keepClear ?? []).filter((band) => !(band.kind === 'text' && cleared.bands.some((c) => c.top === band.top && c.bottom === band.bottom))),
+          ownLogoCorners: (renderParams.ownLogoCorners ?? []).filter((corner) => !cleared.corners.includes(corner)),
+          recipe: renderParams.recipe
+            ? { ...renderParams.recipe, headline: { ...renderParams.recipe.headline, timing: 'whole' }, endCard: { ...renderParams.recipe.endCard, show: false } }
+            : renderParams.recipe,
+        }, workDir, timeLeft, async (seconds) => {
+          costRefs.push(await recordComposeCost(service, {
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            externalId: `${costKey}:reel-cover-render:${reel.version}:${reel.attempts}`,
+            seconds,
+            planItemId: reel.plan_item_id,
+          }))
+          await saveCosts()
+        })
+        : null
+      if (branded) {
+        coverPng = branded
+        coverCleaned = true
+        coverNote = 'Cover cleaned of text and logos.'
+        coverAt = cleanedFrame.sourceSeconds - window.startSeconds
+      } else {
+        coverNote = 'The cleaned cover could not be finished, so the plain frame is used.'
+      }
+    }
+    // The cleaned frame is kept for later changes (once; a swap keeps the new clip's).
+    let coverSource: { cover_source_path: string | null; cover_source_seconds: number | null; cover_cleared: CoverMask | null } | null = null
+    if (freshWatch) {
+      const path = coverCleaned && cleanedFrame ? await keepCoverSource(service, context.ownerUserId, reel.id, cleanedFrame.png) : null
+      coverSource = { cover_source_path: path, cover_source_seconds: path && cleanedFrame ? cleanedFrame.sourceSeconds : null, cover_cleared: path && cleanedFrame ? cleanedFrame.cleared : null }
+    }
 
     // 7 — store and record. An edit updates the SAME piece in place; a first make creates it.
     stored = await storeClipReel({
@@ -419,8 +798,13 @@ export async function prepareReel(
       ownerUserId: context.ownerUserId,
       reelId: randomUUID(),
       videoPath: rendered.path,
-      stillBytes: cover?.png ?? null,
+      stillBytes: coverPng,
     })
+    // A cover image that could not be stored is no cleaned cover.
+    if (coverCleaned && !stored.thumbnailUrl) {
+      coverCleaned = false
+      coverNote = 'The cleaned cover could not be saved, so the frame time is used.'
+    }
     const pieceParams = {
       headline: headline ?? source.caption?.slice(0, 120) ?? 'Video',
       caption,
@@ -431,7 +815,8 @@ export async function prepareReel(
       credit: '',
       footage: { source_post_url: source.postUrl, owner_handle: source.account, licence_note: null },
       planItemId: reel.plan_item_id,
-      ...(cover ? { coverSeconds: cover.seconds } : {}),
+      ...(coverAt !== null ? { coverSeconds: coverAt } : {}),
+      coverCleaned,
       platform: source.platform,
     }
     let contentOutputId: string
@@ -448,9 +833,15 @@ export async function prepareReel(
         // in the caption. Its class is therefore `creative`, never a social-only `factual_unverified`.
         sources: [],
         language: 'en',
+        // ENG-1182 — a chat reel's piece belongs to its conversation (the chat shows "Open piece").
+        ...(chat ? { conversationId: reel.conversation_id } : {}),
       })
       if (!created.ok) return finish('failed', 'The finished video could not be saved.')
       contentOutputId = created.contentOutputId
+      pieceMade = true
+      // ENG-1182 — a chat reel's piece exists: linked to it and its charge settled in one write, so
+      // no later failure (this slot's or the sweep's) can refund a reel the chat already offers.
+      if (chat) await settleChatReelCharge(service, reel.id, contentOutputId)
     }
     // The saved piece now points at the files, so no later failure may delete them.
     const finished = stored
@@ -471,6 +862,11 @@ export async function prepareReel(
       edit_error: null,
       version: reel.version + (edit ? 1 : 0),
       ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
+      // ENG-1173 — the card names and links whom the caption credits (a clean copy's ORIGINAL creator).
+      ...(prewatched ? { source_post_url: source.postUrl, account: source.account, platform: source.platform } : {}),
+      // ENG-1176 — what the montage used (the card lists every creator); a swapped-in clip is one clip.
+      ...(montage ? { montage_clips: montage.clips } : {}),
+      ...(swap ? { montage_clips: null, montage_candidate_ids: [] } : {}),
       window_start: window.startSeconds,
       window_end: Math.min(window.endSeconds, probed.durationSeconds),
       window_reason: window.reason,
@@ -482,16 +878,21 @@ export async function prepareReel(
       headline_note: headline
         ? (rendered.headlineLeftOut ? headlineNote(rendered.headlineLeftOut) : null)
         : (headlineError ?? null),
-      template: context.template,
+      // A learned style's planner template is not its name: `template` names a BUILT-IN only.
+      template: context.style.styleId ? null : context.template,
+      style_id: context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
       layout: { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText) },
       content_output_id: contentOutputId,
       video_url: finished.videoUrl,
       cover_url: finished.thumbnailUrl,
-      cover_seconds: cover?.seconds ?? null,
+      cover_seconds: coverAt,
+      cover_cleaned: coverCleaned,
+      cover_note: coverNote,
+      ...(coverSource ?? {}),
       cost_refs: costRefRows(costRefs),
       made_at: new Date().toISOString(),
     })
-    if (!edit) {
+    if (!edit && !chat) {
       const { error: itemError } = await service
         .from('daily_plan_items')
         .update({ content_output_id: contentOutputId })
@@ -502,6 +903,9 @@ export async function prepareReel(
         return finish('failed', 'The finished video could not be attached to its story.')
       }
     }
+    // ENG-1176 — a montage that fell back to its lead clip: the other clips' files are no one's now
+    // (a no-op for a montage, whose clips were freed once the joined file was kept).
+    if (!edit) await freeMontageClips(service, reel)
     return { status: 'ready', reelId: reel.id, contentOutputId }
   } catch (error) {
     console.error('[prepare-reel] failed', { reelId: reel.id, owner: ownerUserId, error: error instanceof Error ? error.message : String(error) })
@@ -509,6 +913,284 @@ export async function prepareReel(
   } finally {
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
+}
+
+/** ENG-1177 — what a kept cover cleared, read defensively (a malformed value clears nothing). */
+function readCleared(value: unknown): CoverMask {
+  const v = value && typeof value === 'object' ? value as { bands?: unknown; corners?: unknown } : {}
+  return {
+    bands: Array.isArray(v.bands) ? v.bands.filter((b): b is { top: number; bottom: number } => typeof b?.top === 'number' && typeof b?.bottom === 'number') : [],
+    corners: Array.isArray(v.corners) ? v.corners.filter((c): c is CoverMask['corners'][number] => ['top_left', 'top_right', 'bottom_left', 'bottom_right'].includes(c)) : [],
+  }
+}
+
+/** ENG-1177 — the cleaned cover frame, kept (private bucket) so later changes re-brand it. Null on failure. */
+async function keepCoverSource(service: SupabaseClient, ownerUserId: string, reelId: string, png: Buffer): Promise<string | null> {
+  const path = `${ownerUserId}/reel-cover-src-${reelId}-${randomUUID()}.png`
+  const { error } = await service.storage.from(KEPT_SOURCE_BUCKET).upload(path, png, { contentType: 'image/png', upsert: false })
+  if (error) {
+    console.warn('[prepare-reel] the cleaned cover frame could not be kept', { reelId, error: error.message })
+    return null
+  }
+  return path
+}
+
+async function readCoverSource(service: SupabaseClient, path: string): Promise<Buffer | null> {
+  try {
+    const { data, error } = await service.storage.from(KEPT_SOURCE_BUCKET).download(path)
+    return error || !data ? null : Buffer.from(await data.arrayBuffer())
+  } catch {
+    return null
+  }
+}
+
+/**
+ * ENG-1177 — the brand layer drawn on the cleaned cover frame, exactly as on the video: an 8 s clip
+ * of the still goes through the same renderer and one frame is taken. Null on any failure.
+ */
+async function brandCoverStill(
+  png: Buffer,
+  params: Parameters<typeof renderBrandReel>[0],
+  workDir: string,
+  timeLeft: () => number,
+  recordRender: (seconds: number) => Promise<void>,
+): Promise<Buffer | null> {
+  const stillPng = join(workDir, 'cover-clean.png')
+  const stillClip = join(workDir, 'cover-still.mp4')
+  const out = join(workDir, 'cover-reel.mp4')
+  let startedAt: number | null = null
+  try {
+    await writeFile(stillPng, png)
+    await stillToClip(stillPng, stillClip, 8.5, Math.max(5_000, Math.min(30_000, timeLeft() - COVER_STILL_RENDER_MS - AFTER_RENDER_MS / 2)))
+    const still = await probeMedia(stillClip)
+    const rendered = await withRenderSlot(timeLeft() - COVER_STILL_RENDER_MS - AFTER_RENDER_MS, () => {
+      startedAt = Date.now()
+      return renderBrandReel({
+        ...params,
+        clipPath: stillClip,
+        outPath: out,
+        sourceWidth: still.width ?? params.sourceWidth,
+        sourceHeight: still.height ?? params.sourceHeight,
+        startSeconds: 0,
+        durationSeconds: 8,
+        // The cover is a still: no one speaks in it.
+        spokenWords: null,
+        timeoutMs: Math.max(5_000, Math.min(COVER_STILL_RENDER_MS, timeLeft() - AFTER_RENDER_MS)),
+      })
+    })
+    return await extractClipFrame(rendered.path, join(workDir, 'cover-branded.png'), 1)
+  } catch (error) {
+    console.warn('[prepare-reel] the cleaned cover could not be branded; the plain frame is kept', { error: (error as Error).message })
+    return null
+  } finally {
+    if (startedAt !== null) await recordRender((Date.now() - startedAt) / 1000)
+  }
+}
+
+/** ENG-1176 — the montage's other clips' kept files, freed when no montage was made of them. Best effort. */
+export async function freeMontageClips(service: SupabaseClient, reel: Pick<EditorialReelRow, 'candidate_id' | 'montage_candidate_ids'>): Promise<void> {
+  for (const id of reel.montage_candidate_ids ?? []) {
+    if (id === reel.candidate_id) continue
+    const c = await getCandidate(service, id).catch(() => null)
+    if (!c?.source_storage_path || !c.source_storage_provider) continue
+    await updateCandidate(service, id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+    await deleteVideoFromStorage(c.source_storage_path, c.source_storage_provider as StorageProvider, service).catch(() => undefined)
+  }
+}
+
+/** ENG-1176 — how many of a montage's clips a window of the JOINED file would leave out entirely. PURE. */
+export function montageClipsLeftOut(clips: EditorialReelRow['montage_clips'], window: { startSeconds: number; endSeconds: number }): number {
+  let offset = 0
+  let leftOut = 0
+  for (const clip of clips ?? []) {
+    const from = offset
+    offset += clip.end - clip.start
+    // At least a second of each clip stays in.
+    if (Math.min(offset, window.endSeconds) - Math.max(from, window.startSeconds) < 1) leftOut += 1
+  }
+  return leftOut
+}
+
+interface Montage {
+  path: string
+  bytes: number
+  seconds: number
+  clips: MontageClipRecord[]
+  keepClear: NonNullable<ReelWatchResult['analysis']>['keepClear']
+  ownLogoCorners: NonNullable<NonNullable<ReelWatchResult['analysis']>['ownLogoCorners']>
+  /** ENG-1200 — every clip's clutter on the canvas and the joined timeline (for the cover clean-up). */
+  clutter: ClutterItem[]
+  /** The other clips (not the lead), as read back. */
+  members: Array<Prewatched & { candidateId: string }>
+}
+
+/**
+ * ENG-1176 — the lead and its other clips joined into one file. Null (a one-clip reel then) when no
+ * other clip can be used or the join fails; every clip's own costs are already on its candidate row.
+ */
+async function buildMontage(
+  service: SupabaseClient,
+  reel: EditorialReelRow,
+  lead: Prewatched,
+  context: ItemContext,
+  workDir: string,
+  timeLeft: () => number,
+  afterJoin: number,
+  recordJoin: (seconds: number) => Promise<void>,
+): Promise<Montage | null> {
+  const ids = (reel.montage_candidate_ids ?? []).filter((id) => id !== reel.candidate_id)
+  // One at a time: each file can be large, and other reels share this instance's memory.
+  const loaded: Array<(Prewatched & { candidateId: string }) | null> = []
+  for (const [i, id] of ids.entries()) {
+    if (timeLeft() < afterJoin + MONTAGE_JOIN_NEEDS_MS) break
+    const member = await loadPrewatched(service, id, join(workDir, `montage-${i}.mp4`)).catch(() => null)
+    loaded.push(member ? { ...member, candidateId: id } : null)
+  }
+  const probe = async (clip: Prewatched) => {
+    const probed = await probeMedia(clip.source.path).catch(() => null)
+    if (!probed?.width || !probed.height || !probed.hasAudio || probed.durationSeconds == null) return null
+    const end = Math.min(clip.window.endSeconds, probed.durationSeconds)
+    return end - clip.window.startSeconds >= MONTAGE_MIN_CLIP_SECONDS ? { width: probed.width, height: probed.height, end } : null
+  }
+  const leadProbe = await probe(lead)
+  if (!leadProbe) return null
+  const members: Array<{ clip: Prewatched & { candidateId: string }; probed: { width: number; height: number; end: number } }> = []
+  for (const member of loaded) {
+    // The same footage (a re-post, or a clean copy of the lead) is never cut in twice.
+    if (!member || [lead, ...members.map((m) => m.clip)].some((c) => c.source.postUrl === member.source.postUrl)) continue
+    const probed = await probe(member)
+    if (probed) members.push({ clip: member, probed })
+  }
+  if (members.length === 0) return null
+
+  const all = [{ clip: lead as Prewatched, probed: leadProbe }, ...members]
+  const clips: MontageClip[] = all.map(({ clip, probed }) => ({
+    path: clip.source.path,
+    width: probed.width,
+    height: probed.height,
+    window: { startSeconds: clip.window.startSeconds, endSeconds: probed.end },
+    crop: clip.crop,
+    sentenceEnds: clip.analysis?.sentence_end_seconds ?? [],
+    keepClear: clip.analysis?.keepClear ?? [],
+    ownLogoCorners: clip.analysis?.ownLogoCorners ?? [],
+  }))
+  // At most 60 s, or the style's own shorter limit.
+  const total = Math.min(MONTAGE_MAX_SECONDS, context.style.recipe?.pacing.maxSeconds ?? MONTAGE_MAX_SECONDS)
+  const cuts = planMontageCuts(clips, total)
+  // Never shorter than a one-clip reel may be (the lead alone would have made one).
+  if (cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0) < REEL_MIN_SOURCE_SECONDS + 0.5) return null
+  const canvas = montageCanvas(clips)
+  const outPath = join(workDir, 'montage.mp4')
+  let startedAt = Date.now()
+  try {
+    // The wait leaves room for the join itself; a slot reached too late joins nothing.
+    const joined = await withRenderSlot(timeLeft() - afterJoin - MONTAGE_JOIN_NEEDS_MS, async () => {
+      startedAt = Date.now()
+      const room = timeLeft() - afterJoin
+      if (room < MONTAGE_JOIN_NEEDS_MS) return false
+      await joinMontage(clips, cuts, canvas, outPath, Math.min(MONTAGE_JOIN_MAX_MS, room))
+      return true
+    })
+    if (!joined) return null
+  } catch (error) {
+    console.warn('[prepare-reel] the montage join failed; the lead clip is used alone', { reelId: reel.id, error: (error as Error).message })
+    return null
+  } finally {
+    await recordJoin((Date.now() - startedAt) / 1000)
+  }
+  const bytes = (await stat(outPath)).size
+  return {
+    path: outPath,
+    bytes,
+    seconds: cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0),
+    clips: all.map(({ clip }, i) => ({ account: clip.source.account, platform: clip.source.platform, post_url: clip.source.postUrl, start: cuts[i].start, end: cuts[i].end })),
+    clutter: montageClutter(clips.map((c, i) => ({ ...c, clutter: all[i].clip.analysis?.clutter ?? [] })), cuts, canvas),
+    keepClear: montageKeepClear(clips, canvas),
+    ownLogoCorners: montageLogoCorners(clips, canvas),
+    members: members.map((m) => m.clip),
+  }
+}
+
+/** ENG-1182 — a style the operator named in chat: a confirmed learned style, or a built-in, by name. */
+async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string): Promise<string | null> {
+  const wanted = name.trim().toLowerCase().replace(/\s+style$/, '')
+  if (!wanted) return null
+  const { data } = await service.from('brand_reel_styles').select('id, name').eq('client_workspace_id', workspaceId).eq('status', 'confirmed')
+  const learned = ((data ?? []) as Array<{ id: string; name: string }>).find((s) => s.name.trim().toLowerCase().includes(wanted) || wanted.includes(s.name.trim().toLowerCase()))
+  if (learned) return learned.id
+  const builtIn = Object.entries(BUILT_IN_NAMES).find(([, label]) => label.toLowerCase().includes(wanted) || wanted.includes(label.toLowerCase()))
+  return builtIn ? `builtin:${builtIn[0]}` : null
+}
+
+/**
+ * ENG-1182 — a chat reel's clip, found and watched in its find step and kept on the row: read back
+ * like a morning candidate's, so the maker does not download or watch it twice.
+ */
+async function chatPrewatched(service: SupabaseClient, reel: EditorialReelRow, dest: string): Promise<Prewatched | null> {
+  if (!reel.analysis || !reel.source_storage_path || !reel.source_storage_provider || !reel.source_video_url) return null
+  if (reel.window_start == null || reel.window_end == null) return null
+  const file = await fetchKeptSource(service, reel, dest)
+  if (!file) return null
+  const plan = (reel.analysis as { clean_plan?: CleanPlan }).clean_plan
+  return {
+    source: { path: file.path, bytes: file.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url },
+    crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
+    window: {
+      startSeconds: Number(reel.window_start),
+      endSeconds: Number(reel.window_end),
+      reason: reel.window_reason ?? '',
+      trimChecked: reel.trim_checked ?? false,
+      adjustments: reel.trim_adjustments ?? [],
+    },
+    analysis: reel.analysis as unknown as ReelWatchResult['analysis'],
+    kept: { source_storage_path: reel.source_storage_path, source_storage_provider: reel.source_storage_provider, source_video_url: reel.source_video_url },
+  }
+}
+
+interface Prewatched {
+  source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: ReelSourcePlatform; postUrl: string }
+  /** ENG-1173 — clutter bands to crop off before drawing. */
+  crop: { top: number; bottom: number } | null
+  window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
+  analysis: ReelWatchResult['analysis']
+  kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
+}
+
+/**
+ * ENG-1171 — a chosen candidate's kept download and watch, read back. Null (the reel then downloads
+ * and watches as before) when the candidate was not watched to the end or its file cannot be read.
+ */
+async function loadPrewatched(service: SupabaseClient, candidateId: string, dest: string): Promise<Prewatched | null> {
+  const candidate = await getCandidate(service, candidateId).catch(() => null)
+  if (!candidate?.analysis || !candidate.source_storage_path || !candidate.source_storage_provider || !candidate.source_video_url) return null
+  if (candidate.window_start == null || candidate.window_end == null) return null
+  const file = await fetchKeptSource(service, candidate, dest)
+  if (!file) return null
+  // ENG-1173 — a clean copy is credited to the ORIGINAL creator, and the original post is the link.
+  const credit = candidate.analysis.credit as { account?: unknown; post_url?: unknown; platform?: unknown } | undefined
+  const creditAccount = typeof credit?.account === 'string' ? credit.account : candidate.account
+  const creditUrl = typeof credit?.post_url === 'string' ? credit.post_url : candidate.post_url
+  const creditPlatform = credit?.platform === 'instagram' || credit?.platform === 'tiktok' || credit?.platform === 'x' ? credit.platform : candidate.platform
+  const plan = candidate.analysis.clean_plan as CleanPlan | undefined
+  return {
+    source: { path: file.path, bytes: file.bytes, caption: candidate.source_caption ?? candidate.caption, seedTranscript: null, account: creditAccount, platform: creditPlatform, postUrl: creditUrl },
+    crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
+    window: {
+      startSeconds: Number(candidate.window_start),
+      endSeconds: Number(candidate.window_end),
+      reason: candidate.window_reason ?? '',
+      trimChecked: candidate.trim_checked ?? false,
+      adjustments: candidate.trim_adjustments ?? [],
+    },
+    analysis: candidate.analysis as unknown as ReelWatchResult['analysis'],
+    kept: { source_storage_path: candidate.source_storage_path, source_storage_provider: candidate.source_storage_provider, source_video_url: candidate.source_video_url },
+  }
+}
+
+/** A style deleted while this video was made is not recorded (the column would refuse it). */
+async function styleStillExists(service: SupabaseClient, styleId: string): Promise<boolean> {
+  const { data } = await service.from('brand_reel_styles').select('id').eq('id', styleId).maybeSingle()
+  return Boolean(data)
 }
 
 /** The kept source's cost refs, carried so an edit adds to them rather than replacing them. */
@@ -521,11 +1203,15 @@ function readCostRefs(rows: EditorialReelRow['cost_refs']): ReelCostRef[] {
   }))
 }
 
+function isReelSourcePlatform(platform: string): platform is ReelSourcePlatform {
+  return platform === 'instagram' || platform === 'tiktok' || platform === 'x'
+}
+
 /** `@handle` from an Instagram or TikTok post link, when the link names one. */
 const handleFromUrl = handleFromPostUrl
 
 /** ENG-1039 — keep the downloaded source in storage; a failure only means a later edit re-downloads. */
-async function keepSource(
+export async function keepSource(
   service: SupabaseClient,
   ownerUserId: string,
   rowId: string,
@@ -547,7 +1233,7 @@ async function keepSource(
  * not this code's to assume (staging's video bucket was found private on 6 Oct, and every edit there
  * failed reading its own clip back). The public link is only the fallback for other providers.
  */
-async function fetchKeptSource(
+export async function fetchKeptSource(
   service: SupabaseClient,
   reel: Pick<EditorialReelRow, 'source_storage_path' | 'source_storage_provider' | 'source_video_url'>,
   dest: string,
@@ -606,7 +1292,7 @@ export function downloadFailureSentence(code: string, reason: string): string {
 }
 
 /** One download attempt's cost: its run when it started one, else UNKNOWN — never zero. */
-function apifyRef(acquired: object): ReelCostRef {
+export function apifyRef(acquired: object): ReelCostRef {
   const run = acquired as { runId?: string; costUsd?: number | null }
   return { provider: 'apify', externalId: run.runId ?? null, costUsd: run.costUsd ?? null, recorded: Boolean(run.runId) }
 }
@@ -629,19 +1315,20 @@ function headlineNote(leftOut: 'no_clear_spot' | 'no_room' | 'too_long'): string
   return 'No headline: there was no room for it.'
 }
 
-async function recordComposeCost(
+export async function recordComposeCost(
   service: SupabaseClient,
-  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string },
+  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string | null; runId?: string | null; operation?: string },
 ): Promise<ReelCostRef> {
   const costUsd = Number((row.seconds * COMPOSE_USD_PER_SECOND).toFixed(6))
   const { error } = await service.from('workspace_cost_ledger').insert({
     client_workspace_id: row.workspaceId,
     actor_user_id: row.ownerUserId,
     provider: 'ffmpeg',
-    operation: 'reel_compose',
+    operation: row.operation ?? 'reel_compose',
     cost_usd: costUsd,
     external_id: row.externalId,
     plan_item_id: row.planItemId,
+    ...(row.runId ? { run_id: row.runId } : {}),
     basis: 'rate_table',
   })
   const recorded = !error || error.code === '23505'

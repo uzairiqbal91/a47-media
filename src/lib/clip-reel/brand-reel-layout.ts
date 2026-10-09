@@ -100,6 +100,12 @@ export interface ReelLayoutInput {
    * over a creator's watermark, neither mark can be read (7 Oct, staging: A47 over Lovin, top right).
    */
   ownLogoCorners?: OwnLogoCorner[]
+  /**
+   * ENG-1174 — a learned style's preferences, tried FIRST (then the template's own order): where
+   * the headline goes and which spot the logo takes. Faces, the clip's text and the safe zone still
+   * win: a preferred spot that is not clear is passed over like any other.
+   */
+  prefer?: { headline?: 'upper' | 'lower'; logo?: 'top_left' | 'top_right' | 'bottom' }
 }
 
 export type HeadlinePosition = 'upper' | 'lower' | 'above_video' | 'below_video'
@@ -181,9 +187,11 @@ function planFullScreen(input: ReelLayoutInput, shape: ClipShape, scale: number,
       top_right: { x: REEL_SAFE_RECT.x + REEL_SAFE_RECT.width - cs - logo.width, y: REEL_SAFE_RECT.y + cs, width: logo.width, height: logo.height },
       bottom: { x: Math.round((REEL_FRAME.width - logo.width) / 2), y: SAFE_BOTTOM - EDGE_GAP - logo.height, width: logo.width, height: logo.height },
     } satisfies Record<string, ReelBox>
-    const order: Array<keyof typeof spots> = input.template === 'brand_frame'
+    const templateOrder: Array<keyof typeof spots> = input.template === 'brand_frame'
       ? ['bottom', 'top_left', 'top_right']
       : input.template === 'headline_strip' ? ['top_right', 'top_left', 'bottom'] : ['top_left', 'top_right', 'bottom']
+    const preferred = input.prefer?.logo
+    const order = preferred ? [preferred, ...templateOrder.filter((spot) => spot !== preferred)] : templateOrder
     const takenCorners = new Set(input.ownLogoCorners ?? [])
     const clearSpot = order.find((spot) =>
       !(spot !== 'bottom' && takenCorners.has(spot)) &&
@@ -196,7 +204,10 @@ function planFullScreen(input: ReelLayoutInput, shape: ClipShape, scale: number,
     }
   }
 
-  const stripOrder: Array<'upper' | 'lower'> = input.template === 'headline_top' ? ['upper', 'lower'] : ['lower', 'upper']
+  const templateStripOrder: Array<'upper' | 'lower'> = input.template === 'headline_top' ? ['upper', 'lower'] : ['lower', 'upper']
+  const stripOrder: Array<'upper' | 'lower'> = input.prefer?.headline
+    ? [input.prefer.headline, input.prefer.headline === 'upper' ? 'lower' : 'upper']
+    : templateStripOrder
   const stripFor = (textHeight: number, position: 'upper' | 'lower'): ReelBox => {
     const height = textHeight + 2 * TEXT_PAD
     const y = position === 'upper'

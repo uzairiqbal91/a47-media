@@ -35,6 +35,11 @@ export const EXPECTED_AGENT_TOOLS = [
   'read_social_post',
   'read_attachment',
   'watch_video',
+  // ENG-1182 — a repost reel made from chat ("make me a reel about this news"), and its progress.
+  'make_reel',
+  // ENG-1184 — no usable video: a photo slideshow of the story's carousel.
+  'make_slideshow',
+  'reel_status',
   'remember_desk_habit',
   // ENG-478 — the only way the agent asks the operator anything. Never offered to an unattended
   // run: `headless: 'forbidden'` strips it, and the executor refuses it again independently.

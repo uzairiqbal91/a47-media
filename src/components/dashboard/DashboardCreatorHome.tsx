@@ -4,7 +4,6 @@ import { useState } from 'react'
 import { ArrowUp, ImageIcon, Mic2, Video } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { InspirationGallery } from '@/components/dashboard/InspirationGallery'
-import { GallerySkeleton, StreamedGallery } from '@/components/creation/streamed-gallery'
 import {
   InspirationVariationSheet,
   type InspirationVariation,
@@ -50,7 +49,7 @@ function scatterAudioInspirations(items: readonly InspirationItem[]): Inspiratio
 
 const scatteredInspirationCatalog = scatterAudioInspirations(inspirationCatalog)
 
-export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimingEnabled = false, publishedCards = [], publishedCardsPromise }: { soundSceneEnabled?: boolean; soundSceneTimingEnabled?: boolean; publishedCards?: InspirationItem[]; publishedCardsPromise?: Promise<InspirationItem[]> }) {
+export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimingEnabled = false }: { soundSceneEnabled?: boolean; soundSceneTimingEnabled?: boolean }) {
   const router = useRouter()
   const [mode, setMode] = useState<CreatorMode>('image')
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
@@ -61,7 +60,7 @@ export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimi
   const starterItems = soundSceneEnabled && soundSceneTimingEnabled
     ? scatteredInspirationCatalog
     : inspirationCatalog.filter((item) => item.type !== 'audio')
-  const inspirationItems = [...publishedCards, ...starterItems]
+  const inspirationItems = starterItems
 
   const createVariation = (variation: InspirationVariation) => {
     if (variation.mode === 'sound-scene') {
@@ -92,15 +91,7 @@ export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimi
       <CreatorPageHeader title="Home" />
 
       <section aria-label="Inspiration">
-        {publishedCardsPromise ? (
-          <StreamedGallery promise={publishedCardsPromise} fallback={<GallerySkeleton label="Loading inspiration" />}>
-            {(cards) => (
-              <InspirationGallery items={[...cards, ...starterItems]} onSelect={setSelectedItem} />
-            )}
-          </StreamedGallery>
-        ) : (
-          <InspirationGallery items={inspirationItems} onSelect={setSelectedItem} />
-        )}
+        <InspirationGallery items={inspirationItems} onSelect={setSelectedItem} />
       </section>
 
       <section

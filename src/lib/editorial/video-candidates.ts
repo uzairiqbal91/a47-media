@@ -19,6 +19,10 @@
  *    STORY the morning model picks under the same G rules as every carousel, and the brand-fit
  *    screen below drops the obvious misses first.
  *
+ * ⚠ ENG-1172: the watch list is now only the FIRST source. When fewer than 3 videos fit the brand,
+ * the hunt tops up from X, then TikTok, by the client's topics (`video-topup.ts`) — accounts nobody
+ * put on the list, held to a credibility floor, the never-repost list and the confirmed-owner rule.
+ *
  * ── The brand-fit screen ──
  * One cheap model call over the shortlist drops what does not fit the brand's beat or audience:
  * ads, giveaways, unrelated personal posts, another company promoting its own event (Amna, 5 Oct),
@@ -50,7 +54,8 @@ export interface MorningVideoCandidate {
   postUrl: string
   /** `@handle`, as the platform spells it. */
   account: string
-  platform: WatchedAccountPlatform
+  /** ENG-1170 — `x` for a video found by the X search (ENG-1172); the watch list is Instagram and TikTok. */
+  platform: WatchedAccountPlatform | 'x'
   caption: string
   postedAt: string | null
   views: number | null

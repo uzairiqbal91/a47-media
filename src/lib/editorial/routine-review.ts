@@ -316,7 +316,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
   // Promised only while reels are actually made (ENG-1032 turns them on); a promise the morning cannot
   // keep is the lie ENG-603 removed.
   const clipClause = input.preferClipReel && clipReelsEnabled()
-    ? ' When a trending video on your watch list fits, I will make it a branded reel — you watch each one before it posts.'
+    ? ' When a trending video fits your brand — from your watch list first, then X and TikTok by your topics — I will make it a branded reel; you watch each one before it posts.'
     : input.preferClipReel
       ? ''
     : ' I will make everything as a carousel, even when a video is trending.'

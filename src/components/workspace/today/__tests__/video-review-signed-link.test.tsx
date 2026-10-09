@@ -13,7 +13,7 @@ const REEL = {
   videoUrl: 'https://s/object/sign/ai_videos/u/v.mp4?token=1', coverUrl: 'https://s/object/sign/ai_videos/u/c.png?token=1',
   headline: 'A rider stops to help a stranded driver.', caption: 'c', headlineNote: null, headlineOnVideo: true,
   account: '@lovindubai', platform: 'instagram' as const, sourcePostUrl: 'https://www.instagram.com/reel/aaa/',
-  sourceSeconds: 62, windowStart: 10, windowEnd: 34, changing: null, changeError: null, version: 1,
+  sourceSeconds: 62, windowStart: 10, windowEnd: 34, changing: null, changeError: null, version: 1, style: null,
 }
 
 function card(reel: typeof REEL) {
@@ -44,5 +44,14 @@ describe('the card keeps one signed link per video version', () => {
     view.rerender(card({ ...REEL, videoUrl: 'https://s/object/sign/ai_videos/u/v.mp4?token=fresh' }))
     fireEvent.error(view.container.querySelector('video')!)
     expect(view.container.querySelector('video')!.getAttribute('src')).toBe('https://s/object/sign/ai_videos/u/v.mp4?token=fresh')
+  })
+})
+
+describe('ENG-1176 — a montage card', () => {
+  it('says how many clips it was cut from and credits every creator with a link to their post', () => {
+    const view = render(card({ ...REEL, windowStart: 0, windowEnd: 48, alsoFrom: [{ account: '@second', platform: 'x' as const, postUrl: 'https://x.com/second/status/1' }] } as typeof REEL))
+    expect(view.getByTestId('video-montage').textContent).toContain('Cut from 2 clips of the same story (48 s)')
+    expect(view.getByText(/Also credited: @second on X/)).toBeTruthy()
+    expect(view.getByText('See their post').getAttribute('href')).toBe('https://x.com/second/status/1')
   })
 })

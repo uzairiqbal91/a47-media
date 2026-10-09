@@ -20,6 +20,38 @@ export const HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB = 20
 export const HAPPYHORSE_R2V_MIN_REFERENCE_IMAGE_PX = 300
 export const HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_PX = 6000
 
+/**
+ * MiniMax H3 Max through fal. Native audio is always on (no toggle). The duration range and
+ * the 768p default are from fal's public pages and are confirmed on our own account during the
+ * price-confirmation runs (ENG-1135).
+ */
+const MINIMAX_H3_SHARED_OPTIONS = {
+  duration: {
+    label: 'Duration',
+    type: 'range' as const,
+    min: 2,
+    max: 15,
+    step: 1,
+    default: 5,
+    suffix: 's',
+  },
+  resolution: {
+    label: 'Resolution',
+    type: 'pill-group' as const,
+    choices: ['480p', '768p', '1080p'] as const,
+    default: '768p',
+  },
+  quantity: {
+    label: 'Videos',
+    type: 'range' as const,
+    min: 1,
+    max: 1,
+    step: 1,
+    default: 1,
+    suffix: '',
+  },
+}
+
 export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
@@ -1048,6 +1080,51 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'minimax-h3-max': {
+    label: 'MiniMax H3 Max',
+    provider: 'minimax' as const,
+    modelId: 'minimax/h3-max',
+    description: 'MiniMax — prompt, one still, or first + last frame; native audio, up to 1080p',
+    maxPromptChars: 5000,
+    // No negative-prompt field on H3; negatives fold into the prompt before submit.
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsFirstLastFrame: true,
+    minimaxH3: 'frames' as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const,
+        labels: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const,
+        default: '16:9',
+      },
+      ...MINIMAX_H3_SHARED_OPTIONS,
+    },
+  },
+  'minimax-h3-max-reference': {
+    label: 'MiniMax H3 Reference',
+    provider: 'minimax' as const,
+    modelId: 'minimax/h3-max',
+    description: 'MiniMax — up to 9 images, 3 clips and 3 audio files cited in the prompt; native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsFirstLastFrame: true,
+    minimaxH3: 'reference' as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const,
+        labels: ['Auto', '16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const,
+        default: '16:9',
+      },
+      ...MINIMAX_H3_SHARED_OPTIONS,
+    },
+  },
   // Genjutsu (Higgsfield video-to-video). Three separate products. The form hides the
   // duration slider — the price is the clip length, rounded up, capped at 30 seconds.
   'genjutsu-motion-transfer': {
@@ -1168,7 +1245,7 @@ export type ModelId = keyof typeof AI_VIDEO_MODELS
 /** Default model when AI Videos opens with no saved choice (ENG-882). */
 export const DEFAULT_VIDEO_MODEL_ID = 'seedance-2-5' satisfies ModelId
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
-export type VideoModelFamily = 'seedance' | 'wan' | 'happyhorse' | 'kling' | 'gemini' | 'genjutsu'
+export type VideoModelFamily = 'seedance' | 'wan' | 'happyhorse' | 'kling' | 'minimax' | 'gemini' | 'genjutsu'
 export type VideoGenerationMode = 't2v' | 'i2v' | 'r2v' | 'multimodal' | 'motion'
 
 export interface VideoModelPresentation {
@@ -1208,6 +1285,8 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'kling-3-0-turbo': { family: 'kling', familyLabel: 'Kling', version: '3.0 Turbo', mode: 'multimodal', modeLabel: 'Text / Image' },
   'kling-3-0-omni': { family: 'kling', familyLabel: 'Kling', version: '3.0 Omni', mode: 'r2v', modeLabel: 'Omni reference' },
   'kling-3-0-motion': { family: 'kling', familyLabel: 'Kling', version: '3.0', mode: 'motion', modeLabel: 'Motion control' },
+  'minimax-h3-max': { family: 'minimax', familyLabel: 'MiniMax H3', version: 'H3 Max', mode: 'multimodal', modeLabel: 'Text / Image' },
+  'minimax-h3-max-reference': { family: 'minimax', familyLabel: 'MiniMax H3', version: 'H3 Max', mode: 'r2v', modeLabel: 'Reference' },
   'genjutsu-motion-transfer': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Motion transfer' },
   'genjutsu-object-swap': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Object swap' },
   'genjutsu-restyle': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Restyle' },
@@ -1371,8 +1450,16 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   google: 'Google',
   dashscope: 'DashScope',
   kling: 'Kling',
+  // The transport is fal; the product name is MiniMax. The vendor name never reaches the user.
+  minimax: 'MiniMax',
   // The transport is Higgsfield. The picker group is the product name.
   higgsfield: 'Genjutsu',
+}
+
+/** User-facing refusal text naming the model's own vendor, never the transport vendor. */
+export function contentBlockedMessage(modelId: string, detail: string): string {
+  const vendor = providerLabel(getModelProvider(modelId) ?? 'kling')
+  return `Content blocked by ${vendor}'s content policy: ${detail.slice(0, 150)}`
 }
 
 /** Tolerant lookup for callers holding an unnarrowed provider string (e.g. a historical DB row). */

@@ -1,10 +1,10 @@
-// Content for the Mission Control client preview (/for-business/mission-control).
+// Content for the Mission Control client preview (/mission-control/demo).
 // Ported from Fish's prototype v2.4 (Figma "A47 · Mission Control Preview v2", 1 Oct 2026).
 // Dhow Invoicing is a sample company. The news is real: every source page was opened on 27–30 Sep 2026,
 // and the posts only use facts stated on those pages.
 
 /** Where the page's art lives in /public. */
-export const MC_MEDIA = '/for-business/mission-control'
+export const MC_MEDIA = '/mission-control-demo'
 
 export interface Sample {
   ft: string
@@ -63,8 +63,6 @@ export interface Channel {
   id: string
   label: string
   icon: string
-  /** Dark glyphs (globe, X) flip to light in dark mode. */
-  invertInDark?: boolean
 }
 
 export const SAMPLES: Sample[] = [
@@ -132,10 +130,10 @@ export const WATCH: string[] = ['The National', 'Gulf News', 'Khaleej Times', 'W
 export const NOTES: string[] = ['Shorter, please', 'Owners first, not accountants', 'Save it for Friday']
 
 export const CHANNELS: Channel[] = [
-  { id: 'web', label: 'Website', icon: 'ch-blog', invertInDark: true },
+  { id: 'web', label: 'Website', icon: 'ch-blog' },
   { id: 'li', label: 'LinkedIn', icon: 'ch-linkedin' },
   { id: 'ig', label: 'Instagram', icon: 'ch-instagram' },
-  { id: 'x', label: 'X', icon: 'ch-x', invertInDark: true },
+  { id: 'x', label: 'X', icon: 'ch-x' },
   { id: 'fb', label: 'Facebook', icon: 'ch-facebook' },
   { id: 'yt', label: 'YouTube', icon: 'ch-youtube' },
   { id: 'ss', label: 'Substack', icon: 'ch-substack' },

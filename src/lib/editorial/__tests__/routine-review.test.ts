@@ -214,7 +214,7 @@ describe('how much', () => {
     // ENG-1032 — reels are promised only where they are switched on (opt-in until ENG-1039).
     vi.stubEnv('NEXT_PUBLIC_CLIP_REELS_ON', '1')
     // ENG-1032 — reels are made now, so ON promises them, and says the finished video is watched first.
-    expect(sentence({ ...HAPPY, preferClipReel: true }, 'volume')).toMatch(/branded reel — you watch each one before it posts/)
+    expect(sentence({ ...HAPPY, preferClipReel: true }, 'volume')).toMatch(/branded reel; you watch each one before it posts/)
     expect(sentence({ ...HAPPY, preferClipReel: false }, 'volume')).toMatch(
       /make everything as a carousel/,
     )

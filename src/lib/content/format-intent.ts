@@ -70,6 +70,18 @@ export function photoPolicyPlacesPhotos(policy: CarouselPhotoPolicy | undefined)
 }
 
 /**
+ * ENG-1162 — a later chat photo ask (search again / own photo on a redo) outranks a stored
+ * illustrations-only policy for this paint. `latestPhotoAskCount` is the slides this turn named.
+ */
+export function photoPolicyAfterLatestAsk(
+  stored: CarouselPhotoPolicy | undefined,
+  latestPhotoAskCount: number,
+): CarouselPhotoPolicy | undefined {
+  if (latestPhotoAskCount > 0 && !photoPolicyPlacesPhotos(stored)) return 'real_photos'
+  return stored
+}
+
+/**
  * ENG-891 — did the operator ask for real photos? The ONE definition the context load, the photo
  * desk and the painter share (review, 1 Oct): a policy that places photos, "no illustrations", or
  * their own slide photos attached. Under it every placed photo keeps its real pixels.

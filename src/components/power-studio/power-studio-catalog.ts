@@ -52,12 +52,25 @@ export const SEEDANCE_25_REFERENCE_CATALOG_ID = 'video-seedance-2-5'
 /** First frame, last frame, or prompt-only. A blank board starts here. */
 export const SEEDANCE_25_FRAMES_CATALOG_ID = 'video-seedance-2-5-frames'
 
+/** Same split for MiniMax H3: one block for frames or prompt-only, one for reference media. */
+export const MINIMAX_H3_REFERENCE_CATALOG_ID = 'video-minimax-h3-max-reference'
+export const MINIMAX_H3_FRAMES_CATALOG_ID = 'video-minimax-h3-max'
+
 export function seedanceCanvasPorts(
   catalogId: string | null | undefined,
 ): 'reference' | 'frames' | null {
   if (catalogId === SEEDANCE_25_REFERENCE_CATALOG_ID) return 'reference'
   if (catalogId === SEEDANCE_25_FRAMES_CATALOG_ID) return 'frames'
   return null
+}
+
+/** Port layout for the blocks that are split in two: Seedance 2.5 and MiniMax H3. */
+export function videoCanvasPorts(
+  catalogId: string | null | undefined,
+): 'reference' | 'frames' | null {
+  if (catalogId === MINIMAX_H3_REFERENCE_CATALOG_ID) return 'reference'
+  if (catalogId === MINIMAX_H3_FRAMES_CATALOG_ID) return 'frames'
+  return seedanceCanvasPorts(catalogId)
 }
 
 /**
@@ -240,7 +253,7 @@ export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
     mode,
     catalogId: entry.id,
     referenceSlotCount:
-      entry.id === SEEDANCE_25_FRAMES_CATALOG_ID
+      videoCanvasPorts(entry.id) === 'frames'
         ? 0
         : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
           ? 1

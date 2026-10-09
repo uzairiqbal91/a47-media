@@ -8,6 +8,7 @@ import {
   VOICE_CLONE_CENTS,
   formatUsageDollars,
   genjutsuCents,
+  MINIMAX_H3_BILLING_POLICY,
   imageUsageCents,
   isExactCostImageModel,
   seedance25HoldCents,
@@ -115,6 +116,12 @@ describe('video — price list Oct 2026', () => {
     expect(videoUsageCents({ model: 'wan3.0-r2v', durationSec: 5, resolution: '720P', inputVideoSec: 15 })).toBe(486)
     expect(videoUsageCents({ model: 'happyhorse-1.1-t2v', durationSec: 5, resolution: '720P' })).toBe(170)
     expect(videoUsageCents({ model: 'kling-3-0-turbo', durationSec: 5, resolution: '1080p' })).toBe(170)
+    // MiniMax H3 Max: fal list $0.05/s (every resolution, no tax line) × 2.25. 5s → 57¢.
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 5, resolution: '480p' })).toBe(57)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 5, resolution: '768p' })).toBe(57)
+    expect(videoUsageCents({ model: 'minimax-h3-max-reference', durationSec: 5, resolution: '1080p' })).toBe(57)
+    expect(videoUsageCents({ model: 'minimax-h3-max', durationSec: 6, resolution: '768p' })).toBe(68)
+    expect(MINIMAX_H3_BILLING_POLICY).toBe('minimax-h3-fal-v2')
   })
 
   it('Genjutsu per source second and the face-slot overflow', () => {

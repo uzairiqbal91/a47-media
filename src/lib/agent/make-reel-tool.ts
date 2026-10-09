@@ -1,0 +1,249 @@
+/**
+ * ENG-1182 (B1) — the chat's `make_reel` and `reel_status` tools. "Make me a reel about this news":
+ * the reel is made by two background steps on the server (search + watch, then make — ffmpeg cannot
+ * run in the workflow bundle), so this tool only charges, records the request and hands it on. The
+ * chat is never blocked; the finished reel appears in this conversation as a piece ("Open piece"),
+ * which only a PERSON can approve (ENG-1181). Light imports only: this runs in the agent's executor.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
+import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
+import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
+import { dispatchChatReel, dispatchSlideshow } from '@/lib/clip-reel/reel-dispatch'
+import { slidesFromCarousel } from '@/lib/clip-reel/slideshow-slides'
+import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { chatReelCents } from '@/lib/usage/prices'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
+
+export { chatReelsEnabled }
+
+export interface ToolResult {
+  success: boolean
+  data?: Record<string, unknown>
+  error?: string
+}
+
+/** The tool's sentence while a reel is being made — what the model relays. */
+export const MAKING_NOTE = 'The reel is being made: searching X, TikTok and the client\'s watched Instagram accounts for the story (or reading the link given), '
+  + 'watching the best clips for brand fit and clean footage, then making it in the brand\'s reel style. It takes about '
+  + '3 to 6 minutes and appears in this chat as a piece to open, watch and approve — only a person can approve a video. '
+  + 'Call reel_status if the operator asks how it is going.'
+
+export async function executeMakeReel(
+  args: Record<string, unknown>,
+  scope: { workspaceId: string; actorUserId: string },
+  service: SupabaseClient,
+  providerIdempotencyKey: string,
+  conversationId: string | null,
+  taskId?: string | null,
+  deps: { dispatch?: typeof dispatchChatReel } = {},
+): Promise<ToolResult> {
+  if (!chatReelsEnabled()) return { success: false, error: 'Making reels in chat is not switched on yet.' }
+  // A one-story "roundup" is a single reel about that story.
+  const loneStory = Array.isArray(args.stories) && args.stories.length === 1 && typeof args.stories[0] === 'string' ? (args.stories[0] as string).trim() : ''
+  const story = typeof args.story === 'string' && args.story.trim() ? args.story.trim() : loneStory
+  const offeredUrl = typeof args.post_url === 'string' && args.post_url.trim() ? args.post_url.trim() : null
+  // A link counts only if the PERSON pasted it in this conversation (staging, 9 Oct: the model
+  // supplied an Instagram link nobody gave). Any other link is ignored and the story is searched.
+  const postUrl = offeredUrl && await operatorPasted(service, conversationId, offeredUrl) ? offeredUrl : null
+  const style = typeof args.style === 'string' && args.style.trim() ? args.style.trim() : null
+  // ENG-1183 — a roundup: the operator chose "one roundup reel" for several stories.
+  const stories = Array.isArray(args.stories) ? (args.stories as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim() !== '').map((s) => s.trim()) : []
+  if (stories.length > 4) {
+    return { success: false, error: 'A roundup reel fits at most 4 stories in 60 seconds. Make separate reels, or pick the 4 that matter most.' }
+  }
+  const roundup = stories.length >= 2 ? stories : null
+  // Only a link the operator PASTED stops a roundup; one the model supplied is ignored, as for one
+  // story (staging, 9 Oct: the model added an invented link to a roundup and the roundup was refused).
+  if (roundup && postUrl) {
+    return { success: false, error: 'A roundup finds a clip for each story itself. Make the pasted video its own reel, or leave the link out of the roundup.' }
+  }
+  const offeredTarget = offeredUrl && !roundup ? classifyReelSourceUrl(offeredUrl) : null
+  if (offeredTarget && (!offeredTarget.ok || (offeredTarget.platform !== 'instagram' && offeredTarget.platform !== 'tiktok' && offeredTarget.platform !== 'x'))) {
+    return { success: false, error: 'That link is not an Instagram, TikTok or X video, so a reel cannot be made from it.' }
+  }
+  if (!story && !postUrl && !roundup) {
+    return { success: false, error: offeredUrl ? 'Use a video link the operator pasted in this chat, or say what the reel is about.' : 'Say what the reel is about, or give the video link to make it from.' }
+  }
+  const target = postUrl ? offeredTarget : null
+
+  // One row per tool call: a replayed call finds its own reel (and its one charge).
+  const reelId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
+  const { data: existing } = await service.from('editorial_reels').select('id, status').eq('id', reelId).maybeSingle()
+  if (existing) return { success: true, data: { reelId, status: (existing as { status: string }).status, note: MAKING_NOTE } }
+
+  // Charged BEFORE any vendor spend; refunded in full if no reel comes of it.
+  const metered = await chargeAgentTool(service, {
+    workspaceId: scope.workspaceId,
+    actorUserId: scope.actorUserId,
+    taskId: taskId ?? undefined,
+    kind: 'reel',
+    // ENG-1195 — a roundup is charged per story, once, up front; refunded whole if no reel comes of it.
+    cents: chatReelCents(roundup ? roundup.length : 1),
+    dedupeId: reelId,
+    description: 'Chat reel (make_reel)',
+  })
+  if (!metered.ok) return { success: false, error: metered.error }
+
+  try {
+    await insertChatReel(service, {
+      id: reelId,
+      workspaceId: scope.workspaceId,
+      requestedBy: scope.actorUserId,
+      conversationId,
+      // Filled in by the find step with the chosen clip and its ORIGINAL creator.
+      sourcePostUrl: postUrl ?? '',
+      platform: target?.ok && (target.platform === 'instagram' || target.platform === 'tiktok' || target.platform === 'x') ? target.platform : 'x',
+      account: '',
+      chatRequest: roundup ? { story: story || roundup.join(' | '), stories: roundup, postUrl: null, style } : { story: story || null, postUrl, style },
+      chatCharge: metered.charge,
+      chatStage: 'finding',
+    })
+  } catch (error) {
+    console.error('[make_reel] the reel could not be recorded', { reelId, error: (error as Error).message })
+    // An error can come back from an insert that went through: the row decides. If it is there, the
+    // reel goes on (its own life refunds it if it fails); never refunded here as well.
+    const { data: landed } = await service.from('editorial_reels').select('id').eq('id', reelId).maybeSingle()
+    if (!landed) {
+      // No row to mark. A charge this call made is given straight back, once; a charge an earlier,
+      // crashed attempt made is not refunded blindly (it may have been already) — the team checks.
+      const refunded = metered.charge.alreadyCharged ? false : await refundWorkspaceCharge(service, metered.charge, 'Chat reel refund — not recorded').catch(() => false)
+      if (!refunded) {
+        await reportOpsAlert(service, {
+          kind: 'refund_failure',
+          dedupeKey: `chat-reel:${reelId}`,
+          message: 'A chat reel could not be recorded and its charge may not have been given back. Check the client\'s usage.',
+          context: { reelId, chargedTo: metered.charge.chargedTo, cents: metered.charge.cents, usageRef: metered.charge.usageRef },
+        }).catch(() => undefined)
+      }
+      return {
+        success: false,
+        error: refunded
+          ? 'The reel could not be started, and its charge was given back. Try again.'
+          : 'The reel could not be started. The team has been told to check its charge.',
+      }
+    }
+  }
+  const handed = await (deps.dispatch ?? dispatchChatReel)(reelId, 'find').catch(() => ({ started: [], failed: [reelId] }))
+  return {
+    success: true,
+    data: {
+      reelId,
+      status: 'started',
+      // A lost hand-off is picked up by the minute sweep; the operator need not ask again.
+      note: handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`,
+    },
+  }
+}
+
+/** The part of a post link that names the post (its path), lower-cased, for matching what was pasted. PURE. */
+export function postKey(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    const path = parsed.pathname.replace(/\/+$/, '')
+    return path.length > 3 ? `${parsed.hostname.replace(/^www\./, '').replace(/^(mobile|m)\./, '')}${path}`.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether a person (not the agent) pasted this post link in the conversation. */
+export async function operatorPasted(service: SupabaseClient, conversationId: string | null, url: string): Promise<boolean> {
+  if (!conversationId) return false
+  const key = postKey(url)
+  if (!key) return false
+  const path = key.slice(key.indexOf('/'))
+  const { data, error } = await service
+    .from('agent_messages')
+    .select('content')
+    .eq('conversation_id', conversationId)
+    .eq('role', 'user')
+    // Only `%` is taken out: an `_` (a single-character wildcard) still matches itself, and taking it
+    // out broke every link with one in it (staging, 9 Oct: x.com/L_ThinkTank/… was searched for instead).
+    .ilike('content', `%${path.replace(/%/g, '')}%`)
+    .limit(1)
+  return !error && Array.isArray(data) && data.length > 0
+}
+
+/** The plain step a chat reel is at. PURE. */
+export function chatReelStep(row: { status: string; chat_stage: string | null }): string {
+  if (row.status === 'ready') return 'ready'
+  if (row.status === 'failed' || row.status === 'skipped') return 'failed'
+  return row.chat_stage === 'making' ? 'making the video' : 'finding a clip'
+}
+
+export async function executeReelStatus(
+  scope: { workspaceId: string },
+  service: SupabaseClient,
+  conversationId: string | null,
+): Promise<ToolResult> {
+  const reels = await listChatReels(service, scope.workspaceId, conversationId)
+  return {
+    success: true,
+    data: {
+      reels: reels.slice(0, 5).map((reel) => ({
+        reelId: reel.id,
+        step: chatReelStep(reel),
+        reason: reel.status === 'failed' || reel.status === 'skipped' ? reel.error ?? null : null,
+        contentOutputId: reel.content_output_id ?? null,
+        creditedTo: reel.account || null,
+        sourcePostUrl: reel.source_post_url || null,
+      })),
+      note: reels.length === 0
+        ? 'No reel has been asked for in this conversation.'
+        : 'A ready reel is in this chat as a piece to open, watch and approve. A failed one was refunded; say why in plain words.',
+    },
+  }
+}
+
+/**
+ * ENG-1184 (B3) — no usable video: a photo slideshow of the story's carousel (its photos already
+ * passed the brand's photo rules), made on the server (A9) and shown in this chat as a video piece a
+ * person approves. Free here: the carousel was charged as the piece.
+ */
+export async function executeMakeSlideshow(
+  args: Record<string, unknown>,
+  scope: { workspaceId: string },
+  service: SupabaseClient,
+  conversationId: string | null,
+  deps: { dispatch?: typeof dispatchSlideshow } = {},
+): Promise<ToolResult> {
+  if (!chatReelsEnabled()) return { success: false, error: 'Making slideshows in chat is not switched on yet.' }
+  const id = typeof args.content_output_id === 'string' ? args.content_output_id.trim() : ''
+  if (!id) return { success: false, error: 'Give the carousel to make the slideshow from.' }
+  const { data } = await service
+    .from('content_outputs')
+    .select('id, client_workspace_id, review_status, carousel_copy, runs!inner (publisher_id, conversation_id)')
+    .eq('id', id)
+    .eq('client_workspace_id', scope.workspaceId)
+    .maybeSingle()
+  const row = data as { review_status: string; carousel_copy: unknown; runs: { publisher_id: string; conversation_id: string | null } | Array<{ publisher_id: string; conversation_id: string | null }> } | null
+  if (!row) return { success: false, error: 'That carousel is not in this workspace.' }
+  const run = Array.isArray(row.runs) ? row.runs[0] : row.runs
+  const approved = row.review_status === 'approved' || row.review_status === 'published'
+  const fromThisChat = row.review_status === 'pending_review' && Boolean(conversationId) && run?.conversation_id === conversationId
+  if (!approved && !fromThisChat) return { success: false, error: 'Use a carousel made in this chat, or an approved one.' }
+  const { data: variant } = await service.from('content_render_variants').select('render_metadata').eq('content_output_id', id).eq('is_selected', true).limit(1).maybeSingle()
+  if (slidesFromCarousel(row.carousel_copy, (variant as { render_metadata?: unknown } | null)?.render_metadata).length === 0) return { success: false, error: 'That carousel has no photos to make a slideshow from.' }
+  const { data: existing } = await service
+    .from('content_outputs')
+    .select('id')
+    .eq('client_workspace_id', scope.workspaceId)
+    .eq('content->>slideshow_of', id)
+    .neq('review_status', 'rejected')
+    .limit(1)
+  if ((existing ?? []).length > 0) return { success: true, data: { status: 'exists', note: 'A slideshow of this carousel is already in the feed.' } }
+  if (!run?.publisher_id) return { success: false, error: 'The carousel\'s owner could not be read.' }
+  const handed = await (deps.dispatch ?? dispatchSlideshow)(id, scope.workspaceId, run.publisher_id, conversationId).catch(() => ({ started: [], failed: [id] }))
+  if (handed.started.length === 0) return { success: false, error: 'The slideshow could not be started. Try again in a minute.' }
+  return {
+    success: true,
+    data: {
+      status: 'started',
+      note: 'Making the photo slideshow: the carousel\'s photos with slow pans and zooms, each slide\'s words in the brand\'s reel style. '
+        + 'It appears in this chat as a video piece in about a minute; only a person can approve it.',
+    },
+  }
+}

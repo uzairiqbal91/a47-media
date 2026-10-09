@@ -10,7 +10,7 @@ import { Sidebar } from '../sidebar'
 import { Rail } from '../rail'
 import { SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from '../shell-nav'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
-import { FOR_BUSINESS_MISSION_CONTROL_HREF, MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
+import { MISSION_CONTROL_DEMO_HREF, MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 
 let mockPathname = '/dashboard/ai-videos'
 vi.mock('next/navigation', () => ({
@@ -62,7 +62,7 @@ describe('shellNavItems', () => {
       'Library',
       'Mission Control',
     ])
-    expect(shellNavItems().at(-1)?.href).toBe(FOR_BUSINESS_MISSION_CONTROL_HREF)
+    expect(shellNavItems().at(-1)?.href).toBe(MISSION_CONTROL_DEMO_HREF)
     expect(shellNavItems(false, false).some((item) => item.href === MISSION_CONTROL_HREF)).toBe(false)
   })
 
@@ -74,6 +74,35 @@ describe('shellNavItems', () => {
       'Library',
       'Mission Control',
     ])
+  })
+
+  it('inserts Showcase after Library only for named reviewers', () => {
+    expect(shellNavItems(false, true, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Library',
+      'Showcase',
+      'Mission Control',
+    ])
+    expect(shellNavItems(false, true, true).find((item) => item.label === 'Showcase')).toMatchObject({
+      href: '/dashboard/showcase-review',
+    })
+    expect(shellNavItems(false, false, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Library',
+      'Showcase',
+      'Mission Control',
+    ])
+    expect(shellNavItems(true, true, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Explore',
+      'Library',
+      'Showcase',
+      'Mission Control',
+    ])
+    expect(shellNavItems(false, true).some((item) => item.label === 'Showcase')).toBe(false)
   })
 })
 
@@ -164,7 +193,7 @@ describe('Sidebar', () => {
     const { rerender } = render(<Sidebar usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
-      FOR_BUSINESS_MISSION_CONTROL_HREF,
+      MISSION_CONTROL_DEMO_HREF,
     )
 
     rerender(<Sidebar usage={WEEK} isExternal />)
@@ -172,6 +201,17 @@ describe('Sidebar', () => {
       'href',
       MISSION_CONTROL_HREF,
     )
+  })
+
+  it('shows Showcase after Library only when showcase review is on', () => {
+    const { rerender } = render(<Sidebar usage={WEEK} isStaff showcaseReview />)
+    expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
+    const names = navLinkNames()
+    expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
+    expect(names[names.indexOf('Showcase') + 1]).toBe('Mission Control')
+
+    rerender(<Sidebar usage={WEEK} isStaff />)
+    expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()
   })
 
   it('highlights Mission Control on /mission-control routes, not on /w', () => {
@@ -207,6 +247,16 @@ describe('Rail', () => {
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
   })
 
+  it('shows Showcase after Library only when showcase review is on', () => {
+    const { rerender } = render(<Rail usage={WEEK} showcaseReview />)
+    expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
+    const names = navLinkNames()
+    expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
+
+    rerender(<Rail usage={WEEK} />)
+    expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()
+  })
+
   it('shows the live workbench for staff and allowlisted clients, and the preview for everyone else', () => {
     const { rerender } = render(<Rail usage={WEEK} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
@@ -220,7 +270,7 @@ describe('Rail', () => {
     rerender(<Rail usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
-      FOR_BUSINESS_MISSION_CONTROL_HREF,
+      MISSION_CONTROL_DEMO_HREF,
     )
   })
 

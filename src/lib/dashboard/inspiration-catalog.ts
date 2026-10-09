@@ -13,11 +13,20 @@ interface InspirationBase {
   placeholder?: false
   /** Set on a staff-approved showcase card so Create opens the video model, not an image. */
   videoPrefill?: {
-    model: 'seedance-2-5'
+    model: string
     duration: number
     ratio: string | null
     generateAudio: boolean | null
+    options?: Record<string, unknown>
   }
+  /** Reference image asset URL (e.g. for Seedance 2.5 recreation or variation). */
+  referenceUrl?: string
+  /** Visible asset list used to generate or inspire this item. */
+  assets?: {
+    type: 'image' | 'video'
+    url: string
+    label?: string
+  }[]
 }
 
 export interface ImageInspirationItem extends InspirationBase {

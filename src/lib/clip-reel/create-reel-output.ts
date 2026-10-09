@@ -33,13 +33,13 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { resolveRunAnchors } from '@/lib/agent/media-bridge'
-import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
+import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND, SLIDESHOW_REEL_KIND, type MadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { categoryForModality, presetSpecNameForMediaModality } from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
 
-export { CLIP_REEL_KIND }
+export { CLIP_REEL_KIND, SLIDESHOW_REEL_KIND }
 
 /** The registry lookup key this row is built to satisfy. Derived, never re-typed. */
 export const REEL_FORMAT_CATEGORY = categoryForModality('video')
@@ -77,8 +77,20 @@ export interface CreateReelOutputParams {
   language?: string | null
   /** ENG-1040 — where in the reel its cover frame is; the publisher hands it to Instagram. */
   coverSeconds?: number | null
+  /** ENG-1177 — the poster is a cleaned frame: the publisher sends it as the cover IMAGE. */
+  coverCleaned?: boolean
   /** ENG-1033 — where the clip came from. Instagram when not said (every reel before this). */
-  platform?: 'instagram' | 'tiktok'
+  platform?: 'instagram' | 'tiktok' | 'x'
+  /** ENG-1178 — a slideshow: its own kind, and its carousel's content class (never recomputed). */
+  kind?: MadeVideoKind
+  contentClass?: string | null
+  /** ENG-1178 — the carousel a slideshow was made from (one slideshow per carousel at a time). */
+  slideshowOf?: string | null
+  /** ENG-1179 — a video carousel: the carousel and the reel it was made from, and the carousel's slide images. */
+  videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
+  imageUrls?: string[] | null
+  /** ENG-1179 — the carousel's copy, so every carousel publish check runs on a video carousel too. */
+  carouselCopy?: unknown
 }
 
 export type CreateReelOutputResult =
@@ -109,10 +121,16 @@ export function buildReelContent(params: {
   thumbnailUrl?: string | null
   planItemId?: string | null
   coverSeconds?: number | null
-  platform?: 'instagram' | 'tiktok'
+  coverCleaned?: boolean
+  platform?: 'instagram' | 'tiktok' | 'x'
+  kind?: MadeVideoKind
+  slideshowOf?: string | null
+  videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
 }): Record<string, unknown> {
   return {
-    kind: CLIP_REEL_KIND,
+    kind: params.kind ?? CLIP_REEL_KIND,
+    ...(params.slideshowOf ? { slideshow_of: params.slideshowOf } : {}),
+    ...(params.videoCarouselOf ? { video_carousel_of: params.videoCarouselOf.carouselId, ...(params.videoCarouselOf.reelPieceId ? { reel_of: params.videoCarouselOf.reelPieceId } : {}) } : {}),
     // Inside the closed ContentModality union. The sub-kind above is what says "clip reel".
     modality: 'video',
     agent_media_kind: AGENT_MEDIA_CONTENT_KIND,
@@ -129,6 +147,8 @@ export function buildReelContent(params: {
     ...(params.thumbnailUrl ? { thumbnail_url: params.thumbnailUrl } : {}),
     // ENG-1040 — the cover's place in the reel, for the publisher (Post for Me thumbnail_timestamp_ms).
     ...(typeof params.coverSeconds === 'number' ? { cover_seconds: params.coverSeconds } : {}),
+    // ENG-1177 — the poster (`thumbnail_url`) is the cleaned cover; it goes to Instagram as the cover image.
+    ...(params.coverCleaned && params.thumbnailUrl ? { cover_cleaned: true } : {}),
     // Provenance for the review checklist's third-party-media item.
     footage: {
       platform: params.platform ?? 'instagram',
@@ -202,7 +222,7 @@ export async function createClipReelContentOutput(
   const sources = params.sources ?? []
   // Sources exist but are all social → `factual_unverified`, which BLOCKS. Never `creative`: that
   // is the fail-open direction and it is what a bare `hasNonSocialSource` boolean produced.
-  const contentClass = derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))
+  const contentClass = params.contentClass ?? derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))
 
   const { data: run, error: runErr } = await service
     .from('runs')
@@ -217,7 +237,7 @@ export async function createClipReelContentOutput(
         {
           agent_media: {
             modality: 'video',
-            kind: CLIP_REEL_KIND,
+            kind: params.kind ?? CLIP_REEL_KIND,
             ...(anchors.lensVersionId === null ? { lens_unpinned_reason: anchors.lensReason } : {}),
           },
           clip_reel: {
@@ -249,6 +269,9 @@ export async function createClipReelContentOutput(
       // The registry's Instagram/reel validator reads exactly these two fields.
       video_url: params.videoUrl,
       video_status: 'completed',
+      // ENG-1179 — a video carousel's slides 2+ (the publisher sends the video first, then these).
+      ...(params.imageUrls?.length ? { generated_image_urls: params.imageUrls } : {}),
+      ...(params.carouselCopy ? { carousel_copy: params.carouselCopy } : {}),
       sources,
       research_derived: sources.length > 0,
       content_class: contentClass,
@@ -296,6 +319,7 @@ export async function updateClipReelContentOutput(
     thumbnailUrl: params.thumbnailUrl,
     planItemId: params.planItemId,
     coverSeconds: params.coverSeconds,
+    coverCleaned: params.coverCleaned,
     platform: params.platform,
   })
   const { error } = await service

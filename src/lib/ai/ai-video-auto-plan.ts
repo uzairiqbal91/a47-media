@@ -66,14 +66,15 @@ export const AUTO_VIDEO_CAPABILITIES = {
 
 export function getAutoVideoModelAvailability(): AutoVideoModelAvailability {
   if (previewVendorsMustMock()) {
-    return { byteplus: true, dashscope: true, google: true, kling: true, higgsfield: false }
+    return { byteplus: true, dashscope: true, google: true, kling: true, minimax: false, higgsfield: false }
   }
   return {
     byteplus: getAccountCount() > 0,
     dashscope: Boolean(process.env.DASHSCOPE_API_KEY?.trim()),
     google: Boolean(process.env.GEMINI_API_KEY?.trim()),
     kling: Boolean(process.env.KLING_API_KEY?.trim()),
-    // Genjutsu is a manual tool. Auto does not pick it.
+    // MiniMax H3 and Genjutsu are manual tools. Auto does not pick them.
+    minimax: false,
     higgsfield: false,
   }
 }

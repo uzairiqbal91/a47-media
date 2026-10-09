@@ -19,7 +19,8 @@ import {
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import { CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
+import { isMadeVideoKind, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
@@ -406,7 +407,7 @@ export async function GET(
   // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it.
   // Nested `content.content.title` is still ignored (writer scaffolding). Carousel cover
   // copy and the run's protected topic name the piece when `news.title` is missing.
-  const reelTitle = (row.content as { kind?: unknown; title?: unknown } | null)?.kind === CLIP_REEL_KIND
+  const reelTitle = isMadeVideoKind((row.content as { kind?: unknown; title?: unknown } | null)?.kind)
     && typeof (row.content as { title?: unknown }).title === 'string'
     && (row.content as { title: string }).title.trim()
     ? (row.content as { title: string }).title
@@ -487,6 +488,10 @@ export async function GET(
       )
       : null,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
+    // ENG-1179 — slide 1 is a video: the card plays it, then shows the slides.
+    videoCarousel: isVideoCarouselContent(row.content),
+    // Its carousel rejected or re-rendered since: the copy is stale and will not post (the publisher refuses too).
+    videoCarouselStale: isVideoCarouselContent(row.content) ? await staleVideoCarouselReason(service, row as never) : null,
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],
     renderRun,

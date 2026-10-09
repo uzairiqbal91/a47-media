@@ -38,6 +38,7 @@ import { plainReason } from '@/lib/editorial/plain-reason'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
 import { TodayUnreportedStories } from './TodayUnreportedStories'
+import { TodayVideoHuntNote } from './TodayVideoHuntNote'
 import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 /**
@@ -728,6 +729,24 @@ export function TodayCard({
                 onOpenSwap={() => setSwapFor(item.id)}
                 onSupplyFootage={(input) => supplyFootage(item.id, input)}
                 reel={view.today?.reels?.[item.id] ?? null}
+                slideshowOffered={view.today?.videoHunt?.slideshowOffers?.includes(item.id) ?? false}
+                videoCarouselOffer={view.today?.videoHunt?.videoCarouselOffers?.find((offer) => offer.itemId === item.id) ?? null}
+                onAcceptVideoCarousel={
+                  view.historical
+                    ? undefined
+                    : () => post(`/api/w/${workspaceId}/today/items/${item.id}/video-carousel`).then(async (result) => {
+                      if (result.ok) await refresh()
+                      return { ok: result.ok, error: result.error, note: typeof result.data?.note === 'string' ? result.data.note : undefined }
+                    })
+                }
+                onAcceptSlideshow={
+                  view.historical
+                    ? undefined
+                    : () => post(`/api/w/${workspaceId}/today/items/${item.id}/slideshow`).then(async (result) => {
+                      if (result.ok) await refresh()
+                      return { ok: result.ok, error: result.error, note: typeof result.data?.note === 'string' ? result.data.note : undefined }
+                    })
+                }
                 onVideoAction={
                   view.historical
                     ? undefined
@@ -753,6 +772,9 @@ export function TodayCard({
           })}
         </section>
       )}
+
+      {/* ENG-1171 — the videos are watched against the brand after the stories are chosen. */}
+      {view.today?.videoHunt && <TodayVideoHuntNote hunt={view.today.videoHunt} />}
 
       {/* ENG-555 review — the ZERO case is the one this sentence exists for, and it lived inside
           `backups.length > 0` so it never rendered. A thin morning shows picks, then "Passed over",

@@ -3,13 +3,95 @@ import {
   alarmKey,
   dailyBurnFromTopup,
   evaluatePrepaid,
+  formatVideoConcurrency,
   openRouterDailyBurn,
   probeVendorAuth,
   readApifyWallet,
   readFalWallet,
   readOpenRouterWallet,
+  readVideoConcurrency,
   walletMentionLine,
+  type VideoConcurrencySnapshot,
 } from './vendor-wallets'
+
+describe('video concurrency on the credit check', () => {
+  it('counts Seedance 2.5 separately from the shared provider caps', async () => {
+    const client = {
+      from(table: string) {
+        let selected = ''
+        let head = false
+        const builder = {
+          select(columns: string, options?: { head?: boolean }) {
+            selected = columns
+            head = Boolean(options?.head)
+            return builder
+          },
+          eq() { return builder },
+          in() { return builder },
+          not() { return builder },
+          then(resolve: (value: unknown) => void) {
+            if (table === 'studio_generations') {
+              resolve({ count: 1, error: null })
+              return
+            }
+            if (head) {
+              resolve({ count: 2, error: null })
+              return
+            }
+            if (selected === 'provider') {
+              resolve({ data: [{ provider: 'byteplus' }, { provider: 'fal' }], error: null })
+              return
+            }
+            if (selected === 'account_index') {
+              resolve({ data: [{ account_index: 0 }], error: null })
+              return
+            }
+            resolve({
+              data: [
+                { provider: 'byteplus', status: 'processing' },
+                { provider: 'byteplus', status: 'downloading' },
+                { provider: 'fal', status: 'processing' },
+              ],
+              error: null,
+            })
+          },
+        }
+        return builder
+      },
+    }
+
+    const snapshot = await readVideoConcurrency(client as never)
+    expect(snapshot.seedance25).toEqual([
+      { provider: 'byteplus', rendering: 1, saving: 1 },
+      { provider: 'higgsfield', rendering: 0, saving: 0 },
+      { provider: 'fal', rendering: 1, saving: 0 },
+    ])
+    expect(snapshot.providers.find((slot) => slot.provider === 'higgsfield')).toMatchObject({ active: 3, cap: 20 })
+    expect(snapshot.providers.find((slot) => slot.provider === 'byteplus')?.active).toBe(1)
+    expect(snapshot.providers.find((slot) => slot.provider === 'fal')?.active).toBe(1)
+  })
+
+  it('prints the same numbers next to the wallet reading', () => {
+    const snapshot: VideoConcurrencySnapshot = {
+      seedance25: [
+        { provider: 'byteplus', rendering: 2, saving: 0 },
+        { provider: 'higgsfield', rendering: 1, saving: 0 },
+        { provider: 'fal', rendering: 0, saving: 0 },
+      ],
+      providers: [
+        { provider: 'byteplus', active: 4, cap: 200 },
+        { provider: 'higgsfield', active: 1, cap: 20 },
+        { provider: 'fal', active: 0, cap: 20 },
+        { provider: 'kling', active: 0, cap: 5 },
+        { provider: 'dashscope', active: 0, cap: 200 },
+      ],
+      byteplusAccounts: [{ index: 0, active: 4, cap: 20 }],
+    }
+    expect(formatVideoConcurrency(snapshot)).toContain('byteplus 2 rendering, 0 saving')
+    expect(formatVideoConcurrency(snapshot)).toContain('higgsfield 1/20')
+    expect(formatVideoConcurrency(snapshot)).toContain('account 0 4/20')
+  })
+})
 
 describe('evaluatePrepaid', () => {
   it('warns at 20% of last top-up before days-of-burn', () => {

@@ -84,6 +84,7 @@ import {
   persistOwnCopyArticle,
   type OwnCopyPlan,
 } from '@/lib/agent/own-copy-grounding'
+import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import type { OperatorBriefLoaded } from '@/lib/content/operator-brief'
 import { brandClaimResultFields, ownCopyResultFields } from '@/lib/content/own-copy'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
@@ -2338,10 +2339,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (input.action === 'approve') {
         const { data: output, error } = await input.client
           .from('content_outputs')
-          .select('carousel_copy, hero_image, content_class')
+          .select('carousel_copy, hero_image, content_class, content')
           .eq('id', input.contentOutputId)
           .single()
         if (error) throw new Error(`Could not verify carousel QA before approval: ${error.message}`)
+        // ENG-1181 — a finished video is approved by a person, never by the agent.
+        const videoRefused = agentVideoApprovalRefusal((output as { content?: unknown } | null)?.content)
+        if (videoRefused) throw new Error(videoRefused)
         // ENG-893 — the same rule as the local executor: own copy with a claim no source backs is
         // approved by a person, never by an unattended turn.
         const ownCopyRefused = ownCopyApprovalRefusal((output as { content_class?: unknown } | null)?.content_class)

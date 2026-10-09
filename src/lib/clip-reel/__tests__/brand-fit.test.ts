@@ -1,0 +1,71 @@
+/**
+ * ENG-1171 — brand fit is judged on what the clip shows, never "anything goes", and fails closed.
+ */
+import { describe, expect, it } from 'vitest'
+
+import { BRAND_FIT_EXAMPLE, BRAND_FIT_MIN_SCORE, brandFitPromptBlock, brandFitReplySchema, readBrandFit, type BrandFitBrief } from '../brand-fit'
+
+const brief: BrandFitBrief = {
+  brandName: 'Torchlight 10',
+  beat: 'Dubai transport and city life',
+  profile: null,
+  audience: 'UAE residents',
+  regionLines: ['  G4 — never a tragedy as the video.'],
+  offLimits: ['politics'],
+  bannedBeats: [],
+  redLines: ['no crypto promotion'],
+  thingsWeNeverDo: [],
+}
+
+describe('the brand-fit prompt', () => {
+  it('names the brand, its beat, audience, rules and the example the schema reads', () => {
+    const block = brandFitPromptBlock(brief)
+    // ENG-1182 — no story asked for: no story rule.
+    expect(block).not.toMatch(/THIS story/)
+    expect(brandFitPromptBlock({ ...brief, story: 'Dubai Miracle Garden reopens' })).toMatch(/reel about THIS story: "Dubai Miracle Garden reopens"\. fits is false, with score 0, when the video does not show this story/)
+    expect(block).toContain('Torchlight 10')
+    expect(block).toContain('Dubai transport and city life')
+    expect(block).toContain('UAE residents')
+    expect(block).toContain('Off limits: politics')
+    expect(block).toContain('Red lines: no crypto promotion')
+    expect(block).toContain('never a tragedy')
+    expect(block).toContain(JSON.stringify(BRAND_FIT_EXAMPLE))
+    expect(brandFitReplySchema.safeParse(BRAND_FIT_EXAMPLE).success).toBe(true)
+  })
+
+  it('a brand with no beat is judged against its profile — never "anything goes"', () => {
+    const block = brandFitPromptBlock({ ...brief, beat: null, profile: 'Warm, local, practical stories for Dubai families.' })
+    expect(block).toContain('declared no beat')
+    expect(block).toContain('Dubai families')
+    expect(block).not.toMatch(/nothing fails/i)
+  })
+
+  it('with no beat and no profile, only clips plainly for the audience fit', () => {
+    const block = brandFitPromptBlock({ ...brief, beat: null, profile: null })
+    expect(block).toContain('Only a clip plainly of interest to UAE residents fits')
+  })
+})
+
+describe('the verdict', () => {
+  it('a clear fit passes', () => {
+    expect(readBrandFit(BRAND_FIT_EXAMPLE)).toEqual({ fits: true, score: 8, reason: BRAND_FIT_EXAMPLE.reason, hardRule: null, viralScore: 7 })
+  })
+
+  it('a hard rule or a low score is never a fit, whatever the model said', () => {
+    expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, hard_rule: 'advert' })?.fits).toBe(false)
+    expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, hard_rule: 'accident' })?.hardRule).toBe('accident')
+    expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, score: BRAND_FIT_MIN_SCORE - 1 })?.fits).toBe(false)
+    expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, score: '9' })?.score).toBe(9)
+  })
+
+  it('fails closed: a missing or broken verdict is null (the hunt reads it as unfit)', () => {
+    expect(readBrandFit(undefined)).toBeNull()
+    expect(readBrandFit({ fits: 'yes' })).toBeNull()
+    expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, score: 14 })).toBeNull()
+    expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, reason: '' })).toBeNull()
+  })
+
+  it('an unknown hard rule is read as none, but the score still decides', () => {
+    expect(readBrandFit({ ...BRAND_FIT_EXAMPLE, hard_rule: 'weather' })?.hardRule).toBeNull()
+  })
+})

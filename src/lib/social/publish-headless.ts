@@ -114,6 +114,8 @@ import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/con
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
+import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
 import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { HELD_REASONS, type PublishReviewHold } from '@/lib/editorial/types'
@@ -480,6 +482,13 @@ export async function preparePublish(
       `${platformName} is not available for this output format.`,
       { status: 422, body: { error: `${platformName} is not available for this output format.` } },
     )
+  }
+
+  // ─── ENG-1179 — a video carousel posts its carousel's slides as that carousel stands NOW ───
+  // Rejected, or re-rendered since (new slides, a new QA run), the copy here is stale: refused.
+  if (isVideoCarouselContent(output.content)) {
+    const stale = await staleVideoCarouselReason(service, output)
+    if (stale) return refuse('not_postable', 'format', stale, { status: 409, body: { error: stale } })
   }
 
   // ─── ENG-893 — the client's own copy, with a claim no source supports ───
@@ -1050,20 +1059,39 @@ export async function publishContentOutputHeadless(
 
 // ─── Helpers ─────────────────────────────────────────────────
 
-async function resolveMedia(
+export async function resolveMedia(
   output: ContentOutputDetails,
   postType: PostType,
-): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number }>> {
+): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number; thumbnail_url?: string }>> {
   const items: Array<{ url: string }> = []
+
+  // ENG-1179 — a video carousel: the 4:5 video first (Instagram sizes every item to the first),
+  // then the carousel's slides. Only as a carousel; the registry offers nothing else for it.
+  if (isVideoCarouselContent(output.content)) {
+    if (postType !== 'carousel' || !output.video_url) return items
+    items.push({ url: await prepareMediaForPostForMe(output.video_url) })
+    for (const imgUrl of output.generated_image_urls ?? []) items.push({ url: await prepareMediaForPostForMe(imgUrl) })
+    return items
+  }
 
   if (VIDEO_POST_TYPES.has(postType) && output.video_url) {
     const signedUrl = await prepareMediaForPostForMe(output.video_url)
     // ENG-1040 — a morning reel names its sharpest frame as the cover; Instagram otherwise takes the
     // first frame. Only a video that recorded one sends it, so every other video posts as before.
-    const coverSeconds = (output.content as { cover_seconds?: unknown } | null | undefined)?.cover_seconds
-    return typeof coverSeconds === 'number' && Number.isFinite(coverSeconds) && coverSeconds >= 0
-      ? [{ url: signedUrl, thumbnail_timestamp_ms: Math.round(coverSeconds * 1000) }]
-      : [{ url: signedUrl }]
+    const content = output.content as { cover_seconds?: unknown; cover_cleaned?: unknown; thumbnail_url?: unknown } | null | undefined
+    // ENG-1177 — a cleaned cover is its own image (the frame with text and logos removed), sent as
+    // the cover image itself; it is signed like the video (the bucket is private).
+    // The frame time goes too: where a platform takes no cover image, it still picks that frame.
+    const coverSeconds = content?.cover_seconds
+    const timestamp = typeof coverSeconds === 'number' && Number.isFinite(coverSeconds) && coverSeconds >= 0
+      ? { thumbnail_timestamp_ms: Math.round(coverSeconds * 1000) }
+      : {}
+    if (content?.cover_cleaned === true && typeof content.thumbnail_url === 'string') {
+      // A cover image that cannot be signed never stops the post: the frame time stands in.
+      const cover = await prepareMediaForPostForMe(content.thumbnail_url).catch(() => null)
+      if (cover) return [{ url: signedUrl, ...timestamp, thumbnail_url: cover }]
+    }
+    return [{ url: signedUrl, ...timestamp }]
   }
   if (!IMAGE_POST_TYPES.has(postType)) return items
 

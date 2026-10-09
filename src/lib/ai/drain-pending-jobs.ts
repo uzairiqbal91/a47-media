@@ -17,18 +17,19 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, withSeedanceRuntimeOptions, type Seedance2Reference, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
-import { isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+import { contentBlockedMessage, isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
-import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
+import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
+import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickLeastLoadedAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { existingPortraitAccount, portraitAssetIds, prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
-import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
+import { countActiveByProvider, countActiveFalLanes, falAdmissionLane, getFalH3MaxConcurrent, getFalKlingMaxConcurrent, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { countByteplusSeedanceSlots, countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS, overflowCreditReturn, seedanceFaceVendor, staffFaceJobsFirst, storedByteplusCreditCost } from '@/lib/ai/seedance-face-route'
 import { submitFalSeedanceFace } from '@/lib/ai/fal-seedance-video'
 import { higgsfieldCustomerCallbackUrl, submitHiggsfieldSeedanceFace } from '@/lib/ai/higgsfield-seedance-video'
@@ -136,9 +137,15 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   const remaining = new Map<string, number>()
   for (const p of DRAINED_PROVIDERS) {
+    if (p === 'fal') continue
     const cap = getProviderConcurrencyCap(p)
     remaining.set(p, Math.max(0, (cap ?? 0) - (activeByProvider.get(p) ?? 0)))
   }
+  // H3 and Kling both persist as provider fal. Separate counters so an H3 burst
+  // cannot fill Kling's ceiling (ENG-1135). A failed lane count admits nothing.
+  const falLanes = await countActiveFalLanes(client)
+  remaining.set('fal-kling', falLanes ? Math.max(0, getFalKlingMaxConcurrent() - falLanes.kling) : 0)
+  remaining.set('fal-h3', falLanes ? Math.max(0, getFalH3MaxConcurrent() - falLanes.h3) : 0)
   const higgsfieldActive = await countHiggsfieldActive(client)
   remaining.set(
     'higgsfield',
@@ -170,7 +177,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   const pendingRows = [...oldestPending]
   const seenPending = new Set(pendingRows.map(row => row.id))
-  for (const provider of ['higgsfield', 'fal'] as const) {
+  for (const provider of ['higgsfield'] as const) {
     const room = remaining.get(provider) ?? 0
     if (room <= 0) continue
     const { data: overflowPending, error: overflowError } = await client
@@ -181,6 +188,29 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       .is('external_task_id', null)
       .order('created_at', { ascending: true })
       .limit(room)
+    if (overflowError || !overflowPending) continue
+    for (const row of overflowPending) {
+      if (seenPending.has(row.id)) continue
+      seenPending.add(row.id)
+      pendingRows.push(row)
+    }
+  }
+  for (const lane of ['fal-kling', 'fal-h3'] as const) {
+    const room = remaining.get(lane) ?? 0
+    if (room <= 0) continue
+    const laneQuery = client
+      .from('ai_video_generations')
+      .select(pendingColumns)
+      .eq('status', 'pending')
+      .eq('provider', 'fal')
+      .is('external_task_id', null)
+      .order('created_at', { ascending: true })
+      .limit(room)
+    const { data: overflowPending, error: overflowError } = await (
+      lane === 'fal-h3'
+        ? laneQuery.like('model', 'minimax-h3%')
+        : laneQuery.not('model', 'like', 'minimax-h3%')
+    )
     if (overflowError || !overflowPending) continue
     for (const row of overflowPending) {
       if (seenPending.has(row.id)) continue
@@ -228,7 +258,9 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     }
 
     // Provider out of slots this cycle — leave the row pending, FIFO order preserved.
-    if ((remaining.get(rowProvider) ?? 0) <= 0) {
+    // fal rows spend the lane that matches the model, not one shared fal counter.
+    const slotKey = rowProvider === 'fal' ? falAdmissionLane(row.model) : rowProvider
+    if ((remaining.get(slotKey) ?? 0) <= 0) {
       result.skipped++
       continue
     }
@@ -699,7 +731,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           continue
         }
         if (err instanceof HiggsfieldError) {
-          const falRoom = remaining.get('fal') ?? 0
+          const falRoom = remaining.get('fal-kling') ?? 0
           if (falRoom <= 0) {
             await client.from('ai_video_generations').update({ status: 'pending', provider: 'fal' }).eq('id', row.id)
             result.skipped++
@@ -709,7 +741,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             if (!faceArgs.imageUrl) throw new Error(`Seedance fal row ${row.id} has no image url`)
             const taskId = await submitFalSeedanceFace(faceArgs)
             await client.from('ai_video_generations').update({ provider: 'fal', external_task_id: taskId }).eq('id', row.id)
-            remaining.set('fal', falRoom - 1)
+            remaining.set('fal-kling', falRoom - 1)
             result.submitted++
           } catch (falErr) {
             const message = falErr instanceof Error ? falErr.message : String(falErr)
@@ -756,7 +788,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         })
         await client.from('ai_video_generations').update({ external_task_id: taskId }).eq('id', row.id)
         result.submitted++
-        remaining.set('fal', (remaining.get('fal') ?? 1) - 1)
+        remaining.set('fal-kling', (remaining.get('fal-kling') ?? 1) - 1)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         await client.from('ai_video_generations').update({ status: 'failed', error_message: message.slice(0, 200) }).eq('id', row.id)
@@ -799,21 +831,34 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           throw new Error(`FAL row ${row.id} is missing FAL transport metadata`)
         }
         const modelConfig = AI_VIDEO_MODELS[row.model as keyof typeof AI_VIDEO_MODELS]
-        if (!modelConfig || modelConfig.provider !== 'kling') {
+        const isMinimaxRow = modelConfig?.provider === 'minimax'
+        if (!modelConfig || (modelConfig.provider !== 'kling' && !isMinimaxRow)) {
           throw new Error(`Unknown Kling model slug: ${row.model}`)
+        }
+        if (isMinimaxRow && klingTransport !== 'fal') {
+          throw new Error(`MiniMax row ${row.id} is missing FAL transport metadata`)
         }
         // Shared stored→client mapper (same one the POST dispatch uses) — field-name drift
         // between the DB shape and KlingSubmitOptions must not diverge per caller.
         const klingOptions = klingSubmitOptionsFromStored(opts, { externalTaskId: row.id })
         const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
           || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
-        const taskId = klingTransport === 'fal'
+        const falWebhookUrl = siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined
+        const taskId = isMinimaxRow
+          ? await submitFalMinimaxH3Job({
+              endpointId: resolveMinimaxH3Endpoint(row.model, minimaxH3OptionsFromStored(opts).references),
+              prompt: row.prompt,
+              options: minimaxH3OptionsFromStored(opts),
+              negativePrompt: row.negative_prompt,
+              webhookUrl: falWebhookUrl,
+            })
+          : klingTransport === 'fal'
           ? await submitFalKlingJob({
-              endpointId: falKlingEndpointFromStored(opts),
+              endpointId: falKlingEndpointFromStored(opts) as FalKlingEndpointId,
               prompt: row.prompt,
               options: klingOptions,
               negativePrompt: row.negative_prompt,
-              webhookUrl: siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined,
+              webhookUrl: falWebhookUrl,
             })
           : await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)
         await client
@@ -821,7 +866,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           .update({ external_task_id: taskId })
           .eq('id', row.id)
 
-        remaining.set(rowProvider, (remaining.get(rowProvider) ?? 1) - 1)
+        remaining.set(slotKey, (remaining.get(slotKey) ?? 1) - 1)
         result.submitted++
         console.log(`[drain] Submitted Kling job ${row.id} → task ${taskId}`)
       } catch (err) {
@@ -835,7 +880,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
               options: studioDurableValue({ ...opts, falSubmissionIndeterminate: true }),
             })
             .eq('id', row.id)
-          remaining.set(rowProvider, 0)
+          remaining.set(slotKey, 0)
           result.skipped++
           console.error(`[drain] FAL submission outcome indeterminate for ${row.id}; resubmission disabled`)
           continue
@@ -853,14 +898,14 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             .from('ai_video_generations')
             .update({ status: 'pending' })
             .eq('id', row.id)
-          remaining.set(rowProvider, 0)
+          remaining.set(slotKey, 0)
           result.skipped++
           console.warn(`[drain] Kling transient failure for job ${row.id}, deferring: ${message.slice(0, 120)}`)
           continue
         }
 
         const errMsg = failureClass === 'moderation'
-          ? `Content blocked by Kling's content policy: ${message.slice(0, 150)}`
+          ? contentBlockedMessage(row.model, message)
           : `Queue submission failed: ${message.slice(0, 200)}`
         await client
           .from('ai_video_generations')

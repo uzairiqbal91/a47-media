@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
 import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
 import { CAROUSEL_SLIDE_CHANGE_ACTIONS, MAX_CHANGED_SLIDES } from '@/lib/content/carousel-slide-change'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
@@ -20,7 +21,7 @@ import {
 } from '@/lib/agent/tool-costs'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
-import { PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+import { CHAT_REEL_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
 
 /**
  * The most one agent video can hold: every scene at the dearest routed 720p model (Seedance 2.0)
@@ -652,7 +653,7 @@ export function createAgentToolRegistry(
         + '- logo_image (optional, modality "carousel" only) — the attachment-manifest path of an image the operator SAID is the logo for this piece ("use this logo on the slides"). The exact file is stamped wherever the deck shows a logo, in place of the brand kit\'s logo, for this piece only (the brand kit is not changed). Never also in slide_photos or reference_images, and never chosen from what an image looks like: only when their words call it a logo. If the tool refuses the path, say so and ask them to attach it again — never retry without it.\n'
         + '- logo_every_slide (optional, modality "carousel" only) — true only when the operator explicitly asked for the logo on EVERY / ALL / EACH slide. Slides whose design has no logo spot then get a small corner logo (the attached logo_image, else the brand kit\'s). Without it the logo shows only where the design has a logo spot; never set it for "the logo on the slides" alone.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
-        + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it. ENG-980 — one exception: a short statement the operator wrote about THEIR OWN brand or product ("say we make the best coffee in Dubai", "our app cuts reporting time in half") is their copy as it stands: pass that statement VERBATIM as operator_copy straight away, with no research. The server labels it for their team as Opinion or Brand claim (never printed on the post) and fact-checks every other sentence as usual; the result\'s brandClaims field says which lines were labelled and which stay checked.\n'
+        + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything", "use only this copy" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it. ENG-980 — one exception: a short statement the operator wrote about THEIR OWN brand or product ("say we make the best coffee in Dubai", "our app cuts reporting time in half") is their copy as it stands: pass that statement VERBATIM as operator_copy straight away, with no research. The server labels it for their team as Opinion or Brand claim (never printed on the post) and fact-checks every other sentence as usual; the result\'s brandClaims field says which lines were labelled and which stay checked.\n'
         + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, no_pictures, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
         + `THE RESULT carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Quote them when the operator asks what the caption says or which sources were used.`,
       inputSchema: currentPipelineInputSchema,
@@ -807,7 +808,7 @@ export function createAgentToolRegistry(
         + 'action "add": pass new_slides (each a headline and a body, in the deck\'s language; at most 3) and the operator\'s own message VERBATIM in operator_words. When they dictated the words, use their words (as far as the deck\'s slides hold: a slide that is too long is sent back with the word count to keep to); a figure must come from the piece\'s sources or their message. When the deck was made from their copy "exactly as written", the headline and body must be copied from operator_words unchanged. The slides go at the end (before the brand end card or closing call-to-action slide, if the deck has one) unless they named a place: then pass insert_after (the slide number they go after). '
         + 'action "redo": pass slides (the one-based numbers, at most 3); the slide is painted again with the same words, and by default its earlier photo is not reused (different_picture false only when they want the same picture kept). For a change to PART of a slide (move, remove or recolour one thing), use edit_carousel_image instead. '
         // ENG-921 — the operator's own photo, and a search again, for a slide of a carousel already made.
-        + 'A PHOTO FOR A SLIDE of a carousel already made is action "redo" on that slide: (a) the operator attached or linked their own photo for it ("use this photo on slide 2"): pass own_photo_path (its attachment-manifest path, exactly as listed; a linked photo goes through read_image_url first) and that ONE slide; it is placed as they gave it (never redrawn), the slide is marked for review, and only its type and size are checked (too small or not a photo is refused with the reason); (b) they want a real photo found for it ("search again for slide 3", "find a real photo for slide 1", "add a portrait of X on slide 1"): pass search_again true, and photo_subject when they named what it should show (in their words, e.g. "MrBeast portrait"). A search again looks wider than the first search and leaves out the photos it recorded turning down; a photo must still pass the checks (a person the slide does not name may be refused); when still no photo passes, the result status is no_photo_found, nothing was changed, and its note says why: tell them plainly, and offer to use their own photo instead. Never tell them to upload a photo themselves before searching again when they asked for a search. '
+        + 'A PHOTO FOR A SLIDE of a carousel already made is action "redo" on that slide: (a) the operator attached or linked their own photo for it ("use this photo on slide 2"): pass own_photo_path (its attachment-manifest path, exactly as listed; a linked photo goes through read_image_url first) and that ONE slide; it is placed as they gave it (never redrawn), the slide is marked for review, and only its type and size are checked (too small or not a photo is refused with the reason); (b) they want a real photo found for it ("search again for slide 3", "find a real photo for slide 1", "add a portrait of X on slide 1", "add photos to those slides"): pass search_again true, and photo_subject when they named what it should show (in their words, e.g. "MrBeast portrait"). If the deck was made illustrations-only / no real photos, this later ask still wins — call this tool, do not refuse, and do not ask them to confirm twice. A search again looks wider than the first search and leaves out the photos it recorded turning down; a photo must still pass the checks (a person the slide does not name may be refused); when still no photo passes, the result status is no_photo_found, nothing was changed, and its note says why: tell them plainly, and offer to use their own photo instead. Never tell them to upload a photo themselves before searching again when they asked for a search. '
         + 'It takes up to five minutes: say it is being painted, then report the result. A refusal says why and nothing was spent; pass its reason on. It works on painted carousels; a real-photos (layered) carousel is refused with a message saying so.',
       inputSchema: z.object({
         content_output_id: workflowUuid('The carousel content output ID: generate_full_pipeline\'s contentOutputId, or the id list_content_feed shows.'),
@@ -1139,6 +1140,60 @@ export function createAgentToolRegistry(
       // by before. 300s is the executor's own ceiling (`effects/client.ts`).
       maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
+    }),
+    register({
+      name: 'make_reel',
+      label: 'Making the reel',
+      description:
+        'Make a short Instagram REEL from a real social video about a story: "make me a reel about this news", '
+        + '"turn this into a reel", or a pasted Instagram/TikTok/X video link. It searches X and TikTok for recent '
+        + 'videos of the story (or uses the link given), watches the best clips for brand fit and clean footage, '
+        + 'and makes the reel in the brand\'s reel style (or a style the operator names), crediting the original '
+        + 'creator in the caption. Returns at once — the reel is made in the background (about 3–6 minutes) and '
+        + 'appears in this chat as a piece to open, watch and approve. Only a person can approve a video: never '
+        + 'call review_content to approve it. Charged once to the client\'s usage (one reel; a roundup per story), refunded if no reel can be made. '
+        + 'This is NOT generate_video (an AI-made video): use make_reel whenever the operator wants a reel of real '
+        + 'footage of a news story. Instagram has no topic search: it also looks through the client\'s watched Instagram '
+        + 'accounts, and for any other Instagram video ask for its link. '
+        + 'If no usable clip is found, use make_slideshow (it says how). If the operator names SEVERAL stories, first ask '
+        + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
+      inputSchema: z.object({
+        story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
+        post_url: workflowHttpUrl('ONLY a video link the OPERATOR pasted in this conversation (Instagram, TikTok or X). Never a link you found, remember or guess — leave it out and the story is searched.').max(2_048).optional(),
+        style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
+        stories: z.array(z.string().trim().min(1).max(300)).max(4).optional()
+          .describe('ONLY after the operator chose "One roundup reel": the 2 to 4 stories, one sentence each. They play back to back, each with its own headline card. For "A separate reel for each story", call make_reel once per story instead.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      // ENG-1182 — offered only where switched on: the price awaits Andre's written OK.
+      catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
+      maxCredits: CHAT_REEL_MAX_CENTS, timeoutMs: 60_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['start_reel'],
+    }),
+    register({
+      name: 'make_slideshow',
+      label: 'Making the slideshow',
+      description:
+        'Turn a carousel into a short photo slideshow VIDEO (slow pans and zooms, each slide\'s words in the brand\'s reel style), '
+        + 'for a story with no usable video. Use it when make_reel / reel_status says no usable clip was found: first tell the '
+        + 'operator in one plain line WHY there is no video (the reason reel_status gives), then make the story\'s carousel with '
+        + 'generate_full_pipeline as usual, then call make_slideshow with that carousel\'s content_output_id. Also works on an '
+        + 'approved carousel. Returns at once; the video appears in this chat in about a minute, keeps the carousel\'s sources, '
+        + 'and only a person can approve it — never call review_content to approve it. No extra charge.',
+      inputSchema: z.object({ content_output_id: id('The carousel to make the slideshow from') }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
+      maxCredits: 0, timeoutMs: 60_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['start_slideshow'],
+    }),
+    register({
+      name: 'reel_status',
+      label: 'Checking the reel',
+      description: 'How the reels asked for in this conversation are going: finding a clip, making the video, ready (a piece in this chat to open and approve), or failed with the reason (refunded).',
+      inputSchema: z.object({}),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
       name: 'remember_desk_habit',

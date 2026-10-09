@@ -11,6 +11,8 @@ import { describe, it, expect } from 'vitest'
 import {
   AI_VIDEO_MODELS,
   PROVIDER_LABELS,
+  VIDEO_MODEL_PRESENTATION,
+  contentBlockedMessage,
   calculateVideoCreditCost,
   calculateSeedanceCreditsFromCompletionTokens,
   getDefaultOptions,
@@ -41,7 +43,7 @@ import {
 describe('model family presentation', () => {
   it('groups visible model variants under product families', () => {
     const groups = getVisibleModelGroups()
-    expect(groups.map(group => group.label)).toEqual(['Seedance', 'Gemini', 'HappyHorse', 'Wan', 'Kling', 'Genjutsu'])
+    expect(groups.map(group => group.label)).toEqual(['Seedance', 'Gemini', 'HappyHorse', 'Wan', 'Kling', 'MiniMax H3', 'Genjutsu'])
     expect(groups.find(group => group.family === 'wan')?.models).toEqual([
       'wan3.0-t2v',
       'wan3.0-i2v',
@@ -119,7 +121,7 @@ describe('model family presentation', () => {
 
   it('groups picker products by provider and collapses T2V/I2V/R2V', () => {
     const groups = getVisibleProviderGroups()
-    expect(groups.map(group => group.provider)).toEqual(['byteplus', 'google', 'dashscope', 'kling', 'higgsfield'])
+    expect(groups.map(group => group.provider)).toEqual(['byteplus', 'google', 'dashscope', 'kling', 'minimax', 'higgsfield'])
     expect(groups.find(group => group.provider === 'higgsfield')?.label).toBe('Genjutsu')
     expect(groups.find(group => group.provider === 'higgsfield')?.products.map(product => product.label)).toEqual([
       'Motion transfer',
@@ -392,6 +394,8 @@ describe('Kling registry entries (ENG-205)', () => {
       'kling-3-0-turbo',
       'kling-3-0-omni',
       'kling-3-0-motion',
+      'minimax-h3-max',
+      'minimax-h3-max-reference',
       'genjutsu-motion-transfer',
       'genjutsu-object-swap',
       'genjutsu-restyle',
@@ -510,6 +514,8 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],
     ['kling-3-0-motion',   { min: 3, max: 30, resDefault: '720p', audio: true }], // audio free on MC; route pins billing to the orientation cap
+    ['minimax-h3-max',     { min: 2, max: 15, resDefault: '768p', audio: undefined }], // native audio always on
+    ['minimax-h3-max-reference', { min: 2, max: 15, resDefault: '768p', audio: undefined }],
     ['genjutsu-motion-transfer', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
     ['genjutsu-object-swap', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
     ['genjutsu-restyle', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
@@ -531,5 +537,32 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     // resolution:'1080p' could not over-charge. The registry-derived clamp reproduces
     // that only because Gemini's choices contain nothing else.
     expect(getModelResolutionChoices('gemini-omni-flash')).toEqual(['720p'])
+  })
+})
+
+describe('MiniMax H3 Max registry entries (ENG-1135)', () => {
+  it('registers two blocks behind one MiniMax H3 picker family', () => {
+    expect(AI_VIDEO_MODELS['minimax-h3-max'].provider).toBe('minimax')
+    expect(AI_VIDEO_MODELS['minimax-h3-max-reference'].provider).toBe('minimax')
+    expect(PROVIDER_LABELS.minimax).toBe('MiniMax')
+    expect(VIDEO_MODEL_PRESENTATION['minimax-h3-max']).toMatchObject({ family: 'minimax', familyLabel: 'MiniMax H3', version: 'H3 Max' })
+    expect(VIDEO_MODEL_PRESENTATION['minimax-h3-max-reference']).toMatchObject({ family: 'minimax', version: 'H3 Max', mode: 'r2v' })
+  })
+
+  it('never names the transport vendor in a visible label', () => {
+    for (const id of ['minimax-h3-max', 'minimax-h3-max-reference'] as const) {
+      expect(`${AI_VIDEO_MODELS[id].label} ${AI_VIDEO_MODELS[id].description}`.toLowerCase()).not.toContain('fal')
+    }
+  })
+
+  it('offers 480p, 768p and 1080p with 768p as the default and no audio toggle', () => {
+    expect(getModelResolutionChoices('minimax-h3-max')).toEqual(['480p', '768p', '1080p'])
+    expect(getDefaultOptions('minimax-h3-max').resolution).toBe('768p')
+    expect(getModelAudioDefault('minimax-h3-max')).toBeUndefined()
+  })
+
+  it('names the model vendor, not fal, when content is blocked', () => {
+    expect(contentBlockedMessage('minimax-h3-max', 'policy')).toBe("Content blocked by MiniMax's content policy: policy")
+    expect(contentBlockedMessage('kling-3-0', 'policy')).toBe("Content blocked by Kling's content policy: policy")
   })
 })

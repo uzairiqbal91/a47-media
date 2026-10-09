@@ -34,8 +34,25 @@ const INSPIRATION_REFERENCE_URLS = new Set(
       : []),
 )
 
+function isAllowedShowcaseStorageReference(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false
+    const expectedOrigin = process.env.NEXT_PUBLIC_SUPABASE_URL
+      ? new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).origin
+      : null
+    const isSupabaseOrigin = (expectedOrigin && parsed.origin === expectedOrigin) || parsed.hostname.endsWith('.supabase.co')
+    if (!isSupabaseOrigin) return false
+    return parsed.pathname.startsWith('/storage/v1/object/public/') || parsed.pathname.startsWith('/storage/v1/object/sign/')
+  } catch {
+    return false
+  }
+}
+
 function isInspirationReferenceUrl(value: unknown): value is string {
-  return typeof value === 'string' && INSPIRATION_REFERENCE_URLS.has(value)
+  if (typeof value !== 'string') return false
+  if (INSPIRATION_REFERENCE_URLS.has(value)) return true
+  return isAllowedShowcaseStorageReference(value)
 }
 
 function isSourceImageId(value: unknown): value is string {
@@ -105,7 +122,8 @@ export async function importInspirationReference(referenceUrl: string, uploadEnd
   if (!asset.type.startsWith('image/')) throw new Error('Inspiration reference must be an image')
 
   const upload = new FormData()
-  upload.append('file', new File([asset], 'inspiration-reference.webp', { type: asset.type }))
+  const extension = asset.type === 'image/png' ? 'png' : asset.type === 'image/jpeg' ? 'jpg' : 'webp'
+  upload.append('file', new File([asset], `inspiration-reference.${extension}`, { type: asset.type }))
   const uploadResponse = await fetch(uploadEndpoint, { method: 'POST', body: upload })
   const uploaded = await uploadResponse.json().catch(() => null) as { url?: unknown } | null
   if (!uploadResponse.ok || !uploaded || typeof uploaded.url !== 'string') throw new Error('Unable to import inspiration reference')
@@ -148,7 +166,18 @@ export async function importCreationReference(sourceImageId: string, uploadEndpo
 
 const SEEDANCE_REFERENCE_ROLES = new Set(['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio'])
 const WAN_MEDIA_TYPES = new Set(['first_frame', 'last_frame', 'driving_audio', 'first_clip', 'reference_image', 'reference_video', 'image', 'video'])
-const OWNED_URL_OPTION_KEYS = ['firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl', 'imgUrl', 'audioUrl', 'editVideoUrl', 'motionVideoUrl', 'motionImageUrl'] as const
+const OWNED_URL_OPTION_KEYS = [
+  'firstFrameUrl',
+  'lastFrameUrl',
+  'referenceImageUrl',
+  'imgUrl',
+  'audioUrl',
+  'editVideoUrl',
+  'motionVideoUrl',
+  'motionImageUrl',
+  'videoUrl',
+  'sourceVideoUrl',
+] as const
 const MAX_PREFILL_MEDIA = 12
 const MAX_PREFILL_NAME = 255
 
@@ -247,6 +276,23 @@ function sanitizeVideoOptionsWithMedia(model: keyof typeof AI_VIDEO_MODELS, valu
   }
   const referenceImageUrls = sanitizeOwnedUrlList(source.referenceImageUrls, ownerId)
   if (referenceImageUrls.length > 0) options.referenceImageUrls = referenceImageUrls
+  const imageUrls = sanitizeOwnedUrlList(source.imageUrls, ownerId, 8)
+  if (imageUrls.length > 0) options.imageUrls = imageUrls
+  else if (referenceImageUrls.length > 0) options.imageUrls = referenceImageUrls
+  else if (typeof options.referenceImageUrl === 'string' && ownedUpload(options.referenceImageUrl, ownerId)) options.imageUrls = [options.referenceImageUrl]
+
+  if (ownedUpload(source.videoUrl, ownerId)) {
+    options.videoUrl = source.videoUrl
+  } else if (ownedUpload(source.sourceVideoUrl, ownerId)) {
+    options.videoUrl = source.sourceVideoUrl
+  }
+
+  if (source.sourceDurationSec !== undefined) {
+    const sourceDurationSec = positiveDuration(source.sourceDurationSec)
+    if (sourceDurationSec !== undefined) options.sourceDurationSec = sourceDurationSec
+  }
+  if (typeof source.presetId === 'string' && source.presetId) options.presetId = source.presetId
+
   const referenceUrls = sanitizeOwnedUrlList(source.referenceUrls, ownerId, 4)
   if (referenceUrls.length > 0) options.referenceUrls = referenceUrls
   const references = sanitizeSeedanceReferences(source.references, ownerId)

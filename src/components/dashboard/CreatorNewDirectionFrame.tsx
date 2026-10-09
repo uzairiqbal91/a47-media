@@ -12,6 +12,7 @@ import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { UsageBanner } from '@/components/usage/UsageBanner'
 import { DEFAULT_DASHBOARD_ROUTE, isCreateRoute } from '@/lib/dashboard/routes'
+import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 
 export function CreatorNewDirectionFrame({
   user,
@@ -46,6 +47,7 @@ export function CreatorNewDirectionFrame({
         usage={usage}
         banner={<UsageBanner />}
         isStaff={isStaff}
+        showcaseReview={canOpenShowcaseReview({ email: user.email, isStaff })}
         bleed={bleed}
         isExternal={isExternal}
         mobileHeader={(

@@ -32,7 +32,7 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.queryByRole('link', { name: 'Help Center' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
-      '/for-business/mission-control'
+      '/mission-control/demo'
     )
 
     for (const label of REMOVED_FROM_SIDEBAR) {
@@ -62,7 +62,7 @@ describe('NavSheetContent — simplified navigation', () => {
 
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
-      '/for-business/mission-control'
+      '/mission-control/demo'
     )
     expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
   })

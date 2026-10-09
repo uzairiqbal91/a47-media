@@ -1,0 +1,180 @@
+// @vitest-environment node
+/**
+ * ENG-1182 — a chat reel's find step: search X and TikTok (or the pasted link), keep credible
+ * accounts off the never-repost list, watch the best two for brand fit, keep the best fit on the row
+ * (credited to its creator) and hand the make step on; nothing fits → failed with the reason, refunded.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const m = vi.hoisted(() => ({
+  row: null as Record<string, unknown> | null,
+  updates: [] as Array<Record<string, unknown>>,
+  acquire: vi.fn(),
+  watch: vi.fn(),
+  probe: vi.fn(async () => ({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })),
+  keep: vi.fn(async () => ({ source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4' })),
+  refund: vi.fn(async () => undefined),
+  blocked: new Set<string>(),
+}))
+vi.mock('@/lib/ingest/social-post-media', () => ({
+  classifyReelSourceUrl: (url: string) => ({ ok: true, platform: url.includes('tiktok') ? 'tiktok' : url.includes('x.com') ? 'x' : 'instagram', url }),
+  acquireSocialVideo: m.acquire,
+}))
+vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: m.watch }))
+vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: m.probe }))
+vi.mock('../prepare-reel', () => ({ keepSource: m.keep, apifyRef: () => ({ provider: 'apify', externalId: 'run', costUsd: 0.01, recorded: false }) }))
+vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund }))
+vi.mock('@/lib/editorial/never-repost', async (orig) => ({ ...(await orig<typeof import('@/lib/editorial/never-repost')>()), loadNeverRepostKeys: async () => m.blocked }))
+vi.mock('@/lib/editorial/morning-pack-loader', () => ({ readGuidelineGuardrails: async () => ({ bannedBeats: [], redLines: [], thingsWeNeverDo: [] }) }))
+vi.mock('@/lib/agent/workspace-beat-loader', () => ({ loadWorkspaceBeat: async () => 'Dubai life' }))
+vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({ name: 'Torchlight 10', lensVoiceBrief: 'Warm.' }) }))
+vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
+
+import type { FoundVideo } from '@/lib/ingest/video-search'
+import { chatShortlist, findChatReelClip } from '../chat-reel'
+
+function service() {
+  return {
+    from: () => {
+      const chain: Record<string, unknown> = {}
+      let patch: Record<string, unknown> | null = null
+      const self = () => chain
+      for (const name of ['select', 'eq', 'in']) chain[name] = self
+      chain.update = (p: Record<string, unknown>) => { patch = p; m.updates.push(p); return chain }
+      // The claim (→ making) returns the row; the hand-off (→ queued, guarded on making) returns it too.
+      chain.maybeSingle = async () => ({ data: patch && (patch.status === 'making' || patch.status === 'queued') ? m.row : null, error: null })
+      chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null })
+      return chain
+    },
+  } as never
+}
+
+const found = (id: string, extra: Record<string, unknown> = {}): FoundVideo => ({
+  platform: 'x' as const, postUrl: `https://x.com/acct${id}/status/${id.padStart(19, '1')}`, account: `@acct${id}`, caption: `clip ${id}`, postedAt: '2026-10-08T03:00:00.000Z',
+  views: 80_000, likes: 2_000, comments: 10, followers: 200_000, verified: false, durationSeconds: 30, width: 720, height: 1280, ...extra,
+}) as FoundVideo
+const fitWatch = (score: number, fits = true) => ({
+  window: { startSeconds: 2, endSeconds: 30, reason: 'r', trimChecked: true, adjustments: [] },
+  analysis: { story_point: 's', keepClear: [], clutter: [], sentence_end_seconds: [] },
+  costRefs: [{ provider: 'openrouter', externalId: 'gen', costUsd: 0.01, recorded: true }],
+  attempts: 1,
+  fit: { fits, score, viralScore: 6, reason: fits ? 'fits' : 'an advert for a gym', hardRule: null },
+})
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  m.updates = []
+  m.blocked = new Set()
+  m.row = {
+    id: 'reel-1', client_workspace_id: 'ws-1', requested_by: 'user-1', conversation_id: 'conv-1',
+    chat_request: { story: 'Rain floods a Dubai Mall car park' }, chat_charge: { status: 'ok' }, cost_refs: [],
+  }
+  m.acquire.mockResolvedValue({ ok: true, platform: 'x', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap' })
+})
+
+describe('chatShortlist', () => {
+  it('credible accounts only, never one on the never-repost list, most watched first', () => {
+    const list = chatShortlist([found('1', { views: 90_000 }), found('2', { followers: 50 }), found('3', { views: 300_000 }), found('4', { account: '@banned' })], new Set(['x:@banned']))
+    expect(list.map((v) => v.account)).toEqual(['@acct3', '@acct1'])
+  })
+})
+
+describe('findChatReelClip', () => {
+  it('watches the best two, keeps the best FIT on the row (credited to its creator) and hands the make step on', async () => {
+    const search = vi.fn(async () => ({ videos: [found('1', { views: 500_000 }), found('2', { views: 400_000 }), found('3')], searches: [] }))
+    // By account, not call order (the two are watched at once).
+    m.watch.mockImplementation(async (p: { account: string }) => (p.account === '@acct1' ? fitWatch(5, false) : fitWatch(8)))
+    const dispatchMake = vi.fn(async () => undefined)
+    const out = await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake })
+    expect(out).toMatchObject({ status: 'found', postUrl: found('2').postUrl })
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ topic: 'Rain floods a Dubai Mall car park', platforms: ['x', 'tiktok'], operation: 'chat_reel_search' }))
+    expect(m.watch).toHaveBeenCalledTimes(2)
+    // A searched clip must show the story asked for (staging, 9 Oct: an off-story clip was used).
+    expect(m.watch).toHaveBeenCalledWith(expect.objectContaining({ brandFit: expect.objectContaining({ brandName: 'Torchlight 10', beat: 'Dubai life', story: 'Rain floods a Dubai Mall car park' }) }))
+    const kept = m.updates.at(-1)!
+    expect(kept).toMatchObject({ status: 'queued', chat_stage: 'making', source_post_url: found('2').postUrl, account: '@acct2', platform: 'x', window_start: 2, window_end: 30 })
+    expect(dispatchMake).toHaveBeenCalledWith('reel-1')
+    expect(m.refund).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1196 — a watched Instagram account\'s video of the story is watched first, beside the search\'s best', async () => {
+    m.watch.mockImplementation(async () => fitWatch(8))
+    const watchList = vi.fn(async (_s: unknown, p: { stories: string[] }) => new Map(p.stories.map((st) => [st, [{ postUrl: 'https://www.instagram.com/reel/ig1/', account: '@lovindubai', platform: 'instagram' as const, caption: 'c', views: 9, likes: 1 }]])))
+    await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, watchList: watchList as never, dispatchMake: vi.fn(async () => undefined) })
+    expect(watchList).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ workspaceId: 'ws-1', stories: ['Rain floods a Dubai Mall car park'] }))
+    const watchedAccounts = (m.watch.mock.calls as unknown as Array<[{ account: string }]>).map(([p]) => p.account)
+    expect(watchedAccounts).toContain('@lovindubai')
+    // No X/TikTok result at all is not a failure when the watch list had one.
+    vi.clearAllMocks()
+    m.watch.mockImplementation(async () => fitWatch(8))
+    const out = await findChatReelClip(service(), 'reel-1', { search: (async () => { throw new Error('down') }) as never, watchList: watchList as never, dispatchMake: vi.fn(async () => undefined) })
+    expect(out.status).not.toBe('failed')
+  })
+
+  it('nothing fits: failed with the reasons, and refunded', async () => {
+    m.watch.mockResolvedValue(fitWatch(3, false))
+    const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1'), found('2')], searches: [] })) as never })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/No clip fit the brand.*advert for a gym/) })
+    expect(m.updates.at(-1)).toMatchObject({ status: 'failed' })
+    expect(m.refund).toHaveBeenCalledTimes(1)
+  })
+
+  it('nothing found: a plain answer that says how to give a video instead', async () => {
+    const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [], searches: [] })) as never })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/Paste a video link/) })
+    expect(m.refund).toHaveBeenCalledTimes(1)
+  })
+
+  it('a pasted link is used as given (no search), credited to the creator the platform names', async () => {
+    m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+    m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
+    m.watch.mockResolvedValueOnce(fitWatch(8))
+    const search = vi.fn()
+    const out = await findChatReelClip(service(), 'reel-1', { search: search as never })
+    expect(out.status).toBe('found')
+    expect(search).not.toHaveBeenCalled()
+    expect(m.updates.at(-1)).toMatchObject({ account: '@creator', platform: 'instagram' })
+  })
+
+  it('review: a pasted link from an account on the never-repost list is not used', async () => {
+    m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+    m.blocked = new Set(['instagram:@creator'])
+    m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
+    const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/never-repost list/) })
+    expect(m.watch).not.toHaveBeenCalled()
+    expect(m.refund).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1183 — a roundup: each story searched, its best clip kept; a story with none is left out (and said)', async () => {
+    m.row = { ...m.row, chat_request: { story: 'a | b | c', stories: ['Garden reopens', 'Metro opens', 'Quiet story'] } }
+    const search = vi.fn(async ({ topic }: { topic: string }) => ({ videos: topic === 'Quiet story' ? [] : [found(topic === 'Garden reopens' ? '1' : '2')], searches: [] }))
+    m.watch.mockResolvedValue(fitWatch(8))
+    const dispatchMake = vi.fn(async () => undefined)
+    const out = await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake })
+    expect(out.status).toBe('found')
+    expect(search).toHaveBeenCalledTimes(3)
+    // Each story's clips are judged against THAT story.
+    const judgedFor = (m.watch.mock.calls as unknown as Array<[{ brandFit: { story?: string } }]>).map(([p]) => p.brandFit.story)
+    expect(judgedFor.length).toBeGreaterThan(0)
+    for (const story of judgedFor) expect(['Garden reopens', 'Metro opens', 'Quiet story']).toContain(story)
+    const kept = m.updates.at(-1)!.chat_request as { roundup_clips: Array<{ story: string; account: string }>; left_out: Array<{ story: string; reason: string }> }
+    expect(kept.roundup_clips.map((c) => c.story)).toEqual(['Garden reopens', 'Metro opens'])
+    expect(kept.left_out).toEqual([{ story: 'Quiet story', reason: 'no recent video from a credible account' }])
+    expect(dispatchMake).toHaveBeenCalled()
+  })
+
+  it('ENG-1183 — fewer than two usable stories: no roundup, refunded, and it says what to do instead', async () => {
+    m.row = { ...m.row, chat_request: { story: 'a | b', stories: ['Garden reopens', 'Quiet story'] } }
+    const search = vi.fn(async ({ topic }: { topic: string }) => ({ videos: topic === 'Quiet story' ? [] : [found('1')], searches: [] }))
+    m.watch.mockResolvedValue(fitWatch(8))
+    const out = await findChatReelClip(service(), 'reel-1', { search: search as never })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/Fewer than two.*separate reels/) })
+    expect(m.refund).toHaveBeenCalledTimes(1)
+  })
+
+  it('another slot has it: nothing happens', async () => {
+    m.row = null
+    expect(await findChatReelClip(service(), 'reel-1')).toEqual({ status: 'not_claimed', reelId: 'reel-1' })
+  })
+})

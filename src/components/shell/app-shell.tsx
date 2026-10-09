@@ -41,6 +41,8 @@ export interface AppShellProps {
   /** Staff and allowlisted externals see Mission Control in the sidebar. */
   isStaff?: boolean
   isExternal?: boolean
+  /** Named showcase reviewers. Sidebar and Rail show Showcase after Library. */
+  showcaseReview?: boolean
   /**
    * The account menu for each nav layout. The Sidebar shows avatar + name, the Rail the avatar only:
    *   renderAccount={(layout) => <DashboardAccountMenu … trigger={<AccountTrigger name={name} showName={layout === 'sidebar'} />} />}
@@ -88,6 +90,7 @@ export function AppShell({
   explore = false,
   isStaff = false,
   isExternal = false,
+  showcaseReview = false,
   renderAccount,
   mobileHeader,
   banner,
@@ -99,10 +102,26 @@ export function AppShell({
   const [studioExpanded, setStudioExpanded] = useState(false)
 
   const sidebar = (props: { className?: string; onCollapse?: () => void }) => (
-    <Sidebar usage={usage} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('sidebar')} {...props} />
+    <Sidebar
+      usage={usage}
+      explore={explore}
+      isStaff={isStaff}
+      isExternal={isExternal}
+      showcaseReview={showcaseReview}
+      account={renderAccount?.('sidebar')}
+      {...props}
+    />
   )
   const rail = (props: { className?: string; onExpand?: () => void }) => (
-    <Rail usage={usage} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('rail')} {...props} />
+    <Rail
+      usage={usage}
+      explore={explore}
+      isStaff={isStaff}
+      isExternal={isExternal}
+      showcaseReview={showcaseReview}
+      account={renderAccount?.('rail')}
+      {...props}
+    />
   )
 
   let nav: ReactNode

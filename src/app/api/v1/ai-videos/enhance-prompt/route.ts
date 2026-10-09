@@ -7,6 +7,7 @@ import { buildHappyHorseEnhanceSystemPrompt } from '@/lib/ai/happyhorse-enhance-
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 import { buildWanEnhanceSystemPrompt } from '@/lib/ai/wan-enhance-prompt'
+import { buildMinimaxH3EnhanceSystemPrompt, minimaxH3EnhanceMode } from '@/lib/ai/minimax-h3-enhance-prompt'
 import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId } from '@/lib/ai/ai-video-models'
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
@@ -112,6 +113,11 @@ export async function POST(request: NextRequest) {
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
   const isSeedanceMultimodal = isSeedance2 || isSeedance25
   const isKlingModel = getModelProvider(modelStr) === 'kling'
+  const isMinimaxH3 = modelStr.startsWith('minimax-h3')
+  const h3References = Array.isArray(references)
+    ? (references as Array<{ role?: unknown }>)
+    : []
+  const h3Mode = isMinimaxH3 ? minimaxH3EnhanceMode({ model: modelStr, references: h3References }) : null
   const isKlingMotion = isKlingModel && isValidModelId(modelStr)
     && 'motionControl' in AI_VIDEO_MODELS[modelStr] && (AI_VIDEO_MODELS[modelStr] as { motionControl?: boolean }).motionControl === true
   const videoDuration = typeof duration === 'number' && duration >= 2 && duration <= 15 ? duration : 5
@@ -183,7 +189,9 @@ export async function POST(request: NextRequest) {
   try {
     measured = await measureAiCost(async (): Promise<string> => {
       const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
-      const systemPrompt = isKlingModel
+      const systemPrompt = isMinimaxH3
+        ? buildMinimaxH3EnhanceSystemPrompt(modelStr, charLimit, h3Mode ?? 'text')
+        : isKlingModel
         ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
         : isWanModel
           ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
@@ -204,7 +212,9 @@ export async function POST(request: NextRequest) {
         // duration content at all (the motion video owns both).
         const klingAlwaysAudio = isKlingModel && !isKlingMotion && isValidModelId(modelStr)
           && getModelAudioDefault(modelStr as ModelId) === undefined // Turbo: no toggle, native audio always on
-        const audioContext = isKlingMotion
+        const audioContext = isMinimaxH3
+          ? 'Native audio is always on. Fill overall_soundscape and non_diegetic_music. Use N/A only when the person asked for silence or no music.'
+          : isKlingMotion
           ? 'Do not write dialogue, voiceover, or sound cues — Motion Control audio is the motion video\'s own soundtrack (kept or dropped by a setting, not the prompt).'
           : (generateAudio || klingAlwaysAudio)
             ? isKlingModel
@@ -216,7 +226,9 @@ export async function POST(request: NextRequest) {
         // video-orientation ignores prompt camera language entirely; image-orientation
         // supports exactly zoom in/out, camera up/down, and fixed position.
         const mcOrientation = (body as Record<string, unknown>).characterOrientation === 'image' ? 'image' : 'video'
-        const durationContext = isKlingMotion
+        const durationContext = isMinimaxH3
+          ? `Video duration: ${videoDuration}s. Keep the shot list inside that length. fal will not rewrite this prompt.`
+          : isKlingMotion
           ? `Output duration follows the motion video — do not mention duration or pacing. ${
               mcOrientation === 'image'
                 ? 'Camera moves ARE allowed here (image orientation), limited to: zoom in, zoom out, camera up, camera down, or fixed position.'
@@ -245,6 +257,7 @@ export async function POST(request: NextRequest) {
         // an optional filename note, kept separate so the token can be reused cleanly.
         const videoRefs: Array<{ token: string; note: string }> = []
         const audioRefs: Array<{ token: string; note: string }> = []
+        const h3MediaNotes: string[] = []
         if (isSeedanceMultimodal && Array.isArray(references)) {
           let imgIdx = 1, vidIdx = 1, audIdx = 1
           for (const ref of references as Array<{ type?: string; url?: string; role?: string; fileName?: string }>) {
@@ -257,6 +270,23 @@ export async function POST(request: NextRequest) {
               videoRefs.push({ token: refToken('Video', vidIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
             } else if (ref.type === 'audio') {
               audioRefs.push({ token: refToken('Audio', audIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
+            }
+          }
+        }
+        if (isMinimaxH3 && Array.isArray(references)) {
+          let pic = 1
+          let vid = 1
+          let aud = 1
+          for (const ref of references as Array<{ type?: string; url?: string; role?: string }>) {
+            if (ref.type === 'image' && typeof ref.url === 'string' && isValidImageUrl(ref.url, user.id)) {
+              const label = ref.role === 'first_frame' ? 'first frame (Picture 1)'
+                : ref.role === 'last_frame' ? 'last frame'
+                : `reference image (Picture ${pic++})`
+              imageInputs.push({ url: ref.url, label })
+            } else if (ref.type === 'video') {
+              h3MediaNotes.push(`Video ${vid++} is an attached reference clip`)
+            } else if (ref.type === 'audio') {
+              h3MediaNotes.push(`Audio ${aud++} is an attached reference audio file`)
             }
           }
         }
@@ -305,6 +335,9 @@ export async function POST(request: NextRequest) {
         }
         if (audioRefs.length > 0) {
           mediaContext += `\nThe user has uploaded reference audio: ${audioRefs.map(a => a.token + a.note).join(', ')}. Use ${audioRefs.map(a => a.token).join(', ')} in the prompt as background music or sound reference.`
+        }
+        if (h3MediaNotes.length > 0) {
+          mediaContext += `\nAttached reference media: ${h3MediaNotes.join('; ')}. Cite them as Video N and Audio N.`
         }
 
         const idea = inputPrompt

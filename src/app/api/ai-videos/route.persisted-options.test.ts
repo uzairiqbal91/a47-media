@@ -82,8 +82,9 @@ vi.mock('server-only', () => ({}))
 function serviceClient() {
   const countChain = {
     eq: () => countChain,
-    in: () => Promise.resolve({ count: 0 }),
-    gte: () => Promise.resolve({ count: 0 }),
+    in: () => countChain,
+    like: () => countChain,
+    gte: () => countChain,
     neq: () => countChain,
     not: () => countChain,
     then: (resolve: (v: { count: number }) => unknown) => resolve({ count: 0 }),
@@ -316,7 +317,7 @@ describe('POST /api/ai-videos persisted options', () => {
   it.each(['ai', 'deterministic'] as const)('persists only the safe %s Auto receipt and materialized options', async source => {
     vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'true')
     const autoInputs: AutoVideoInputs = { prompt: 'A newsroom establishing shot', references: [] }
-    const availability = { byteplus: true, dashscope: false, google: false, kling: false, higgsfield: false }
+    const availability = { byteplus: true, dashscope: false, google: false, kling: false, minimax: false, higgsfield: false }
     const autoPlan = normalizeAutoVideoCandidate({ model: 'seedance-2-0', operation: 'create', referenceUses: [] }, autoInputs, availability, source)
     const expected = normalizeVideoSubmission(submissionDraftFromAutoPlan(autoPlan, autoInputs, availability), { pricingMode: 'auto_conservative' })
     if (!expected.ok) throw new Error(expected.message)
@@ -361,7 +362,7 @@ describe('POST /api/ai-videos persisted options', () => {
     const autoInputs: AutoVideoInputs = { prompt: 'Use the video as a reference', references: [
       { id: '00000000-0000-4000-8000-000000000001', type: 'video', url: OWN('reference.mp4'), durationSec: 2, width: 1280, height: 720 },
     ] }
-    const availability = { byteplus: true, dashscope: false, google: false, kling: false, higgsfield: false }
+    const availability = { byteplus: true, dashscope: false, google: false, kling: false, minimax: false, higgsfield: false }
     const normalized = normalizeVideoSubmission({ prompt: autoInputs.prompt, model, options: {
       references: [{ type: 'video', role: 'reference_video', url: OWN('reference.mp4'), durationSec: 2 }],
     } }, { pricingMode: 'auto_conservative' })
@@ -403,7 +404,7 @@ describe('POST /api/ai-videos persisted options', () => {
     const autoInputs: AutoVideoInputs = { prompt: 'Animate this image', references: [
       { id: '00000000-0000-4000-8000-000000000001', type: 'image', url: OWN('missing.png') },
     ] }
-    const autoPlan = normalizeAutoVideoCandidate({ model: 'seedance-2-0', operation: 'reference_guided', referenceUses: [{ referenceIndex: 0, use: 'visual_reference' }] }, autoInputs, { byteplus: true, dashscope: false, google: false, kling: false, higgsfield: false })
+    const autoPlan = normalizeAutoVideoCandidate({ model: 'seedance-2-0', operation: 'reference_guided', referenceUses: [{ referenceIndex: 0, use: 'visual_reference' }] }, autoInputs, { byteplus: true, dashscope: false, google: false, kling: false, minimax: false, higgsfield: false })
     const response = await POST(new NextRequest('http://localhost/api/ai-videos', { method: 'POST', body: JSON.stringify({ autoPlan, autoInputs }) }))
     expect(response.status).toBe(409)
     expect(await response.json()).toEqual({ code: 'AUTO_PLAN_STALE', error: 'Video configuration changed. Configure it again.' })

@@ -28,6 +28,30 @@ export const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
 export const CLIP_REEL_KIND = 'clip_reel'
 
 /**
+ * ENG-1178 — a photo slideshow made from an approved carousel's photos (pans and zooms, the slides'
+ * captions in the brand's reel style). A video like a clip reel, but it KEEPS its carousel's sources.
+ */
+export const SLIDESHOW_REEL_KIND = 'slideshow_reel'
+
+/**
+ * ENG-1179 — an Instagram carousel whose slide 1 is a reel cut to 4:5 and whose other slides are an
+ * approved carousel's images. It carries a video, so a person approves it like any video we made.
+ */
+export const VIDEO_CAROUSEL_KIND = 'video_carousel'
+
+export type MadeVideoKind = typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND | typeof VIDEO_CAROUSEL_KIND
+
+/** A finished video we MADE (a reposted clip, a slideshow, a video carousel): titled from `content`, posters its own still, approved by a person only. */
+export function isMadeVideoKind(kind: unknown): kind is MadeVideoKind {
+  return kind === CLIP_REEL_KIND || kind === SLIDESHOW_REEL_KIND || kind === VIDEO_CAROUSEL_KIND
+}
+
+/** ENG-1179 — is this piece's `content` a video carousel? */
+export function isVideoCarouselContent(content: unknown): boolean {
+  return (content as { kind?: unknown } | null | undefined)?.kind === VIDEO_CAROUSEL_KIND
+}
+
+/**
  * Does APPROVING this row start paid work? An approved agent-video storyboard is picked up by the
  * `agent-video-drain` cron (the same `content->>kind` predicate) and rendered scene by scene, which
  * spends credits. So approving one is not a pure review: an external (review-only) user may reject it

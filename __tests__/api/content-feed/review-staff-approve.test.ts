@@ -132,7 +132,8 @@ describe('content-feed review route (U13)', () => {
     const body = await res.json()
     expect(body.contentOutput.review_status).toBe('approved')
     expect(onUpdate).toHaveBeenCalledTimes(1) // the update actually ran (not RLS-0-rowed into a 404)
-    expect(afterMock).not.toHaveBeenCalled()
+    // ENG-1197 — an approval schedules one after-response job: an accepted morning slideshow may start.
+    expect(afterMock).toHaveBeenCalledTimes(1)
   })
 
   it('routes a REGULATED workspace to the compliance gate (403), never a review_status flip', async () => {

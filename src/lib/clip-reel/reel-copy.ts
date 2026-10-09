@@ -75,9 +75,13 @@ export function creditLine(handle: string, platform: ReelPlatform): string {
   return `🎥 @${clean} on ${PLATFORM_NAME[platform]}`
 }
 
-/** The reel's caption: the summary, then the credit. The publisher appends its own source block. */
-export function reelCaption(summary: string, handle: string, platform: ReelPlatform): string {
-  return `${summary.trim()}\n\n${creditLine(handle, platform)}`
+/**
+ * The reel's caption: the summary, then the credit — one line per creator, the lead first (ENG-1176:
+ * every clip in a montage is credited). The publisher appends its own source block.
+ */
+export function reelCaption(summary: string, handle: string, platform: ReelPlatform, alsoBy: ReadonlyArray<{ account: string; platform: ReelPlatform }> = []): string {
+  const lines = [creditLine(handle, platform), ...alsoBy.map((c) => creditLine(c.account, c.platform))]
+  return `${summary.trim()}\n\n${[...new Set(lines)].join('\n')}`
 }
 
 export interface ReelClipFacts {
@@ -90,6 +94,8 @@ export interface ReelClipFacts {
   storyPoint: string
   language: string
   hasOwnHeadline: boolean
+  /** ENG-1176 — a montage's other creators, credited after the lead. */
+  alsoBy?: ReadonlyArray<{ account: string; platform: ReelPlatform }>
 }
 
 export interface ReelBrandVoice {
@@ -206,6 +212,7 @@ export function reelCopySystem(brand: ReelBrandVoice): string {
 export function reelCopyUser(facts: ReelClipFacts, feedback?: string): string {
   return [
     `Posted by @${facts.account.replace(/^@+/, '')} on ${PLATFORM_NAME[facts.platform]}.`,
+    facts.alsoBy?.length ? `A montage: it also cuts in clips of the same story by ${facts.alsoBy.map((c) => `@${c.account.replace(/^@+/, '')} on ${PLATFORM_NAME[c.platform]}`).join(', ')}.` : '',
     `What the clip is about: ${facts.storyPoint || '(not given)'}`,
     `Language spoken: ${facts.language || 'unknown'}`,
     `Already ON SCREEN (do not repeat): ${facts.onScreenText || '(none)'}`,
@@ -263,7 +270,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   const { facts } = params
   // The clip's OWN words only. `storyPoint` is the watcher's summary — a name it invented there must
   // not become allowed here. The platform's name is allowed: the writer is told it.
-  const evidence = [facts.postCaption, facts.spokenWords, facts.onScreenText, facts.englishTranslation, facts.account, PLATFORM_NAME[facts.platform]].join(' ')
+  const evidence = [facts.postCaption, facts.spokenWords, facts.onScreenText, facts.englishTranslation, facts.account, PLATFORM_NAME[facts.platform], ...(facts.alsoBy ?? []).flatMap((c) => [c.account, PLATFORM_NAME[c.platform]])].join(' ')
   const call = params.callModel ?? callOpenRouterWithFinishReason
   const costRefs: ReelCostRef[] = []
   let feedback: string | undefined
@@ -347,13 +354,13 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
       error = guard.ok ? REEL_HEADLINE_NOTES.tooLong : REEL_HEADLINE_NOTES.invented
       continue
     }
-    return { headline, summary, caption: reelCaption(summary, facts.account, facts.platform), guard, costRefs, attempts }
+    return { headline, summary, caption: reelCaption(summary, facts.account, facts.platform, facts.alsoBy), guard, costRefs, attempts }
   }
 
   // ENG-1153 — a headline that already passed is used before paying for a shortening call.
   if (goodHeadline) {
     const summary = keptSummary ?? 'A video from our watch list.'
-    return { headline: goodHeadline.headline, summary, caption: reelCaption(summary, facts.account, facts.platform), guard: goodHeadline.guard, costRefs, attempts }
+    return { headline: goodHeadline.headline, summary, caption: reelCaption(summary, facts.account, facts.platform, facts.alsoBy), guard: goodHeadline.guard, costRefs, attempts }
   }
 
   // Last resort for an answer that was only too long: one cheap call that shortens it by CUTTING
@@ -362,7 +369,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   if (overLong && (!params.mayRetry || params.mayRetry())) {
     const shortened = await shortenHeadline(params, overLong.headline, evidence, costRefs)
     if (shortened) {
-      return { headline: shortened, summary: overLong.summary, caption: reelCaption(overLong.summary, facts.account, facts.platform), guard: overLong.guard, costRefs, attempts: attempts + 1 }
+      return { headline: shortened, summary: overLong.summary, caption: reelCaption(overLong.summary, facts.account, facts.platform, facts.alsoBy), guard: overLong.guard, costRefs, attempts: attempts + 1 }
     }
   }
 
@@ -372,7 +379,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   return {
     headline: null,
     summary,
-    caption: reelCaption(summary, facts.account, facts.platform),
+    caption: reelCaption(summary, facts.account, facts.platform, facts.alsoBy),
     guard: lastGuard,
     costRefs,
     attempts,

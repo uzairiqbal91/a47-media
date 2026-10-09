@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import { BUILT_IN_NAMES } from '@/lib/clip-reel/reel-style-store'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import type {
   DailyPlanEventRow,
@@ -59,6 +60,55 @@ export interface TodayViewPlan {
   events: DailyPlanEventRow[]
   /** ENG-1039 — each video item's finished reel, by item id. Absent on a day with no videos. */
   reels?: Record<string, TodayReel>
+  /** ENG-1171 — the morning's video search: still watching, or what was chosen and passed over. */
+  videoHunt?: TodayVideoHunt
+}
+
+/** ENG-1171 — the card's line about the morning's videos while, and after, they are watched. */
+export interface TodayVideoHunt {
+  done: boolean
+  /** Videos still being watched against the brand. */
+  watching: number
+  chosen: number
+  /** "No video fit the brand today…" when none was chosen. */
+  note: string | null
+  passed: Array<{ account: string; postUrl: string; reason: string }>
+  /** ENG-1197 — the carousel stories offered a photo slideshow (plan item ids). */
+  slideshowOffers?: string[]
+  /** ENG-1198 — the carousel stories offered a video carousel, with whose clip. */
+  videoCarouselOffers?: Array<{ itemId: string; account: string; postUrl: string }>
+}
+
+async function loadTodayVideoHunt(client: SupabaseClient, planId: string): Promise<TodayVideoHunt | undefined> {
+  const { data: hunt, error } = await client
+    .from('editorial_video_hunts')
+    .select('stage, outcome')
+    .eq('plan_id', planId)
+    .maybeSingle()
+  if (error) {
+    console.error('[today-view] editorial_video_hunts read failed', { error: error.message })
+    return undefined
+  }
+  if (!hunt) return undefined
+  const row = hunt as { stage: string; outcome: { chosen?: number; note?: string | null; passed?: Array<{ account: string; post_url: string; reason: string }>; slideshow_offers?: Array<{ item_id: string }>; video_carousel_offers?: Array<{ item_id: string; account: string; post_url: string }> } | null }
+  let watching = 0
+  if (row.stage !== 'done') {
+    const { count } = await client
+      .from('editorial_video_candidates')
+      .select('id', { count: 'exact', head: true })
+      .eq('plan_id', planId)
+      .in('status', ['queued', 'watching'])
+    watching = count ?? 0
+  }
+  return {
+    done: row.stage === 'done',
+    watching,
+    chosen: row.outcome?.chosen ?? 0,
+    note: row.outcome?.note ?? null,
+    passed: (row.outcome?.passed ?? []).map((p) => ({ account: p.account, postUrl: p.post_url, reason: p.reason })),
+    slideshowOffers: (row.outcome?.slideshow_offers ?? []).map((offer) => offer.item_id),
+    videoCarouselOffers: (row.outcome?.video_carousel_offers ?? []).map((offer) => ({ itemId: offer.item_id, account: offer.account, postUrl: offer.post_url })),
+  }
 }
 
 /** ENG-1039 — what the card shows and lets a person do with one morning video. */
@@ -74,15 +124,21 @@ export interface TodayReel {
   /** True when the headline is burned into the video; false when it was left off (the note says why). */
   headlineOnVideo: boolean
   account: string
-  platform: 'instagram' | 'tiktok'
+  platform: 'instagram' | 'tiktok' | 'x'
   sourcePostUrl: string
   sourceSeconds: number | null
   windowStart: number | null
   windowEnd: number | null
   /** A change is waiting or being made; the video shown is the previous one. */
-  changing: 'headline' | 'trim' | 'swap' | null
+  changing: 'headline' | 'trim' | 'swap' | 'style' | null
   changeError: string | null
   version: number
+  /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
+  style: { ref: string; name: string } | null
+  /** ENG-1176 — a montage's OTHER clips (the lead is `account`), each credited in the caption. Empty for one clip. */
+  alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; postUrl: string }>
+  /** ENG-1177 — about the cover: cleaned of text and logos, or why the plain frame was kept. */
+  coverNote?: string | null
 }
 
 async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanItemRow[]): Promise<Record<string, TodayReel> | undefined> {
@@ -90,14 +146,22 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, montage_clips, cover_note')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
     return undefined
   }
+  // ENG-1175 — the learned styles' names (a built-in is named from code).
+  const rows = (data ?? []) as Array<Record<string, unknown>>
+  const styleIds = [...new Set(rows.map((row) => row.style_id).filter((id): id is string => typeof id === 'string'))]
+  const styleNames = new Map<string, string>()
+  if (styleIds.length > 0) {
+    const { data: styles } = await client.from('brand_reel_styles').select('id, name').in('id', styleIds)
+    for (const style of (styles ?? []) as Array<{ id: string; name: string }>) styleNames.set(style.id, style.name)
+  }
   const reels: Record<string, TodayReel> = {}
-  for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of rows) {
     const edit = row.edit as { kind?: TodayReel['changing'] } | null
     reels[row.plan_item_id as string] = {
       id: row.id as string,
@@ -119,6 +183,15 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       changing: edit?.kind ?? null,
       changeError: (row.edit_error as string | null) ?? null,
       version: (row.version as number | null) ?? 1,
+      style: typeof row.style_id === 'string'
+        ? { ref: row.style_id, name: styleNames.get(row.style_id) ?? 'A learned style' }
+        : typeof row.template === 'string' && row.template in BUILT_IN_NAMES
+          ? { ref: `builtin:${row.template}`, name: BUILT_IN_NAMES[row.template as keyof typeof BUILT_IN_NAMES] }
+          : null,
+      coverNote: (row.cover_note as string | null) ?? null,
+      alsoFrom: Array.isArray(row.montage_clips)
+        ? (row.montage_clips as Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; post_url: string }>).slice(1).map((c) => ({ account: c.account, platform: c.platform, postUrl: c.post_url }))
+        : [],
     }
   }
   await signReelMedia(client, reels)
@@ -288,13 +361,14 @@ export async function loadTodayView(
     fromFallback = today?.fromFallback ?? false
   }
 
-  const [events, instagramConnected, feedHealth, history, dismissals, reels] = await Promise.all([
+  const [events, instagramConnected, feedHealth, history, dismissals, reels, videoHunt] = await Promise.all([
     planWithItems ? listPlanEvents(client, planWithItems.plan.id) : Promise.resolve([]),
     isInstagramConnected(client, workspaceId),
     readFeedHealth(client, workspaceId),
     loadHistory(client, routine.id),
     listStoryDismissals(client, workspaceId),
     planWithItems ? loadTodayReels(client, planWithItems.items) : Promise.resolve(undefined),
+    planWithItems ? loadTodayVideoHunt(client, planWithItems.plan.id) : Promise.resolve(undefined),
   ])
 
   const preview = planWithItems ? previewSilence(
@@ -312,7 +386,7 @@ export async function loadTodayView(
     historical: Boolean(requestedDate),
     fromFallback,
     today: planWithItems
-      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}) }
+      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}) }
       : null,
     preview,
     confirmedByName,

@@ -388,6 +388,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isSeedance = selectedModelId === 'seedance-1-5'
   const hiddenSelectedModel = isHiddenVideoModel(selectedModelId)
   const isSeedance2Model = isSeedance2(selectedModelId)
+  const isMinimaxH3 = modelConfig.provider === 'minimax'
+  const minimaxH3Kind = isMinimaxH3 && 'minimaxH3' in modelConfig ? modelConfig.minimaxH3 : undefined
+  const minimaxH3Modes: readonly Seedance2Mode[] | undefined = minimaxH3Kind === 'reference'
+    ? ['reference']
+    : minimaxH3Kind === 'frames' ? ['none', 'first_last_frame'] : undefined
+  const usesReferenceZone = isSeedance2Model || isMinimaxH3
   const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
   const hasStartFrame = isI2V || s2References.some(reference => reference.role === 'first_frame') || Boolean(firstFrameUrl)
@@ -483,14 +489,27 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       if (Array.isArray(prefillData.options?.referenceImageUrls)) {
         setKlingRefUrls((prefillData.options.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string'))
       }
-      // Kling Motion Control inputs
-      if (typeof prefillData.options?.motionVideoUrl === 'string') setMotionVideoUrl(prefillData.options.motionVideoUrl)
-      if (typeof prefillData.options?.motionImageUrl === 'string') setMotionImageUrl(prefillData.options.motionImageUrl)
+      // Motion Control inputs (Kling / Genjutsu / etc.)
+      const motionVid = (typeof prefillData.options?.motionVideoUrl === 'string' ? prefillData.options.motionVideoUrl : null)
+        || (typeof prefillData.options?.videoUrl === 'string' ? prefillData.options.videoUrl : null)
+      if (motionVid) setMotionVideoUrl(motionVid)
+
+      const motionImg = (typeof prefillData.options?.motionImageUrl === 'string' ? prefillData.options.motionImageUrl : null)
+        || (typeof prefillData.options?.imageUrl === 'string' ? prefillData.options.imageUrl : null)
+        || (Array.isArray(prefillData.options?.imageUrls) && typeof prefillData.options.imageUrls[0] === 'string' ? prefillData.options.imageUrls[0] : null)
+      if (motionImg) setMotionImageUrl(motionImg)
       if (typeof prefillData.options?.motionVideoDurationSec === 'number') setMotionVideoDurationSec(prefillData.options.motionVideoDurationSec)
-      if (typeof prefillData.options?.videoUrl === 'string') setGenjutsuVideoUrl(prefillData.options.videoUrl)
-      if (typeof prefillData.options?.sourceDurationSec === 'number') setGenjutsuVideoDurationSec(prefillData.options.sourceDurationSec)
+      const genjutsuVideo = (typeof prefillData.options?.videoUrl === 'string' ? prefillData.options.videoUrl : null)
+        || (typeof prefillData.options?.sourceVideoUrl === 'string' ? prefillData.options.sourceVideoUrl : null)
+      if (genjutsuVideo) setGenjutsuVideoUrl(genjutsuVideo)
+      const genjutsuDuration = (typeof prefillData.options?.sourceDurationSec === 'number' ? prefillData.options.sourceDurationSec : typeof prefillData.options?.duration === 'number' ? prefillData.options.duration : typeof prefillData.options?.prefillDuration === 'number' ? prefillData.options.prefillDuration : null)
+      if (genjutsuDuration != null) setGenjutsuVideoDurationSec(genjutsuDuration)
       if (Array.isArray(prefillData.options?.imageUrls)) {
         setGenjutsuImageUrls((prefillData.options.imageUrls as unknown[]).filter((url): url is string => typeof url === 'string'))
+      } else if (Array.isArray(prefillData.options?.referenceImageUrls)) {
+        setGenjutsuImageUrls((prefillData.options.referenceImageUrls as unknown[]).filter((url): url is string => typeof url === 'string'))
+      } else if (typeof prefillData.options?.referenceImageUrl === 'string') {
+        setGenjutsuImageUrls([prefillData.options.referenceImageUrl])
       }
       if (typeof prefillData.options?.presetId === 'string') setGenjutsuPresetId(prefillData.options.presetId)
       const prefillModel = prefillData.model && prefillData.model in AI_VIDEO_MODELS
@@ -965,7 +984,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           firstFrameUrl: firstFrameUrl || undefined,
           lastFrameUrl: lastFrameUrl || undefined,
           referenceImageUrl: undefined,
-          ...(isSeedance2Model && s2References.length > 0 && {
+          ...((isSeedance2Model || isMinimaxH3) && s2References.length > 0 && {
             references: s2References.map(r => ({
               type: r.type,
               url: r.url,
@@ -1161,7 +1180,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     // Seedance 2.0 multimodal references
-    if (isSeedance2Model && s2References.length > 0) {
+    if (usesReferenceZone && s2References.length > 0) {
       submitOptions.references = s2References.map(r => ({
         type: r.type,
         url: r.url,
@@ -1428,7 +1447,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         </div>
       )}
 
-      {newDirection && isSeedance2Model && (
+      {newDirection && usesReferenceZone && (
         <div className="pt-4">
           <ReferenceUploadZone
             key={selectedModelId}
@@ -1436,6 +1455,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             onChange={setS2References}
             mode={s2Mode}
             onModeChange={setS2Mode}
+            allowedModes={minimaxH3Modes}
+            videoLimits={isMinimaxH3 ? 'duration' : 'seedance'}
             disabled={isSubmitting}
             tabs
           />
@@ -1706,13 +1727,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         )}
 
         {/* Current form keeps the Text / Frames / References dropdown. */}
-        {!newDirection && isSeedance2Model && (
+        {!newDirection && usesReferenceZone && (
           <ReferenceUploadZone
             key={selectedModelId}
             references={s2References}
             onChange={setS2References}
             mode={s2Mode}
             onModeChange={setS2Mode}
+            allowedModes={minimaxH3Modes}
+            videoLimits={isMinimaxH3 ? 'duration' : 'seedance'}
             disabled={isSubmitting}
           />
         )}

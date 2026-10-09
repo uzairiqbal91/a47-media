@@ -304,6 +304,59 @@ export async function writeProposedPlan(
 }
 
 /**
+ * ENG-1171 — add the morning's chosen videos to a plan that was proposed while they were watched.
+ *
+ * Only to a day that is still running. A `proposed` day gets them `pending` like any pick. A day
+ * already confirmed (the client answered, or the deadline passed, before the videos were chosen) gets
+ * them `held` for a person's approval of the finished video (`video_not_watched`), as a refresh's
+ * approve does: never `pending`, which the confirmed-plan repairs would read as a crashed confirm.
+ * A stopped day (cancelled, failed, still planning) gets nothing.
+ */
+export async function appendVideoItems(
+  client: SupabaseClient,
+  planId: string,
+  drafts: readonly PlanItemDraft[],
+): Promise<{ written: true; inserted: DailyPlanItemRow[] } | { written: false; reason: 'plan_stopped' }> {
+  const plan = await readPlanBy(client, { planId })
+  if (!plan || !['proposed', 'confirmed', 'executing', 'completed'].includes(plan.status)) return { written: false, reason: 'plan_stopped' }
+  if (drafts.length === 0) return { written: true, inserted: [] }
+  const held = plan.status !== 'proposed'
+
+  const { data: last } = await client
+    .from('daily_plan_items')
+    .select('position')
+    .eq('plan_id', planId)
+    .eq('kind', 'pick')
+    .order('position', { ascending: false })
+    .limit(1)
+  const start = ((last ?? []) as { position: number | null }[])[0]?.position ?? 0
+  const rows = drafts.map((draft, index) => ({
+    ...buildItemRow(plan, draft, 'pick', start + index + 1),
+    ...(held ? { execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched } : {}),
+  }))
+  const insert = await client.from('daily_plan_items').insert(rows).select(ITEM_COLUMNS)
+  if (insert.error) throw new Error(`video items insert failed: ${insert.error.message}`)
+  let inserted = (insert.data ?? []) as unknown as DailyPlanItemRow[]
+  // A confirm that landed between the read and the insert: the new items are held, as they would
+  // have been, rather than left `pending` on a confirmed day.
+  if (!held && inserted.length > 0) {
+    const after = await readPlanBy(client, { planId })
+    if (after && after.status !== 'proposed') {
+      const flipped = await client
+        .from('daily_plan_items')
+        .update({ execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched })
+        .in('id', inserted.map((item) => item.id))
+        .eq('execution_status', 'pending')
+        .select(ITEM_COLUMNS)
+      if (flipped.error) throw new Error(`video items hold failed: ${flipped.error.message}`)
+      const byId = new Map(((flipped.data ?? []) as unknown as DailyPlanItemRow[]).map((item) => [item.id, item]))
+      inserted = inserted.map((item) => byId.get(item.id) ?? item)
+    }
+  }
+  return { written: true, inserted }
+}
+
+/**
  * ENG-1072 — write a refresh's new stories onto today's card and replace the ones nobody decided on.
  *
  * The new stories go in FIRST and `held` for a person's Approve (`refresh_awaiting_approval`): no

@@ -12,7 +12,7 @@ function reel(over: Partial<TodayReel>): TodayReel {
   return {
     id: 'r', status: 'ready', error: null, videoUrl: null, coverUrl: null, headline: null, caption: null, headlineNote: null,
     headlineOnVideo: false, account: '@a', platform: 'instagram', sourcePostUrl: 'https://www.instagram.com/p/x/', sourceSeconds: 20,
-    windowStart: 0, windowEnd: 20, changing: null, changeError: null, version: 1, ...over,
+    windowStart: 0, windowEnd: 20, changing: null, changeError: null, version: 1, style: null, ...over,
   }
 }
 

@@ -1087,7 +1087,8 @@ export const itemMaterialSchema = z
      * ENG-1025 — the social/news tag on the card: `watch_list` when the watch list led and two
      * reputable outlets reported it; `feeds` when it came from the news feeds (the safety net).
      */
-    story_from: z.enum(['watch_list', 'feeds']).optional(),
+    // ENG-1172 — a morning video found by the X or the wider (TikTok) top-up search.
+    story_from: z.enum(['watch_list', 'feeds', 'x_search', 'wider_search']).optional(),
     /**
      * ENG-1025 — "Posted by 4 accounts you watch". Recorded for every pick the watch list backed,
      * watch-list or feed, because it is a statement about THIS morning: the accounts, who posted it
@@ -1131,13 +1132,15 @@ export const itemMaterialSchema = z
       .object({
         post_url: z.string().max(2000),
         account: z.string().max(200),
-        platform: z.enum(['instagram', 'tiktok']),
+        platform: z.enum(['instagram', 'tiktok', 'x']),
         caption: z.string().max(2000),
         views: z.number().nullish(),
         likes: z.number().nullish(),
         duration_seconds: z.number().nullish(),
         posted_at: z.string().nullish(),
         also_posted_by: z.array(z.string().max(200)).max(20).optional(),
+        /** ENG-1171 — the watched candidate this video is (`editorial_video_candidates.id`). */
+        candidate_id: z.string().max(100).optional(),
       })
       .optional(),
   })

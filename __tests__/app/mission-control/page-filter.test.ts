@@ -365,7 +365,7 @@ describe('/mission-control — access', () => {
     for (const result of results) {
       expect(result.status).toBe('rejected')
       if (result.status === 'rejected') {
-        expect(result.reason.message).toBe('__REDIRECT__:/for-business/mission-control')
+        expect(result.reason.message).toBe('__REDIRECT__:/mission-control/demo')
       }
     }
     expect(getCreditsWithAutoInit).not.toHaveBeenCalled()
@@ -388,7 +388,7 @@ describe('/mission-control — access', () => {
 
   it('places the layout redirect before starting parallel staff loaders', () => {
     const source = readFileSync('src/app/mission-control/(staff)/layout.tsx', 'utf8')
-    const gate = source.indexOf('redirect(FOR_BUSINESS_MISSION_CONTROL_HREF)')
+    const gate = source.indexOf('redirect(MISSION_CONTROL_DEMO_HREF)')
     expect(gate).toBeGreaterThan(-1)
     expect(gate).toBeLessThan(source.indexOf('await Promise.all'))
   })
@@ -404,7 +404,7 @@ describe('/mission-control — access', () => {
       ownWorkspaceIds: [],
     })
 
-    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/for-business/mission-control')
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/mission-control/demo')
 
     expect(createServiceClient).not.toHaveBeenCalled()
     expect(serviceClient.from).not.toHaveBeenCalled()

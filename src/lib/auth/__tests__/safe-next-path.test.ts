@@ -12,6 +12,7 @@ describe('safeNextPath', () => {
 
   it('keeps a Mission Control preview path', () => {
     expect(safeNextPath('/mission-control/preview/meranti-coffee')).toBe('/mission-control/preview/meranti-coffee')
+    expect(safeNextPath('/mission-control/demo?lead=close')).toBe('/mission-control/demo?lead=close')
   })
 
   it('keeps the MCP OAuth authorize path and query', () => {

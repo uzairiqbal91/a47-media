@@ -1,4 +1,5 @@
 import { extractBestText } from './post-capabilities'
+import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 export type { ContentOutputDetails }
@@ -285,6 +286,14 @@ export function getPostablePlatforms(
   specName: string,
   output: ContentOutputDetails
 ): Array<{ platform: SocialPlatform; postType: PostType; label: string }> {
+  // ENG-1179 — a video carousel (a 4:5 video, then a carousel's slides) posts only as an Instagram
+  // carousel: every other destination would drop the video or the slides.
+  if (isVideoCarouselContent(output.content)) {
+    const slides = Array.isArray(output.generated_image_urls) ? output.generated_image_urls.length : 0
+    return output.video_status === 'completed' && output.video_url && slides >= 1 && slides <= 9
+      ? [{ platform: 'instagram', postType: 'carousel', label: 'Publish as Instagram carousel (video first)' }]
+      : []
+  }
   const entries = getRegistryEntries(format, specName)
   if (!entries.length) return []
 

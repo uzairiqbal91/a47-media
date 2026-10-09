@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveBlockOverlaps } from './power-studio-layout'
+import { findOpenSpot, resolveBlockOverlaps, settleNewBlocks } from './power-studio-layout'
 
 const box = (id: string, x: number, y: number, w = 256, h = 330) => ({
   id,
@@ -27,5 +27,51 @@ describe('resolveBlockOverlaps', () => {
 
   it('waits until every block has been measured', () => {
     expect(resolveBlockOverlaps([box('a', 0, 0), { id: 'b', position: { x: 0, y: 10 } }])).toBeNull()
+  })
+})
+
+describe('findOpenSpot', () => {
+  const size = { width: 256, height: 330 }
+
+  it('keeps an open spot, snapped to the 20px grid', () => {
+    expect(findOpenSpot([box('a', 0, 0)], { x: 407, y: 13 }, size)).toEqual({ x: 400, y: 20 })
+  })
+
+  it('moves a new block below the block it would cover', () => {
+    expect(findOpenSpot([box('a', 40, 40)], { x: 40, y: 100 }, size)).toEqual({ x: 40, y: 420 })
+  })
+
+  it('keeps moving down past a stack of blocks', () => {
+    const stack = [box('a', 0, 0, 256, 300), box('b', 0, 340, 256, 300)]
+    expect(findOpenSpot(stack, { x: 0, y: 0 }, size)).toEqual({ x: 0, y: 680 })
+  })
+
+  it('also moves a block that would sit closer than the gap under another', () => {
+    expect(findOpenSpot([box('a', 0, 0, 256, 300)], { x: 0, y: 310 }, size)).toEqual({ x: 0, y: 340 })
+  })
+
+  it('lets a block sit right beside another, as when wired from a port', () => {
+    expect(findOpenSpot([box('a', 0, 0, 288, 330)], { x: 300, y: 0 }, size)).toEqual({ x: 300, y: 0 })
+  })
+})
+
+describe('settleNewBlocks', () => {
+  it('moves a new block that measured taller than guessed off the block below it', () => {
+    const nodes = [box('old', 0, 400, 256, 200), box('new', 0, 0, 256, 500)]
+    const { moves, settled } = settleNewBlocks(nodes, new Set(['new']))
+    expect(settled).toEqual(['new'])
+    expect(moves.get('new')).toEqual({ x: 0, y: 640 })
+  })
+
+  it('waits for a new block to be measured', () => {
+    const { moves, settled } = settleNewBlocks([box('old', 0, 0), { id: 'new', position: { x: 0, y: 0 } }], new Set(['new']))
+    expect(settled).toEqual([])
+    expect(moves.size).toBe(0)
+  })
+
+  it('leaves a new block that fits where it is', () => {
+    const { moves, settled } = settleNewBlocks([box('old', 0, 0), box('new', 400, 0)], new Set(['new']))
+    expect(settled).toEqual(['new'])
+    expect(moves.size).toBe(0)
   })
 })

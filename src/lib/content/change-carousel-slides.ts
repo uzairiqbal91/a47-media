@@ -297,10 +297,8 @@ async function preparePhotoRequests(
   if (operatorPhoto && context.slides.length !== 1) {
     throw new CarouselSlideChangeRefusal('The operator\'s photo goes on ONE slide: name that slide alone in slides. Nothing was painted.')
   }
-  const { data: run } = await client.from('runs').select('metadata').eq('id', context.variant.run_id).maybeSingle()
-  if (readFormatIntent((run as { metadata?: unknown } | null)?.metadata)?.photoPolicy === 'illustrations_only') {
-    throw new CarouselSlideChangeRefusal('This carousel was made as illustrations only (no real photos), so no real photo can go on its slides. Nothing was painted. To have real photos, make the carousel again without "illustrations only".')
-  }
+  // ENG-1162 — this turn's search / own photo IS the latest ask. A stored illustrations-only
+  // intent must not refuse it; the redo paint places photos on the named slides.
   const endCards = context.slides.filter((position) => (slidesOf(context.copy)[position - 1] as { copy_policy?: { archetype_role?: unknown } } | undefined)?.copy_policy?.archetype_role === 'close_cta')
   if (endCards.length > 0) {
     throw new CarouselSlideChangeRefusal(`${label(endCards)[0].toUpperCase()}${label(endCards).slice(1)} is the closing call-to-action card, which takes no photo. Nothing was painted.`)

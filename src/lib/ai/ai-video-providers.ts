@@ -42,6 +42,9 @@ const ALLOWED_VIDEO_HOSTS = [
   // FAL-hosted Kling output. FAL uses numbered media pools (v3b observed live), so trust
   // the provider-owned parent domain while retaining exact suffix-boundary matching.
   'fal.media',
+  // Higgsfield & Genjutsu output CDNs
+  'cloudfront.net',
+  'higgsfield.ai',
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {

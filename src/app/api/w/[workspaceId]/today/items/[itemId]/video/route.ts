@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 
 import { dispatchReelPrep } from '@/lib/clip-reel/reel-dispatch'
+import { builtInTemplateOf } from '@/lib/clip-reel/reel-style-recipe'
+import { getReelStyle } from '@/lib/clip-reel/reel-style-store'
 import { verifyUploadedClip } from '@/lib/clip-reel/uploaded-clip'
 import {
   VideoReviewRefusedError,
@@ -32,6 +34,8 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('withdraw') }),
   z.object({ action: z.literal('headline'), headline: z.string().max(400) }),
   z.object({ action: z.literal('trim'), start: z.number(), end: z.number() }),
+  // ENG-1175 — re-make the video in another of the brand's styles.
+  z.object({ action: z.literal('style'), ref: z.string().max(80) }),
   z.object({
     action: z.literal('swap'),
     /** The original post — always: it is the provenance and, usually, the credit. */
@@ -75,6 +79,15 @@ export async function POST(request: NextRequest, { params }: Params) {
     if (body.action === 'withdraw') {
       await withdrawVideoApproval(service, { workspaceId, itemId, actorUserId: user.id })
       return NextResponse.json({ approved: false })
+    }
+    if (body.action === 'style') {
+      // Only one of THIS brand's styles: a built-in, or a learned one a person confirmed.
+      const ok = builtInTemplateOf(body.ref) !== null
+        || (z.string().uuid().safeParse(body.ref).success && (await getReelStyle(actor.client, workspaceId, body.ref).catch(() => null))?.status === 'confirmed')
+      if (!ok) return NextResponse.json({ error: 'That is not one of your reel styles.', code: 'bad_change' }, { status: 422 })
+      const result = await requestVideoChange(service, { workspaceId, itemId, actorUserId: user.id, change: { kind: 'style', ref: body.ref }, now })
+      await dispatchReelPrep([result.reelId]).catch(() => undefined)
+      return NextResponse.json({ changing: true, approvalWithdrawn: result.approvalWithdrawn }, { status: 202 })
     }
     const change = body.action === 'headline'
       ? { kind: 'headline' as const, headline: body.headline }

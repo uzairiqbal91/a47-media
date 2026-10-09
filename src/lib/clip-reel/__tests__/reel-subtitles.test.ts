@@ -1,0 +1,227 @@
+// @vitest-environment node
+/**
+ * ENG-1180 (A10) — subtitles of what people say: only with speech and nothing burned in already;
+ * a few words at a time, never across a pause or a sentence; in a band clear of the headline, logo,
+ * faces and on-screen text; one overlay track; the transcription's cost recorded.
+ */
+import { describe, expect, it, vi } from 'vitest'
+
+const io = vi.hoisted(() => ({ execArgs: [] as string[][] }))
+vi.mock('node:child_process', async (orig) => {
+  const real = await orig<typeof import('node:child_process')>()
+  const execFile = (...args: unknown[]) => {
+    io.execArgs.push(args[1] as string[])
+    const cb = args[args.length - 1] as (e: Error | null, out: { stdout: string; stderr: string }) => void
+    cb(null, { stdout: '', stderr: '' })
+  }
+  return { ...real, execFile }
+})
+vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: vi.fn(async () => Buffer.from('audio')) }))
+vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), ffmpegBinaryPath: () => '/bin/ffmpeg' }))
+
+import { planReelLayout } from '../brand-reel-layout'
+import { buildBrandReelArgs } from '../compose-brand-reel'
+import { cachedSubtitleWords, clearSubtitleBand, joinedSubtitleSkipReason, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
+import { BUILT_IN_RECIPES, describeRecipe, reelStyleRecipeSchema } from '../reel-style-recipe'
+import { REEL_SAFE_RECT, boxesOverlap, boxBottom } from '../reel-safe-zone'
+
+const w = (text: string, start: number, end = start + 0.3) => ({ text, start, end })
+
+describe('when there are subtitles', () => {
+  it('speech, and nothing burned in during the window', () => {
+    const window = { startSeconds: 10, endSeconds: 30 }
+    expect(subtitleSkipReason({ language: 'en', spoken_words: 'hello there' }, window)).toBeNull()
+    expect(subtitleSkipReason({ language: 'none', spoken_words: '' }, window)).toBe('no_speech')
+    expect(subtitleSkipReason(null, window)).toBe('no_speech')
+    expect(subtitleSkipReason({ language: 'en', spoken_words: 'hi', clutter: [{ kind: 'captions', from_seconds: 12, to_seconds: 20 }] }, window)).toBe('already_captioned')
+    // Captions only outside the window do not count.
+    expect(subtitleSkipReason({ language: 'en', spoken_words: 'hi', clutter: [{ kind: 'captions', from_seconds: 31, to_seconds: 40 }] }, window)).toBeNull()
+  })
+
+  it('a recipe says none unless the brand shows them; the sentence says so when it does', () => {
+    expect(reelStyleRecipeSchema.parse({}).subtitles.show).toBe(false)
+    expect(BUILT_IN_RECIPES.headline_top.subtitles.show).toBe(false)
+    const on = reelStyleRecipeSchema.parse({ ...BUILT_IN_RECIPES.headline_top, subtitles: { show: true, style: 'word_highlight', box: 'box' } })
+    expect(describeRecipe(on)).toMatch(/Subtitles of what people say, the spoken word lit up, on a dark box\.$/)
+  })
+})
+
+describe('ENG-1199 — several clips joined', () => {
+  const clip = (analysis: Record<string, unknown> | null, crop: { top: number; bottom: number } | null = null) => ({ analysis: analysis as never, crop, window: { startSeconds: 0, endSeconds: 20 } })
+  it('subtitled when any clip speaks; not when a clip still shows captions; a cropped-off caption does not count', () => {
+    expect(joinedSubtitleSkipReason([clip({ language: 'none', spoken_words: '' }), clip({ language: 'en', spoken_words: 'hi' })])).toBeNull()
+    expect(joinedSubtitleSkipReason([clip({ language: 'none', spoken_words: '' }), clip(null)])).toBe('no_speech')
+    const captioned = { language: 'en', spoken_words: 'hi', clutter: [{ kind: 'captions', top: 0.05, bottom: 0.12, from_seconds: 0, to_seconds: 20 }] }
+    expect(joinedSubtitleSkipReason([clip(captioned)])).toBe('already_captioned')
+    expect(joinedSubtitleSkipReason([clip(captioned, { top: 0.14, bottom: 0 })])).toBeNull()
+  })
+  it('a band clear of boxes drawn on the frame and frame bands', () => {
+    const band = clearSubtitleBand([{ x: 65, y: 1000, width: 950, height: 248 }], [{ top: 700, bottom: 900 }])!
+    // Clear of the drawn box (with its gap) and of the frame band; the gap between them is too small, so it sits above.
+    expect(band.y + band.height).toBeLessThanOrEqual(700)
+    expect(band.y).toBeGreaterThanOrEqual(269)
+    expect(clearSubtitleBand([], [{ top: 0, bottom: 1920 }])).toBeNull()
+  })
+})
+
+describe('words and cues', () => {
+  it('Whisper chunks → words in the window, from the reel\'s start', () => {
+    expect(wordsFromWhisper([{ text: ' Hello', timestamp: [0.5, 0.9] }, { text: 'late', timestamp: [40, 41] }, { text: '', timestamp: [1, 2] }], 0, 30))
+      .toEqual([{ text: 'Hello', start: 0.5, end: 0.9 }])
+    expect(wordsFromWhisper(null, 0, 30)).toEqual([])
+  })
+
+  it('at most 4 words, never across a pause or a sentence end; each holds a moment, never into the next', () => {
+    const cues = subtitleCues([w('One', 0), w('two', 0.4), w('three', 0.8), w('four', 1.2), w('five', 1.6), w('after', 3.5), w('pause.', 3.9), w('New', 4.3)])
+    expect(cues.map((c) => c.words.map((x) => x.text).join(' '))).toEqual(['One two three four', 'five', 'after pause.', 'New'])
+    expect(cues[0].end).toBeLessThanOrEqual(cues[1].start)
+    expect(cues[1].end - cues[1].start).toBeGreaterThanOrEqual(0.5)
+    expect(subtitleCues([w('a', 0), w('b', 0.4)], [0.35]).length).toBe(2)
+  })
+
+  it('lines: one image a cue; word_highlight: one a word, back to back', () => {
+    const cues = subtitleCues([w('One', 0), w('two', 0.4), w('three', 0.8)])
+    expect(subtitleFrames(cues, 'lines')).toEqual([{ cue: 0, lit: null, from: 0, to: cues[0].end }])
+    const lit = subtitleFrames(cues, 'word_highlight')
+    expect(lit.map((f) => [f.lit, f.from, f.to])).toEqual([[0, 0, 0.4], [1, 0.4, 0.8], [2, 0.8, cues[0].end]])
+  })
+})
+
+describe('ENG-1202 — kept words', () => {
+  it('kept in the clip\'s time; reused for a window inside what was transcribed, from the new start', () => {
+    const cache = subtitleWordsCache('u/clip.mp4', 10, 20, [w('Hello', 1), w('there', 15)])
+    expect(cache).toMatchObject({ storage_path: 'u/clip.mp4', from: 10, to: 30, words: [{ text: 'Hello', start: 11 }, { text: 'there', start: 25 }] })
+    // A trim to 12–27 s: the words inside it, timed from 12 s.
+    expect(cachedSubtitleWords(cache, 'u/clip.mp4', 12, 15)).toEqual([{ text: 'there', start: 13, end: 13.3 }])
+  })
+  it('never for another clip, a window past what was transcribed, or nothing kept', () => {
+    const cache = subtitleWordsCache('u/clip.mp4', 10, 20, [w('Hello', 1)])
+    expect(cachedSubtitleWords(cache, 'u/other.mp4', 10, 20)).toBeNull()
+    expect(cachedSubtitleWords(cache, 'u/clip.mp4', 5, 20)).toBeNull()
+    expect(cachedSubtitleWords(cache, 'u/clip.mp4', 10, 25)).toBeNull()
+    expect(cachedSubtitleWords(null, 'u/clip.mp4', 10, 20)).toBeNull()
+    expect(cachedSubtitleWords(cache, null, 10, 20)).toBeNull()
+    // Transcribed and silent: an empty list is still an answer (no second call).
+    expect(cachedSubtitleWords(subtitleWordsCache('u/clip.mp4', 10, 20, []), 'u/clip.mp4', 10, 20)).toEqual([])
+  })
+})
+
+describe('the track', () => {
+  it('an entry shorter than one 1/25 s step is folded into its neighbour, the total kept', () => {
+    const merged = mergeShortEntries([{ seconds: 0.02 }, { seconds: 1 }, { seconds: 0.03 }, { seconds: 2 }])
+    expect(merged).toHaveLength(2)
+    expect(merged[0].seconds).toBeCloseTo(1.05)
+    expect(merged[1].seconds).toBe(2)
+  })
+})
+
+describe('where they sit', () => {
+  const layout = planReelLayout({ template: 'headline_top', sourceWidth: 1080, sourceHeight: 1920, headlineHeights: [140], logo: null })
+
+  it('the lowest band in the safe zone, clear of the headline', () => {
+    const band = subtitleBand(layout)!
+    expect(boxBottom(band)).toBeLessThanOrEqual(boxBottom(REEL_SAFE_RECT))
+    expect(band.y).toBeGreaterThanOrEqual(REEL_SAFE_RECT.y)
+    expect(band.height).toBe(SUBTITLE_BAND_HEIGHT)
+    expect(boxesOverlap(band, layout.headline!.box)).toBe(false)
+  })
+
+  it('never over a face; none when nothing is clear', () => {
+    const faced = planReelLayout({ template: 'headline_top', sourceWidth: 1080, sourceHeight: 1920, headlineHeights: [140], logo: null, keepClear: [{ top: 0.5, bottom: 0.66, kind: 'face' }] })
+    const band = subtitleBand(faced, [{ top: 0.5, bottom: 0.66, kind: 'face' }])!
+    expect(boxBottom(band) <= 960 || band.y >= 1267).toBe(true)
+    const blocked = planReelLayout({ template: 'headline_top', sourceWidth: 1080, sourceHeight: 1920, headlineHeights: [140], logo: null, keepClear: [{ top: 0.1, bottom: 0.95, kind: 'face' }] })
+    expect(subtitleBand(blocked, [{ top: 0.1, bottom: 0.95, kind: 'face' }])).toBeNull()
+  })
+
+  it('one more input: the track, over the brand layer, before an end card', () => {
+    const args = buildBrandReelArgs({ clipPath: 'in.mp4', overlayPath: 'o.png', outPath: 'out.mp4', groundHex: '#000000', startSeconds: 0, durationSeconds: 20, layout, subtitles: { listPath: 'subs.ffconcat', y: 1000 }, endCard: { path: 'card.png', seconds: 2 } })
+    const joined = args.join(' ')
+    expect(joined).toContain('-f concat -safe 0 -i subs.ffconcat')
+    expect(joined).toContain('[base][1:v]overlay=0:0:eof_action=repeat:format=auto[branded]')
+    expect(joined).toContain('[2:v]format=rgba,setpts=PTS-STARTPTS[subs]')
+    expect(joined).toContain('[branded][subs]overlay=0:1000:eof_action=pass:format=auto[v]')
+    // The card's input comes after the track's.
+    expect(joined).toContain('[3:v]fps=')
+  })
+})
+
+describe('transcribeReelWindow', () => {
+  function service() {
+    const removed: string[][] = []
+    const uploads: string[][] = []
+    const inserted: Array<Record<string, unknown>> = []
+    return {
+      removed, inserted, uploads,
+      client: {
+        storage: { from: () => ({
+          upload: async (path: string, _b: unknown, opts: { contentType: string }) => { uploads.push([path, opts.contentType]); return { error: null } },
+          createSignedUrl: async () => ({ data: { signedUrl: 'https://signed/audio.m4a' }, error: null }),
+          remove: async (paths: string[]) => { removed.push(paths); return { error: null } },
+        }) },
+        from: () => ({ insert: async (row: Record<string, unknown>) => { inserted.push(row); return { error: null } } }),
+      } as never,
+    }
+  }
+  const params = { clipPath: '/clip.mp4', startSeconds: 12, durationSeconds: 20, workDir: '/tmp', workspaceId: 'ws-1', ownerUserId: 'u-1', planItemId: 'pi-1', externalId: 'reel-1:reel-subtitles:1:1', language: 'en', budgetMs: 120_000 }
+
+  it('the window\'s audio to Whisper (word chunks), its cost recorded, the upload deleted', async () => {
+    process.env.FAL_KEY = 'test'
+    const s = service()
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ chunks: [{ text: 'Hi', timestamp: [0.2, 0.5] }] })))
+    const out = await transcribeReelWindow(s.client, params, { fetchImpl: fetchImpl as never })
+    expect(out).toMatchObject({ ok: true, words: [{ text: 'Hi', start: 0.2, end: 0.5 }], cost: { provider: 'fal', recorded: true } })
+    expect(io.execArgs[0]).toEqual(expect.arrayContaining(['-ss', '12.000', '-t', '20.000', '-vn']))
+    expect(JSON.parse((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toMatchObject({ audio_url: 'https://signed/audio.m4a', chunk_level: 'word', language: 'en' })
+    expect(s.inserted[0]).toMatchObject({ provider: 'fal', operation: 'reel_subtitles', external_id: 'reel-1:reel-subtitles:1:1', plan_item_id: 'pi-1' })
+    expect(s.removed).toHaveLength(1)
+    // WAV: the private bucket refuses audio/mp4 (review, 9 Oct).
+    expect(s.uploads[0][1]).toBe('audio/wav')
+    expect(io.execArgs[0]).toContain('pcm_s16le')
+  })
+
+  it('a call that timed out is still recorded; with no time left, none is made', async () => {
+    const s = service()
+    const out = await transcribeReelWindow(s.client, params, { fetchImpl: vi.fn(async () => { throw new Error('The operation was aborted due to timeout') }) as never })
+    expect(out).toMatchObject({ ok: false, cost: { provider: 'fal' } })
+    const fetchImpl = vi.fn()
+    expect(await transcribeReelWindow(service().client, { ...params, budgetMs: 1_000 }, { fetchImpl: fetchImpl as never })).toMatchObject({ ok: false, reason: expect.stringMatching(/no time/) })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('a failed call is still recorded (it may be billed) and the upload deleted', async () => {
+    const s = service()
+    const out = await transcribeReelWindow(s.client, params, { fetchImpl: vi.fn(async () => new Response('no', { status: 500 })) as never })
+    expect(out).toMatchObject({ ok: false, reason: expect.stringMatching(/HTTP 500/), cost: { provider: 'fal' } })
+    expect(s.removed).toHaveLength(1)
+  })
+})
+
+describe('render — subtitles never cost the reel', () => {
+  it('a reel the subtitles break is made again without them; the cover avoids subtitle frames', async () => {
+    const composeCalls: Array<Record<string, unknown>> = []
+    vi.resetModules()
+    vi.doMock('../compose-brand-reel', () => ({
+      composeBrandReel: vi.fn(async (p: Record<string, unknown>) => {
+        composeCalls.push(p)
+        if (p.subtitles) throw new Error('ffmpeg: concat input refused')
+        return { path: 'out.mp4', durationSeconds: 10, fileSizeBytes: 1, hasAudio: true }
+      }),
+    }))
+    const { renderBrandReel } = await import('../render-brand-reel')
+    const { BUILT_IN_RECIPES: R } = await import('../reel-style-recipe')
+    const recipe = { ...R.headline_top, subtitles: { show: true, style: 'lines' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    const { mkdtemp } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const dir = await mkdtemp(`${tmpdir()}/sub-`)
+    const out = await renderBrandReel({
+      clipPath: 'in.mp4', workDir: dir, outPath: `${dir}/r.mp4`, sourceWidth: 1080, sourceHeight: 1920, startSeconds: 0, durationSeconds: 10,
+      template: 'headline_top', headline: 'Metro line opens', recipe, spokenWords: [w('Hello', 0.5), w('there', 0.9)],
+      branding: { colors: { groundHex: '#101820', accentHex: '#e4572e', inkHex: '#ffffff' }, fontSource: 'template_default', logo: null, logoSource: 'none' } as never,
+    })
+    expect(composeCalls).toHaveLength(2)
+    expect(composeCalls[1].subtitles).toBeUndefined()
+    expect(out.subtitles).toEqual({ leftOut: 'failed' })
+    vi.doUnmock('../compose-brand-reel')
+  })
+})
