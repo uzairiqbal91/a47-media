@@ -11,6 +11,8 @@
  * existing `enforceConstraints` loop, which has already run by the time this counts (KTD4).
  */
 import { measureLensViolations } from '@/lib/content/slop/lens-constraints-rules'
+import { isVideoSourceClass } from '@/lib/content/sources'
+import { isSocialHost } from '@/lib/net/social-hosts'
 import type { DerivedConstraints } from '@/lib/lens/writer-constraints'
 import type {
   WritingRuleBodyDescriptor,
@@ -93,14 +95,31 @@ export function registrableDomainOf(url: string): string {
     : lastTwo
 }
 
-/** How many DISTINCT outlets this piece cites (KTD5). Unparseable URLs are not outlets. */
-export function countIndependentSources(sources: ReadonlyArray<{ url?: string | null }>): number {
+/**
+ * How many DISTINCT outlets this piece cites (KTD5). Unparseable URLs are not outlets.
+ *
+ * ENG-1216 (ENG-575 item 12) — a watched video's transcript, a post's caption (`VIDEO_SOURCE_CLASSES`)
+ * and a social post (`isSocialHost`) are first-hand material, not an independent outlet's report.
+ * Keyed on domain alone, one article plus the video it was about counted as TWO independent sources
+ * and met a client's minimum of two. They still count as the piece's ONE source when it cites nothing
+ * else (an operator-pasted video IS a source), but never fill a second independent slot.
+ */
+export function countIndependentSources(
+  sources: ReadonlyArray<{ url?: string | null; source_class?: unknown }>,
+): number {
   const domains = new Set<string>()
+  let firstHand = false
   for (const source of sources) {
-    const domain = registrableDomainOf(typeof source?.url === 'string' ? source.url : '')
-    if (domain) domains.add(domain)
+    const url = typeof source?.url === 'string' ? source.url : ''
+    const domain = registrableDomainOf(url)
+    if (!domain) continue
+    if (isVideoSourceClass(source?.source_class) || isSocialHost(url)) {
+      firstHand = true
+      continue
+    }
+    domains.add(domain)
   }
-  return domains.size
+  return domains.size > 0 ? domains.size : firstHand ? 1 : 0
 }
 
 /**

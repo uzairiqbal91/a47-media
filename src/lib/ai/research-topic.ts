@@ -62,6 +62,7 @@ import {
 import {
   isPlatformLabelTitle,
   readOperatorUrls,
+  rewindowLabelledVideoExcerpt,
   type OperatorReadFailureReason,
   type OperatorBlockedPageReader,
   type OperatorUrlRead,
@@ -1626,6 +1627,13 @@ function applyExcerptAllowance(
   subject?: string,
 ): VerifiedSource {
   if (sv.excerpt.length <= allowance) return sv
+  // ENG-1216 — a spoken video keeps its caption and speech labels through the cut.
+  const labelled = sv.sourceClass === 'video'
+    ? rewindowLabelledVideoExcerpt(sv.excerpt, subject ?? '', allowance)
+    : null
+  if (labelled !== null) {
+    return { ...sv, excerpt: labelled, excerptHash: createHash('sha256').update(labelled).digest('hex') }
+  }
   if (subject !== undefined) {
     const excerpt = selectRelevantExcerpt(sv.excerpt, subject, allowance)
     return { ...sv, excerpt, excerptHash: createHash('sha256').update(excerpt).digest('hex') }
