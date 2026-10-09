@@ -89,6 +89,7 @@ import {
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
 import { ChatPieceLinks } from './ChatPieceLinks'
+import { readChatComposer, writeChatComposer, type UnsentChatSend } from './chat-composer-storage'
 import type { ChatPieceLink } from '@/lib/agent/chat-piece-links'
 
 interface DbMessage {
@@ -600,7 +601,24 @@ export function ChatPanel() {
    */
   const [dbMessages, setDbMessages] = useState<ChatMessageData[]>([])
   const [notes, setNotes] = useState<ChatMessageData[]>([])
-  const [input, setInput] = useState('')
+  /**
+   * ENG-1213 — the composer and a not-yet-accepted send start from this tab's last copy of them.
+   * A panel reset in the first seconds after a workspace opens (a shell remount, a reload) used to
+   * take the typed text with it and abort the send it was in, so the operator's first message
+   * vanished with no row and no run. See `chat-composer-storage.ts`.
+   */
+  const [restoredComposer] = useState(() => readChatComposer(workspace.id))
+  const [input, setInput] = useState(
+    () => restoredComposer?.draft || restoredComposer?.unsent?.text || '',
+  )
+  const [unsentSend, setUnsentSend] = useState<UnsentChatSend | null>(
+    () => restoredComposer?.unsent ?? null,
+  )
+  const unsentSendRef = useRef(unsentSend)
+  unsentSendRef.current = unsentSend
+  useEffect(() => {
+    writeChatComposer(workspace.id, { draft: input, unsent: unsentSend })
+  }, [input, unsentSend, workspace.id])
   const [conversationId, setConversationId] = useState<string | null>(null)
   const [conversationTitle, setConversationTitle] = useState<string | null>(null)
   // Whether the viewer may post in the LOADED conversation (R13). A new chat (null id) is always
@@ -831,6 +849,11 @@ export function ChatPanel() {
       runOnA47: () => runOnA47Ref.current,
       onTaskId: (taskId) => {
         runOnA47Ref.current = false
+        // ENG-1213 — the server has the message now; a reset must not hand it back to re-send.
+        // Matched by request id, because a RECONNECT (opening a chat with a live task) also carries
+        // a task id and says nothing about a message that never left.
+        const sentId = clientRequestIdRef.current
+        setUnsentSend((current) => (current && current.clientRequestId === sentId ? null : current))
         if (!isCurrent()) return
         // ENG-540 — a task id means the server accepted the send, so a queued one is no longer
         // queued. This is the release point rather than the end of `regenerate()`, which does not
@@ -1731,7 +1754,16 @@ export function ChatPanel() {
     streamScopeRef.current += 1
     resumeAbortRef.current?.abort()
     resumeAbortRef.current = null
+    // ENG-1213 — a send still in flight that the server has not accepted is aborted by the stop
+    // below. Hand its words back to the composer (never over anything typed since), and forget its
+    // id so a reconnect to another chat's live task cannot read as this send being accepted.
+    const sendInFlight = chatRef.current?.status === 'submitted'
+    const unsent = unsentSendRef.current
     void chatRef.current?.stop()
+    if (sendInFlight && unsent && clientRequestIdRef.current === unsent.clientRequestId) {
+      setInput((current) => current || unsent.text)
+    }
+    clientRequestIdRef.current = null
     setActiveTask(null)
     setPendingGeneration(false)
     setNotes([])
@@ -2263,7 +2295,24 @@ export function ChatPanel() {
       path: attachment.path!,
       name: attachment.name,
     }))
-    clientRequestIdRef.current = crypto.randomUUID()
+    // ENG-1213 — the same words, re-sent after a reset, keep their first id, so a first attempt that
+    // did reach the server resolves to that turn instead of opening another. Into the SAME chat, or
+    // into a fresh one (where a reset lands): with no conversation named, `create_agent_turn` hands a
+    // known id back with its own conversation, and an unknown id simply starts the turn. Into a
+    // DIFFERENT chat the id would be refused as bound elsewhere, so it starts fresh there.
+    const unsent = unsentSendRef.current
+    const sendConversation = conversationIdRef.current
+    const reuseId = unsent
+      && text
+      && unsent.text === text
+      && (sendConversation === null || unsent.conversationId === sendConversation)
+      ? unsent.clientRequestId
+      : null
+    clientRequestIdRef.current = reuseId ?? crypto.randomUUID()
+    // Kept until the server answers with a task id (`onTaskId`) — the window a reset loses it in.
+    setUnsentSend(text
+      ? { text, clientRequestId: clientRequestIdRef.current, conversationId: conversationIdRef.current }
+      : null)
 
     // The thumbnails ride on metadata because their URLs are local to this tab; the sender's name
     // does too, since the SDK owns the user bubble from here on.
@@ -2308,6 +2357,8 @@ export function ChatPanel() {
     const stopScope = ++streamScopeRef.current
     const stopConversation = conversationIdRef.current
     const stoppedWhileParked = activeTask?.status === 'waiting'
+    // ENG-1213 — a stopped message was meant to go; it must not come back after a reset.
+    setUnsentSend(null)
     stopRequestedRef.current = true
     stoppedTaskIdRef.current = taskId ?? null
     setStopRequested(true)
