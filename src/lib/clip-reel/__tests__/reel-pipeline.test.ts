@@ -51,6 +51,8 @@ const mocks = vi.hoisted(() => ({
   keep: vi.fn(async () => ({ videoUrl: 'https://cdn/src.mp4', storagePath: 'o/src.mp4', storageProvider: 'supabase' })),
 }))
 const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
+const cropMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
+vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: cropMock }))
 vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async () => candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
@@ -62,8 +64,8 @@ vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
 vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
 vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create, updateClipReelContentOutput: mocks.updateOutput }))
-vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep }))
-vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4') }))
+vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep, deleteVideoFromStorage: vi.fn(async () => undefined) }))
+vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4'), stat: async () => ({ size: 1234 }) }))
 vi.mock('../reel-brand', async (orig) => ({
   ...(await orig<typeof import('../reel-brand')>()),
   loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }),
@@ -212,6 +214,32 @@ describe('prepareReel', () => {
       expect(ready).toMatchObject({ status: 'ready', window_start: 4, window_end: 28, window_reason: 'watched' })
       // Only the reel's own costs: the candidate's download and watch are counted on the candidate.
       expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['openrouter', 'ffmpeg'])
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1173 — a clean copy is credited to the ORIGINAL creator, and planned clutter is cropped off first', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@cluttered', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, keepClear: [{ top: 0.2, bottom: 0.6, kind: 'face' }], credit: { account: '@creator', post_url: 'https://x.com/creator/status/1111111111111111112', platform: 'x' }, clean_plan: { kind: 'crop', top: 0, bottom: 0.22, note: 'n' } },
+      window_start: 4, window_end: 28, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      // Only the window (4–28 s) with 3 s either side is encoded…
+      expect(cropMock).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/cropped\.mp4$/), { top: 0, bottom: 0.22 }, expect.any(Number), { startSeconds: 1, durationSeconds: 30 })
+      // …the window moves with it, and the cropped file is the reel's own kept source.
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ startSeconds: 3 })
+      expect(mocks.keep).toHaveBeenCalledTimes(1)
+      expect((mocks.copy.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ facts: { account: 'creator', platform: 'x' } })
+      const render = (mocks.render.mock.calls.at(-1) as unknown[])[0] as { keepClear: Array<{ top: number }> }
+      expect(render.keepClear[0].top).toBeCloseTo(0.2 / 0.78)
+      expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ footage: { source_post_url: 'https://x.com/creator/status/1111111111111111112', owner_handle: '@creator' } })
+      // The card names whom the caption credits.
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ account: '@creator', platform: 'x', source_post_url: 'https://x.com/creator/status/1111111111111111112' })
     } finally {
       candidateRow.value = null
     }

@@ -24,7 +24,7 @@ import {
   refundWorkspaceCharge,
   type WorkspaceChargeResult,
 } from '@/lib/usage/workspace-billing'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -36,7 +36,8 @@ import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-p
 
 import type { ReelTemplateId } from './brand-reel-layout'
 import { ComposeError, FFMPEG_TIMEOUT_MS, probeMedia } from './compose-seventy-thirty'
-import { getCandidate } from './candidate-store'
+import { getCandidate, updateCandidate } from './candidate-store'
+import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding, loadReelTemplate } from './reel-brand'
 import { writeReelCopy } from './reel-copy'
@@ -48,12 +49,17 @@ import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
-import { uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { deleteVideoFromStorage, uploadVideoToStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 
+/** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
+const CROP_PAD_SECONDS = 3
+/** What a crop must leave for itself (up to a minute) and the copy writing after it (~60 s). */
+const COPY_NEEDS_MS = 60_000
+const CROP_AND_COPY_NEEDS_MS = 60_000 + COPY_NEEDS_MS
 /** Vercel Fluid compute at 3009 MB, GB-seconds — the same rate the 70/30 compositor records. */
 const COMPOSE_USD_PER_SECOND = 0.0000185 * 3
 const GUIDELINES_MAX_CHARS = 3_000
@@ -212,6 +218,8 @@ export async function prepareReel(
     let caption: string
     let headlineError: string | undefined
     let prewatched: Prewatched | null = null
+    /** ENG-1173 — the source was cropped here, so the reel keeps its own copy (not the candidate's). */
+    let keepOwnSource = false
 
     if (edit && edit.kind !== 'swap') {
       // A new headline or a new trim: the kept source, re-rendered. No download, no model.
@@ -251,6 +259,38 @@ export async function prepareReel(
       analysis = prewatched.analysis
       headline = null
       caption = ''
+      // ENG-1173 — clutter that no clean copy could replace is cropped off before anything is drawn;
+      // the bands the layout avoids are moved into the cropped frame.
+      // Only the window (and a few seconds either side) is encoded, one render at a time, and its
+      // compute is recorded like a render's. The cropped file becomes the reel's own kept source, so
+      // a reviewer's later headline or trim change re-renders it clean (review of ENG-1173).
+      if (prewatched.crop) {
+        const crop = prewatched.crop
+        const spanStart = Math.max(0, window.startSeconds - CROP_PAD_SECONDS)
+        const spanSeconds = window.endSeconds + CROP_PAD_SECONDS - spanStart
+        const cropped = join(workDir, 'cropped.mp4')
+        let startedAt = Date.now()
+        try {
+          // The wait leaves room for the crop itself, the copy writing and the render after it.
+          await withRenderSlot(timeLeft() - RENDER_NEEDS_MS - CROP_AND_COPY_NEEDS_MS, () => {
+            startedAt = Date.now()
+            return cropClip(source.path, cropped, crop, Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS)), { startSeconds: spanStart, durationSeconds: spanSeconds })
+          })
+        } finally {
+          costRefs.push(await recordComposeCost(service, {
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            externalId: `${reel.plan_item_id}:reel-crop:${reel.version}:${reel.attempts}`,
+            seconds: (Date.now() - startedAt) / 1000,
+            planItemId: reel.plan_item_id,
+          }))
+          await saveCosts()
+        }
+        source = { ...source, path: cropped, bytes: (await stat(cropped)).size }
+        window = { ...window, startSeconds: window.startSeconds - spanStart, endSeconds: window.endSeconds - spanStart }
+        if (analysis) analysis = { ...analysis, keepClear: shiftBands(analysis.keepClear, crop) }
+        keepOwnSource = true
+      }
     } else {
       // 1 — the clip (a swap reads the reviewer's link). A plain vendor failure is retried once
       //     (Phase 0: an Instagram read that failed and then worked). An `indeterminate` run may
@@ -304,7 +344,12 @@ export async function prepareReel(
     if (!edit || edit.kind === 'swap') {
       // Kept so a later headline or trim change re-renders without paying for a second download.
       // A fresh name each time: a public URL is never reused for a different clip (CDN caches).
-      kept = prewatched?.kept ?? await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
+      kept = (prewatched && !keepOwnSource ? prewatched.kept : null) ?? await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
+      // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
+      if (prewatched && keepOwnSource && kept && reel.candidate_id) {
+        await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+        await deleteVideoFromStorage(prewatched.kept.source_storage_path, prewatched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+      }
       if (!edit) {
         await updateReel(service, reel.id, {
           source_seconds: probed.durationSeconds,
@@ -484,6 +529,8 @@ export async function prepareReel(
       edit_error: null,
       version: reel.version + (edit ? 1 : 0),
       ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
+      // ENG-1173 — the card names and links whom the caption credits (a clean copy's ORIGINAL creator).
+      ...(prewatched ? { source_post_url: source.postUrl, account: source.account, platform: source.platform } : {}),
       window_start: window.startSeconds,
       window_end: Math.min(window.endSeconds, probed.durationSeconds),
       window_reason: window.reason,
@@ -526,6 +573,8 @@ export async function prepareReel(
 
 interface Prewatched {
   source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: ReelSourcePlatform; postUrl: string }
+  /** ENG-1173 — clutter bands to crop off before drawing. */
+  crop: { top: number; bottom: number } | null
   window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
   analysis: ReelWatchResult['analysis']
   kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
@@ -541,8 +590,15 @@ async function loadPrewatched(service: SupabaseClient, candidateId: string, dest
   if (candidate.window_start == null || candidate.window_end == null) return null
   const file = await fetchKeptSource(service, candidate, dest)
   if (!file) return null
+  // ENG-1173 — a clean copy is credited to the ORIGINAL creator, and the original post is the link.
+  const credit = candidate.analysis.credit as { account?: unknown; post_url?: unknown; platform?: unknown } | undefined
+  const creditAccount = typeof credit?.account === 'string' ? credit.account : candidate.account
+  const creditUrl = typeof credit?.post_url === 'string' ? credit.post_url : candidate.post_url
+  const creditPlatform = credit?.platform === 'instagram' || credit?.platform === 'tiktok' || credit?.platform === 'x' ? credit.platform : candidate.platform
+  const plan = candidate.analysis.clean_plan as CleanPlan | undefined
   return {
-    source: { path: file.path, bytes: file.bytes, caption: candidate.source_caption ?? candidate.caption, seedTranscript: null, account: candidate.account, platform: candidate.platform, postUrl: candidate.post_url },
+    source: { path: file.path, bytes: file.bytes, caption: candidate.source_caption ?? candidate.caption, seedTranscript: null, account: creditAccount, platform: creditPlatform, postUrl: creditUrl },
+    crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
     window: {
       startSeconds: Number(candidate.window_start),
       endSeconds: Number(candidate.window_end),

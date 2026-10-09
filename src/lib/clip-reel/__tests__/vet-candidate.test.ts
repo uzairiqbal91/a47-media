@@ -16,7 +16,9 @@ const m = vi.hoisted(() => ({
   keep: vi.fn(async () => ({ source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' })),
   watch: vi.fn(),
   remove: vi.fn(async () => undefined),
+  findCopy: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
 }))
+vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), findCleanCopy: m.findCopy }))
 vi.mock('../candidate-store', async (orig) => ({
   ...(await orig<typeof import('../candidate-store')>()),
   claimCandidate: m.claim,
@@ -115,5 +117,62 @@ describe('vetCandidate', () => {
   it('a candidate another slot has is left alone', async () => {
     m.claim.mockResolvedValueOnce(null)
     expect(await vetCandidate(service, 'cand-1')).toEqual({ status: 'not_claimed', candidateId: 'cand-1' })
+  })
+
+  describe('ENG-1173 — the cleanest copy', () => {
+    const fitWith = (clutter: unknown[], extra: Record<string, unknown> = {}) => ({
+      ...WATCH_OK,
+      analysis: { ...WATCH_OK.analysis, clutter, ...extra },
+      fit: { fits: true, score: 8, reason: 'fits', hardRule: null, viralScore: 7 },
+    })
+    const captions = { kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }
+
+    it('a clean clip is not searched for', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([]))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      expect(m.findCopy).not.toHaveBeenCalled()
+    })
+
+    it('no clean copy, a caption bar at the bottom: cropped (planned on the row for the reel)', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([captions]))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      expect(m.findCopy).toHaveBeenCalledTimes(1)
+      expect(lastWrite()[2].analysis).toMatchObject({ clean_plan: { kind: 'crop', bottom: 0.22 } })
+    })
+
+    it('no clean copy, clutter mid-frame: dropped, with the reason the card shows', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([{ ...captions, top: 0.45, bottom: 0.55 }]))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: 'Dropped: captions burned in, and no clean copy was found.' })
+    })
+
+    it('review: a copy whose own plan is a drop is NOT adopted (the original is cropped instead)', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([captions])).mockResolvedValueOnce({ ...WATCH_OK, analysis: { story_point: 'copy', keepClear: [], clutter: [{ kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }] } })
+      m.findCopy.mockResolvedValueOnce({ postUrl: 'https://x.com/clean/status/1111111111111111111', account: '@clean', path: '/tmp/copy.mp4', bytes: 5, caption: 'copy', creditAccount: '@creator', creditPostUrl: 'u', creditPlatform: 'x' })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      expect(lastWrite()[2].analysis).toMatchObject({ clean_plan: { kind: 'crop' } })
+      expect(lastWrite()[2].analysis).not.toHaveProperty('credit')
+    })
+
+    it('review: no budget left: no copy search, crop or drop as planned', async () => {
+      m.spend.mockResolvedValueOnce({ totalUsd: 0, fromLedgerUsd: 0, reportedUsd: 0, unknownCalls: 0 }).mockResolvedValueOnce({ totalUsd: 2.5, fromLedgerUsd: 2.5, reportedUsd: 0, unknownCalls: 0 })
+      m.watch.mockResolvedValueOnce(fitWith([captions]))
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      expect(m.findCopy).not.toHaveBeenCalled()
+      // …and the plan still holds: the caption bar is cropped (review round 2).
+      expect(lastWrite()[2].analysis).toMatchObject({ clean_plan: { kind: 'crop' } })
+    })
+
+    it('a clean copy replaces it: its own download and trim, credited to the ORIGINAL creator', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([captions])).mockResolvedValueOnce({ ...WATCH_OK, window: { ...WATCH_OK.window, startSeconds: 1, endSeconds: 20 }, analysis: { story_point: 'clean', keepClear: [], clutter: [] } })
+      m.findCopy.mockResolvedValueOnce({ postUrl: 'https://x.com/clean/status/1111111111111111111', account: '@clean', path: '/tmp/copy.mp4', bytes: 5, caption: 'copy', creditAccount: '@creator', creditPostUrl: 'https://x.com/creator/status/1111111111111111112', creditPlatform: 'x' })
+      m.keep.mockResolvedValueOnce({ source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' })
+        .mockResolvedValueOnce({ source_storage_path: 'o/copy.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/copy.mp4' })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      const patch = lastWrite()[2]
+      expect(patch).toMatchObject({ window_start: 1, window_end: 20, source_storage_path: 'o/copy.mp4' })
+      expect(patch.analysis).toMatchObject({ credit: { account: '@creator', platform: 'x' }, clean_copy: { account: '@clean' } })
+      // The cluttered download is not kept.
+      expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
+    })
   })
 })

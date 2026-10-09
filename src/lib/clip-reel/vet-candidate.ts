@@ -25,15 +25,19 @@ import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-qu
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 
 import { candidateCostRows, claimCandidate, getHunt, updateCandidate, type CandidateStatus, type VideoCandidateRow } from './candidate-store'
+import { findCleanCopy, planAroundClutter, type CleanPlan } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource } from './prepare-reel'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
+
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 
 /** What has to fit after the download: the watch (≤120 s) and the writes. */
 const AFTER_DOWNLOAD_MS = 140_000
 const DOWNLOAD_RETRY_NEEDS_MS = 200_000
 const WATCH_RETRY_MIN_MS = 60_000
+/** Re-watching a clean copy for its own trim needs this much. */
+const REWATCH_NEEDS_MS = 60_000
 
 export const NOT_JUDGED_REASON = 'We could not judge whether this video fits the brand, so it is not used.'
 
@@ -138,20 +142,103 @@ export async function vetCandidate(
 
     const status: 'fit' | 'unfit' = fit.fits ? 'fit' : 'unfit'
     if (status === 'unfit') return finish('unfit', fit.reason)
+
+    // 5 — ENG-1173: always the cleanest copy. A fit with clutter in its window is searched for on X
+    //     and TikTok; a clean copy of the same footage replaces it (credited to the ORIGINAL creator);
+    //     otherwise its clutter is cropped off or cut, or the clip is dropped with the reason.
+    let window = watched.window
+    let analysis: Record<string, unknown> = { ...watched.analysis }
+    let facts = { seconds: probed.durationSeconds, width: probed.width, height: probed.height, caption: acquired.caption ?? candidate.caption }
+    let plan: CleanPlan = planAroundClutter(watched.analysis.clutter ?? [], watched.analysis.keepClear, window, probed.durationSeconds)
+    if (plan.kind !== 'clean' && overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
+      // No money left to look for a copy: crop or drop as planned.
+    } else if (plan.kind !== 'clean') {
+      const copy = await findCleanCopy({
+        service,
+        workspaceId: candidate.client_workspace_id,
+        actorUserId: hunt.brief.ownerUserId,
+        original: {
+          postUrl: candidate.post_url,
+          account: candidate.account,
+          platform: candidate.platform,
+          postedAt: candidate.posted_at,
+          path: acquired.path,
+          durationSeconds: probed.durationSeconds,
+          caption: facts.caption ?? '',
+          storyPoint: watched.analysis.story_point,
+        },
+        workDir: workDir!,
+        timeLeft,
+        costRefs,
+        onCost: saveCosts,
+      }).catch(() => null)
+      await saveCosts()
+      const probedCopy = copy ? await probeMedia(copy.path).catch(() => null) : null
+      // A copy outside the reel's length rules would only be skipped when the reel is made.
+      const copyProbe = probedCopy?.durationSeconds && probedCopy.durationSeconds >= REEL_MIN_SOURCE_SECONDS && probedCopy.durationSeconds <= REEL_MAX_SOURCE_SECONDS && probedCopy.hasAudio ? probedCopy : null
+      const rewatched = copy && copyProbe?.durationSeconds && copyProbe.width && copyProbe.height && timeLeft() > REWATCH_NEEDS_MS
+        ? await watchReel({
+          service,
+          workspaceId: candidate.client_workspace_id,
+          actorUserId: hunt.brief.ownerUserId,
+          videoPath: copy.path,
+          durationSeconds: copyProbe.durationSeconds,
+          bytes: copy.bytes,
+          account: copy.account,
+          platform: candidate.platform,
+          caption: copy.caption,
+          attemptTimeoutMs: () => Math.min(90_000, timeLeft() - 20_000),
+          mayRetry: () => false,
+        })
+        : null
+      if (rewatched) {
+        costRefs.push(...rewatched.costRefs)
+        await saveCosts()
+      }
+      // The copy may still carry something the comparison missed: it is planned like any clip, and
+      // adopted only when that leaves it at least as usable as the original (never clean → dropped).
+      const copyPlan = copy && copyProbe?.durationSeconds && rewatched?.analysis
+        ? planAroundClutter(rewatched.analysis.clutter ?? [], rewatched.analysis.keepClear, rewatched.window, copyProbe.durationSeconds)
+        : null
+      if (copy && copyProbe?.durationSeconds && copyProbe.width && copyProbe.height && rewatched?.analysis && copyPlan && copyPlan.kind !== 'drop') {
+        const copyKept = await keepSource(service, hunt.brief.ownerUserId, `vet-src-${candidate.id}-${randomUUID()}`, copy.path)
+        // The row points at the new file BEFORE the old one is deleted, so a slot that dies in
+        // between leaves a file the sweep can find, never a row pointing at nothing.
+        if (copyKept && await updateCandidate(service, candidate.id, copyKept, 'watching').catch(() => false)) {
+          if (kept) await deleteVideoFromStorage(kept.source_storage_path, kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+          kept = copyKept
+          window = rewatched.window
+          facts = { seconds: copyProbe.durationSeconds, width: copyProbe.width, height: copyProbe.height, caption: copy.caption }
+          analysis = {
+            ...rewatched.analysis,
+            clean_copy: { post_url: copy.postUrl, account: copy.account },
+            credit: { account: copy.creditAccount, post_url: copy.creditPostUrl, platform: copy.creditPlatform },
+          }
+          plan = copyPlan
+        } else if (copyKept) {
+          await deleteVideoFromStorage(copyKept.source_storage_path, copyKept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+        }
+      }
+    }
+    // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
+    if (plan.kind === 'drop') return finish('unfit', plan.reason)
+    if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, 'started after the clutter'] }
+    if (plan.kind === 'crop') analysis = { ...analysis, clean_plan: plan }
+
     const written = await updateCandidate(service, candidate.id, {
       status,
       reason: null,
       fit: { fits: fit.fits, score: fit.score, reason: fit.reason, hard_rule: fit.hardRule, viral_score: fit.viralScore },
-      analysis: watched.analysis as unknown as Record<string, unknown>,
-      window_start: watched.window.startSeconds,
-      window_end: watched.window.endSeconds,
-      window_reason: watched.window.reason,
-      trim_checked: watched.window.trimChecked,
-      trim_adjustments: watched.window.adjustments,
-      source_seconds: probed.durationSeconds,
-      source_width: probed.width,
-      source_height: probed.height,
-      source_caption: acquired.caption ?? candidate.caption,
+      analysis,
+      window_start: window.startSeconds,
+      window_end: window.endSeconds,
+      window_reason: window.reason,
+      trim_checked: window.trimChecked,
+      trim_adjustments: window.adjustments,
+      source_seconds: facts.seconds,
+      source_width: facts.width,
+      source_height: facts.height,
+      source_caption: facts.caption,
       ...(kept ?? {}),
       cost_refs: candidateCostRows(costRefs),
       watched_at: new Date().toISOString(),
