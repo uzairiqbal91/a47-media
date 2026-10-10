@@ -18,6 +18,8 @@ import { after } from 'next/server'
 import { dispatchSlideshow, dispatchVideoCarouselFromCandidate } from '@/lib/clip-reel/reel-dispatch'
 import { overVideoBudget, videoSpendForDay } from '@/lib/clip-reel/video-budget'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow, type AcceptedVideoCarousel } from './morning-slideshow-state'
+import { recentApprovedMorningSlideshows, scheduleApprovedMorningSlideshow, type ScheduleSlideshowOutcome } from './morning-slideshow-slot'
+import { addDaysToPlanDate } from './time'
 
 export { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow, type AcceptedVideoCarousel }
 
@@ -168,10 +170,67 @@ export async function startAcceptedSlideshow(service: SupabaseClient, contentOut
   }
 }
 
-/** Every accepted morning extra of an approved carousel: its slideshow (ENG-1197) and its video carousel (ENG-1198). Never throws. */
+/**
+ * Every accepted morning extra of an approved piece: an approved carousel's slideshow (ENG-1197) and
+ * video carousel (ENG-1198), and an approved morning slideshow's slot (ENG-1224). Never throws.
+ */
 export async function startAcceptedMorningExtras(service: SupabaseClient, contentOutputId: string): Promise<void> {
   await startAcceptedSlideshow(service, contentOutputId)
   await startAcceptedVideoCarousel(service, contentOutputId)
+  await postApprovedMorningSlideshow(service, contentOutputId)
+}
+
+/** What the carousel story's card says once its slideshow was approved. PURE. */
+export function slideshowSlotNote(outcome: ScheduleSlideshowOutcome, planDate: string | null): string | null {
+  if (outcome.scheduled) {
+    if (!outcome.slotTime) return null
+    const time = outcome.slotTime.slice(0, 5)
+    const day = !outcome.slotDate || outcome.slotDate === planDate ? ''
+      : outcome.slotDate === (planDate ? addDaysToPlanDate(planDate, 1) : null) ? ' tomorrow' : ` on ${outcome.slotDate}`
+    return `Approved. The photo slideshow posts by itself at ${time}${day}.`
+  }
+  switch (outcome.reason) {
+    case 'waiting_for_next_day':
+      return "Approved. Today's video slots are taken, so it posts by itself in tomorrow's first free video slot, once tomorrow's videos are chosen."
+    case 'no_free_slot':
+      return 'The photo slideshow is approved, but no video slot is free today or tomorrow. Post it from the feed.'
+    case 'routine_not_active':
+      return 'The photo slideshow is approved. The routine is paused, so it posts by itself only once the routine is resumed (or post it from the feed).'
+    case 'too_late':
+      return 'The photo slideshow was approved too long after its day to post by itself. Post it from the feed.'
+    default:
+      return null
+  }
+}
+
+/**
+ * ENG-1224 — an approved morning slideshow takes the next free video slot and posts by itself there
+ * (`scheduleApprovedMorningSlideshow`); its carousel story's card says when. Anything that is not an
+ * approved morning slideshow is left alone. Never throws.
+ */
+export async function postApprovedMorningSlideshow(service: SupabaseClient, contentOutputId: string, now: Date = new Date()): Promise<ScheduleSlideshowOutcome | null> {
+  try {
+    const outcome = await scheduleApprovedMorningSlideshow(service, contentOutputId, now)
+    const itemId = outcome.scheduled ? (outcome.created ? outcome.carouselItemId : null) : outcome.carouselItemId ?? null
+    if (itemId) {
+      const note = slideshowSlotNote(outcome, outcome.scheduled ? outcome.planDate ?? null : null)
+      if (note) await updateSlideshow(service, itemId, (current) => (current && current.note !== note ? { ...current, note } : null))
+    }
+    return outcome
+  } catch (error) {
+    console.error('[morning-slideshow] slot failed', { contentOutputId, error: (error as Error).message })
+    return null
+  }
+}
+
+/** ENG-1224 — the per-minute catch-up: an approved morning slideshow whose approval left no slot (a lost hand-off, or approved on a surface without the hook). */
+export async function postApprovedMorningSlideshows(service: SupabaseClient, now: Date = new Date()): Promise<number> {
+  let scheduled = 0
+  for (const id of await recentApprovedMorningSlideshows(service, now).catch(() => [] as string[])) {
+    const outcome = await postApprovedMorningSlideshow(service, id, now)
+    if (outcome?.scheduled && outcome.created) scheduled += 1
+  }
+  return scheduled
 }
 
 /** From a route that just approved a piece: after the response. Outside a request (a test, a script) it is skipped. */

@@ -267,6 +267,8 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
       // ENG-1225 — the caption its carousel posts with (and its web photos' credits), never the headline.
       caption: slideshowCaption(row, headline),
       slideshowOf: params.carouselId,
+      // ENG-1224 — a morning slideshow: once a person approves it, it posts by itself in a video slot.
+      morningPlanItemId: params.planItemId ?? null,
       // The carousel's own sources and class: a slideshow is not a source-free repost.
       sources: row.sources ?? [],
       contentClass: row.content_class,

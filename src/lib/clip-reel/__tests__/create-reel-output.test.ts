@@ -158,6 +158,12 @@ describe('createClipReelContentOutput', () => {
     })
   })
 
+  it('ENG-1224 — a morning slideshow names its carousel story; nothing else carries the key', () => {
+    expect(buildReelContent({ ...PARAMS, kind: 'slideshow_reel', slideshowOf: 'car-1', morningPlanItemId: 'item-1' }).morning_plan_item_id).toBe('item-1')
+    expect('morning_plan_item_id' in buildReelContent({ ...PARAMS, kind: 'slideshow_reel', slideshowOf: 'car-1' })).toBe(false)
+    expect('morning_plan_item_id' in buildReelContent(PARAMS)).toBe(false)
+  })
+
   it('anchors the exact duration preset, not whichever spec sorts first', async () => {
     // Without the preset lookup every reel anchors to '1-3 minute video' — a 24-second piece
     // labelled as one three times its length everywhere the spec name is shown.

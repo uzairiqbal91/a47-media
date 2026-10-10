@@ -13,7 +13,7 @@ import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
 import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
 import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource } from '@/lib/editorial/video-hunt'
 import { createServiceClient } from '@/lib/supabase/service'
-import { noteMorningExtraFailed } from '@/lib/editorial/morning-slideshow'
+import { noteMorningExtraFailed, postApprovedMorningSlideshows } from '@/lib/editorial/morning-slideshow'
 
 /**
  * ENG-1032 — make the morning's videos, one per request, each in its own 5-minute slot.
@@ -332,7 +332,10 @@ export async function GET(request: Request) {
     console.error('[editorial-reels] the unannounced-day check failed', { error: (error as Error).message })
     return 0
   })
-  return NextResponse.json({ failedStale, made, announced, rehanded: lost.length, huntsAdvanced: advanced })
+  // 4 — ENG-1224: an approved morning slideshow whose approval left it without a slot (a lost
+  //     hand-off, or approved on a surface with no hook) gets the next free video slot.
+  const slideshowsScheduled = await postApprovedMorningSlideshows(service, now)
+  return NextResponse.json({ failedStale, made, announced, rehanded: lost.length, huntsAdvanced: advanced, slideshowsScheduled })
 }
 
 async function settlePlanOf(service: Awaited<ReturnType<typeof createServiceClient>>, reelId: string): Promise<void> {

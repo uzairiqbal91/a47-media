@@ -27,7 +27,7 @@ import {
 } from './today-copy'
 import { TodaySources } from './TodaySources'
 import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
-import { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
+import { readAcceptedSlideshow, readAcceptedVideoCarousel, readSlideshowPiece, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
 import type { TodayReel } from '@/lib/editorial/today-view'
 
 /** A video can be watched, changed and approved only while its story is still to come. */
@@ -220,8 +220,10 @@ export function TodayPickCard({
   const mismatch = formatMismatchSentence(item)
   // ENG-1032 — a reposted watch-list video is its own story: no source to cite, no clip to add.
   const repostVideo = item.format === 'clip_reel' ? readRepostVideo(item.material) : null
+  // ENG-1224 — an approved morning slideshow, posting from its own video slot: no clip to add.
+  const slideshowPiece = item.format === 'clip_reel' ? readSlideshowPiece(item.material) : null
   const footageLine =
-    item.format === 'clip_reel' && !repostVideo ? footageSentence(footage ?? { status: 'none' }, deadline) : null
+    item.format === 'clip_reel' && !repostVideo && !slideshowPiece ? footageSentence(footage ?? { status: 'none' }, deadline) : null
   const decision: PickDecision = (item.decision as PickDecision | null) ?? 'keep'
 
   /**
@@ -245,7 +247,7 @@ export function TodayPickCard({
    * a fixture with a legitimately flagged, sourceless pick — nothing to do with social — caught it
    * about to tell that client "your watched accounts have it".
    */
-  const unmakeable = !repostVideo && readSourceCount(item.sources) === 0
+  const unmakeable = !repostVideo && !slideshowPiece && readSourceCount(item.sources) === 0
   const headStart = readHeadStart(item.material)
   const origin = readStoryOrigin(item.material)
   const pendingOutlets = readPendingOutlets(item.material)
@@ -476,6 +478,12 @@ export function TodayPickCard({
           <a href={repostVideo.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">
             See the original post
           </a>
+        </p>
+      )}
+
+      {slideshowPiece && (
+        <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+          A photo slideshow of one of today&apos;s carousel stories. A person approved it, so it posts by itself in this video slot.
         </p>
       )}
 
