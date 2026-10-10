@@ -177,6 +177,43 @@ describe('resolveVideoRunRequest', () => {
     ])
   })
 
+  it('tells Seedance the product’s real size, numbered in the order the images are sent (ENG-1194)', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'She holds up the bottle.'
+    const nodes = [
+      node('v', data),
+      node('person', { kind: 'uploadImage', previewUrl: 'https://cdn/person.jpg', status: 'done' }),
+      node('product', {
+        kind: 'uploadImage',
+        previewUrl: 'https://cdn/bottle.jpg',
+        status: 'done',
+        options: { heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, sizeSource: 'photo' },
+      }),
+    ]
+    const edges = [
+      { id: 'e1', source: 'person', target: 'v', targetHandle: 'ref-1' },
+      { id: 'e2', source: 'product', target: 'v', targetHandle: 'ref-2' },
+    ]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.prompt).toBe(
+      'She holds up the bottle. @Image 2 (the product) is 7.3 cm tall, 4.4 cm wide and 4.5 cm deep in real life. Keep it exactly that size next to the person; do not enlarge or shrink it.',
+    )
+  })
+
+  it('adds no size line when no image has a size', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'She holds up the bottle.'
+    const nodes = [node('v', data), node('product', { kind: 'uploadImage', previewUrl: 'https://cdn/bottle.jpg', status: 'done' })]
+    const resolved = resolveVideoRunRequest('v', nodes, [{ id: 'e1', source: 'product', target: 'v', targetHandle: 'ref-1' }])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.prompt).toBe('She holds up the bottle.')
+  })
+
   it('rejects Seedance reference video without a measured duration', () => {
     const entry = findCatalogEntry('video-seedance-2-5')!
     const data = createDataFromCatalogEntry(entry)

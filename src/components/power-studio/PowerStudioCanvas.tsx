@@ -141,6 +141,7 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
+import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
   UGC_AD_TEMPLATE_ID,
   UGC_SAMPLE_PERSON_URL,
@@ -1624,6 +1625,67 @@ function ImageOptionFields({
   )
 }
 
+const PRODUCT_SIZE_FIELDS = [
+  { key: 'heightCm', label: 'Height' },
+  { key: 'widthCm', label: 'Width' },
+  { key: 'depthCm', label: 'Depth' },
+] as const
+
+/** ENG-1188 — the product's real size for the Scale chart: read from the page, always editable. */
+function ProductSizeFields({
+  size,
+  missing,
+  onChange,
+}: {
+  size: ProductSize | null
+  missing: boolean
+  onChange: (size: ProductSize | null) => void
+}) {
+  const note = missing
+    ? 'We could not find the size on that page. Type it in cm.'
+    : size?.source === 'text'
+      ? 'Read from the page. Check it.'
+      : size?.source === 'photo'
+        ? 'Read from a size photo on the page. Check it.'
+        : size
+          ? 'Typed by you.'
+          : 'Paste the product page, or type the size in cm.'
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="type-label-sm mb-1.5 text-muted-foreground">Product size (cm)</legend>
+      <div className="grid grid-cols-3 gap-2">
+        {PRODUCT_SIZE_FIELDS.map(field => (
+          <label key={field.key} className="flex min-w-0 flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{field.label}</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              min={0.5}
+              max={500}
+              step={0.1}
+              aria-label={`Product ${field.label.toLowerCase()} in cm`}
+              value={size?.[field.key] ?? ''}
+              onChange={event => {
+                const value = event.target.valueAsNumber
+                const next: ProductSize = {
+                  heightCm: size?.heightCm ?? null,
+                  widthCm: size?.widthCm ?? null,
+                  depthCm: size?.depthCm ?? null,
+                  source: 'user',
+                  [field.key]: Number.isFinite(value) && value > 0 ? value : null,
+                }
+                onChange(next.heightCm === null && next.widthCm === null && next.depthCm === null ? null : next)
+              }}
+              className="w-full min-w-0 rounded-control border border-input bg-background px-2.5 py-2 text-sm"
+            />
+          </label>
+        ))}
+      </div>
+      <p className={missing ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{note}</p>
+    </fieldset>
+  )
+}
+
 function UgcFillPanel({
   nodes,
   onPatch,
@@ -1644,6 +1706,7 @@ function UgcFillPanel({
   const [pageUrl, setPageUrl] = useState('')
   const [reading, setReading] = useState(false)
   const [pageError, setPageError] = useState<string | null>(null)
+  const [sizeMissing, setSizeMissing] = useState(false)
 
   async function addImage(target: PowerStudioNode | undefined, slot: 'person' | 'product', file: File) {
     if (!target) return
@@ -1695,15 +1758,23 @@ function UgcFillPanel({
         brief?: UgcAdBrief
         productPhotoUrl?: string | null
         productPhotoError?: string | null
+        productSize?: ProductSize | null
       } | null
       if (!response.ok || !body?.brief) {
         setPageError(body?.error || 'That page could not be read.')
         return
       }
-      if (productNode && body.productPhotoUrl) {
-        onPatch(productNode.id, { previewUrl: body.productPhotoUrl, status: 'done' })
-      } else if (body.productPhotoError) {
-        setPageError(body.productPhotoError)
+      const productSize = body.productSize ?? null
+      if (productNode) {
+        const options = withProductSizeOptions(productNode.data.options, productSize)
+        // ENG-1194 — a link with no photo clears the last product's, so the ad is never made with the wrong item.
+        onPatch(productNode.id, body.productPhotoUrl
+          ? { previewUrl: body.productPhotoUrl, status: 'done', options }
+          : { previewUrl: null, status: 'idle', options })
+        setSizeMissing(!productSize)
+      }
+      if (!body.productPhotoUrl) {
+        setPageError(body.productPhotoError || 'This page has no product photo we can save. Upload a product photo instead.')
       }
       if (prompt && body.brief.prompt) onPatch(prompt.id, { text: body.brief.prompt })
     } catch {
@@ -1789,6 +1860,17 @@ function UgcFillPanel({
         </div>
         {pageError ? <p className="text-xs text-destructive">{pageError}</p> : null}
       </div>
+
+      {productNode ? (
+        <ProductSizeFields
+          size={productSizeFromOptions(productNode.data.options)}
+          missing={sizeMissing}
+          onChange={size => {
+            setSizeMissing(false)
+            onPatch(productNode.id, { options: withProductSizeOptions(productNode.data.options, size) })
+          }}
+        />
+      ) : null}
 
       <div className="flex flex-col gap-1.5">
         <label className="flex flex-col gap-1.5">

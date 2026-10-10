@@ -157,7 +157,7 @@ function NameAutosave({
   return null
 }
 
-function LocalCanvasWorkspace({ graph }: { graph: PowerGraphState }) {
+function LocalCanvasWorkspace({ graph, templateId }: { graph: PowerGraphState; templateId?: string | null }) {
   // Stabilize once — re-deserializing the seed every render remounted the
   // dynamic canvas after parent credit/nav updates and felt like a full page reload.
   const [seed] = useState(() => deserializeGraphState(graph))
@@ -170,7 +170,7 @@ function LocalCanvasWorkspace({ graph }: { graph: PowerGraphState }) {
           Local canvas — project save needs the staging migration. Image and video Run still work.
         </p>
       </div>
-      <PowerStudioCanvas initialNodes={seed.nodes} initialEdges={seed.edges} />
+      <PowerStudioCanvas initialNodes={seed.nodes} initialEdges={seed.edges} templateId={templateId ?? null} />
     </section>
   )
 }
@@ -244,7 +244,7 @@ export function PowerStudioWorkspace({
 
   if (!projectId) {
     const graph = seedTemplate === 'ugc_ad' ? UGC_AD_GRAPH_STATE : DEFAULT_GRAPH_STATE
-    return <LocalCanvasWorkspace graph={graph} />
+    return <LocalCanvasWorkspace graph={graph} templateId={seedTemplate} />
   }
 
   if (loadError) {

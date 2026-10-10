@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 const { creditState } = vi.hoisted(() => ({ creditState: { balance: 20 as number | null } }))
@@ -279,6 +279,71 @@ describe('Power Studio canvas', () => {
     expect(product).toHaveTextContent('Upload image')
     expect(within(product).getByLabelText('Upload image file')).toBeInTheDocument()
     expect(container.querySelector('[data-node-id^="uploadVideo-"]')).toBeNull()
+  })
+
+  it('fills the product size from the page, says where it came from, and lets the user correct it (ENG-1188)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        brief: { prompt: 'A short clip' },
+        productPhotoUrl: null,
+        productPhotoError: null,
+        productSize: { heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, source: 'photo' },
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+
+    expect(screen.getByText('Paste the product page, or type the size in cm.')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://botolhub.com/p' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+
+    expect(await screen.findByText('Read from a size photo on the page. Check it.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Product height in cm')).toHaveValue(7.3)
+    expect(screen.getByLabelText('Product depth in cm')).toHaveValue(4.5)
+
+    fireEvent.change(screen.getByLabelText('Product height in cm'), { target: { value: '7.5' } })
+    expect(screen.getByLabelText('Product height in cm')).toHaveValue(7.5)
+    expect(screen.getByText('Typed by you.')).toBeInTheDocument()
+    vi.unstubAllGlobals()
+  })
+
+  it('clears the last product photo when the next link has none (ENG-1194)', async () => {
+    const read = (productPhotoUrl: string | null) => ({
+      ok: true,
+      json: async () => ({ brief: { prompt: 'A short clip' }, productPhotoUrl, productPhotoError: null, productSize: null }),
+    })
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(read('https://signed.test/goal.jpg'))
+      .mockResolvedValueOnce(read(null)))
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    const { container } = render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+    const productPhoto = () => container.querySelector('[data-node-id="uploadImage-product"] img[src="https://signed.test/goal.jpg"]')
+
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/goal' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    await waitFor(() => expect(productPhoto()).not.toBeNull())
+
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/bottle' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText('This page has no product photo we can save. Upload a product photo instead.')).toBeInTheDocument()
+    expect(productPhoto()).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('asks the user to type the size when the page has none', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ brief: { prompt: 'A short clip' }, productPhotoUrl: null, productPhotoError: null, productSize: null }),
+    }))
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/soap' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText('We could not find the size on that page. Type it in cm.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Product height in cm')).toHaveValue(null)
+    vi.unstubAllGlobals()
   })
 
   it('shows the generating screen on an image or video that is still running', () => {

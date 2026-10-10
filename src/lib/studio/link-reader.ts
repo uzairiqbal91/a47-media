@@ -25,6 +25,7 @@ import { readPageThroughProxy } from '@/lib/ingest/proxied-page-read'
 import { isResolvableSocialPost, resolveSocialPostMedia, SOCIAL_READ_UNCONFIGURED, socialVendorsConfigured } from '@/lib/ingest/social-post-media'
 import { fetchYouTubeVideoInfo, youTubeVideoId } from '@/lib/ingest/youtube-metadata'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { SIZE_PHOTO_WORDS } from '@/lib/studio/product-size-reader'
 import { linkSite } from './links'
 import { saveUploadedReference } from './storage'
 
@@ -56,9 +57,9 @@ const AMAZON_ACTOR = 'junglee/amazon-crawler'
 const AMAZON_MAX_CHARGE_USD = 0.05
 /**
  * Answers that mean "not for you", not "not here": worth one read from a shopper's connection.
- * Not 401: a login wall refuses a shopper too.
+ * Not 401: a login wall refuses a shopper too. ENG-1194 — 418 too: Under Armour answers a server with "I'm a teapot".
  */
-const BLOCKING_STATUSES = new Set([403, 429, 451, 503])
+const BLOCKING_STATUSES = new Set([403, 418, 429, 451, 503])
 /** A robot check, not a page. Not a reCAPTCHA script, which any contact form loads. */
 const ROBOT_CHECK = /(?<!re)captcha|robot check|automated access|are you a (human|robot)|verify you are (a )?human/i
 
@@ -162,7 +163,14 @@ export function parseProductJsonLd(html: string): ProductData | null {
  * backtracked for minutes on a one-line page and read across tags into a neighbour's content.
  * An empty value counts as absent, so the next source is tried.
  */
-function pageMeta(html: string): { title: string | null; description: string | null; itemImages: string[]; namedImages: string[] } {
+function pageMeta(html: string): {
+  title: string | null
+  description: string | null
+  itemImages: string[]
+  namedImages: string[]
+  galleryImages: string[]
+  namedShareImage: string | null
+} {
   const $ = cheerio.load(html)
   const content = (selector: string): string | null => $(selector).first().attr('content')?.trim() || null
   const title = content('meta[property="og:title"]') ?? content('meta[name="twitter:title"]') ?? ($('title').first().text().trim() || null)
@@ -178,7 +186,26 @@ function pageMeta(html: string): { title: string | null; description: string | n
     description: content('meta[property="og:description"]') ?? content('meta[name="description"]'),
     itemImages: item.images,
     namedImages,
+    galleryImages: galleryImages($),
+    // ENG-1194 — Under Armour writes its share image as `name="og:image"`.
+    namedShareImage: content('meta[name="og:image"]'),
   }
+}
+
+/**
+ * ENG-1194 — a shop's gallery, last after its product data and share image: `<img itemprop="image">`
+ * outside a typed Product (Under Armour; Apify's copy of a page keeps no <head>, so this is all it
+ * has) and WooCommerce's full-size `data-large_image` (BotolHub). Size-chart photos are the size reader's, not the item.
+ */
+function galleryImages($: cheerio.CheerioAPI): string[] {
+  return $('img[itemprop~="image"], img[data-large_image]')
+    .toArray()
+    // A photo inside a typed Product is that Product's (`productMicrodata`); a list of them is a category
+    // page. An untyped `itemscope` is only theme markup (BotolHub wraps its whole product in one).
+    .filter((el) => !$(el).parents('[itemtype]').toArray().some((p) => /schema\.org\/Product/i.test($(p).attr('itemtype') ?? '')))
+    .filter((el) => !SIZE_PHOTO_WORDS.test(`${$(el).attr('data-large_image') ?? $(el).attr('src') ?? ''} ${$(el).attr('alt') ?? ''}`))
+    .map((el) => $(el).attr('data-large_image')?.trim() || imageSource((n) => $(el).attr(n)))
+    .filter((src): src is string => src !== null)
 }
 
 /**
@@ -322,18 +349,19 @@ async function readWebPage(url: string, site: string, sink: CostSink | undefined
 }
 
 /** The item's picture and facts from a page's HTML, however it was fetched. */
-function parsePage(html: string, finalUrl: string, url: string, site: string): LinkRead {
+export function parsePage(html: string, finalUrl: string, url: string, site: string): LinkRead {
   const product = parseProductJsonLd(html)
   const meta = pageMeta(html)
-  const ogImage = parseOgImage(html, finalUrl)
+  const ogImage = parseOgImage(html, finalUrl) ?? meta.namedShareImage
   // A shop's share image is often its logo (a retired product redirects to a category page whose
   // only picture is the logo), so the logo filter applies to the share image only: a product's own
   // photos may well be of a "Logo Tee". A product's placeholder picture is still not the item.
-  const productImages = [...(product?.images ?? []), ...meta.namedImages, ...meta.itemImages]
+  const ownImages = (urls: string[]) => urls
     .map((u) => absoluteImage(u, finalUrl))
     .filter((u): u is string => u !== null && !isPlaceholderImage(u))
+  const productImages = ownImages([...(product?.images ?? []), ...meta.namedImages, ...meta.itemImages])
   const shareImage = ogImage && !looksLikeLogoUrl(ogImage) ? absoluteImage(ogImage, finalUrl) : null
-  const images = [...productImages, ...(shareImage ? [shareImage] : [])]
+  const images = [...productImages, ...(shareImage ? [shareImage] : []), ...ownImages(meta.galleryImages)]
   if (images.length === 0) {
     return ROBOT_CHECK.test(html.slice(0, 50_000)) ? failure('blocked', site) : failure('no_image', site)
   }

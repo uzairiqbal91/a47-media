@@ -268,8 +268,59 @@ describe('readLink', () => {
     })
   })
 
-  it('takes no product photo from a list of products (a retired product’s category page)', async () => {
-    const tile = (n: number) => `<div itemscope itemtype="https://schema.org/Product"><span itemprop="name">Tee ${n}</span><meta itemprop="image" content="https://shop.example/tee-${n}.jpg"></div>`
+  it('takes a WooCommerce gallery’s full-size photos, never its size chart (BotolHub GB176-30, ENG-1194)', async () => {
+    // Trimmed from the live page, 9 Oct: no share image and no Product data.
+    deps.safeFetch.mockResolvedValue(html(`<title>30ml [Clamp Type] CUBE Clear Thick Glass Perfume Bottle – GB176-30 (Black) – BotolHub</title>
+<img src="https://botolhub.com/wp-content/uploads/2023/10/logo-icon-1.jpg" alt="BotolHub">
+<div itemscope class="product type-product">
+<img src="https://botolhub.com/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-18-at-18.21.35-800x1000.jpeg" alt="" data-large_image="https://botolhub.com/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-18-at-18.21.35.jpeg">
+<img src="https://botolhub.com/wp-content/uploads/2026/08/ukuran-2-800x1000.jpeg" alt="" data-large_image="https://botolhub.com/wp-content/uploads/2026/08/ukuran-2.jpeg">
+<img src="https://botolhub.com/wp-content/uploads/2026/08/cap-1-800x1000.jpeg" alt="" data-large_image="https://botolhub.com/wp-content/uploads/2026/08/cap-1.jpeg">
+</div>`))
+    expect(await readLink('https://botolhub.com/product/30ml-clamp-type-cube-gb176-30-black/')).toMatchObject({
+      ok: true,
+      imageUrls: [
+        'https://botolhub.com/wp-content/uploads/2026/08/WhatsApp-Image-2026-08-18-at-18.21.35.jpeg',
+        'https://botolhub.com/wp-content/uploads/2026/08/cap-1.jpeg',
+      ],
+    })
+  })
+
+  it('takes the gallery from Apify’s copy of a walled-off shop, which keeps no <head> (Under Armour 1384462, ENG-1194)', async () => {
+    deps.safeFetch.mockResolvedValue(html('I am a teapot', 418))
+    deps.runActorBounded.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds-ua', costUsd: 0.002, runId: 'r-ua' })
+    deps.listItems.mockResolvedValue({
+      items: [{
+        crawl: { httpStatusCode: 200 },
+        metadata: { redirectedUrl: 'https://www.underarmour.com.my/en-my/p/unisex-accessories-bags/ua_triumph/1384462.html' },
+        html: `<html lang=""><head><title>UA Triumph | Under Armour MY</title></head><body>
+<img src="https://underarmour.scene7.com/is/image/Underarmour/1384462-001_SLF_SL?rp=standard-0pad|pdp&amp;wid=800&amp;hei=1000" class="b-product_carousel-image" alt="UA Triumph image number 0" itemprop="image">
+<img src="https://underarmour.scene7.com/is/image/Underarmour/1384462-001_SLB_SL?rp=standard-0pad|pdp&amp;wid=800&amp;hei=1000" class="b-product_carousel-image" alt="UA Triumph image number 1" itemprop="image">
+</body></html>`,
+      }],
+    })
+    expect(await readLink('https://www.underarmour.com.my/en-my/p/x/1384462.html')).toMatchObject({
+      ok: true,
+      imageUrls: [
+        'https://underarmour.scene7.com/is/image/Underarmour/1384462-001_SLF_SL?rp=standard-0pad|pdp&wid=800&hei=1000',
+        'https://underarmour.scene7.com/is/image/Underarmour/1384462-001_SLB_SL?rp=standard-0pad|pdp&wid=800&hei=1000',
+      ],
+    })
+  })
+
+  it('reads a share image written as name="og:image" (Under Armour, ENG-1194)', async () => {
+    deps.safeFetch.mockResolvedValue(html('<html><head><title>UA Triumph</title><meta name="og:image" content="https://underarmour.scene7.com/is/image/Underarmour/1384462-001_SLF_SL?wid=1500&amp;hei=1500"></head></html>'))
+    expect(await readLink('https://www.underarmour.com.my/en-my/p/x/1384462.html')).toMatchObject({
+      ok: true,
+      imageUrls: ['https://underarmour.scene7.com/is/image/Underarmour/1384462-001_SLF_SL?wid=1500&hei=1500'],
+    })
+  })
+
+  it.each([
+    ['meta', (n: number) => `<meta itemprop="image" content="https://shop.example/tee-${n}.jpg">`],
+    ['img', (n: number) => `<img itemprop="image" src="https://shop.example/tee-${n}.jpg">`],
+  ])('takes no product photo from a list of products (a retired product’s category page, %s photos)', async (_label, photo) => {
+    const tile = (n: number) => `<div itemscope itemtype="https://schema.org/Product"><span itemprop="name">Tee ${n}</span>${photo(n)}</div>`
     deps.safeFetch.mockResolvedValue(html(`<title>Tees</title>${tile(1)}${tile(2)}`))
     expect(await readLink('https://shop.example/products/old-tee')).toMatchObject({ ok: false, reason: 'no_image' })
   })

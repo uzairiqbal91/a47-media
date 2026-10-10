@@ -132,10 +132,10 @@ export async function readPageThroughProxy(pageUrl: string, opts: ProxiedPageRea
  * cost ledger. Shorter deadline than Studio's: it runs inside the research tool's own time budget,
  * and the two measured reads finished in 9–12 s.
  */
-export function createPastedLinkPageReader(sink?: CostSink): OperatorBlockedPageReader {
+export function createPastedLinkPageReader(sink?: CostSink, operation = 'chat_link_page_read'): OperatorBlockedPageReader {
   return {
     // A US exit when the address names no country: no EU cookie-consent wall in place of the article.
-    read: (url) => readPageThroughProxy(url, { sink, operation: 'chat_link_page_read', timeoutSecs: 45, waitMs: 40_000, defaultCountry: 'US' }),
+    read: (url) => readPageThroughProxy(url, { sink, operation, timeoutSecs: 45, waitMs: 40_000, defaultCountry: 'US' }),
     // ENG-1131 — both free, tried in this order when Apify did not get the article: the publisher's
     // own feed (Berita Harian's carries every article in full), then Jina Reader.
     fallbacks: [

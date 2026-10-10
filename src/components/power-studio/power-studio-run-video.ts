@@ -12,6 +12,7 @@ import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
 import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
+import { productSizeFromOptions, productSizeLine } from '@/lib/studio/product-size'
 import type { Edge } from '@xyflow/react'
 import { seedanceCanvasPorts, videoCanvasPorts } from './power-studio-catalog'
 import {
@@ -486,7 +487,16 @@ export function resolveVideoRunRequest(
 
   const cameraLine = cameraLineForOptions(node.data.options)
   if (cameraLine === 'missing') return { ok: false, error: { code: 'no_camera_move' } }
-  const runPrompt = cameraLine ? applyCameraPhrase(prompt, cameraLine) : prompt
+  const withCamera = cameraLine ? applyCameraPhrase(prompt, cameraLine) : prompt
+  // ENG-1194 — a product image with a known size says so, so Seedance keeps it true to life.
+  const sizeLines = isSeedance2(modelId) && canvasPorts !== 'frames'
+    ? imageSources.flatMap((item, index) => {
+        const size = productSizeFromOptions(nodes.find(n => n.id === item.sourceId)?.data.options)
+        const line = size ? productSizeLine(index + 1, size) : null
+        return line ? [line] : []
+      })
+    : []
+  const runPrompt = [withCamera, ...sizeLines].filter(Boolean).join(' ')
 
   if (canvasPorts === 'frames' && lastFrame && !firstFrame) {
     return { ok: false, error: { code: 'missing_first_frame' } }

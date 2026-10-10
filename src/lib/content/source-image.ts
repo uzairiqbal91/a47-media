@@ -23,7 +23,7 @@ import type { Source } from '@/lib/content/sources'
 import { readRenderPrep, writeRenderPrep } from '@/lib/ai/render-prep-cache'
 
 /** A real browser UA — some publishers (e.g. news blogs on WAFs) 403 an unknown agent. */
-const BROWSER_UA =
+export const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 
 /** Only parse the head-ish top of a page — og tags live in <head>; caps memory on huge pages. */

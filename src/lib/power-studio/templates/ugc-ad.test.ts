@@ -105,4 +105,14 @@ describe('UGC Ad template seed', () => {
     expect(prompt.data.text).toBe('custom prompt')
     expect(video.data.options.duration).toBe(10)
   })
+
+  it('createProjectFromUgcSnapshot keeps the product size on the product block (ENG-1188)', () => {
+    const graph = createProjectFromUgcSnapshot({
+      productPreviewUrl: 'https://cdn.example/product.png',
+      productSize: { heightCm: 46.5, widthCm: 29, depthCm: 17.5, source: 'text' },
+    })
+    const product = graph.nodes.find(n => n.id === 'uploadImage-product')!
+    expect(product.data.options).toMatchObject({ heightCm: 46.5, widthCm: 29, depthCm: 17.5, sizeSource: 'text' })
+    expect(createProjectFromUgcSnapshot({}).nodes.find(n => n.id === 'uploadImage-product')!.data.options).not.toHaveProperty('heightCm')
+  })
 })

@@ -138,8 +138,9 @@ export type OperatorReadFailureReason =
 /**
  * ENG-998 — HTTP answers that mean "we are being kept out", not "the link is wrong". Only these
  * start the second reader; a 404 or a 500 says nothing a residential connection would change.
+ * ENG-1188 — 418 too: Under Armour's shop answers a server with "I'm a teapot".
  */
-export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429])
+export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 418, 429])
 
 /**
  * ENG-998 — the second reader, injected for the same reasons as {@link OperatorVideoReader}: it is a
@@ -763,7 +764,9 @@ export async function readOperatorUrl(
 
   if (
     !fetched.ok
-    && trust === 'operator'
+    // A followed destination never starts a paid read. A top-level search-class read may (ENG-1188:
+    // the UGC product link), but only when its caller passes a reader.
+    && (trust === 'operator' || !opts.noFollow)
     && opts.blockedPageReader
     && fetched.rejected.reason === 'fetch_failed'
     && fetched.rejected.httpStatus !== null

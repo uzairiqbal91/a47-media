@@ -4,6 +4,7 @@ import { callOpenRouter } from '@/lib/ai/openrouter'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { readOperatorUrl } from '@/lib/ai/read-operator-url'
+import { createPastedLinkPageReader, type ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 import {
   parseUgcAdBrief,
@@ -13,15 +14,27 @@ import {
   ugcBriefUserPrompt,
   ugcReadFailureMessage,
 } from '@/lib/ai/ugc-ad-brief'
-import { extractSourceImageUrl } from '@/lib/content/source-image'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { findProductPhotos } from '@/lib/studio/product-photo'
+import { withoutCredentials } from '@/lib/studio/product-size'
+import { readProductSize } from '@/lib/studio/product-size-reader'
 import { studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
-export const maxDuration = 60
+// ENG-1194 — a walled-off shop can take one Apify read (up to 40 s) on top of the script.
+export const maxDuration = 120
 
 const BUCKET = 'ai_videos'
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024
+const PHOTO_ATTEMPT_MS = 15_000
+/** All photo attempts share this, so four hung downloads cannot eat the route's time. */
+const PHOTO_BUDGET_MS = 25_000
+
+/** Object key for this user's product photo. Rejects a user id that could escape the prefix. */
+function productStoragePath(userId: string, ext: string): string | null {
+  if (!/^[\w-]{1,128}$/.test(userId)) return null
+  return `${userId}/uploads/product-${Date.now()}.${ext}`
+}
 
 function imageType(bytes: Uint8Array): { mime: string; ext: string } | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { mime: 'image/jpeg', ext: 'jpg' }
@@ -33,29 +46,86 @@ function imageType(bytes: Uint8Array): { mime: string; ext: string } | null {
   return null
 }
 
-async function storeProductPhoto(userId: string, pageUrl: string): Promise<{ url: string } | { error: string }> {
-  const imageUrl = await extractSourceImageUrl(pageUrl)
-  if (!imageUrl) return { error: 'This page has no product photo we can save.' }
+async function readCappedBytes(response: Response): Promise<Uint8Array | null> {
+  // A missing length is normal (chunked CDN images). Only a declared length can refuse the body
+  // before it is read; `Number(null)` is 0, so a missing header must not count as empty.
+  const rawLength = response.headers.get('content-length')
+  if (rawLength !== null) {
+    const declared = Number(rawLength)
+    if (!Number.isFinite(declared) || declared <= 0 || declared > MAX_PHOTO_BYTES) {
+      await response.body?.cancel().catch(() => undefined)
+      return null
+    }
+  }
+  const reader = response.body?.getReader()
+  if (!reader) return null
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > MAX_PHOTO_BYTES) {
+      await reader.cancel().catch(() => undefined)
+      return null
+    }
+    chunks.push(value)
+  }
+  if (total === 0) return null
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
+}
+
+async function downloadPhoto(imageUrl: string, timeoutMs: number): Promise<{ bytes: Uint8Array; mime: string; ext: string } | { error: string }> {
+  const target = withoutCredentials(imageUrl)
   let response: Response
   try {
-    response = await safeFetch(imageUrl, {
+    response = await safeFetch(target, {
       headers: { Accept: 'image/jpeg,image/png,image/webp' },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(timeoutMs),
     }, { connectTimeIpCheck: true })
   } catch {
     return { error: 'The product photo could not be saved.' }
   }
-  if (!response.ok) return { error: 'The product photo could not be saved.' }
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
-    return { error: 'The product photo is too large to save.' }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
+    return { error: 'The product photo could not be saved.' }
   }
+  let bytes: Uint8Array | null
+  try {
+    bytes = await readCappedBytes(response)
+  } catch {
+    return { error: 'The product photo could not be saved.' }
+  }
+  if (!bytes) return { error: 'The product photo is too large to save.' }
   const detected = imageType(bytes)
   if (!detected) return { error: 'The product photo is not a JPEG, PNG, or WebP.' }
-  const storagePath = `${userId}/uploads/product-${Date.now()}.${detected.ext}`
+  return { bytes, ...detected }
+}
+
+/** The first of the page's photos that downloads as a JPEG, PNG or WebP, copied into video storage. */
+async function storeProductPhoto(userId: string, imageUrls: string[]): Promise<{ url: string } | { error: string }> {
+  if (!imageUrls.length) return { error: 'This page has no product photo we can save. Upload a product photo instead.' }
+  let photo: Awaited<ReturnType<typeof downloadPhoto>> = { error: 'The product photo could not be saved.' }
+  const deadline = Date.now() + PHOTO_BUDGET_MS
+  for (const imageUrl of imageUrls.slice(0, 4)) {
+    const remaining = deadline - Date.now()
+    if (remaining < 1_000) break
+    photo = await downloadPhoto(imageUrl, Math.min(PHOTO_ATTEMPT_MS, remaining))
+    if (!('error' in photo)) break
+  }
+  if ('error' in photo) return photo
+  const { bytes, mime, ext } = photo
+  const storagePath = productStoragePath(userId, ext)
+  if (!storagePath) return { error: 'The product photo could not be saved.' }
   const service = await createServiceClient()
   const { error } = await service.storage.from(BUCKET).upload(storagePath, bytes, {
-    contentType: detected.mime,
+    contentType: mime,
     upsert: false,
   })
   if (error) return { error: 'The product photo could not be saved.' }
@@ -75,7 +145,7 @@ export async function POST(request: NextRequest) {
     if (externalDenial) return externalDenial
 
     const body = await request.json().catch(() => null) as { url?: unknown } | null
-    const url = typeof body?.url === 'string' ? body.url.trim() : ''
+    const url = withoutCredentials(typeof body?.url === 'string' ? body.url.trim() : '')
     if (!url) return NextResponse.json({ error: 'Paste a product link.' }, { status: 400 })
 
     const rateLimit = checkRateLimit(`ai-videos:ugc-brief:${user.id}`, 8, 60_000)
@@ -86,7 +156,14 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const read = await readOperatorUrl(url, { trust: 'search' })
+    // ENG-1188 — a shop that walls off servers (401/403/418/429) is read once more through Apify
+    // (about $0.002, capped at $0.05), then Jina's free tier. No workspace here: the cost row is the user's.
+    const service = await createServiceClient()
+    const pageReader = createPastedLinkPageReader({ service, workspaceId: null, actorUserId: user.id }, 'ugc_link_page_read')
+    // ENG-1194 — kept so the product photo reuses this paid read instead of paying for another.
+    let paidRead: ProxiedPageRead | null = null
+    const blockedPageReader = { ...pageReader, read: async (pageUrl: string) => (paidRead = await pageReader.read(pageUrl)) }
+    const read = await readOperatorUrl(url, { trust: 'search', blockedPageReader })
     if (!read.ok) {
       return NextResponse.json({ error: ugcReadFailureMessage(read.reason) }, { status: 422 })
     }
@@ -95,6 +172,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: ugcReadFailureMessage('empty_body') }, { status: 422 })
     }
 
+    // Read beside the script, so the size adds no wait. It never throws: no size means "type it".
+    const productSize = readProductSize(read.url, excerpt)
+    // Found beside the script too; it is only downloaded and stored once the script is written.
+    const productPhotos = findProductPhotos(read.url, paidRead, blockedPageReader.read)
     const title = read.source.candidate.title || read.source.candidate.source_name || 'Product page'
     const page = { title, excerpt }
     const system = ugcBriefSystemPrompt(buildSeedanceEnhanceSystemPrompt('2.5'))
@@ -126,11 +207,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'The page was read, but it did not produce a short ad script. Nothing was charged.' }, { status: 422 })
     }
 
-    const photo = await storeProductPhoto(user.id, read.url)
+    const photo = await storeProductPhoto(user.id, await productPhotos)
     return NextResponse.json({
       brief,
       productPhotoUrl: 'url' in photo ? photo.url : null,
       productPhotoError: 'error' in photo ? photo.error : null,
+      productSize: await productSize,
     })
   } catch {
     return NextResponse.json({ error: 'The product page could not be read. Nothing was charged.' }, { status: 500 })
