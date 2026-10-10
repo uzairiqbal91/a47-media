@@ -10,6 +10,7 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({
 const readFalWalletMock = vi.fn()
 const readOpenRouterWalletMock = vi.fn()
 const readApifyWalletMock = vi.fn()
+const readMonidWalletMock = vi.fn()
 const probeVendorAuthMock = vi.fn()
 vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ops/vendor-wallets')>()
@@ -18,6 +19,7 @@ vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
     readFalWallet: (...args: unknown[]) => readFalWalletMock(...args),
     readOpenRouterWallet: (...args: unknown[]) => readOpenRouterWalletMock(...args),
     readApifyWallet: (...args: unknown[]) => readApifyWalletMock(...args),
+    readMonidWallet: (...args: unknown[]) => readMonidWalletMock(...args),
     probeVendorAuth: (...args: unknown[]) => probeVendorAuthMock(...args),
   }
 })
@@ -52,6 +54,8 @@ beforeEach(() => {
   reportOpsAlertMock.mockReset()
   readApifyWalletMock.mockReset()
   readApifyWalletMock.mockResolvedValue({ ok: true, provider: 'apify', remaining: 150, lastTopup: 199, dailyBurn: 1, source: 'test' })
+  readMonidWalletMock.mockReset()
+  readMonidWalletMock.mockResolvedValue({ ok: true, provider: 'monid', remaining: 50, lastTopup: 100, dailyBurn: 1, source: 'test' })
   reportOpsAlertMock.mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
   readFalWalletMock.mockReset()
   readOpenRouterWalletMock.mockReset()
@@ -216,5 +220,15 @@ describe('ENG-1148 — the Apify cap', () => {
     const body = await res.json()
     expect(body.apify).toMatchObject({ provider: 'apify', remaining: 1 })
     expect(body.alarms).toContain('apify:critical')
+  })
+})
+
+describe('ENG-1159 — the Monid wallet', () => {
+  it('raises a warn alarm when the backup social reader is at 20% of its last top-up', async () => {
+    readMonidWalletMock.mockResolvedValue({ ok: true, provider: 'monid', remaining: 2, lastTopup: 10, dailyBurn: 0.2, source: 'test' })
+    const res = await GET(request())
+    const body = await res.json()
+    expect(body.monid).toMatchObject({ provider: 'monid', remaining: 2 })
+    expect(body.alarms).toContain('monid:warn')
   })
 })
