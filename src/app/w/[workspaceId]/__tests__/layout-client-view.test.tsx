@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   getViewerCapabilities: vi.fn(),
   getCreditsWithAutoInit: vi.fn(),
   listStaffClientWorkspaces: vi.fn(),
+  getClientUsageDisplay: vi.fn(),
   selects: [] as string[],
 }))
 
@@ -29,6 +30,8 @@ vi.mock('@/lib/workspace/client-view-gate', () => ({ getViewerCapabilities: mock
 vi.mock('@/lib/workspace/init-credits', () => ({ getCreditsWithAutoInit: mocks.getCreditsWithAutoInit }))
 vi.mock('@/lib/clients/staff-client-list', () => ({ listStaffClientWorkspaces: mocks.listStaffClientWorkspaces }))
 vi.mock('@/lib/workspace/workbench-title', () => ({ workspaceWorkbenchMetadata: vi.fn() }))
+vi.mock('@/lib/usage/workspace-billing-display', () => ({ getClientUsageDisplay: mocks.getClientUsageDisplay }))
+vi.mock('@/components/mission-control/ClientUsageBar', () => ({ ClientUsageBar: () => null }))
 vi.mock('@/components/workspace/client-view/ClientWorkspaceShell', () => ({ ClientWorkspaceShell: () => null }))
 vi.mock('@/components/workspace/WorkspaceSidebar', () => ({ WorkspaceSidebar: () => null }))
 vi.mock('@/components/workspace/WorkspaceProvider', () => ({ WorkspaceProvider: () => null }))
@@ -45,6 +48,7 @@ import WorkspaceLayout from '../layout'
 import { ClientWorkspaceShell } from '@/components/workspace/client-view/ClientWorkspaceShell'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
+import { ClientUsageBar } from '@/components/mission-control/ClientUsageBar'
 
 const WS = '04cc1ba2-822d-4435-91e5-c1bec04dcf87'
 const USER = 'user-1'
@@ -87,6 +91,7 @@ beforeEach(() => {
   mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'allowlist', client: { from: () => table(workspaceRow) } })
   mocks.getCreditsWithAutoInit.mockResolvedValue(0)
   mocks.listStaffClientWorkspaces.mockResolvedValue({ workspaces: [] })
+  mocks.getClientUsageDisplay.mockResolvedValue({ percent: 10 })
 })
 
 const props = { params: Promise.resolve({ workspaceId: WS }), children: 'page' }
@@ -151,5 +156,71 @@ describe('workspace layout — staff and owners are unchanged', () => {
     expect(findAll(tree, ClientWorkspaceShell)).toHaveLength(0)
     expect(findAll(tree, WorkspaceSidebar)).toHaveLength(1)
     expect(mocks.selects.some((s) => s.includes('*'))).toBe(true)
+  })
+})
+
+describe('workspace layout — first paint (ENG-1219)', () => {
+  const ownerRow = { id: WS, name: 'Pandan Lane', onboarding_status: 'onboarded', workspace_content_stats: [] }
+
+  function staffClient(isStaff: boolean) {
+    mocks.createClient.mockResolvedValue({
+      auth: { getUser: async () => ({ data: { user: { id: USER } } }) },
+      from: () => table({ display_name: 'Andre', name: null }),
+      rpc: async () => ({ data: isStaff }),
+    })
+  }
+
+  it('starts the capability lookup beside the access check, not after it', async () => {
+    let authorize!: (value: unknown) => void
+    mocks.resolveWorkspaceActor.mockReturnValue(new Promise((resolve) => (authorize = resolve)))
+    mocks.getViewerCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+
+    const pending = WorkspaceLayout(props)
+    // The actor check has not answered yet, and the capability read is already on its way.
+    await vi.waitFor(() => expect(mocks.resolveWorkspaceActor).toHaveBeenCalled())
+    expect(mocks.getViewerCapabilities).toHaveBeenCalledWith(USER)
+
+    authorize({ ok: true, via: 'owner', client: { from: () => table(ownerRow) } })
+    await pending
+  })
+
+  it('still answers 404 for a refused actor when the capability lookup also failed', async () => {
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: false, reason: 'not_authorized' })
+    mocks.getViewerCapabilities.mockRejectedValue(new Error('rpc down'))
+    await expect(WorkspaceLayout(props)).rejects.toThrow('NOT_FOUND')
+  })
+
+  it('still fails loudly when access was granted but the capability lookup failed', async () => {
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', client: { from: () => table(ownerRow) } })
+    mocks.getViewerCapabilities.mockRejectedValue(new Error('rpc down'))
+    await expect(WorkspaceLayout(props)).rejects.toThrow('rpc down')
+  })
+
+  it('reads the client usage for staff with the batch and shows it when is_staff agrees', async () => {
+    staffClient(true)
+    mocks.getViewerCapabilities.mockResolvedValue({ kind: 'staff', workspaceIds: [] })
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'staff', client: { from: () => table(ownerRow) } })
+
+    const tree = await WorkspaceLayout(props)
+    expect(mocks.getClientUsageDisplay).toHaveBeenCalledTimes(1)
+    expect(findAll(tree, ClientUsageBar)[0].props).toMatchObject({ usage: { percent: 10 } })
+  })
+
+  it('never shows the usage bar when is_staff says no, even if it was read early', async () => {
+    staffClient(false)
+    mocks.getViewerCapabilities.mockResolvedValue({ kind: 'staff', workspaceIds: [] })
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', client: { from: () => table(ownerRow) } })
+
+    const tree = await WorkspaceLayout(props)
+    expect(findAll(tree, ClientUsageBar)).toHaveLength(0)
+  })
+
+  it('does not read client usage for a non-staff owner', async () => {
+    staffClient(false)
+    mocks.getViewerCapabilities.mockResolvedValue({ kind: 'none', workspaceIds: [] })
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner', client: { from: () => table(ownerRow) } })
+
+    await WorkspaceLayout(props)
+    expect(mocks.getClientUsageDisplay).not.toHaveBeenCalled()
   })
 })

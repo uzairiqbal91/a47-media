@@ -1,11 +1,20 @@
 'use client'
 
 import { useState } from 'react'
+import dynamic from 'next/dynamic'
 import { useViewport } from '@/hooks/useIsPhoneViewport'
-import { ContentFeed } from '@/components/workspace/ContentFeed'
 import { ContentFeedFilters } from '@/components/workspace/ContentFeedFilters'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from '@/components/workspace/panel-chrome'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
+
+// ENG-1219 — the feed is never server-rendered (it waits for `isResolved` below), yet its code (about
+// as much again as the whole chat panel) was in the bundle the page needs before it can hydrate, so
+// the chat box waited for feed code it does not use. It now loads on its own, after hydration, and
+// the chat box no longer waits for it. The placeholder holds the column, like the spacer below.
+const ContentFeed = dynamic(
+  () => import('@/components/workspace/ContentFeed').then((m) => m.ContentFeed),
+  { ssr: false, loading: () => <div className="flex-1" aria-busy="true" /> },
+)
 
 export default function WorkspaceChatFeedPage() {
   const { activeConversationId } = useWorkspace()

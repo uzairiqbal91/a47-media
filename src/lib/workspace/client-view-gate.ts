@@ -1,6 +1,7 @@
 import { cache } from 'react'
 import { notFound, redirect } from 'next/navigation'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createServiceClient } from '@/lib/supabase/server'
+import { getRequestAuth } from '@/lib/auth/request-auth'
 import { getMcCapabilities, type McCapabilities } from './mc-capabilities'
 import { isClientView } from './client-view'
 
@@ -15,11 +16,9 @@ export const getViewerCapabilities = cache(async (userId: string): Promise<McCap
   return getMcCapabilities(await createServiceClient(), userId)
 })
 
+/** ENG-1219 — the same Auth answer the layout already asked for in this request. */
 async function currentUserId(): Promise<string | null> {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  const { user } = await getRequestAuth()
   return user?.id ?? null
 }
 

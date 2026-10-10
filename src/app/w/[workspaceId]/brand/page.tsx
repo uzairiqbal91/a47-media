@@ -1,7 +1,8 @@
 import { notFound, redirect } from 'next/navigation'
 
-import { createClient } from '@/lib/supabase/server'
-import { isStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { getRequestAuth } from '@/lib/auth/request-auth'
+import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveWorkspaceActorForRender } from '@/lib/workspace/render-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
 import { loadUndoableReonboarding } from '@/lib/clients/reonboarding-history'
@@ -52,13 +53,12 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
   const [{ workspaceId }, query] = await Promise.all([params, searchParams])
   const screen = parseBrandScreen(query[BRAND_SCREEN_PARAM])
 
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  // ENG-1219 — the Auth call and the access check are the ones the workspace layout already made
+  // for this request (same predicate, remembered for the request only).
+  const { user } = await getRequestAuth()
   if (!user) redirect('/auth/login')
 
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  const actor = await resolveWorkspaceActorForRender(workspaceId, user.id)
   if (!actor.ok) notFound()
   const { workspace, client } = actor
   const isStaff = await isStaffActor(client, user.id)
