@@ -445,6 +445,16 @@ export const PORT_HEX: Record<PortKind, string> = {
   video: 'hsl(var(--port-video, 37.7 92.1% 50.2%))',
 }
 
+/**
+ * Port colours for port NAMES (text), where they must reach 4.5:1 on the canvas.
+ * Only video differs: A47's #D9735F is 4.85:1 at best, so names use the lighter `--port-video-text`.
+ */
+export const PORT_TEXT_HEX: Record<PortKind, string> = {
+  text: PORT_HEX.text,
+  image: PORT_HEX.image,
+  video: 'hsl(var(--port-video-text, var(--port-video, 37.7 92.1% 50.2%)))',
+}
+
 export const PORT_LEGEND: { kind: PortKind; label: string; hint: string }[] = [
   { kind: 'text', label: 'Text', hint: 'Prompt words' },
   { kind: 'image', label: 'Reference', hint: 'Picture / clip ref' },

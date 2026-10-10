@@ -99,7 +99,10 @@ vi.mock('@xyflow/react', () => ({
   Controls: () => null,
   Handle: ({
     'aria-label': label,
+    className,
+    'data-connected': connected,
     style,
+    tabIndex,
     onClick,
     onMouseEnter,
     onMouseLeave,
@@ -107,7 +110,10 @@ vi.mock('@xyflow/react', () => ({
     onBlur,
   }: {
     'aria-label'?: string
-    style?: { top?: string; backgroundColor?: string }
+    className?: string
+    'data-connected'?: boolean
+    tabIndex?: number
+    style?: { top?: string; backgroundColor?: string; borderColor?: string }
     onClick?: (event: { clientX: number; clientY: number; stopPropagation: () => void }) => void
     onMouseEnter?: (event: { currentTarget: EventTarget }) => void
     onMouseLeave?: (event: { currentTarget: EventTarget }) => void
@@ -118,6 +124,9 @@ vi.mock('@xyflow/react', () => ({
       type="button"
       aria-label={label}
       data-handle={label}
+      data-connected={connected || undefined}
+      className={className}
+      tabIndex={tabIndex}
       style={style}
       onMouseEnter={event => onMouseEnter?.(event)}
       onMouseLeave={event => onMouseLeave?.(event)}
@@ -976,37 +985,43 @@ describe('Power Studio canvas', () => {
     expect(within(video as HTMLElement).queryByRole('button', { name: 'Add another input' })).toBeNull()
   })
 
-  it('shows an incoming port name only while that port is hovered', () => {
+  it('names every port, hidden at rest and revealed by block or port hover (ENG-1185)', () => {
     const { container } = render(<PowerStudioCanvas />)
     const video = container.querySelector('[data-node-id="videoGen-1"]') as HTMLElement
-    expect(video.querySelector('[data-port-label]')).toBeNull()
+    const wrapper = video.querySelector('.group\\/node') as HTMLElement
+    expect(wrapper).toBeTruthy()
+
+    const textName = video.querySelector('[data-port-label="Text*"]') as HTMLElement
+    const refName = video.querySelector('[data-port-label="First Frame"]') as HTMLElement
+    const outName = video.querySelector('[data-port-label="Video"]') as HTMLElement
+    for (const name of [textName, refName, outName]) {
+      expect(name).toBeTruthy()
+      expect(name.getAttribute('aria-hidden')).toBe('true')
+      expect(name.className).toContain('opacity-0')
+      expect(name.className).toContain('group-hover/node:opacity-100')
+      expect(name.className).toContain('group-focus-within/node:opacity-100')
+      expect(name.className).toContain('group-data-[selected]/node:opacity-100')
+      expect(name.firstElementChild?.className).not.toContain('opacity-60')
+      expect(name.firstElementChild?.className).toContain('group-has-[:hover]/port:underline')
+      expect(name.firstElementChild?.className).toContain('group-has-[:focus-visible]/port:underline')
+      expect(name.parentElement?.className).toContain('group/port')
+      expect(name.className).toContain('pointer-events-none')
+    }
+    expect(textName.style.color).toContain('--port-text')
+    expect(refName.style.color).toContain('--port-image')
+    expect(textName.style.left).toBe('0px')
+    expect(textName.style.transform).toContain('-100%')
+    expect(outName.style.color).toContain('--port-video-text')
+    expect(outName.style.right).toBe('0px')
+    expect(outName.style.transform).toContain('calc(100% + 14px)')
 
     const text = video.querySelector(
       '[data-handle="target Text required empty — click to add"]',
     ) as HTMLElement
-    fireEvent.mouseEnter(text)
-    const textName = video.querySelector('[data-port-label="Text*"]') as HTMLElement
-    expect(textName).toBeTruthy()
-    expect(textName.textContent).toBe('Text*')
-    expect(textName.style.color).toContain('--port-text')
-    expect(textName.style.left).toBe('0px')
-    expect(textName.style.transform).toContain('translate')
-    expect(video.querySelector('[data-port-label="First Frame"]')).toBeNull()
-
-    fireEvent.mouseLeave(text)
-    expect(video.querySelector('[data-port-label]')).toBeNull()
+    expect(text.className).toContain('!cursor-crosshair')
+    expect(text.getAttribute('tabindex')).toBe('0')
+    expect(text.hasAttribute('data-connected')).toBe(false)
     expect(text.getAttribute('aria-label')).toContain('Text')
-
-    const ref = video.querySelector(
-      '[data-handle="target First Frame empty — click to add"]',
-    ) as HTMLElement
-    fireEvent.focus(ref)
-    const refName = video.querySelector('[data-port-label="First Frame"]') as HTMLElement
-    expect(refName).toBeTruthy()
-    expect(refName.textContent).toBe('First Frame')
-    expect(refName.style.color).toContain('--port-image')
-    fireEvent.blur(ref)
-    expect(video.querySelector('[data-port-label]')).toBeNull()
   })
 
   it('colours text and reference ports differently on GPT Image 2.5 Flare', () => {
@@ -1016,8 +1031,11 @@ describe('Power Studio canvas', () => {
     const ref = image?.querySelector(
       '[data-handle="target Reference 1 empty — click to add"]',
     ) as HTMLElement | null
-    expect(text?.style.backgroundColor).toContain('--port-text')
-    expect(ref?.style.backgroundColor).toContain('--port-image')
+    expect(text?.style.borderColor).toContain('--port-text')
+    expect(ref?.style.borderColor).toContain('--port-image')
+    // The text port is wired from the starter prompt, so it is filled; the empty reference stays a ring.
+    expect(text?.hasAttribute('data-connected')).toBe(true)
+    expect(ref?.hasAttribute('data-connected')).toBe(false)
   })
 
   it('shows run needs in the inspector for the selected cube', () => {

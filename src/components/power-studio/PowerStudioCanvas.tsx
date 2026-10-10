@@ -79,6 +79,7 @@ import {
 } from './power-studio-clipboard'
 import {
   PORT_HEX,
+  PORT_TEXT_HEX,
   runRequirementsFor,
   type PortSpec,
 } from './power-studio-run-requirements'
@@ -176,6 +177,14 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
 const fieldClass =
   'nodrag nopan w-full rounded-control border border-input bg-background px-2.5 py-2 text-sm text-foreground accent-primary'
 
+/**
+ * Port dot + its name (ENG-1185, after Weavy).
+ * Rest: a hollow ring in the port colour; filled once connected. Names are hidden.
+ * Block hover or selected: every name shows at full colour, inputs left of the dot, the output right.
+ * Port hover / focus: the dot fills and grows, its name goes semibold + underlined. Cursor is a crosshair.
+ * A focused port (keyboard or tap) reveals every name, same as hover.
+ * All CSS (`group/node` on the block wrapper, `group/port` around each dot), so no per-port state.
+ */
 function PortHandle({
   kind,
   type,
@@ -185,6 +194,7 @@ function PortHandle({
   need = 'optional',
   label,
   empty,
+  connected = false,
   onEmptyClick,
 }: {
   kind: PortKind
@@ -195,77 +205,79 @@ function PortHandle({
   need?: 'required' | 'optional'
   label?: string
   empty?: boolean
+  connected?: boolean
   onEmptyClick?: (event: ReactMouseEvent) => void
 }) {
-  const [nameShown, setNameShown] = useState(false)
-  const showName = (event: { currentTarget: EventTarget }) => {
-    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
-    if (node && node.dataset.portLabelZ === undefined) {
-      node.dataset.portLabelZ = node.style.zIndex
-      node.style.zIndex = '1000'
-    }
-    setNameShown(true)
-  }
-  const hideName = (event: { currentTarget: EventTarget }) => {
-    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
-    if (node && node.dataset.portLabelZ !== undefined) {
-      node.style.zIndex = node.dataset.portLabelZ
-      delete node.dataset.portLabelZ
-    }
-    setNameShown(false)
-  }
   const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
   const color = PORT_HEX[kind]
-  const style: CSSProperties =
-    type === 'source'
-      ? { right: -6, top, backgroundColor: color, borderColor: 'hsl(var(--stage-card))' }
-      : { left: -6, top, backgroundColor: color, borderColor: need === 'required' ? color : 'hsl(var(--stage-card))' }
+  const style: CSSProperties = {
+    ...(type === 'source' ? { right: -5 } : { left: -5 }),
+    top,
+    borderColor: color,
+    ['--port-color' as string]: color,
+  }
   const visibleName = label ? `${label}${need === 'required' ? '*' : ''}` : ''
   return (
-    <>
+    // `contents` keeps the dot positioned against the block; the span only scopes hover to this port.
+    <span className="group/port contents">
       <Handle
         id={id}
         type={type}
         position={type === 'source' ? Position.Right : Position.Left}
+        data-connected={connected || undefined}
         className={cn(
-          '!h-3 !w-3 !rounded-full !border-2',
-          need === 'required' && type === 'target' && '!ring-2 !ring-offset-1',
-          empty && type === 'target' && 'cursor-pointer',
+          '!h-2.5 !w-2.5 !cursor-crosshair !rounded-full !border-2 !bg-stage-card',
+          'transition-[scale,background-color] [transition-duration:120ms] ease-out motion-reduce:transition-none',
+          'hover:!bg-[var(--port-color)] hover:[scale:1.2] focus-visible:!bg-[var(--port-color)] focus-visible:[scale:1.2]',
+          'data-[connected]:!bg-[var(--port-color)]',
+          // 24 × 24 hit area around the 10 px dot. `scale`, not `transform`: React Flow positions the dot with transform.
+          "after:absolute after:-inset-[7px] after:content-['']",
         )}
-        style={{
-          ...style,
-          ...(need === 'required' && type === 'target' ? { ['--tw-ring-color' as string]: color } : {}),
-        }}
+        style={style}
         aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
-        onMouseEnter={showName}
-        onMouseLeave={hideName}
-        onFocus={showName}
-        onBlur={hideName}
+        tabIndex={0}
         onClick={event => {
           if (type !== 'target' || !empty || !onEmptyClick) return
           event.stopPropagation()
           onEmptyClick(event)
         }}
       />
-      {visibleName && type === 'target' && nameShown ? (
+      {visibleName ? (
         <span
           aria-hidden
           data-port-label={visibleName}
-          className="pointer-events-none absolute whitespace-nowrap text-xs font-medium leading-none"
+          className={cn(
+            // Canvas-coloured backing so an edge running under the name never crosses the text.
+            'pointer-events-none absolute whitespace-nowrap rounded-sm bg-[hsl(var(--stage))] px-1 py-0.5 text-xs font-medium leading-none opacity-0',
+            'transition-opacity [transition-duration:120ms] ease-out motion-reduce:transition-none',
+            'group-hover/node:opacity-100 group-focus-within/node:opacity-100 group-data-[selected]/node:opacity-100',
+          )}
           style={{
-            left: 0,
+            ...(type === 'source' ? { right: 0 } : { left: 0 }),
             top,
-            color,
+            color: PORT_TEXT_HEX[kind],
             zIndex: 2,
-            transform: 'translate(-100%, calc(-100% - 14px))',
+            transform: type === 'source' ? 'translate(calc(100% + 14px), -50%)' : 'translate(calc(-100% - 14px), -50%)',
           }}
         >
-          {visibleName}
+          {/* Full colour (≥ 4.5:1). Weight + underline mark the active port. `:has` because `display: contents` does not match :hover. */}
+          <span className="decoration-current underline-offset-2 group-has-[:hover]/port:font-semibold group-has-[:hover]/port:underline group-has-[:focus-visible]/port:font-semibold group-has-[:focus-visible]/port:underline">
+            {visibleName}
+          </span>
         </span>
       ) : null}
-    </>
+    </span>
   )
 }
+
+/**
+ * Open (and re-fit) at 90–100% zoom: below that, 12 px block text renders under 11 px on screen
+ * (66% on a 1440 screen made it 8 px). Bigger canvases open partly off screen; people pan or zoom out.
+ */
+const FIT_VIEW_OPTIONS = { padding: 0.2, minZoom: 0.9, maxZoom: 1 }
+
+/** Output port name: what the block makes. */
+const OUTPUT_PORT_NAME: Record<PortKind, string> = { text: 'Text', image: 'Image', video: 'Video' }
 
 function optionChips(data: PowerNodeData): string | null {
   const parts: string[] = []
@@ -1060,7 +1072,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const faceTitle = faceTitleFor(data)
 
   return (
-    <div className={cn('relative', NODE_WIDTH[data.kind])}>
+    <div className={cn('group/node relative', NODE_WIDTH[data.kind])} data-selected={selected || undefined}>
       {inputs.map((port: PortSpec, index: number) => {
         const empty = !edges.some(edge => edge.target === id && edge.targetHandle === port.id)
         return (
@@ -1074,6 +1086,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             need={port.need}
             label={port.label}
             empty={empty}
+            connected={!empty}
             onEmptyClick={event =>
               openPortMenu({
                 nodeId: id,
@@ -1107,7 +1120,10 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       <div
         className={cn(
           'overflow-hidden rounded-card border bg-stage-card px-3 py-2.5 text-stage-foreground shadow-none',
-          selected ? 'border-stage-accent ring-1 ring-stage-accent/40' : 'border-stage-border',
+          'transition-colors [transition-duration:120ms] ease-out motion-reduce:transition-none',
+          selected
+            ? 'border-stage-accent ring-1 ring-stage-accent/40'
+            : 'border-[hsl(var(--stage-border)/var(--node-border-alpha,var(--stage-border-alpha,1)))] group-hover/node:border-[hsl(var(--stage-muted)/0.45)]',
         )}
       >
         <div className="flex items-center justify-between gap-2">
@@ -1306,7 +1322,13 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           </>
         ) : null}
       </div>
-      <PortHandle kind={output} type="source" id={output} label={undefined} />
+      <PortHandle
+        kind={output}
+        type="source"
+        id={output}
+        label={OUTPUT_PORT_NAME[output]}
+        connected={edges.some(edge => edge.source === id)}
+      />
     </div>
   )
 }
@@ -2149,7 +2171,7 @@ function TidyOverlapsOnce({
     const next = resolveBlockOverlaps(api.getNodes())
     if (!next) return
     onMove(next)
-    window.requestAnimationFrame(() => void api.fitView({ padding: 0.2 }))
+    window.requestAnimationFrame(() => void api.fitView(FIT_VIEW_OPTIONS))
   }, [api, initialized, onMove])
   return null
 }
@@ -3090,7 +3112,7 @@ export function PowerStudioCanvas({
                       setMenu({ screen, flow })
                     }}
                     fitView
-                    fitViewOptions={{ padding: 0.2 }}
+                    fitViewOptions={FIT_VIEW_OPTIONS}
                     proOptions={{ hideAttribution: true }}
                     deleteKeyCode={['Backspace', 'Delete']}
                     multiSelectionKeyCode="Shift"
@@ -3098,6 +3120,8 @@ export function PowerStudioCanvas({
                     elementsSelectable
                     snapToGrid
                     snapGrid={SNAP_GRID}
+                    // A hovered or selected block sits above its neighbours so its port names are never covered.
+                    className="[&_.react-flow\_\_node:hover]:!z-[1000] [&_.react-flow\_\_node.selected]:!z-[999]"
                   >
                     <Controls
                       showInteractive={false}
