@@ -51,9 +51,10 @@ const mocks = vi.hoisted(() => ({
   keep: vi.fn(async () => ({ videoUrl: 'https://cdn/src.mp4', storagePath: 'o/src.mp4', storageProvider: 'supabase' })),
   del: vi.fn(async (..._a: unknown[]) => undefined),
   frame: vi.fn(async (..._a: unknown[]): Promise<Buffer | null> => Buffer.from('frame')),
-  clean: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', costUsd: 0.016, called: true, cleared: { bands: [], corners: ['bottom_right'] } })),
+  // ENG-1177 — the checked clean-up runs on every fresh cover; by default it finds nothing to clean.
+  clean: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ png: null, note: null, attemptCosts: [], attempts: 0 })),
 }))
-vi.mock('../reel-cover-clean', async (orig) => ({ ...(await orig<typeof import('../reel-cover-clean')>()), cleanCoverFrame: mocks.clean, stillToClip: vi.fn(async () => undefined) }))
+vi.mock('../reel-cover-clean', async (orig) => ({ ...(await orig<typeof import('../reel-cover-clean')>()), cleanCheckedCover: mocks.clean, stillToClip: vi.fn(async () => undefined) }))
 const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 const cropMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
 /** ENG-1176 — a montage's other clips, by candidate id. */
@@ -372,14 +373,18 @@ describe('prepareReel', () => {
     }
     mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
     mocks.cover.mockResolvedValueOnce({ seconds: 6.4, png: Buffer.from('plain'), sharpness: 900 })
+    // Cleaned on the second try: each edit is its own cost row.
+    mocks.clean.mockResolvedValueOnce({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', attemptCosts: [0.016, 0.018], attempts: 2, cleared: { bands: [], corners: ['bottom_right'] } })
     mocks.frame.mockResolvedValueOnce(Buffer.from('source-frame')).mockResolvedValueOnce(Buffer.from('branded-cover'))
     try {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
       // The main action, in reel time (10.5 s in the clip, the reel starting at 4 s).
       expect((mocks.cover.mock.calls.at(-1) as unknown[])[3]).toBe(6.5)
+      // A fresh watch also hands the picker a look, for when the watch's moment is not in the reel.
+      expect(typeof (mocks.cover.mock.calls.at(-1) as unknown[])[5]).toBe('function')
       // The SOURCE frame at that moment is what gets cleaned (not the branded reel).
       expect((mocks.frame.mock.calls[0] as unknown[])[2]).toBeCloseTo(4 + 6.4)
-      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ mask: { bands: [], corners: ['bottom_right'] }, faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
+      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ frame: Buffer.from('source-frame'), watchMask: { bands: [], corners: ['bottom_right'] }, faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
       // The brand layer is drawn on the cleaned frame by the same renderer, headline shown.
       expect(mocks.render).toHaveBeenCalledTimes(2)
       expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 8, ownLogoCorners: [], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] })
@@ -389,7 +394,9 @@ describe('prepareReel', () => {
       expect(ready).toMatchObject({ cover_cleaned: true, cover_note: 'Cover cleaned of text and logos.', cover_source_seconds: 4 + 6.4 })
       expect(String(ready.cover_source_path)).toMatch(/^owner-1\/reel-cover-src-reel-1-/)
       // The clean-up's cost is on the reel (so it counts toward the $2 cap).
-      expect((ready.cost_refs as Array<{ external_id: string | null; cost_usd: number | null }>).some((r) => r.cost_usd === 0.016)).toBe(true)
+      const refs = ready.cost_refs as Array<{ external_id: string | null; cost_usd: number | null }>
+      expect(refs.find((r) => r.cost_usd === 0.016)?.external_id).toBe('item-1:reel-cover:1:1')
+      expect(refs.find((r) => r.cost_usd === 0.018)?.external_id).toBe('item-1:reel-cover:1:1:retry1')
     } finally {
       candidateRow.value = null
     }
@@ -422,14 +429,15 @@ describe('prepareReel', () => {
     expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: 'The cleaned cover is outside the new trim, so the plain frame is used.' })
   })
 
-  it('ENG-1177 — a clean frame needs no clean-up (no model call); a refused clean-up keeps the plain frame with the reason', async () => {
+  it('ENG-1177 — a frame the watch saw nothing on is still looked at; nothing found = the plain frame, no note; a refused clean-up keeps the plain frame with the reason', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
-    expect(mocks.clean).not.toHaveBeenCalled()
+    // The watch found nothing, but the frame is checked anyway (it missed "to be continued" and LED boards on 4cca57f0).
+    expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ watchMask: null }))
     expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: null })
 
     mocks.watch.mockResolvedValueOnce({ ...okWatch, analysis: { ...okWatch.analysis, ownLogoCorners: ['top_left'] } })
-    mocks.clean.mockResolvedValueOnce({ png: null, note: 'The clean-up changed a face, so the plain frame is used.', costUsd: 0.016, called: true })
+    mocks.clean.mockResolvedValueOnce({ png: null, note: 'The clean-up changed a face, so the plain frame is used.', attemptCosts: [0.016], attempts: 1 })
     mocks.claim.mockResolvedValueOnce({ ...REEL })
     expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
     expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: 'The clean-up changed a face, so the plain frame is used.' })

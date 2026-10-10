@@ -44,8 +44,9 @@ import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel
 import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { writeReelCopy } from './reel-copy'
 import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageClutter, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
-import { pickCoverFrame } from './reel-cover'
-import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, cleanCoverFrame, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
+import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
+import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
+import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
@@ -118,7 +119,12 @@ const COVER_EDIT_MIN_MS = 45_000
 const COVER_EDIT_MAX_MS = 90_000
 const COVER_STILL_RENDER_MS = 30_000
 const COVER_SLACK_MS = 15_000
-const COVER_CLEAN_NEEDS_MS = COVER_EDIT_MIN_MS + COVER_STILL_RENDER_MS + AFTER_RENDER_MS + COVER_SLACK_MS
+// ENG-1177 — and a look before the clean-up and one after it.
+const COVER_CLEAN_NEEDS_MS = COVER_EDIT_MIN_MS + 2 * COVER_LOOK_MIN_MS + COVER_STILL_RENDER_MS + AFTER_RENDER_MS + COVER_SLACK_MS
+/** The look that picks the main-action frame, when the watch's moment is not in the reel. */
+const COVER_PICK_MS = 20_000
+/** What that look is assumed to cost before it runs (Gemini Flash, eight small frames: well under a cent). */
+const COVER_PICK_ESTIMATE_USD = 0.01
 const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
 
 export type PrepareReelOutcome =
@@ -683,8 +689,9 @@ export async function prepareReel(
       window.endSeconds - window.startSeconds,
       context.style.recipe?.headline.timing === 'first_seconds' ? context.style.recipe.headline.seconds : Infinity,
     )
-    // ENG-1177 — the cover: at the moment the watch named as the main action, cleaned of the clip's
-    // own text and logos, then checked; the brand layer is drawn on the cleaned frame as on the video.
+    // ENG-1177 — the cover: at the moment the watch named as the main action, cleaned of what was
+    // added on top of the video and of board advertising, then checked (a look must find nothing
+    // left); the brand layer is drawn on the cleaned frame as on the video.
     // Only a fresh watch (a first make, a swapped clip) speaks this window's timeline: a reviewer's
     // later change re-brands the cleaned frame kept at the first make (no second clean-up), and a
     // montage is not cleaned (its clips' text would need mapping onto the montage canvas).
@@ -698,7 +705,37 @@ export async function prepareReel(
       ? keptCover.seconds - window.startSeconds
       : freshWatch && typeof analysis?.main_action_seconds === 'number' ? analysis.main_action_seconds - timeline.start : null
     const subtitleSpansOn = rendered.subtitles && 'spans' in rendered.subtitles ? rendered.subtitles.spans : []
-    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir, mainAction, subtitleSpansOn)
+    // ENG-1177 — every cover look is paid for like the clean-up itself (so it counts toward the $2 cap).
+    const recordCoverLook = async (looked: LookResult<unknown>) => {
+      if (!looked.called) return
+      const completion = looked.completion
+      const recorded = completion
+        ? await recordOpenRouterCost(service, {
+          workspaceId: reel.client_workspace_id,
+          actorUserId: context.ownerUserId,
+          operation: COVER_CLEAN_LEDGER_OPERATION,
+          completion,
+          planItemId: reel.plan_item_id,
+        }).catch(() => ({ recorded: false as const }))
+        : { recorded: false as const }
+      costRefs.push({ provider: 'openrouter', externalId: completion?.requestId ?? null, costUsd: completion?.costUsd ?? null, recorded: recorded.recorded })
+      await saveCosts()
+    }
+    // ENG-1177 — when the watch's moment is not in this reel (on 4cca57f0 it named 350 s of a 285 s
+    // clip), a look picks the frame that shows the main action; sharpness alone chose a player resting.
+    // The day's video spend, read once for the cover's paid looks and clean-up (a chat reel has no cap).
+    const coverSpend = freshWatch
+      ? (chat ? { totalUsd: 0 } : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string).catch(() => null))
+      : null
+    const chooseAction: ChooseActionFrame | undefined = coverSpend && !overVideoBudget({ totalUsd: coverSpend.totalUsd + COVER_PICK_ESTIMATE_USD })
+      && timeLeft() >= COVER_PICK_MS + COVER_STILL_RENDER_MS + AFTER_RENDER_MS
+      ? async (frames) => {
+        const picked = await pickActionFrame(frames, analysis?.story_point || headline || '', { timeoutMs: COVER_PICK_MS })
+        await recordCoverLook(picked)
+        return picked.value
+      }
+      : undefined
+    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir, mainAction, subtitleSpansOn, chooseAction)
     let coverPng = cover?.png ?? null
     let coverCleaned = false
     // The cover's place in the reel (sent with the image, and alone where a platform takes no image).
@@ -723,43 +760,51 @@ export async function prepareReel(
           ? { ...analysis, clutter: shiftBands(analysis.clutter ?? [], timeline.crop) }
           : analysis
       const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds) : null
-      if (mask) {
-        const spendNow = chat ? { totalUsd: 0 } : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string).catch(() => null)
-        const frame = timeLeft() >= COVER_CLEAN_NEEDS_MS && spendNow && !overVideoBudget({ totalUsd: spendNow.totalUsd + COVER_CLEAN_ESTIMATE_USD })
-          ? await extractClipFrame(source.path, join(workDir, 'cover-source.png'), window.startSeconds + cover.seconds)
-          : null
-        // Sized AFTER the frame grab: the clean-up only starts with room for the cover's render and the store after it.
-        const editMs = Math.min(COVER_EDIT_MAX_MS, timeLeft() - COVER_STILL_RENDER_MS - AFTER_RENDER_MS - COVER_SLACK_MS)
-        if (!spendNow || overVideoBudget({ totalUsd: (spendNow?.totalUsd ?? Infinity) + COVER_CLEAN_ESTIMATE_USD })) {
-          coverNote = "Today's video budget is nearly used, so the cover was not cleaned."
-        } else if (!frame || editMs < COVER_EDIT_MIN_MS) {
-          coverNote = 'There was no time to clean the cover, so the plain frame is used.'
-        } else {
-          const cleaned = await cleanCoverFrame({
-            frame,
-            mask,
-            faces: analysis?.keepClear ?? [],
-            timeoutMs: editMs,
-            workspaceId: reel.client_workspace_id,
-            planItemId: reel.plan_item_id,
-          })
-          if (cleaned.called) {
-            const coverKey = `${costKey}:reel-cover:${reel.version}:${reel.attempts}`
-            const recorded = cleaned.costUsd !== null
-              ? await recordOpenRouterCost(service, {
-                workspaceId: reel.client_workspace_id,
-                actorUserId: context.ownerUserId,
-                operation: COVER_CLEAN_LEDGER_OPERATION,
-                completion: { costUsd: cleaned.costUsd, requestId: coverKey },
-                planItemId: reel.plan_item_id,
-              }).catch(() => ({ recorded: false as const }))
-              : { recorded: false as const }
-            costRefs.push({ provider: 'openrouter', externalId: recorded.recorded ? coverKey : null, costUsd: cleaned.costUsd, recorded: recorded.recorded })
-            await saveCosts()
-          }
-          coverNote = cleaned.note
-          if (cleaned.png) cleanedFrame = { png: cleaned.png, cleared: cleaned.cleared ?? { bands: [], corners: [] }, sourceSeconds: window.startSeconds + cover.seconds }
+      // ENG-1177 — the frame is looked at even when the watch saw nothing on it: the watch missed the
+      // creator's "to be continued……" and the LED boards on 4cca57f0 (10 Oct).
+      const affordable = coverSpend !== null && !overVideoBudget({ totalUsd: coverSpend.totalUsd + COVER_PICK_ESTIMATE_USD + COVER_CLEAN_ESTIMATE_USD })
+      const frame = timeLeft() >= COVER_CLEAN_NEEDS_MS && affordable
+        ? await extractClipFrame(source.path, join(workDir, 'cover-source.png'), window.startSeconds + cover.seconds)
+        : null
+      if (!affordable) {
+        if (mask) coverNote = "Today's video budget is nearly used, so the cover was not cleaned."
+      } else if (!frame) {
+        if (mask) coverNote = 'There was no time to clean the cover, so the plain frame is used.'
+      } else {
+        const cleaned = await cleanCheckedCover({
+          frame,
+          watchMask: mask,
+          faces: analysis?.keepClear ?? [],
+          look: async (png, timeoutMs) => {
+            const looked = await lookAtCover(png, { timeoutMs })
+            await recordCoverLook(looked)
+            return looked.value
+          },
+          // The clean-up only runs with room for the cover's render and the store after it.
+          editMsLeft: () => timeLeft() - COVER_STILL_RENDER_MS - AFTER_RENDER_MS - COVER_SLACK_MS,
+          minEditMs: COVER_EDIT_MIN_MS,
+          maxEditMs: COVER_EDIT_MAX_MS,
+          workspaceId: reel.client_workspace_id,
+          planItemId: reel.plan_item_id,
+        })
+        // One cost row per image edit (the second try has its own key), so a known cost is never lost
+        // to an unknown one beside it.
+        for (const [n, costUsd] of cleaned.attemptCosts.entries()) {
+          const coverKey = `${costKey}:reel-cover:${reel.version}:${reel.attempts}${n > 0 ? `:retry${n}` : ''}`
+          const recorded = costUsd !== null
+            ? await recordOpenRouterCost(service, {
+              workspaceId: reel.client_workspace_id,
+              actorUserId: context.ownerUserId,
+              operation: COVER_CLEAN_LEDGER_OPERATION,
+              completion: { costUsd, requestId: coverKey },
+              planItemId: reel.plan_item_id,
+            }).catch(() => ({ recorded: false as const }))
+            : { recorded: false as const }
+          costRefs.push({ provider: 'openrouter', externalId: recorded.recorded ? coverKey : null, costUsd, recorded: recorded.recorded })
         }
+        if (cleaned.attemptCosts.length > 0) await saveCosts()
+        coverNote = cleaned.note
+        if (cleaned.png) cleanedFrame = { png: cleaned.png, cleared: cleaned.cleared ?? { bands: [], corners: [] }, sourceSeconds: window.startSeconds + cover.seconds }
       }
     }
     if (cleanedFrame) {
