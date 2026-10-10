@@ -3,10 +3,14 @@
  * ENG-1177 (10 Oct, reel 4cca57f0) — the cover shows the main action: the frame at the moment the
  * watch named comes first and sharpness only breaks a tie; when that moment is not in the reel (the
  * watch named 350 s of a 285 s clip) a look picks the frame showing it, not the sharpest frame.
+ *
+ * ENG-1231 (10 Oct, reel 7ec20986) — subtitles covered 7 of the 8 evenly spaced samples, so the look
+ * was never asked and the one clear sample (a soft helmet close-up) became the cover; the shot sat in
+ * a 0.2 s gap between two subtitles. The samples now go into those gaps.
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { NEAR_SHARPNESS_SHARE, actionFrameAmong, nearestActionFrame } from '../reel-cover'
+import { NEAR_SHARPNESS_SHARE, actionFrameAmong, coverSampleTimes, coverTimesBetween, nearestActionFrame } from '../reel-cover'
 import { describeMarks, parseActionPick, parseCoverLook, pickActionFrame } from '../cover-look'
 import { REEL_WATCH_SYSTEM } from '../reel-watch'
 
@@ -72,6 +76,43 @@ describe('the main action when the watch\'s moment is not in the reel', () => {
     expect(REEL_WATCH_SYSTEM).toMatch(/main_action_seconds: inside your window, the moment the main action HAPPENS/)
     expect(REEL_WATCH_SYSTEM).toMatch(/the shot, goal, catch, wicket or six itself/)
     expect(REEL_WATCH_SYSTEM).toMatch(/Sharpness matters only between equally good moments/)
+  })
+})
+
+describe('ENG-1231: samples between the subtitles', () => {
+  // Reel 7ec20986's subtitle spans (26.5 s): only the gaps between cues are clear.
+  const spans = [
+    [0.03, 1.05], [1.05, 2.05], [2.05, 3.03], [3.03, 3.65], [3.77, 4.55], [4.55, 6.01], [6.21, 7.69], [7.69, 9.19], [9.35, 9.97],
+    [9.97, 11.81], [11.81, 12.97], [15.95, 18.21], [18.21, 18.89], [18.89, 20.11], [20.31, 21.61], [21.61, 22.45], [22.45, 23.21],
+    [23.77, 24.61], [24.61, 25.35], [25.81, 26.7],
+  ].map(([from, to]) => ({ from, to }))
+  const clear = (t: number) => !spans.some((span) => t >= span.from - 0.05 && t <= span.to + 0.05)
+
+  it('the evenly spaced samples left one clear frame on reel 7ec20986: the look was never asked', () => {
+    expect(coverSampleTimes(26.5).filter(clear)).toEqual([15.07])
+  })
+
+  it('every gap gets a frame — the shot in the 0.2 s gap at 20.2 s too — and none has a subtitle on it', () => {
+    const times = coverTimesBetween(26.5, spans)
+    expect(times).toEqual([6.11, 9.27, 13.74, 14.46, 15.18, 20.21, 23.49, 25.58])
+    expect(times.every(clear)).toBe(true)
+  })
+
+  it('a gap narrower than a frame is no gap; no gap at all = none', () => {
+    expect(coverTimesBetween(10, [{ from: 0, to: 5 }, { from: 5.12, to: 10 }])).toEqual([])
+    expect(coverTimesBetween(10, [{ from: 0, to: 10 }])).toEqual([])
+  })
+
+  it('more gaps than samples: spread across the reel, first and last kept', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ from: i, to: i + 0.8 }))
+    const times = coverTimesBetween(20, many, 4)
+    expect(times).toHaveLength(4)
+    expect(times[0]).toBeLessThan(1.1)
+    expect(times[3]).toBeGreaterThan(18.8)
+  })
+
+  it('fewer gaps than samples: the widest gap takes the rest', () => {
+    expect(coverTimesBetween(20, [{ from: 0, to: 4 }, { from: 4.5, to: 10 }, { from: 18, to: 20 }], 4)).toEqual([4.25, 12.03, 14, 15.98])
   })
 })
 
