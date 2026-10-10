@@ -14,8 +14,11 @@ import {
   resolveModelImageUrl,
   resolveModelResolution,
   resolveStrictFrameRatio,
-  SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS,
+  SEEDANCE_EXTEND_MAX_CLIP_SECONDS,
+  seedanceReferenceLimits,
+  seedanceReferenceVideoHoldSeconds,
   WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
+  type SeedanceReferenceLimits,
   validateVideoModelMediaShape,
   type ModelId,
   type Provider,
@@ -99,7 +102,9 @@ function stringArrayOption(options: Record<string, unknown>, key: string): strin
 
 function normalizeSeedanceReferences(
   options: Record<string, unknown>,
-  extend = false,
+  limits: SeedanceReferenceLimits,
+  /** The clip an extend or edit works on: 4–30 s, per BytePlus's Seedance 2.5 task rules. */
+  clipTask: 'extend' | 'edit' | null = null,
   allowFramesWithReferences = false,
 ): VideoNormalizationResult | Seedance2Reference[] {
   if (!Array.isArray(options.references)) return []
@@ -126,10 +131,11 @@ function normalizeSeedanceReferences(
     if (ref.type !== expectedType) return invalid('invalid_media', 'Reference type does not match its role')
     if (role === 'reference_video' && (
       typeof ref.durationSec !== 'number' || !Number.isFinite(ref.durationSec)
-      || ref.durationSec < (extend ? 4 : 2) || ref.durationSec > (extend ? 30 : 15)
-    )) return invalid('invalid_media', extend
-      ? 'The clip to extend must be between 4 and 30 seconds'
-      : 'Reference video duration must be between 2 and 15 seconds')
+      || ref.durationSec < (clipTask ? 4 : limits.minVideoSec)
+      || ref.durationSec > (clipTask ? SEEDANCE_EXTEND_MAX_CLIP_SECONDS : limits.maxVideoSec)
+    )) return invalid('invalid_media', clipTask
+      ? `The clip to ${clipTask} must be between 4 and ${SEEDANCE_EXTEND_MAX_CLIP_SECONDS} seconds`
+      : `Reference video duration must be between ${limits.minVideoSec} and ${limits.maxVideoSec} seconds`)
 
     if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
     if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
@@ -145,12 +151,14 @@ function normalizeSeedanceReferences(
   }
 
   if (!allowFramesWithReferences && hasFirstLastFrame && hasReferenceRoles) return invalid('invalid_media', 'First/last frame mode and multimodal reference mode cannot be combined')
-  if (imageCount > 9) return invalid('invalid_media', 'Maximum 9 reference images allowed')
-  if (videoCount > 3) return invalid('invalid_media', 'Maximum 3 reference videos allowed')
-  if (audioCount > 3) return invalid('invalid_media', 'Maximum 3 reference audio files allowed')
-  if (refs.length > 12) return invalid('invalid_media', 'Maximum 12 total references allowed')
+  if (imageCount > limits.maxImages) return invalid('invalid_media', `Maximum ${limits.maxImages} reference images allowed`)
+  if (videoCount > limits.maxVideos) return invalid('invalid_media', `Maximum ${limits.maxVideos} reference videos allowed`)
+  if (audioCount > limits.maxAudio) return invalid('invalid_media', `Maximum ${limits.maxAudio} reference audio files allowed`)
+  if (refs.length > limits.maxTotal) return invalid('invalid_media', `Maximum ${limits.maxTotal} total references allowed`)
   const totalVideoSeconds = normalized.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
-  if (!extend && totalVideoSeconds > 15) return invalid('invalid_media', 'Combined reference video duration must not exceed 15 seconds')
+  if (!clipTask && totalVideoSeconds > limits.maxTotalVideoSec) {
+    return invalid('invalid_media', `Combined reference video duration must not exceed ${limits.maxTotalVideoSec} seconds`)
+  }
   if (audioCount > 0 && imageCount === 0 && videoCount === 0) return invalid('invalid_media', 'Audio references require at least one image or video')
   return normalized
 }
@@ -207,9 +215,23 @@ export function normalizeVideoSubmission(
 
   const isSeedance2Model = isSeedance2(model)
   const extend = options.omniReferenceTaskType === 'extend'
-  const referencesResult = isSeedance2Model ? normalizeSeedanceReferences(options, extend) : []
+  // BytePlus's edit task is Seedance 2.5 only (ENG-1155).
+  const edit = model === 'seedance-2-5' && options.omniReferenceTaskType === 'edit'
+  const referencesResult = isSeedance2Model
+    ? normalizeSeedanceReferences(options, seedanceReferenceLimits(model), extend ? 'extend' : edit ? 'edit' : null)
+    : []
   if (!Array.isArray(referencesResult)) return referencesResult
   const references = referencesResult
+  const referenceVideoCount = references.filter(ref => ref.role === 'reference_video').length
+  // ENG-1155: Seedance refuses an edit whose length or shape is not the clip's own.
+  if (edit && referenceVideoCount !== 1) {
+    return invalid('invalid_media', 'An edit needs exactly one video clip')
+  }
+  // An extend is one clip. The total-length cap is skipped for that task, so extra clips
+  // would be billed past the 30 s hold (ENG-1193).
+  if (extend && referenceVideoCount !== 1) {
+    return invalid('invalid_media', 'An extend needs exactly one video clip')
+  }
   const seedanceDraftPreview = context.seedanceDraftPreview === true && model === 'seedance-2-5'
   const resolution = seedanceDraftPreview
     ? '480p'
@@ -224,7 +246,7 @@ export function normalizeVideoSubmission(
   const rawDuration = Number(options.duration ?? 5)
   let duration = isKlingMotion
     ? klingMotionCapSeconds(options.characterOrientation)
-    : (isSeedance2Model && rawDuration === -1)
+    : (isSeedance2Model && (rawDuration === -1 || edit))
       ? -1
       : Math.min(Math.max(Math.round(rawDuration), min), max)
   const maxQuantity = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
@@ -239,12 +261,15 @@ export function normalizeVideoSubmission(
   let providerOptions: Record<string, unknown>
   if (modelConfig.provider === 'byteplus' && isSeedance2Model) {
     const validRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive']
-    const requestedRatio = extend ? 'adaptive' : (validRatios.includes(options.ratio as string) ? options.ratio as string : 'adaptive')
+    const keepsClipShape = extend || edit
+    const requestedRatio = keepsClipShape ? 'adaptive' : (validRatios.includes(options.ratio as string) ? options.ratio as string : 'adaptive')
     providerOptions = {
-      ratio: extend ? 'adaptive' : resolveStrictFrameRatio(model, requestedRatio, references),
+      ratio: keepsClipShape ? 'adaptive' : resolveStrictFrameRatio(model, requestedRatio, references),
       duration, resolution,
       generate_audio: generateAudio, watermark: false, references,
       ...(extend ? { omni_reference_task_type: 'extend' } : {}),
+      // BytePlus checks an edit's rules (one 4–30 s clip, adaptive, -1) before it creates the task.
+      ...(edit ? { omni_reference_task_type: 'edit' } : {}),
     }
     referencedUploads.push(...references.map(({ url, type, durationSec }) => ({ url, type, ...(durationSec !== undefined && { durationSec }) })))
   } else if (modelConfig.provider === 'byteplus') {
@@ -294,7 +319,7 @@ export function normalizeVideoSubmission(
     }
   } else if (modelConfig.provider === 'minimax') {
     const h3Mode = 'minimaxH3' in modelConfig ? modelConfig.minimaxH3 : 'frames'
-    const parsed = normalizeSeedanceReferences(options, false, true)
+    const parsed = normalizeSeedanceReferences(options, seedanceReferenceLimits(model), null, true)
     if (!Array.isArray(parsed)) return parsed
     const roleCount = (role: Seedance2ReferenceRole) => parsed.filter(ref => ref.role === role).length
     if (roleCount('first_frame') > 1 || roleCount('last_frame') > 1) {
@@ -389,13 +414,15 @@ export function normalizeVideoSubmission(
   const billableDuration = duration === -1 ? max : duration
   const seedance25Tier = model === 'seedance-2-5' ? classifySeedance25InputTier(references) : undefined
   const referenceVideoDuration = references.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
-  // ENG-1142: a reference clip is billed on clip seconds + new seconds. Seedance 2.0 and Wan 3.0
-  // R2V hold the clip at its provider cap; the reconcile settles to the real seconds.
+  // ENG-1142: a reference clip is billed on clip seconds + new seconds. Seedance and Wan 3.0 R2V
+  // hold the clip at the model's cap, never the claimed length (ENG-1193); the reconcile settles
+  // to the real tokens.
+  const seedanceClipHoldSeconds = seedanceReferenceVideoHoldSeconds(model, extend || edit)
   const wan3HasReferenceVideo = model === 'wan3.0-r2v' && Array.isArray(options.media)
     && options.media.some(entry => !!entry && typeof entry === 'object'
       && ((entry as Record<string, unknown>).type === 'video' || (entry as Record<string, unknown>).type === 'reference_video'))
   const holdSeconds = references.some(ref => ref.role === 'reference_video')
-    ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS
+    ? seedanceClipHoldSeconds
     : wan3HasReferenceVideo ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration
   const perVideoCost = isGenjutsu
     ? genjutsuCreditCost(resolution, duration)
@@ -403,7 +430,7 @@ export function normalizeVideoSubmission(
     ? calculateSeedance25ReservationCredits(
       billableDuration,
       seedance25Tier,
-      context.pricingMode === 'auto_conservative' && seedance25Tier === 'with-reference-video' ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration,
+      seedance25Tier === 'with-reference-video' ? seedanceClipHoldSeconds : 0,
       seedance25BillableResolution(resolution),
     )
     // Kling: sound costs ~50% more; the hold and the reconcile read the same flag.

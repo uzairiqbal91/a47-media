@@ -79,13 +79,30 @@ describe('estimateVideoRunCredits', () => {
     expect(withVid.credits).toBeGreaterThanOrEqual(without.credits)
   })
 
-  it('prices an extend from the source clip plus the new seconds', () => {
+  it('shows the same 30 s clip hold the server takes for a Seedance 2.5 reference (ENG-1193)', () => {
+    const data = createDataFromCatalogEntry(findCatalogEntry('video-seedance-2-5')!)
+    data.options = { ...data.options, duration: 5, resolution: '720p' }
+    const estimate = estimateVideoRunCredits(data, { hasWiredVideo: true })
+    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'with-reference-video', 30, '720p'))
+  })
+
+  it('holds an extend at the 30 s clip cap plus the new seconds', () => {
     const entry = findCatalogEntry('video-seedance-2-5')!
     const data = createDataFromCatalogEntry(entry)
     data.options = { ...data.options, extendTask: true, duration: 5, resolution: '480p' }
     const estimate = estimateVideoRunCredits(data, { sourceSeconds: 12 })
-    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'with-reference-video', 12, '480p'))
+    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'with-reference-video', 30, '480p'))
     expect(estimate?.detail).toMatch(/12 s clip/)
+  })
+})
+
+describe('edit estimate (ENG-1155)', () => {
+  it('holds an edit like any -1 job: the 30 s maximum plus the clip at its 30 s cap (ENG-1193)', () => {
+    const data = createDataFromCatalogEntry(findCatalogEntry('video-seedance-2-5')!)
+    data.options = { ...data.options, duration: 5, resolution: '720p' }
+    const estimate = estimateVideoRunCredits(data, { hasWiredVideo: true, editing: true, sourceSeconds: 13.6 })
+    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(30, 'with-reference-video', 30, '720p'))
+    expect(estimate?.detail).toMatch(/as long as your clip/)
   })
 })
 

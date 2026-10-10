@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
+  byteplusFailureMessage,
   classifySeedance25InputTier,
   isAllowedVideoUrl,
   seedance2OptionsFromStored,
@@ -19,6 +20,7 @@ import {
   type Seedance2Reference,
 } from '@/lib/ai/ai-video-providers'
 import { AI_VIDEO_MODELS, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
+import { SEEDANCE_EDIT_REFUSAL_MESSAGE } from '@/lib/power-studio/video-extend'
 
 const seedanceReference = (role: Seedance2Reference['role']): Seedance2Reference => ({
   type: role === 'reference_video' ? 'video' : role === 'reference_audio' ? 'audio' : 'image',
@@ -192,6 +194,32 @@ describe('seedance2OptionsFromStored', () => {
       omniReferenceTaskType: 'extend',
       ratio: 'adaptive',
     })
+  })
+})
+
+describe('Seedance edit (ENG-1155)', () => {
+  it('keeps a stored edit, opens the prompt with it, and flags it for BytePlus', async () => {
+    const stored = seedance2OptionsFromStored({ omni_reference_task_type: 'edit', ratio: 'adaptive', duration: -1 })
+    expect(stored).toMatchObject({ omniReferenceTaskType: 'edit', duration: -1, ratio: 'adaptive' })
+    const fetchMock = mockSuccessfulSeedanceSubmission()
+    await submitSeedance2Job(
+      SEEDANCE_2_5_MODEL_ID,
+      'swap the background',
+      { ...stored, ratio: '9:16', references: [seedanceReference('reference_video')] },
+      'test-api-key',
+    )
+    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))
+    expect(body.content.at(-1)).toEqual({ type: 'text', text: 'Edit @Video 1: swap the background' })
+    expect(body).toMatchObject({ duration: -1, ratio: 'adaptive', omni_reference_task_type: 'edit' })
+  })
+
+  it('stores BytePlus\'s long edit refusal as one sentence under 200 characters', () => {
+    const raw = 'The parameter `duration` specified in the request is not valid. Seedance identified your task as video editing based on your prompt. For this task type, the output ratio and duration follow the input video.'
+    const stored = byteplusFailureMessage(raw)
+    expect(stored).toBe(SEEDANCE_EDIT_REFUSAL_MESSAGE)
+    expect(stored.length).toBeLessThanOrEqual(200)
+    expect(byteplusFailureMessage('x'.repeat(300))).toHaveLength(200)
+    expect(byteplusFailureMessage('Content blocked')).toBe('Content blocked')
   })
 })
 

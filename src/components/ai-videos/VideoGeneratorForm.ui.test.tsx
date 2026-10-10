@@ -558,7 +558,7 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     expect(await screen.findByRole('img', { name: 'First frame' })).toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: 'References' }))
     expect(screen.queryByRole('img', { name: 'First frame' })).not.toBeInTheDocument()
-    expect(screen.getByText('0 of 12')).toBeInTheDocument()
+    expect(screen.getByText('0 of 50')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^Generate/ }))
     expect(onSubmit.mock.calls[0]?.[0]?.options.references).toBeUndefined()
   })

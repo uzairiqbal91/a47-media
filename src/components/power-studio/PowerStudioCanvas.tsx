@@ -95,6 +95,11 @@ import {
   runVideoGeneration,
   pollVideoGenerationIds,
   bridgeSeedanceImageReferences,
+  canvasCanEditClip,
+  isSeedanceEditRefusal,
+  referenceVideoLimitMessage,
+  SEEDANCE_EDIT_REFUSAL_TOAST,
+  seedanceEditState,
   canvasRatioLockedAdaptive,
   canvasSettingChoiceLabel,
   hideCanvasVideoSetting,
@@ -129,10 +134,12 @@ import {
   settleNewBlocks,
 } from './power-studio-layout'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
+import { readsAsSeedanceEdit } from '@/lib/power-studio/video-extend'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { useCostPreview } from '@/components/usage/UsageCostHint'
-import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { seedanceReferenceVideoHoldSeconds } from '@/lib/ai/ai-video-models'
+import { seedanceChargedSeconds } from '@/lib/ai/seedance-draft'
 import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
@@ -280,9 +287,19 @@ const FIT_VIEW_OPTIONS = { padding: 0.2, minZoom: 0.9, maxZoom: 1 }
 /** Output port name: what the block makes. */
 const OUTPUT_PORT_NAME: Record<PortKind, string> = { text: 'Text', image: 'Image', video: 'Video' }
 
-function optionChips(data: PowerNodeData): string | null {
+/** A clip on a Reference port, which a Seedance block can edit (ENG-1155). */
+function referenceVideoWired(nodeId: string, nodes: PowerStudioNode[], edges: Edge[]): boolean {
+  return edges.some(edge => {
+    if (edge.target !== nodeId || !isReferenceHandle(edge.targetHandle)) return false
+    const source = nodes.find(node => node.id === edge.source)
+    return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
+  })
+}
+
+function optionChips(data: PowerNodeData, editing: boolean): string | null {
   const parts: string[] = []
-  if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
+  if (editing) parts.push('Edit · clip length')
+  else if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
   if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
   if (typeof data.options.quality === 'string') parts.push(String(data.options.quality))
   if (typeof data.options.size === 'string') parts.push(String(data.options.size))
@@ -998,7 +1015,6 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     patchNode(id, { status: 'idle' })
   }
 
-  const chips = optionChips(data)
   const promptTarget = data.kind === 'prompt' ? resolvePromptChatTarget(id, flowNodes, edges) : null
   const promptDirectionChip = promptTarget
     ? promptTarget.modelId !== 'auto'
@@ -1021,10 +1037,16 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     const source = flowNodes.find(node => node.id === edge.source)
     return source ? NODE_OUTPUT_KIND[(source.data as PowerNodeData).kind] === 'video' : false
   })
-  const sourceSeconds = data.options.extendTask === true || (data.modelId != null && isGenjutsuModel(data.modelId))
+  const editing = seedanceEditState(
+    data.options,
+    effectivePrompt,
+    canvasCanEditClip(data.modelId, data.catalogId, data.options, hasWiredVideo),
+  ).on
+  const sourceSeconds = editing || data.options.extendTask === true || (data.modelId != null && isGenjutsuModel(data.modelId))
     ? wiredVideoDurationSec(id, flowNodes, edges)
     : null
-  const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds })
+  const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds, editing })
+  const chips = optionChips(data, editing)
   // ENG-1142 (b): "about X% of your week" for a Run above 2% of it.
   const weekPreview = useCostPreview(creditEstimate?.credits)
   const canRunImage = data.kind === 'imageGen'
@@ -1216,7 +1238,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 ? 'We lost track of this run. Check Library before you run it again.'
                 : showPromptPlaceholder
                   ? 'Connect a Prompt, or type one in the Inspector.'
-                  : "Didn't work. Try again."}
+                  : editing && data.options.editTaskSource === 'seedance'
+                    ? 'Seedance read this as an edit. Edit the clip is now on. Try again.'
+                    : "Didn't work. Try again."}
             </p>
           </div>
         ) : showRunModel && runBusy && mediaKind ? (
@@ -1385,6 +1409,7 @@ function VideoOptionFields({
   promote1080,
   hasStartFrame,
   lockRatio,
+  editing = false,
 }: {
   modelId: string
   options: Record<string, PowerNodeOptionValue>
@@ -1392,6 +1417,8 @@ function VideoOptionFields({
   promote1080?: { label: string; busy: boolean; onClick: () => void } | null
   hasStartFrame: boolean
   lockRatio: boolean
+  /** An edit takes the clip's own length and shape (ENG-1155). */
+  editing?: boolean
 }) {
   if (!(modelId in AI_VIDEO_MODELS)) return null
   const specs = AI_VIDEO_MODELS[modelId as ModelId].options as Record<
@@ -1413,6 +1440,7 @@ function VideoOptionFields({
     <div className="grid gap-3">
       {Object.entries(specs).map(([key, spec]) => {
         if (key === 'duration' && isGenjutsuModel(modelId)) return null
+        if (editing && (key === 'duration' || key === 'ratio')) return null
         if (hideCanvasVideoSetting(modelId, key, spec, hasStartFrame)) return null
         const value = lockRatio && key === 'ratio' ? 'adaptive' : (options[key] ?? spec.default)
         if (spec.type === 'boolean') {
@@ -2348,6 +2376,10 @@ export function PowerStudioCanvas({
   const ignoreNextPaneClickRef = useRef(false)
 
   const selected = useMemo(() => nodes.find(node => node.id === selectedId) ?? null, [nodes, selectedId])
+  const selectedCanEdit = selected?.data.kind === 'videoGen'
+    && canvasCanEditClip(selected.data.modelId, selected.data.catalogId, selected.data.options, referenceVideoWired(selected.id, nodes, edges))
+  const selectedEditing = selected != null && selectedCanEdit
+    && seedanceEditState(selected.data.options, resolvePromptForNode(selected.id, nodes, edges), true).on
   const railCollapsed = selectedId != null && !railPinnedOpen
   useEffect(() => {
     setRailPinnedOpen(false)
@@ -2451,9 +2483,35 @@ export function PowerStudioCanvas({
     [kindById, nodes],
   )
 
+  function wiredReferenceVideoCount(targetId: string, replacingHandle: string | null | undefined): number {
+    return edges.filter(edge => {
+      if (edge.target !== targetId || !isReferenceHandle(edge.targetHandle)) return false
+      if (replacingHandle && edge.targetHandle === replacingHandle) return false
+      const source = nodes.find(node => node.id === edge.source)
+      return Boolean(source && NODE_OUTPUT_KIND[source.data.kind] === 'video')
+    }).length
+  }
+
   const onConnect = useCallback(
     (connection: Connection) => {
       if (!isValidConnection(connection)) return
+      const target = nodes.find(node => node.id === connection.target)
+      const source = nodes.find(node => node.id === connection.source)
+      if (
+        target &&
+        source &&
+        NODE_OUTPUT_KIND[source.data.kind] === 'video' &&
+        isReferenceHandle(connection.targetHandle)
+      ) {
+        const message = referenceVideoLimitMessage(
+          target.data.modelId,
+          wiredReferenceVideoCount(connection.target ?? '', connection.targetHandle),
+        )
+        if (message) {
+          toast.error(message)
+          return
+        }
+      }
       setEdges(prev => {
         const withoutSameHandle = prev.filter(
           edge =>
@@ -2468,7 +2526,7 @@ export function PowerStudioCanvas({
         )
       })
     },
-    [isValidConnection],
+    [edges, isValidConnection, nodes],
   )
 
   const patchNode = useCallback((id: string, partial: Partial<PowerNodeData>) => {
@@ -2557,6 +2615,16 @@ export function PowerStudioCanvas({
     if (port && !port.accept.includes(out)) {
       toast.error('That option cannot wire into this input')
       return
+    }
+    if (out === 'video' && isReferenceHandle(handleId)) {
+      const message = referenceVideoLimitMessage(
+        target.data.modelId,
+        wiredReferenceVideoCount(targetId, handleId),
+      )
+      if (message) {
+        toast.error(message)
+        return
+      }
     }
     placeNewNode(node)
     setEdges(prev => [
@@ -2865,13 +2933,16 @@ export function PowerStudioCanvas({
           })
           return
         }
+        // Seedance read the prompt as an edit: turn Edit on so Try again sends the clip's length.
+        const refusedAsEdit = isSeedanceEditRefusal(result.message)
         patchNode(nodeId, {
           status: target.data.outputVersions.length > 0 ? 'done' : 'error',
           pendingGenerationIds: [],
           runStartedAt: null,
           runProblem: target.data.outputVersions.length > 0 ? null : 'failed',
+          ...(refusedAsEdit ? { options: { ...target.data.options, editTask: true, editTaskSource: 'seedance' } } : {}),
         })
-        toast.error(result.message)
+        toast.error(refusedAsEdit ? SEEDANCE_EDIT_REFUSAL_TOAST : result.message)
         return
       }
       const versions = result.versions
@@ -2932,13 +3003,15 @@ export function PowerStudioCanvas({
           if (!result.ok) {
             const keepDone =
               result.code !== 'lost' && (priorRuns.length > 0 || (node.data.outputVersions?.length ?? 0) > 0)
+            const refusedAsEdit = result.code !== 'lost' && isSeedanceEditRefusal(result.message)
             patchNode(nodeId, {
               status: keepDone ? 'done' : 'error',
               pendingGenerationIds: [],
               runStartedAt: null,
               runProblem: keepDone ? null : result.code === 'lost' ? 'lost' : 'failed',
+              ...(refusedAsEdit ? { options: { ...node.data.options, editTask: true, editTaskSource: 'seedance' } } : {}),
             })
-            if (result.code !== 'lost') toast.error(result.message)
+            if (result.code !== 'lost') toast.error(refusedAsEdit ? SEEDANCE_EDIT_REFUSAL_TOAST : result.message)
             return
           }
           const versions = result.versions
@@ -3515,11 +3588,62 @@ export function PowerStudioCanvas({
                 }}
               />
             ) : null}
+            {(() => {
+              if (!selectedCanEdit) return null
+              const prompt = resolvePromptForNode(selected.id, nodes, edges)
+              const edit = seedanceEditState(selected.data.options, prompt, true)
+              const clipSeconds = wiredVideoDurationSec(selected.id, nodes, edges)
+              const follows = `Length and shape follow the clip${clipSeconds != null ? ` (${Math.round(clipSeconds * 10) / 10} s)` : ''}.`
+              const note = edit.on
+                ? edit.why === 'prompt'
+                  ? `On because your prompt starts with "Edit". ${follows}`
+                  : edit.why === 'seedance'
+                    ? `On because Seedance read your prompt as an edit. ${follows}`
+                    : `Changes the wired clip. ${follows}`
+                : readsAsSeedanceEdit(prompt)
+                  ? 'Off. Your prompt starts with "Edit", so Seedance will treat it as an edit. Turn this on, or reword the prompt.'
+                  : 'Off: the clip is a reference for a new video.'
+              const decided = edit.why === 'user' || edit.why === 'seedance'
+              return (
+                <div className="grid gap-1 text-sm">
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Edit the clip</span>
+                    <input
+                      type="checkbox"
+                      aria-label="Edit the clip"
+                      className="h-4 w-4 accent-primary"
+                      checked={edit.on}
+                      onChange={event =>
+                        patchNode(selected.id, {
+                          options: { ...selected.data.options, editTask: event.target.checked, editTaskSource: 'user' },
+                        })
+                      }
+                    />
+                  </label>
+                  <span className="text-xs text-muted-foreground">{note}</span>
+                  {decided ? (
+                    <button
+                      type="button"
+                      className="w-fit text-xs font-medium text-primary hover:underline"
+                      onClick={() => {
+                        const next = { ...selected.data.options }
+                        delete next.editTask
+                        delete next.editTaskSource
+                        patchNode(selected.id, { options: next })
+                      }}
+                    >
+                      Let the prompt decide
+                    </button>
+                  ) : null}
+                </div>
+              )
+            })()}
             {selected.data.kind === 'videoGen' && selected.data.modelId ? (
               <VideoOptionFields
                 modelId={selected.data.modelId}
                 options={selected.data.options}
                 onChange={patchSelectedOption}
+                editing={selectedEditing}
                 hasStartFrame={edges.some(
                   edge =>
                     edge.target === selected.id &&
@@ -3547,12 +3671,13 @@ export function PowerStudioCanvas({
                     const source = nodes.find(node => node.id === edge.source)
                     return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
                   })
-                  const duration =
-                    typeof selected.data.options.duration === 'number' ? selected.data.options.duration : 5
+                  const duration = selectedEditing
+                    ? seedanceChargedSeconds(undefined, { duration: -1 })
+                    : seedanceChargedSeconds(undefined, { duration: selected.data.options.duration })
                   const credits = calculateSeedance25ReservationCredits(
                     duration,
                     wired ? 'with-reference-video' : 'without-reference-video',
-                    wired ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+                    wired ? seedanceReferenceVideoHoldSeconds('seedance-2-5') : 0,
                     '1080p',
                   )
                   return {
@@ -3578,11 +3703,11 @@ export function PowerStudioCanvas({
                 const source = nodes.find(node => node.id === edge.source)
                 return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
               })
-              const sourceSeconds = selected.data.options.extendTask === true
+              const sourceSeconds = selectedEditing || selected.data.options.extendTask === true
                 || (selected.data.modelId != null && isGenjutsuModel(selected.data.modelId))
                 ? wiredVideoDurationSec(selected.id, nodes, edges)
                 : null
-              const credits = estimateRunCredits(selected.data, { hasWiredVideo, sourceSeconds })
+              const credits = estimateRunCredits(selected.data, { hasWiredVideo, sourceSeconds, editing: selectedEditing })
               if (!credits) return null
               const isImage = selected.data.kind === 'imageGen'
               const isVideo = selected.data.kind === 'videoGen'

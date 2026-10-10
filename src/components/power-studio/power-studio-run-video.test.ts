@@ -2,16 +2,21 @@ import { describe, expect, it, vi } from 'vitest'
 import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-catalog'
 import {
   bridgeSeedanceImageReferences,
+  canvasCanEditClip,
   canvasRatioLockedAdaptive,
+  isSeedanceEditRefusal,
+  seedanceEditState,
   ensureAiVideoReferenceImageUrl,
   hideCanvasVideoSetting,
   looksLikeAiVideoUploadUrl,
+  referenceVideoLimitMessage,
   resolveVideoRunRequest,
   runVideoGeneration,
   videoBlockShowsCamera,
   videoRunErrorMessage,
 } from './power-studio-run-video'
 import type { PowerNodeData } from './power-studio-graph'
+import { SEEDANCE_EDIT_REFUSAL_MESSAGE } from '@/lib/power-studio/video-extend'
 
 function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 'kind'>): {
   id: string
@@ -175,6 +180,155 @@ describe('resolveVideoRunRequest', () => {
         durationSec: 6,
       },
     ])
+  })
+
+  describe('reference clip limits per model (ENG-1193)', () => {
+    it('refuses another clip once Seedance is at its clip count', () => {
+      expect(referenceVideoLimitMessage('seedance-2-5', 9)).toBeNull()
+      expect(referenceVideoLimitMessage('seedance-2-5', 10)).toBe('Maximum 10 reference videos allowed')
+      expect(referenceVideoLimitMessage('seedance-2-0', 3)).toBe('Maximum 3 reference videos allowed')
+      expect(referenceVideoLimitMessage('kling-3-0', 10)).toBeNull()
+    })
+
+    function withClips(modelId: string, seconds: number[]) {
+      const data = createDataFromCatalogEntry(findCatalogEntry('video-seedance-2-5')!)
+      data.modelId = modelId
+      data.text = 'with clips'
+      data.referenceSlotCount = seconds.length
+      const nodes = [
+        node('v', data),
+        ...seconds.map((durationSec, i) => node(`vid${i}`, {
+          kind: 'uploadVideo', previewUrl: `https://cdn/clip-${i}.mp4`, status: 'done', durationSec,
+        })),
+      ]
+      const edges = seconds.map((_, i) => ({ id: `e${i}`, source: `vid${i}`, target: 'v', targetHandle: `ref-${i + 1}` }))
+      return resolveVideoRunRequest('v', nodes, edges)
+    }
+
+    it('runs a 20 s clip on Seedance 2.5', () => {
+      const resolved = withClips('seedance-2-5', [20])
+      expect(resolved.ok).toBe(true)
+      if (resolved.ok) expect(resolved.request.options.references).toEqual([expect.objectContaining({ durationSec: 20 })])
+    })
+
+    it('runs 4 clips within 30 s on Seedance 2.5', () => {
+      const resolved = withClips('seedance-2-5', [7, 7, 7, 7])
+      expect(resolved.ok).toBe(true)
+      if (resolved.ok) expect(resolved.request.options.references).toHaveLength(4)
+    })
+
+    it('runs 10 clips within 30 s and refuses an 11th and a total over 30 s', () => {
+      const ten = withClips('seedance-2-5', Array.from({ length: 10 }, () => 3))
+      expect(ten.ok).toBe(true)
+      const eleven = withClips('seedance-2-5', Array.from({ length: 11 }, () => 2))
+      expect(eleven.ok).toBe(false)
+      if (!eleven.ok) expect(videoRunErrorMessage(eleven.error)).toBe('Maximum 10 reference videos allowed')
+      const over = withClips('seedance-2-5', [20, 20])
+      expect(over.ok).toBe(false)
+      if (!over.ok) expect(videoRunErrorMessage(over.error)).toBe('Combined reference video duration must not exceed 30 seconds')
+    })
+
+    it('still refuses a 4th clip on Seedance 2.0', () => {
+      const resolved = withClips('seedance-2-0', [3, 3, 3, 3])
+      expect(resolved.ok).toBe(false)
+      if (!resolved.ok) expect(videoRunErrorMessage(resolved.error)).toBe('Maximum 3 reference videos allowed')
+    })
+
+    it('refuses a 31 s clip on Seedance 2.5, naming 30 s', () => {
+      const resolved = withClips('seedance-2-5', [31])
+      expect(resolved.ok).toBe(false)
+      if (!resolved.ok) expect(videoRunErrorMessage(resolved.error)).toBe('Reference video must be between 2 and 30 seconds')
+    })
+
+    it('still refuses a 20 s clip on Seedance 2.0, naming 15 s', () => {
+      const resolved = withClips('seedance-2-0', [20])
+      expect(resolved.ok).toBe(false)
+      if (!resolved.ok) expect(videoRunErrorMessage(resolved.error)).toBe('Reference video must be between 2 and 15 seconds')
+    })
+  })
+
+  describe('edit the clip (ENG-1155)', () => {
+    function editBoard(text: string, options: Record<string, string | number | boolean>, clips = 1, clipSeconds = 13.6) {
+      const data = createDataFromCatalogEntry(findCatalogEntry('video-seedance-2-5')!)
+      data.text = text
+      data.options = { ...data.options, ...options }
+      const nodes = [node('v', data)]
+      const edges = []
+      for (let i = 1; i <= clips; i++) {
+        nodes.push(node(`vid${i}`, { kind: 'uploadVideo', previewUrl: `https://cdn/clip${i}.mp4`, status: 'done', durationSec: clipSeconds }))
+        edges.push({ id: `e${i}`, source: `vid${i}`, target: 'v', targetHandle: `ref-${i}` })
+      }
+      return resolveVideoRunRequest('v', nodes, edges)
+    }
+
+    it('sends the clip\'s own length and shape, not the 5 s default', () => {
+      const resolved = editBoard('swap the background', { editTask: true, editTaskSource: 'user', duration: 5, ratio: '16:9' })
+      expect(resolved.ok).toBe(true)
+      if (!resolved.ok) return
+      expect(resolved.request.prompt).toBe('Edit @Video 1: swap the background')
+      expect(resolved.request.options).toMatchObject({ duration: -1, ratio: 'adaptive', omniReferenceTaskType: 'edit' })
+      expect(resolved.request.options.editTask).toBeUndefined()
+      expect(resolved.request.options.editTaskSource).toBeUndefined()
+    })
+
+    it('turns Edit on by itself when the prompt opens with Edit, and keeps the prompt as written', () => {
+      const resolved = editBoard('Edit @Video 1 by replacing the background', { duration: 5 })
+      expect(resolved.ok).toBe(true)
+      if (!resolved.ok) return
+      expect(resolved.request.prompt).toBe('Edit @Video 1 by replacing the background')
+      expect(resolved.request.options).toMatchObject({ duration: -1, ratio: 'adaptive', omniReferenceTaskType: 'edit' })
+    })
+
+    it('leaves a prompt that does not open with Edit as a reference video', () => {
+      const resolved = editBoard('A new shot inspired by @Video 1', { duration: 5 })
+      expect(resolved.ok && resolved.request.options.duration).toBe(5)
+      expect(resolved.ok && resolved.request.options.omniReferenceTaskType).toBeUndefined()
+    })
+
+    it('takes a 4–30 s clip, per BytePlus', () => {
+      const long = editBoard('swap the background', { editTask: true, editTaskSource: 'user' }, 1, 24)
+      expect(long.ok && long.request.options.references).toMatchObject([{ role: 'reference_video', durationSec: 24 }])
+      const short = editBoard('swap the background', { editTask: true, editTaskSource: 'user' }, 1, 3)
+      expect(short).toMatchObject({ ok: false, error: { code: 'edit_length' } })
+      if (!short.ok) expect(videoRunErrorMessage(short.error)).toMatch(/4 and 30 seconds/)
+    })
+
+    it('needs exactly one clip', () => {
+      const resolved = editBoard('swap the background', { editTask: true, editTaskSource: 'user' }, 2)
+      expect(resolved).toMatchObject({ ok: false, error: { code: 'edit_one_video' } })
+    })
+
+    it('stops an "Edit" prompt the person turned Edit off for, instead of letting Seedance refuse the length', () => {
+      const resolved = editBoard('Edit @Video 1 by replacing the background', { editTask: false, editTaskSource: 'user', duration: 5 })
+      expect(resolved).toMatchObject({ ok: false, error: { code: 'reads_as_edit' } })
+      if (resolved.ok) return
+      expect(videoRunErrorMessage(resolved.error)).toMatch(/back on, or reword/)
+    })
+
+    it('follows the prompt until a person or Seedance decides', () => {
+      expect(seedanceEditState({}, 'Edit @Video 1: x', true)).toEqual({ on: true, why: 'prompt' })
+      expect(seedanceEditState({}, 'Editorial look', true)).toEqual({ on: false, why: 'off' })
+      expect(seedanceEditState({ editTask: false, editTaskSource: 'user' }, 'Edit @Video 1: x', true)).toEqual({ on: false, why: 'user' })
+      expect(seedanceEditState({ editTask: true, editTaskSource: 'user' }, 'A new shot', true)).toEqual({ on: true, why: 'user' })
+      expect(seedanceEditState({ editTask: true, editTaskSource: 'seedance' }, 'Replace the sky', true)).toEqual({ on: true, why: 'seedance' })
+      expect(seedanceEditState({}, 'Edit @Video 1: x', false)).toEqual({ on: false, why: 'off' })
+    })
+
+    it('recognises BytePlus refusing a length because it read an edit', () => {
+      expect(isSeedanceEditRefusal('The parameter `duration` specified in the request is not valid. Seedance identified your task as video editing based on your prompt.')).toBe(true)
+      expect(isSeedanceEditRefusal(SEEDANCE_EDIT_REFUSAL_MESSAGE)).toBe(true)
+      expect(isSeedanceEditRefusal('Video generation failed')).toBe(false)
+      expect(isSeedanceEditRefusal(null)).toBe(false)
+    })
+
+    it('offers Edit only on a Seedance reference block with a clip wired in', () => {
+      expect(canvasCanEditClip('seedance-2-5', 'video-seedance-2-5', {}, true)).toBe(true)
+      expect(canvasCanEditClip('seedance-2-5', 'video-seedance-2-5', {}, false)).toBe(false)
+      expect(canvasCanEditClip('seedance-2-5', 'video-seedance-2-5', { extendTask: true }, true)).toBe(false)
+      expect(canvasCanEditClip('seedance-2-5', 'video-seedance-2-5-frames', {}, true)).toBe(false)
+      expect(canvasCanEditClip('kling-3-0', 'video-seedance-2-5', {}, true)).toBe(false)
+      expect(canvasCanEditClip('seedance-2-0', 'video-seedance-2-5', {}, true)).toBe(false)
+    })
   })
 
   it('tells Seedance the product’s real size, numbered in the order the images are sent (ENG-1194)', () => {

@@ -33,7 +33,7 @@ import { videoModelDisplay } from "@/lib/ai/ai-video-models";
 import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
 import { formatUsageDollars } from "@/lib/usage/prices";
 import { UsageCostHint } from "@/components/usage/UsageCostHint";
-import { referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
+import { referenceVideoHoldSeconds, referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
 import { cn } from "@/lib/utils";
@@ -529,7 +529,7 @@ export function VideoPreviewDialog({
     const options = item.videoOptions ?? {}
     const duration = seedanceChargedSeconds(item.durationSeconds, options)
     const tier = referenceVideoSeconds(options) > 0 ? 'with-reference-video' : 'without-reference-video'
-    return calculateSeedance25ReservationCredits(duration, tier, referenceVideoSeconds(options), '1080p')
+    return calculateSeedance25ReservationCredits(duration, tier, referenceVideoHoldSeconds(options), '1080p')
   })()
   const canPromote = item.model === 'seedance-2-5'
     && item.seedanceDraftRole === 'preview'

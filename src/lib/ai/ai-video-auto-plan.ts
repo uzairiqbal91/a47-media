@@ -3,7 +3,7 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import {
   AI_VIDEO_MODELS, getDefaultOptions, getModelAudioDefault, getVisibleModelGroups,
-  isModelReadyForSubmission, isSeedance2, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS,
+  isModelReadyForSubmission, isSeedance2, seedanceReferenceVideoHoldSeconds,
   type ModelId, type Provider,
 } from '@/lib/ai/ai-video-models'
 import { getAccountCount } from '@/lib/ai/byteplus-accounts'
@@ -127,7 +127,7 @@ function materializeCandidate(rawCandidate: unknown, inputs: AutoVideoInputs, av
       return {
         type: ref.type, url: ref.url,
         role: use === 'reference_video' ? 'reference_video' : use === 'audio_reference' ? 'reference_audio' : 'reference_image',
-        ...(ref.type === 'video' ? { durationSec: ref.durationSec ?? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS }
+        ...(ref.type === 'video' ? { durationSec: ref.durationSec ?? seedanceReferenceVideoHoldSeconds(model) }
           : ref.durationSec !== undefined ? { durationSec: ref.durationSec } : {}),
       }
     })

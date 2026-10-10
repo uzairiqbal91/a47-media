@@ -6,6 +6,7 @@ import { X as XIcon, Film, ChevronDown, ImagePlus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Segmented } from '@/components/creation/segmented'
 import type { Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
+import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 import {
   VideoReferenceUploader, uploadVideoReferenceFile, REFERENCE_IMAGE_TYPES, MAX_REFERENCE_IMAGE_BYTES,
   type ClientVideoReference, type VideoReferenceMetadata,
@@ -34,26 +35,27 @@ interface ReferenceUploadZoneProps {
   tabs?: boolean
   /** Restrict the modes a model supports. Defaults to all three. */
   allowedModes?: readonly Seedance2Mode[]
-  /** Seedance enforces pixel and aspect limits on reference clips; other models only need a 2-15 s length. */
+  /** Seedance enforces pixel and aspect limits on reference clips; other models only need a length check. */
   videoLimits?: 'seedance' | 'duration'
+  /** The selected model's clip length and count limits (ENG-1193). Defaults to Seedance 2.0's. */
+  referenceLimits?: SeedanceReferenceLimits
 }
 
 const IMAGES_ONLY = REFERENCE_IMAGE_TYPES.join(',')
+const SEEDANCE_20_LIMITS = seedanceReferenceLimits('seedance-2-0')
 
-function validateSeedanceVideo({ width: w, height: h, duration: dur }: VideoReferenceMetadata): string | undefined {
+function validateVideoLength(dur: number, { minVideoSec, maxVideoSec }: SeedanceReferenceLimits): string | undefined {
+  if (dur < minVideoSec) return `Video too short (${dur.toFixed(1)}s). Minimum ${minVideoSec} seconds.`
+  if (dur > maxVideoSec) return `Video too long (${dur.toFixed(1)}s). Maximum ${maxVideoSec} seconds per reference video.`
+}
+
+function validateSeedanceVideo({ width: w, height: h }: VideoReferenceMetadata): string | undefined {
   const pixels = w * h
   const ratio = w / h
   if (w < 300 || h < 300) return `Video too small (${w}×${h}). Minimum 300px on each side.`
   if (w > 6000 || h > 6000) return `Video too large (${w}×${h}). Maximum 6000px on each side.`
   if (ratio < 0.4 || ratio > 2.5) return `Video aspect ratio ${ratio.toFixed(2)} is out of range. Must be between 0.4 and 2.5.`
   if (pixels < 409_600) return `Video resolution too low (${w}×${h} = ${pixels.toLocaleString()} pixels). Minimum ~640×640 (409,600 pixels).`
-  if (dur < 2) return `Video too short (${dur.toFixed(1)}s). Minimum 2 seconds.`
-  if (dur > 15) return `Video too long (${dur.toFixed(1)}s). Maximum 15 seconds per reference video.`
-}
-
-function validateDurationOnlyVideo({ duration: dur }: VideoReferenceMetadata): string | undefined {
-  if (dur < 2) return `Video too short (${dur.toFixed(1)}s). Minimum 2 seconds.`
-  if (dur > 15) return `Video too long (${dur.toFixed(1)}s). Maximum 15 seconds per reference video.`
 }
 
 const MODE_OPTIONS: { value: Seedance2Mode; label: string; description: string }[] = [
@@ -69,10 +71,12 @@ const FRAME_TABS = [
 
 const ALL_MODES: readonly Seedance2Mode[] = ['none', 'first_last_frame', 'reference']
 
-export function ReferenceUploadZone({ references, onChange, mode: requestedMode, onModeChange, disabled, tabs = false, allowedModes = ALL_MODES, videoLimits = 'seedance' }: ReferenceUploadZoneProps) {
+export function ReferenceUploadZone({ references, onChange, mode: requestedMode, onModeChange, disabled, tabs = false, allowedModes = ALL_MODES, videoLimits = 'seedance', referenceLimits = SEEDANCE_20_LIMITS }: ReferenceUploadZoneProps) {
   const mode = allowedModes.includes(requestedMode) ? requestedMode : allowedModes[0] ?? 'none'
   const modeOptions = MODE_OPTIONS.filter(option => allowedModes.includes(option.value))
-  const validateVideo = videoLimits === 'duration' ? validateDurationOnlyVideo : validateSeedanceVideo
+  const validateVideo = (metadata: VideoReferenceMetadata) =>
+    (videoLimits === 'seedance' ? validateSeedanceVideo(metadata) : undefined)
+    ?? validateVideoLength(metadata.duration, referenceLimits)
   const showTabSwitch = allowedModes.includes('reference') && allowedModes.includes('first_last_frame')
   const firstFrameRef = useRef<HTMLInputElement>(null)
   const lastFrameRef = useRef<HTMLInputElement>(null)
@@ -207,7 +211,8 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
               })))}
               requireVisualCompanionForAudio
               validateVideoMetadata={validateVideo}
-              formatHint="Pictures, video, or audio. Up to 9 pictures, 3 videos, and 3 audio."
+              limits={referenceLimits}
+              formatHint={`Pictures, video, or audio. Up to ${referenceLimits.maxImages} pictures, ${referenceLimits.maxVideos} videos, and ${referenceLimits.maxAudio} audio.`}
               presentation="grid"
               disabled={disabled}
             />
@@ -351,7 +356,8 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             })))}
             requireVisualCompanionForAudio
             validateVideoMetadata={validateVideo}
-            formatHint="IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (resized to 720p, ≤50MB, 2–15s) · AUD: wav/mp3 (≤15MB)"
+            limits={referenceLimits}
+            formatHint={`IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (resized to 720p, ≤50MB, ${referenceLimits.minVideoSec}–${referenceLimits.maxVideoSec}s) · AUD: wav/mp3 (≤15MB)`}
             disabled={disabled}
           />
           {references.length > 0 && (

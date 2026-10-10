@@ -66,7 +66,7 @@ describe('CatalogSidebar families and cards (ENG-1147)', () => {
     const card = (await screen.findAllByTestId('catalog-card'))[0]
     expect(card).toHaveTextContent('keeps the people, products or places')
     expect(card).toHaveTextContent('per Run')
-    expect(card).toHaveTextContent('Up to 3 clips, 2–15 s each, 15 s in total.')
+    expect(card).toHaveTextContent('Up to 10 clips, 2–30 s each, 30 s in total.')
     const start = within(card).getByText('480p draft')
     expect(start.className).toContain('border-primary')
     expect(within(card).getByText('1080p').className).not.toContain('border-primary')

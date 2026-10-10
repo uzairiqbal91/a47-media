@@ -12,7 +12,7 @@ import {
   getModelDurationBounds,
   isSeedance2,
   klingMotionCapSeconds,
-  SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS,
+  seedanceReferenceVideoHoldSeconds,
   WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
@@ -70,7 +70,7 @@ function videoDurationSec(data: PowerNodeData, modelId: ModelId): number {
  */
 export function estimateVideoRunCredits(
   data: PowerNodeData,
-  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
+  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null; editing?: boolean },
 ): RunCreditEstimate | null {
   const modelId = data.modelId
   if (!modelId || !(modelId in AI_VIDEO_MODELS)) return null
@@ -92,19 +92,38 @@ export function estimateVideoRunCredits(
     const sourceSeconds = opts?.sourceSeconds
     if (typeof sourceSeconds !== 'number' || sourceSeconds <= 0) return null
     const resolution = seedance25BillableResolution(data.options.resolution)
-    const credits = seedanceExtendCredits(durationSec, sourceSeconds, resolution) * quantity
+    const holdSeconds = seedanceReferenceVideoHoldSeconds(modelId, true)
+    const credits = seedanceExtendCredits(durationSec, holdSeconds, resolution) * quantity
     const clip = Math.round(sourceSeconds)
     return {
       credits,
       label: creditLabel(credits),
-      detail: `About ${creditLabel(credits)} for ${durationSec} new seconds at ${resolution}, counting your ${clip} s clip. Held while it runs. Unused usage comes back when the job settles.`,
+      detail: `About ${creditLabel(credits)} held for ${durationSec} new seconds at ${resolution}, plus ${holdSeconds} s for your ${clip} s clip. Unused usage comes back when the job settles.`,
+    }
+  }
+
+  if (modelId === 'seedance-2-5' && opts?.editing === true) {
+    // An edit sends -1 (the clip's length): held at the 30 s maximum and the clip at its 30 s
+    // cap, the same hold the server takes (ENG-1193); both settle on real tokens.
+    const draft = isSeedance25DraftResolution(data.options.resolution)
+    const resolution = seedance25BillableResolution(draft ? '480p' : data.options.resolution)
+    const credits = calculateSeedance25ReservationCredits(
+      getModelDurationBounds(modelId).max,
+      'with-reference-video',
+      seedanceReferenceVideoHoldSeconds(modelId, true),
+      resolution,
+    ) * quantity
+    return {
+      credits,
+      label: creditLabel(credits),
+      detail: `Up to ${creditLabel(credits)} held for an edit at ${draft ? '480p draft' : resolution}. The edit is as long as your clip, and you pay for that length when the job settles.`,
     }
   }
 
   if (modelId === 'seedance-2-5') {
     const draft = isSeedance25DraftResolution(data.options.resolution)
     const tier = hasWiredVideo ? 'with-reference-video' : 'without-reference-video'
-    const referenceSeconds = hasWiredVideo ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0
+    const referenceSeconds = hasWiredVideo ? seedanceReferenceVideoHoldSeconds(modelId) : 0
     const billableResolution = seedance25BillableResolution(draft ? '480p' : data.options.resolution)
     const perVideo = calculateSeedance25ReservationCredits(
       durationSec,
@@ -143,7 +162,7 @@ export function estimateVideoRunCredits(
   const resolution = typeof data.options.resolution === 'string' ? data.options.resolution : '720p'
   let inputVideoHold = 0
   if (hasWiredVideo) {
-    if (isSeedance2(modelId)) inputVideoHold = SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS
+    if (isSeedance2(modelId)) inputVideoHold = seedanceReferenceVideoHoldSeconds(modelId)
     else if (modelId === 'wan3.0-r2v') inputVideoHold = WAN3_REFERENCE_VIDEO_HOLD_SECONDS
   }
 
@@ -171,7 +190,7 @@ export function estimateSeedance25DraftPreviewCredits(
 
 export function estimateRunCredits(
   data: PowerNodeData,
-  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
+  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null; editing?: boolean },
 ): RunCreditEstimate | null {
   if (data.kind === 'imageGen') return estimateImageRunCredits(data)
   if (data.kind === 'videoGen') return estimateVideoRunCredits(data, opts)

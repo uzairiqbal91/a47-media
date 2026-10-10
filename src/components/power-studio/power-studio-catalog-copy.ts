@@ -95,9 +95,9 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
   },
   'video-seedance-2-5': {
     hint: 'Keeps people and products the same',
-    sentence: 'A clip that keeps the people, products or places from 1–9 of your pictures and clips.',
+    sentence: 'A clip that keeps the people, products or places from up to 30 pictures and 10 clips.',
     settings: [SOUND_ON],
-    limits: 'Up to 3 clips, 2–15 s each, 15 s in total.',
+    limits: 'Up to 10 clips, 2–30 s each, 30 s in total.',
   },
   'video-kling-3-0': {
     hint: 'First to last frame, up to 4K',
