@@ -9,6 +9,7 @@ import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-cha
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { composerDefaultText } from '@/lib/social/post-capabilities'
+import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import type { ContentOutputDetails } from '@/types/content-output'
 import {
@@ -558,6 +559,10 @@ export async function GET(
     // Canonical default caption for the publish composer and the client's post preview. A video we
     // made opens with the caption it posts with, creator credits included (ENG-1214); blog /
     // newsletter / thread shapes are assembled by the same helper the Library composer uses.
-    defaultText: composerDefaultText(outputDetails),
+    // ENG-1225 — a slideshow saved with only its headline opens with its carousel's caption.
+    defaultText: composerDefaultText(await withSlideshowCarouselCaption(service, {
+      ...outputDetails,
+      client_workspace_id: (row.client_workspace_id as string | null) ?? null,
+    })),
   })
 }
