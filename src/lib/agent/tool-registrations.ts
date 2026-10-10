@@ -394,8 +394,15 @@ export function createAgentToolRegistry(
           .describe(
             'Source URLs that research must read and preserve as sources. Two callers: a link the '
             + 'operator pasted, and the `source_urls` of a library article returned by '
-            + 'search_articles. Either way these exact pages are fetched and cited, and no keyword '
-            + 'search is run — so never put a topic guess in here. '
+            + 'search_articles. Either way these exact pages are fetched and cited first, so never put a '
+            + 'topic guess in here; a search may add corroborating sources in the slots they leave. '
+            // ENG-1218 — the server enforces this from the operator's own words; saying so keeps the
+            // model from trying to signal it some other way (it once wrote "…:video-only" into
+            // from_library_article_id).
+            + 'When the operator said to use only their link ("from this video only", "no web search", '
+            + '"no other sources"), the server runs NO search: the piece cites only their link. Then '
+            + 'pass only their link, no widen_search and no background_topics; if it reads thin, tell '
+            + 'them what it does and does not cover and ask before looking any further. '
             // ENG-577 — ENG-568 made a pasted video citable THROUGH THIS FIELD, and this description
             // never said so. A model holding a reel the operator pasted had no reason to believe the
             // field would take it, so "make a carousel about this video" looked impossible.
@@ -455,7 +462,8 @@ export function createAgentToolRegistry(
             + 'coverage, or an earlier search this turn came back thin. When the operator\'s own words set a '
             + 'date window ("latest", "this week"), a widen after a thin search is capped at week — ask for '
             + 'week, and say how far back you looked. A SCHEDULED (automated) run never widens: its window '
-            + 'is fixed, and nothing found in it means nothing new today.'),
+            + 'is fixed, and nothing found in it means nothing new today. Never set it when the operator '
+            + 'said no web search or to use only their pasted link.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-568 — the research leg itself, plus a pasted video in `source_urls` watched through this

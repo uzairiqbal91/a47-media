@@ -22,6 +22,8 @@ export const BACKGROUND_NOT_RESEARCHED_REASONS = [
   'no_slot',
   'needs_subject',
   'uncorroborated_social',
+  // ENG-1218 — the operator ruled out a web search, so only their pasted links were read.
+  'pasted_sources_only',
 ] as const
 
 export type BackgroundNotResearchedReason = (typeof BACKGROUND_NOT_RESEARCHED_REASONS)[number]
@@ -51,6 +53,7 @@ const REASON_WORDS: Record<BackgroundNotResearchedReason, string> = {
   no_slot: 'the pasted links left no source slot for it',
   needs_subject: 'no subject could be found to research it against',
   uncorroborated_social: 'the pasted posts had no independent source, so no background was added',
+  pasted_sources_only: 'the operator said to use only their pasted links (no web search), so it was not searched',
 }
 
 export type BackgroundNotResearchedFields = Readonly<{

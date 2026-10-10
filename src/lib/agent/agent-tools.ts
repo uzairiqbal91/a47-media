@@ -102,6 +102,7 @@ import { recencyWindowFields, recordRecencyWidening } from './recency-window-fie
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from './widen-guard'
 import { runBackgroundGuard } from './background-guard'
+import { pastedLinksMissingRefusal, readPastedSourcesOnly } from './pasted-sources-only'
 import { backgroundNotResearchedFields, loadReplacedArticle, replacedResearchFields } from './research-result-notes'
 import {
   articleIdRescueFields,
@@ -1450,6 +1451,19 @@ async function executeResearchTopic(
     return { success: false, error: "The operator's messages could not be read to check the background parts; try again." }
   }
   const backgroundTopics = guard.kept
+  // ENG-1218 — the durable twin's rule: their words ruled out a search, so only the pasted links count.
+  const operatorLinks = (context?.urls?.urls ?? []).map((entry) => entry.url)
+  const sourcesOnly = await readPastedSourcesOnly(serviceClient, {
+    sourceUrls,
+    operatorLinks,
+    taskId: context?.agentTaskId,
+    workspaceId,
+    conversationId,
+  })
+  if (sourcesOnly.readFailed) {
+    return { success: false, error: "The operator's messages could not be read to check whether they ruled out a web search; try again." }
+  }
+  if (sourcesOnly.pastedOnly && sourceUrls.length === 0) return { success: false, error: pastedLinksMissingRefusal(operatorLinks) }
   // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
   const earlierArticleId = context?.research?.articleId ?? null
   const now = new Date()
@@ -1460,6 +1474,8 @@ async function executeResearchTopic(
     // ENG-890 follow-up — the background parts, researched into this same article (durable twin:
     // `effects/handlers/content.ts`). The engine drops blanks and placeholders.
     ...(backgroundTopics.length > 0 ? { backgroundTopics } : {}),
+    // ENG-1218 — only the pasted links are read and cited: no corroboration search, no reuse.
+    ...(sourcesOnly.pastedOnly ? { pastedSourcesOnly: true } : {}),
     userId,
     // ENG-442 — the server-resolved workspace this tool is already scoped by, never a model argument.
     workspaceId,

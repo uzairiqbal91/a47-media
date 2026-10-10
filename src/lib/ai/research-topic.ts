@@ -2409,6 +2409,14 @@ export async function researchTopicToArticle(params: {
    * {@link normalizeBackgroundTopics}). Absent for every caller but agent chat.
    */
   backgroundTopics?: readonly string[]
+  /**
+   * ENG-1218 — the operator's own words kept the piece to the links they pasted ("from this video
+   * only, no web search"). Then those links are the WHOLE cited set: no corroboration search fills the
+   * empty slots, and no earlier article is reused (it may carry searched sources). Decided by the
+   * agent producers from the operator's words (`pasted-sources-only.ts`), never by a model argument.
+   * Means nothing without `sourceUrls`.
+   */
+  pastedSourcesOnly?: boolean
   /** ENG-792 — the turn's X thread cache, threaded to the pinned read. Agent chat only. */
   threadCache?: XThreadCache
   /**
@@ -2567,7 +2575,11 @@ export async function researchTopicToArticle(params: {
   //
   // ENG-991 — never to a strict (scheduled) window either: a cached article may have been made by a
   // chat run whose ladder widened to a month, and reuse does not check the window it was made under.
-  const reuse = expectedBackground > 0 || params.recency?.strictWindow === true ? null : await findReusableResearch({
+  //
+  // ENG-1218 — never when only the pasted links may be cited: a cached article for the same link may
+  // have been corroborated by a search the operator has now ruled out.
+  const pastedSourcesOnly = params.pastedSourcesOnly === true && sourceUrls.length > 0
+  const reuse = expectedBackground > 0 || params.recency?.strictWindow === true || pastedSourcesOnly ? null : await findReusableResearch({
     topic,
     posture,
     actorUserId: params.userId,
@@ -2719,7 +2731,9 @@ export async function researchTopicToArticle(params: {
   // hold evidence the operator chose, and refusing on a Tavily hiccup would be the "outage wearing
   // the mask of a read failure" that KTD26 rejects one layer down.
   const hasPinned = pinned.length > 0
-  const searchSlots = Math.max(0, MAX_CITED_SOURCES - pinned.length)
+  // ENG-1218 — "from this video only, no web search": the pasted links are the whole cited set, so no
+  // search runs at all (a thin read is reported as thin, never topped up from the web).
+  const searchSlots = pastedSourcesOnly && hasPinned ? 0 : Math.max(0, MAX_CITED_SOURCES - pinned.length)
 
   let searchedSurvivors: VerifiedSource[] = []
   /**
@@ -2774,7 +2788,8 @@ export async function researchTopicToArticle(params: {
   // The pasted links were checked up front, but a post's FOLLOWED destination can still take a slot: a
   // part the pasted pages leave no slot for is left out and said so (round 3, finding 11).
   if (searchSlots === 0) {
-    for (const part of backgroundTopics) notResearched.push({ part, reason: 'no_slot' })
+    const reason = pastedSourcesOnly ? 'pasted_sources_only' : 'no_slot'
+    for (const part of backgroundTopics) notResearched.push({ part, reason })
     backgroundTopics = []
   }
   if (searchSlots > 0) {
@@ -3244,7 +3259,9 @@ export async function researchTopicToArticle(params: {
   // the wrong things. No embedding, `research_cacheable` false, nothing to spend.
   // ENG-890 follow-up — nor is an article with background parts: it answers a composite ask, and a
   // later ask on the main topic alone should get its own search, not this one's extra sections.
-  const topicEmbedding = subjectDerived || backgroundTopics.length > 0 ? null : await embedResearchTopic(topic)
+  // ENG-1218 (review round 1) — nor a pasted-only article: it was never corroborated, so a later ask
+  // for the same link without the rule must get its own search.
+  const topicEmbedding = subjectDerived || backgroundTopics.length > 0 || pastedSourcesOnly ? null : await embedResearchTopic(topic)
 
   const { error: insertError } = await params.serviceClient.from('news').insert({
     id: safeId,
