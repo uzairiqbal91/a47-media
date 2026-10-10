@@ -42,8 +42,10 @@ import {
   observeSoleCompletions,
   stepRepliedAndCompleted,
   holdPieceToolsUntilAsked,
+  carryOperatorAnswersIntoPipeline,
   QUESTIONS_FIRST_COMPLETION_HOLD,
   QUESTIONS_FIRST_HOLD,
+  FORMAT_MISSING_HOLD,
   TOOLS_ALLOWED_BEFORE_THE_ASK,
   type WorkflowAgentStep,
   type ProductionAgentRuntime,
@@ -1061,7 +1063,10 @@ describe('workflow tool adapters', () => {
     })
     expect(adapters).not.toHaveProperty('generate_avatar')
     expect(adapters).not.toHaveProperty('get_avatar_status')
-    expect(adapters.generate_video).toBeDefined()
+    // ENG-1217 — agent AI video was dropped: its tools stay registered but get no adapter.
+    for (const dropped of ['generate_video', 'resolve_partial_video', 'render_video', 'get_video_assembly', 'reorder_video_scenes']) {
+      expect(adapters).not.toHaveProperty(dropped)
+    }
     const base = {
       article_id: 'article-1',
       modality: 'text' as const,
@@ -1334,14 +1339,6 @@ describe('workflow tool adapters', () => {
         state: 'succeeded' as const,
         effectId: 'effect-1',
         replayed: true,
-        result: { success: true, data: { contentOutputId: 'out-1', status: 'submitted' } },
-      })
-      .mockResolvedValueOnce({
-        version: 1 as const,
-        ok: true as const,
-        state: 'succeeded' as const,
-        effectId: 'effect-1',
-        replayed: true,
         result: { success: true, data: { contentOutputId: 'out-1', status: 'completed' } },
       })
     const adapters = createWorkflowToolAdapters({
@@ -1351,24 +1348,21 @@ describe('workflow tool adapters', () => {
       waitForSubmittedEffect,
     })
 
-    await expect(adapters.render_video.execute(
-      { content_output_id: 'out-1' },
+    await expect(adapters.decompose_carousel_image.execute(
+      { content_output_id: 'out-1', variant_id: '00000000-0000-4000-8000-000000000001', slide_number: 1 },
       { toolCallId: 'model-call-123' },
     )).resolves.toEqual({ success: true, data: { contentOutputId: 'out-1', status: 'completed' } })
 
     expect(waitForSubmittedEffect).toHaveBeenCalledWith(expect.objectContaining({
       taskId,
       toolCallId: 'model-call-123',
-      toolName: 'render_video',
-      operationKey: 'submit_render',
+      toolName: 'decompose_carousel_image',
+      operationKey: 'queue_decomposition',
     }))
+    expect(sendEffectCommand).toHaveBeenCalledTimes(2)
     expect(sendEffectCommand).toHaveBeenNthCalledWith(2, expect.objectContaining({
       toolCallId: 'model-call-123',
-      operationKey: 'submit_render',
-    }))
-    expect(sendEffectCommand).toHaveBeenNthCalledWith(3, expect.objectContaining({
-      toolCallId: 'model-call-123',
-      operationKey: 'observe_render',
+      operationKey: 'queue_decomposition',
     }))
   })
 
@@ -2324,7 +2318,7 @@ describe('ENG-1004 questions first', () => {
   function toolSet() {
     const calls: string[] = []
     const tool = (name: string) => ({
-      execute: vi.fn(async (..._args: unknown[]) => {
+      execute: vi.fn(async (..._args: unknown[]): Promise<{ success: boolean; data: Record<string, unknown> }> => {
         calls.push(name)
         return { success: true, data: { tool: name } }
       }),
@@ -2409,6 +2403,34 @@ describe('ENG-1004 questions first', () => {
     await held.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
     await held.complete_task.execute({ summary: 'done' }, { toolCallId: 'c-1' })
     expect(calls).toEqual(['ask_operator', 'complete_task'])
+  })
+
+  it('ENG-1205: puts the pick on generate_full_pipeline even when the hold is not armed', async () => {
+    const { tools } = toolSet()
+    const pick = 'The operator answered your questions:\n- Who should this article speak to? — Writers using AI for drafts'
+    tools.ask_operator.execute.mockResolvedValueOnce({ success: true, data: { answers: pick, skipped: false } })
+    const wrapped = carryOperatorAnswersIntoPipeline(tools)
+
+    await wrapped.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
+    await wrapped.generate_full_pipeline.execute(
+      { modality: 'text', text_kind: 'article', format_description: 'a short article' },
+      { toolCallId: 'gen-1' },
+    )
+
+    expect(tools.generate_full_pipeline.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modality: 'text',
+        instructions: expect.stringContaining('Writers using AI for drafts'),
+      }),
+      { toolCallId: 'gen-1' },
+    )
+  })
+
+  it('uses the format-missing hold copy when that is the reason the turn is armed', async () => {
+    const { tools } = toolSet()
+    const held = holdPieceToolsUntilAsked(tools, true, { hold: FORMAT_MISSING_HOLD })
+    await expect(held.generate_full_pipeline.execute({ modality: 'text' }, { toolCallId: 'gen-1' }))
+      .resolves.toEqual({ success: false, error: FORMAT_MISSING_HOLD })
   })
 
   it('holds every registered tool outside the look-only allow list, including every generation tool', () => {

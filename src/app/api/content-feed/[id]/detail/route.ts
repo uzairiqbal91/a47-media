@@ -8,18 +8,20 @@ import {
 import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-chat-link'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
-import { extractBestText } from '@/lib/social/post-capabilities'
+import { composerDefaultText } from '@/lib/social/post-capabilities'
+import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import type { ContentOutputDetails } from '@/types/content-output'
 import {
   generatedContentTitle,
+  madeVideoTitle,
   protectedTopicFromRunMetadata,
   resolveArticleTextTitle,
   resolveNonTextPieceTitle,
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import { isMadeVideoKind, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
@@ -404,14 +406,8 @@ export async function GET(
     canRetract = retractAuth
   }
 
-  // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it.
-  // Nested `content.content.title` is still ignored (writer scaffolding). Carousel cover
-  // copy and the run's protected topic name the piece when `news.title` is missing.
-  const reelTitle = isMadeVideoKind((row.content as { kind?: unknown; title?: unknown } | null)?.kind)
-    && typeof (row.content as { title?: unknown }).title === 'string'
-    && (row.content as { title: string }).title.trim()
-    ? (row.content as { title: string }).title
-    : null
+  // ENG-535 / ENG-1222: a video we made is named by its own title (see `madeVideoTitle`).
+  const reelTitle = madeVideoTitle(row.content)
   const title = fmt?.format === 'text'
     ? resolveArticleTextTitle({
         modality: fmt.format,
@@ -560,16 +556,13 @@ export async function GET(
       content_class: row.content_class,
       created_at: row.created_at,
     }),
-    // Canonical default caption for the publish composer. Computed here with
-    // the same helper the Library composer uses, so blog / newsletter / thread
-    // shapes (which need their sections assembled, not a single key lookup)
-    // pre-fill identically on both surfaces.
-    //
-    // Truthiness, not `??`: an empty-string carousel caption must fall through to
-    // the assembled slide text, which is what the client helper this replaces did.
-    defaultText:
-      typeof outputDetails.carousel_copy?.caption === 'string' && outputDetails.carousel_copy.caption.trim()
-        ? outputDetails.carousel_copy.caption
-        : extractBestText(outputDetails),
+    // Canonical default caption for the publish composer and the client's post preview. A video we
+    // made opens with the caption it posts with, creator credits included (ENG-1214); blog /
+    // newsletter / thread shapes are assembled by the same helper the Library composer uses.
+    // ENG-1225 — a slideshow saved with only its headline opens with its carousel's caption.
+    defaultText: composerDefaultText(await withSlideshowCarouselCaption(service, {
+      ...outputDetails,
+      client_workspace_id: (row.client_workspace_id as string | null) ?? null,
+    })),
   })
 }

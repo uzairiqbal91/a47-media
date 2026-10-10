@@ -3,7 +3,14 @@ import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 import type { MorningPack } from './morning-pack'
 import type { ValidatedPlan } from './morning-validate'
 import { distinctOwners, judgeOutlets, outletHost, outletKey, type OutletJudgement } from './outlet-reputability'
-import { findTwoReputableSources, isMajorOutlet, isPopularWatchStory, type SourceEngine, type TwoSourceDeps } from './two-source-search'
+import {
+  findTwoReputableSources,
+  isMajorOutlet,
+  isPopularWatchStory,
+  isSubjectsOwnWebsite,
+  type SourceEngine,
+  type TwoSourceDeps,
+} from './two-source-search'
 import type { ItemMaterial, PlanItemDraft, PlanSource } from './types'
 
 /**
@@ -79,8 +86,12 @@ function isCarriedByTwoWebsites(item: PlanItemDraft, judged: Map<string, OutletJ
     const host = outletHost(source.url)
     const key = outletKey(source.url)
     if (!host || !key || unreadableArticlePublisher(source.url)) continue
-    const verdict = judged.get(host)?.verdict
-    if (verdict === 'reputable' || verdict === 'unsure') outlets.add(key)
+    const judgement = judged.get(host)
+    if (judgement?.verdict !== 'reputable' && judgement?.verdict !== 'unsure') continue
+    // ENG-1216 — the subject's or organiser's own site is its publicity, not an independent website.
+    // Asked of the item's HEADLINE, never a source's own title (a masthead names itself there).
+    if (isSubjectsOwnWebsite(source.url, judgement.basis, item.headline)) continue
+    outlets.add(key)
   }
   // ENG-1078 — two sites of one owner are one outlet.
   return distinctOwners(outlets) >= 2

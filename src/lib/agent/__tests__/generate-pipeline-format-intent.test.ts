@@ -309,7 +309,7 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(prepareRunMock).not.toHaveBeenCalled()
   })
 
-  it('rejects modality "video" with a prescriptive redirect to generate_video, without preparing a run (U4)', async () => {
+  it('rejects modality "video" with a redirect to a reel or slideshow (never generate_video, ENG-1217), without preparing a run (U4)', async () => {
     const res = await executeAgentTool(
       'generate_full_pipeline',
       { article_id: 'news-1', modality: 'video', format_description: 'a 30-second video' },
@@ -318,7 +318,10 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
       makeClient(),
     )
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/generate_video/)
+    expect(res.error).not.toMatch(/generate_video/)
+    expect(res.error).toMatch(/cannot make an AI-generated video/)
+    expect(res.error).toMatch(/make_reel/)
+    expect(res.error).toMatch(/make_slideshow/)
     expect(res.error).not.toMatch(/Invalid modality/) // it's a redirect, not a generic validation error
     // No run is created and no format routing happens — the redirect precedes prepareRun/routeByFormat.
     expect(prepareRunMock).not.toHaveBeenCalled()

@@ -799,6 +799,8 @@
     --port-text: 197.6 24.3% 72.5%;  /* port/text            #A8C0CA (Figma 06 · Power Studio) */
     --port-image: 45 100% 82%;       /* port/image           #FFE8A3 */
     --port-video: 9.8 61.6% 61.2%;   /* port/video           #D9735F */
+    --port-video-text: 12.8 73.6% 76.3%;  /* port/video-text      #EFA996 (port names only: 8:1 on #242424; #D9735F is 4.85:1) */
+    --node-border-alpha: 0.18;       /* block border at rest: #F7F8F9 @ 18% (1.76:1 vs canvas; 8% was 1.26:1) */
     --ring: 6 60% 37%;               /* focus/ring           #973126 */
     --destructive: 4 76% 40%;        /* status/destructive   #B42318 (a pick, Fish to confirm: README open question 5) */
 

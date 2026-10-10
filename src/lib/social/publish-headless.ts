@@ -97,6 +97,7 @@ import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
+import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { captionLength, platformCaptionLimit } from '@/lib/social/fit-caption'
 import { recordPublishRefusal, type PublishRefusalSurface } from '@/lib/content/publish-refusals'
 import { beginPublishing } from '@/lib/compliance/publish-state'
@@ -654,7 +655,11 @@ export async function preparePublish(
   }
 
   // ─── The caption that will actually ship ───
-  const baseCaption = input.captionOverride ?? extractCaption(output, input.payload)
+  // ENG-1225 — a slideshow saved with only its headline as its caption posts with its carousel's.
+  // An operator's own text (the composer always sends it) wins, so the carousel is read only without it.
+  const operatorText = ['text', 'caption', 'commentary'].some((key) => typeof input.payload?.[key] === 'string')
+  const baseCaption = input.captionOverride
+    ?? extractCaption(operatorText ? output : await withSlideshowCarouselCaption(service, output), input.payload)
   if (eligible.postType === 'text' && !baseCaption.trim()) {
     return refuse('caption_required', 'caption', `${platformName} requires text for this post.`, {
       status: 422,

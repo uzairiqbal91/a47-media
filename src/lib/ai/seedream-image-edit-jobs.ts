@@ -10,6 +10,7 @@ import {
 } from '@/lib/content/carousel-seedream-edit'
 import { seedreamSizeFor } from '@/lib/content/graphic-canvas'
 import { readVariantCanvas } from '@/lib/content/variant-canvas'
+import { clientOutOfUsageError, resolveWorkspaceMediaPayer } from '@/lib/usage/workspace-media-payer'
 import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
 import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
@@ -66,6 +67,8 @@ export async function queueCarouselSeedreamImageEdit(input: {
   selection: SeedreamEditSelection
   protectedAreas: SeedreamBoundingBoxSelection[]
   requestKey: string
+  /** The chat turn that asked for it, when there is one (a staff "Run on A47" choice applies). */
+  taskId?: string | null
 }) {
   assertSeedreamLayerRuntimeSafe()
   requireSeedreamTargetedEditApiKey()
@@ -79,7 +82,15 @@ export async function queueCarouselSeedreamImageEdit(input: {
   const sourceUrl = Array.isArray(variant.image_urls) ? variant.image_urls[input.slideNumber - 1] : null
   if (typeof sourceUrl !== 'string' || !sourceUrl) throw new Error(`Slide ${input.slideNumber} has no editable image.`)
   const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction: input.instruction, protectedAreas })
+  // ENG-1152 — the edit stays owned by the acting human; the workspace's client account pays when
+  // it is the one paying (ENG-1144). Omitted when the owner pays, so that call is unchanged.
+  const payer = await resolveWorkspaceMediaPayer(input.client, {
+    workspaceId: input.workspaceId,
+    ownerId: input.publisherId,
+    taskId: input.taskId,
+  })
   const { data, error: queueError } = await input.client.rpc('queue_seedream_image_edit', {
+    ...(payer.billingPublisherId ? { p_billing_publisher_id: payer.billingPublisherId } : {}),
     p_publisher_id: input.publisherId,
     p_workspace_id: input.workspaceId,
     p_source_kind: 'carousel_slide',
@@ -95,7 +106,7 @@ export async function queueCarouselSeedreamImageEdit(input: {
     p_size: seedreamSizeFor(readVariantCanvas(variant.render_metadata as Record<string, unknown> | null)),
     p_request_key: input.requestKey,
   })
-  if (queueError) throw new Error(queueError.message)
+  if (queueError) throw await clientOutOfUsageError(input.client, payer, queueError.message, 'a carousel image edit')
   const row = Array.isArray(data) ? data[0] : data
   if (!row?.id) throw new Error('Seedream edit queue returned no job.')
   await dispatchSeedreamImageEditSafely(input.client, String(row.id))

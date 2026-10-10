@@ -1,7 +1,7 @@
 /**
  * ENG-731 — daily vendor-wallet tracker.
  *
- * Prepaid remaining: OpenRouter (proven) and Fal (Admin FAL_BILLING_KEY; generate key 403s).
+ * Prepaid remaining: OpenRouter, Fal (Admin FAL_BILLING_KEY), Apify monthly cap, Monid wallet.
  * PAYG: cheap auth probe only. ILMU remaining is console-only — 402 on generate already pages.
  * Delivery: one ops alert in Mission Control. No Linear ticket, assignee, or mention.
  * Never auto-buy, auto-switch, or refund.
@@ -16,6 +16,7 @@ import {
   probeVendorAuth,
   readApifyWallet,
   readFalWallet,
+  readMonidWallet,
   readOpenRouterWallet,
   readVideoConcurrency,
   type AuthProbe,
@@ -82,22 +83,26 @@ export async function GET(request: Request) {
     )
   }
 
-  const [fal, openrouter, apify, auth] = await Promise.all([
+  const [fal, openrouter, apify, monid, auth] = await Promise.all([
     readWalletOrTimeout('fal', () => readFalWallet()),
     readWalletOrTimeout('openrouter', () => readOpenRouterWallet()),
     // ENG-1148 — the Instagram reader's monthly cap, warned on before it runs out.
     readWalletOrTimeout('apify', () => readApifyWallet()),
+    // ENG-1159 — Monid prepaid wallet (backup social reader), warned on before it runs out.
+    readWalletOrTimeout('monid', () => readMonidWallet()),
     probeVendorAuth(),
   ])
   await raiseWallet(fal)
   await raiseWallet(openrouter)
   await raiseWallet(apify)
+  await raiseWallet(monid)
   await raiseAuth(auth, raise)
 
   return NextResponse.json({
     fal,
     openrouter,
     apify,
+    monid,
     auth,
     concurrency,
     alarms: fired,

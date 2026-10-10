@@ -79,7 +79,7 @@ export type PowerNodeData = {
   referenceSlotCount: number
   /**
    * Measured length for uploadVideo (and optionally other media). Required by
-   * /api/v1/ai-videos for Seedance reference_video (2–15s).
+   * /api/v1/ai-videos for Seedance reference_video (2–15 s on 2.0, 2–30 s on 2.5).
    */
   durationSec: number | null
   /** Previous versions of the prompt text for 1-click revert / undo (newest at end). */

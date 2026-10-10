@@ -1,5 +1,9 @@
 /**
- * U5 — the agent system prompt steers a "make a video" request to generate_video (not
+ * ENG-1217 — agent AI video was dropped on 10 Oct 2026: the prompt now steers a video request to a
+ * reel (make_reel) or a photo slideshow (make_slideshow), or an honest "I can't", and never names
+ * generate_video or a storyboard.
+ *
+ * U5 (history) — the agent system prompt steered a "make a video" request to generate_video (not
  * generate_full_pipeline(video)), removes 'video' from the generate_full_pipeline modality guidance,
  * and carries a honesty rule so the agent narrates a storyboard-pending-review as such (never a
  * finished video). Prompt-content assertions mirror workspace-context-visual-identity.test.ts.
@@ -50,12 +54,11 @@ beforeEach(() => {
 })
 
 describe('buildAgentSystemPrompt — video steering (U5)', () => {
-  it('names generate_video as the way to produce an actual video', async () => {
+  it('never offers an AI video: no generate_video, steers to a reel or slideshow instead (ENG-1217)', async () => {
     const prompt = await buildAgentSystemPrompt('ws-1', 'u1', makeClient(WORKSPACE))
-    expect(prompt).toContain('generate_video')
-    // and tells the model to prefer it over the text pipeline for videos
-    expect(prompt).toMatch(/actual VIDEO[\s\S]*generate_video/)
-    expect(prompt).toMatch(/NEVER generate_full_pipeline/)
+    expect(prompt).not.toContain('generate_video')
+    expect(prompt).toMatch(/You cannot make an AI-generated video/)
+    expect(prompt).toMatch(/VIDEO REQUESTS:[^\n]*make_reel[^\n]*make_slideshow/)
   })
 
   it('does NOT instruct passing modality "video" to generate_full_pipeline', async () => {
@@ -73,14 +76,13 @@ describe('buildAgentSystemPrompt — video steering (U5)', () => {
     expect(prompt).toContain('generate_full_pipeline does NOT make videos')
   })
 
-  it('carries a video honesty/approval clause (storyboard pending review, nothing charged)', async () => {
+  it('carries a video honesty clause and no storyboard promise (ENG-1217)', async () => {
     const prompt = await buildAgentSystemPrompt('ws-1', 'u1', makeClient(WORKSPACE))
     expect(prompt).toContain('VIDEO HONESTY')
-    expect(prompt).toMatch(/storyboard/i)
-    expect(prompt).toMatch(/approv/i)
-    expect(prompt).toMatch(/nothing .* rendered or charged|nothing is rendered or charged|nothing has been rendered or charged/i)
-    expect(prompt).toMatch(/auto-routes to a single scene or a reviewable multi-scene STORYBOARD/)
+    expect(prompt).not.toMatch(/storyboard/i)
+    expect(prompt).not.toMatch(/auto-routes to a single scene/)
     expect(prompt).not.toMatch(/talking-head AVATAR/)
-    expect(prompt).toMatch(/NEVER say a video has been created|never claim a finished video|Do not describe a script or a storyboard as a completed video/i)
+    expect(prompt).toMatch(/NEVER say a video has been created or is finished/)
+    expect(prompt).toMatch(/do not describe a script as a completed video/i)
   })
 })

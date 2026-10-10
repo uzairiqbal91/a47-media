@@ -15,9 +15,10 @@ import {
   agentToolContextFromTurnState,
   loadAgentTurnState,
   saveAgentTurnState,
+  type PersistedAgentTurnState,
 } from '@/lib/agent/durable/turn-state-store'
 
-async function runInspection(
+async function settleInspection(
   context: AgentEffectHandlerContext,
   execute: () => ReturnType<typeof executeReadImageUrl>,
 ): Promise<AgentEffectHandlerOutcome> {
@@ -34,8 +35,40 @@ async function runInspection(
   }
 }
 
-function requireClient(context: AgentEffectHandlerContext) {
-  return clientForAgentEffectHandler(context)
+/**
+ * Load the turn state, run the inspection against it, and save the state back WHATEVER happens.
+ *
+ * ENG-1216 (ENG-575 item 3) — a paid tool counts its charge against the turn's ceiling the moment
+ * the charge lands (`watchVideoCalls`, "whatever happens next"). The save used to run only after the
+ * whole inspection returned, so a throw AFTER the vendor call — `markSucceeded` or `finalize`
+ * failing on a ledger blip — dropped the increment and handed the turn a free extra paid watch. A
+ * save that fails on the throw path is logged and never replaces the original error.
+ */
+async function runInspection(
+  context: AgentEffectHandlerContext,
+  execute: (
+    client: ReturnType<typeof clientForAgentEffectHandler>,
+    state: PersistedAgentTurnState,
+  ) => ReturnType<typeof executeReadImageUrl>,
+): Promise<AgentEffectHandlerOutcome> {
+  const client = clientForAgentEffectHandler(context)
+  const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
+  let outcome: AgentEffectHandlerOutcome
+  try {
+    outcome = await settleInspection(context, () => execute(client, state))
+  } catch (error) {
+    try {
+      await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
+    } catch (saveError) {
+      console.warn('[agent-effects] turn state not saved after a failed inspection', {
+        taskId: context.task.id,
+        error: saveError instanceof Error ? saveError.message : String(saveError),
+      })
+    }
+    throw error
+  }
+  await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
+  return outcome
 }
 
 export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
@@ -43,49 +76,37 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
     if (context.operationKey !== 'analyze_image') {
       throw new Error(`Unsupported read_image_url operation: ${context.operationKey}`)
     }
-    const client = requireClient(context)
-    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
-    const result = await runInspection(context, () => executeReadImageUrl(
+    return await runInspection(context, (client, state) => executeReadImageUrl(
       context.command.args,
       { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
       client,
       context.effect.providerIdempotencyKey,
       agentToolContextFromTurnState(context.task.id, state),
     ))
-    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
-    return result
   },
   read_attachment: async (context) => {
     if (context.operationKey !== 'analyze_attachment') {
       throw new Error(`Unsupported read_attachment operation: ${context.operationKey}`)
     }
-    const client = requireClient(context)
-    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
-    const result = await runInspection(context, () => executeReadAttachment(
+    return await runInspection(context, (client, state) => executeReadAttachment(
       context.command.args,
       { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
       client,
       context.effect.providerIdempotencyKey,
       agentToolContextFromTurnState(context.task.id, state),
     ))
-    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
-    return result
   },
   watch_video: async (context) => {
     if (context.operationKey !== 'analyze_video') {
       throw new Error(`Unsupported watch_video operation: ${context.operationKey}`)
     }
-    const client = requireClient(context)
-    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
-    const result = await runInspection(context, () => executeWatchVideo(
+    return await runInspection(context, (client, state) => executeWatchVideo(
       context.command.args,
       { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
       client,
       context.effect.providerIdempotencyKey,
       agentToolContextFromTurnState(context.task.id, state),
     ))
-    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
-    return result
   },
   // ENG-482 — a trend scan is an inspection: paid, read-only, persists nothing. Same shape as the
   // three above, and here for the same reason — the credit is taken before the vendor call.
@@ -93,17 +114,13 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
     if (context.operationKey !== 'scan_social') {
       throw new Error(`Unsupported scan_trending operation: ${context.operationKey}`)
     }
-    const client = requireClient(context)
-    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
-    const result = await runInspection(context, () => executeScanTrending(
+    return await runInspection(context, (client, state) => executeScanTrending(
       context.command.args,
       { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
       client,
       context.effect.providerIdempotencyKey,
       agentToolContextFromTurnState(context.task.id, state),
     ))
-    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
-    return result
   },
   // ENG-577 — an account listing is an inspection for the same reason a scan is: a paid, read-only
   // vendor call that persists nothing, whose credit is taken BEFORE the call.
@@ -111,17 +128,13 @@ export const INSPECTION_EFFECT_HANDLERS = Object.freeze({
     if (context.operationKey !== 'read_account_posts') {
       throw new Error(`Unsupported read_social_account operation: ${context.operationKey}`)
     }
-    const client = requireClient(context)
-    const state = await loadAgentTurnState(client, context.task.id, context.workspaceId)
-    const result = await runInspection(context, () => executeReadSocialAccount(
+    return await runInspection(context, (client, state) => executeReadSocialAccount(
       context.command.args,
       { workspaceId: context.workspaceId, actorUserId: context.actorUserId },
       client,
       context.effect.providerIdempotencyKey,
       agentToolContextFromTurnState(context.task.id, state),
     ))
-    await saveAgentTurnState(client, context.task.id, context.workspaceId, state)
-    return result
   },
 }) satisfies Readonly<Partial<Record<
   'read_image_url' | 'read_attachment' | 'watch_video' | 'scan_trending' | 'read_social_account',

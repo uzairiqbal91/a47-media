@@ -21,6 +21,7 @@ import {
   fallbackReelWindow,
   reelWatchReplySchema,
   repairReelWindow,
+  timesPastTheEnd,
   watchReel,
 } from '../reel-watch'
 
@@ -248,5 +249,165 @@ describe('watchReel — one call, charged to the client, retried once', () => {
     expect(recordMock).toHaveBeenCalledTimes(2)
     expect(out.costRefs).toHaveLength(2)
     expect(out.window.trimChecked).toBe(true)
+  })
+})
+
+/**
+ * ENG-1229 — production, 10 Oct: a 285.47 s cricket clip came back with the main action at 350 s, the
+ * payoff at 355 s and the outro at 443 s. The clamp quietly turned that into the last 15 s of the clip
+ * (270.47–285.47), which was posted. Times past the end are now re-asked once, then held — never clamped.
+ */
+describe('ENG-1229 — a watch whose times run past the clip is re-asked, then held, never clamped', () => {
+  let dir: string
+  let path: string
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'reel-watch-1229-'))
+    path = join(dir, 'clip.mp4')
+    await writeFile(path, Buffer.from('fake video bytes'))
+  })
+  afterAll(async () => rm(dir, { recursive: true, force: true }))
+
+  const D = 285.47
+  /** The production answer (editorial_reels 4cca57f0): every moment after the clip ends. */
+  const PAST_THE_END = {
+    ...REEL_WATCH_EXAMPLE,
+    start_seconds: 340,
+    end_seconds: 362,
+    payoff_seconds: 355,
+    main_action_seconds: 350,
+    outro_starts_seconds: 443,
+    sentence_end_seconds: [355, 358, 361, 398, 404],
+  }
+  /** The same clip, timed right: the six at ~230 s. */
+  const IN_RANGE = {
+    ...REEL_WATCH_EXAMPLE,
+    start_seconds: 218,
+    end_seconds: 244,
+    payoff_seconds: 233,
+    main_action_seconds: 230,
+    outro_starts_seconds: 262,
+    sentence_end_seconds: [235, 238, 241.5],
+  }
+  const params = (callModel: ReturnType<typeof vi.fn>, extra: Record<string, unknown> = {}) => ({
+    service: {} as never,
+    workspaceId: 'ws-1',
+    actorUserId: 'owner-1',
+    videoPath: path,
+    durationSeconds: D,
+    bytes: 16,
+    account: '@Nafees_22',
+    platform: 'x',
+    caption: 'Kohli sixes',
+    callModel: callModel as never,
+    ...extra,
+  })
+  const reply = (content: unknown, id = 'gen-1') => ({ content: JSON.stringify(content), finishReason: 'stop', model: 'g', usage: null, costUsd: 0.02, requestId: id })
+  const userTextOf = (call: ReturnType<typeof vi.fn>, i: number) => String((call.mock.calls[i] as unknown[])[2])
+  const noSide = { main_action_seconds: null, clutter: [] }
+
+  describe('timesPastTheEnd — PURE', () => {
+    it('names every time past the end in the production answer', () => {
+      expect(timesPastTheEnd(PAST_THE_END, D)).toEqual([340, 362, 443, 355, 358, 361, 398, 404, 355, 350])
+    })
+    it('review: the six itself a few seconds past the end is caught, though the window starts inside the clip', () => {
+      // Without this the window clamps to 270–285 again: the end and outro sit inside the 14 s allowance.
+      expect(timesPastTheEnd({ ...base, start_seconds: 281, end_seconds: 298, payoff_seconds: 297, main_action_seconds: 296, clutter: [] }, D)).toEqual([297, 296])
+    })
+    it('a clip under 15 s is used whole, so its times never hold it', () => {
+      expect(timesPastTheEnd({ ...base, ...noSide, start_seconds: 20, end_seconds: 40 }, 12)).toEqual([])
+    })
+    it('an answer inside the clip has none', () => {
+      expect(timesPastTheEnd(IN_RANGE, D)).toEqual([])
+      expect(timesPastTheEnd(REEL_WATCH_EXAMPLE, 60)).toEqual([])
+    })
+    it('a window end a second past the end is the old, harmless overrun (still clamped, not re-asked)', () => {
+      expect(timesPastTheEnd({ ...base, ...noSide, start_seconds: 30, end_seconds: 75.8 }, 74.9)).toEqual([])
+    })
+    it('a window that STARTS at or after the end is never usable, even within the slack', () => {
+      expect(timesPastTheEnd({ ...base, ...noSide, start_seconds: D + 1, end_seconds: D + 5 }, D)).toEqual([D + 1])
+    })
+    it('clutter times past the end count too', () => {
+      expect(timesPastTheEnd({ ...IN_RANGE, clutter: [{ kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: 10, to_seconds: 420 }] }, D)).toEqual([420])
+    })
+  })
+
+  it('in-range times: one call, the window as before, and the prompt states the exact length as the limit', async () => {
+    const call = vi.fn(async () => reply(IN_RANGE))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(out.held).toBeUndefined()
+    expect(out.window).toMatchObject({ startSeconds: 218, trimChecked: true })
+    expect(out.window.adjustments).toEqual(repairReelWindow(reelWatchReplySchema.parse(IN_RANGE), D).adjustments)
+    expect(out.analysis?.main_action_seconds).toBe(230)
+    expect(userTextOf(call, 0)).toMatch(/285\.5 seconds long/)
+    expect(userTextOf(call, 0)).toMatch(/between 0 and 285\.5/)
+    expect(REEL_WATCH_SYSTEM).toMatch(/plain seconds/)
+  })
+
+  it('a 285 s clip with a 350 s main action is re-asked once with the exact length, and the corrected answer is used', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply(PAST_THE_END, 'gen-1'))
+      .mockResolvedValueOnce(reply(IN_RANGE, 'gen-2'))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(2)
+    // The re-ask says what went wrong and states the length again.
+    expect(userTextOf(call, 1)).toMatch(/443/)
+    expect(userTextOf(call, 1)).toMatch(/285\.5/)
+    expect(userTextOf(call, 0)).not.toMatch(/443/)
+    expect(out.held).toBeUndefined()
+    expect(out.window).toMatchObject({ startSeconds: 218, trimChecked: true })
+    expect(out.window.adjustments).toContain('re-asked: the first answer ran past the end of the clip')
+    expect(out.analysis?.main_action_seconds).toBe(230)
+    // Both calls were paid for and both are on the record.
+    expect(out.costRefs.map((ref) => ref.externalId)).toEqual(['gen-1', 'gen-2'])
+  })
+
+  it('times past the end twice: held with a plain reason — never trimmed to 270–285 unannounced', async () => {
+    const call = vi.fn(async () => reply(PAST_THE_END))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out.held).toMatch(/past the end/)
+    expect(out.held).toMatch(/443/)
+    expect(out.analysis).toBeNull()
+    expect(out.window.trimChecked).toBe(false)
+    expect(out.window.startSeconds).not.toBe(270.47)
+    expect(out.costRefs).toHaveLength(2)
+  })
+
+  it('no room for the re-ask: held after the one answer', async () => {
+    const call = vi.fn(async () => reply(PAST_THE_END))
+    const out = await watchReel(params(call, { mayRetry: () => false }))
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(out.held).toMatch(/past the end/)
+    expect(out.analysis).toBeNull()
+  })
+
+  it('a re-ask that fails in transport still holds (the first answer is known wrong)', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply(PAST_THE_END))
+      .mockRejectedValueOnce(new Error('transport failure'))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out.held).toMatch(/past the end/)
+    expect(out.analysis).toBeNull()
+  })
+
+  it('a transport failure first does not use up the re-ask', async () => {
+    const call = vi.fn()
+      .mockRejectedValueOnce(new Error('transport failure'))
+      .mockResolvedValueOnce(reply(PAST_THE_END))
+      .mockResolvedValueOnce(reply(IN_RANGE))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(out.held).toBeUndefined()
+    expect(out.window.startSeconds).toBe(218)
+  })
+
+  it('with a brand brief, a held clip has no verdict (fails closed)', async () => {
+    const call = vi.fn(async () => reply({ ...PAST_THE_END, brand_fit: { fits: true, score: 9, reason: 'fits' } }))
+    const brandFit = { brandName: 'T10', beat: 'sport', profile: null, audience: 'UAE residents', regionLines: [], offLimits: [], bannedBeats: [], redLines: [], thingsWeNeverDo: [] }
+    const out = await watchReel(params(call, { brandFit }))
+    expect(out.held).toMatch(/past the end/)
+    expect(out.fit).toBeNull()
   })
 })

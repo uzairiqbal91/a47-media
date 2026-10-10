@@ -160,6 +160,7 @@ import type {
 } from '../executor'
 import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../executor'
 import { runBackgroundGuard } from '@/lib/agent/background-guard'
+import { pastedLinksMissingRefusal, readPastedSourcesOnly } from '@/lib/agent/pasted-sources-only'
 import { noPhotoSlidesResultFields, type NoPhotoSlideChoice } from '@/lib/content/carousel-no-photo-slides'
 import {
   applyNoPhotoSlidesChoice,
@@ -2067,6 +2068,25 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         )
       }
       const backgroundTopics = guard.kept
+      // ENG-1218 — "from this video only, no web search": the operator's own words, not the model,
+      // decide that a call pinning their links runs no search. A failed read is retried, like above.
+      const operatorLinks = (turnState.urls?.urls ?? []).map((entry) => entry.url)
+      const sourcesOnly = await readPastedSourcesOnly(input.client, {
+        sourceUrls: input.sourceUrls,
+        operatorLinks,
+        taskId: input.context.task.id,
+        workspaceId: input.context.workspaceId,
+        conversationId: input.context.task.conversationId,
+      })
+      if (sourcesOnly.readFailed) {
+        throw new AgentEffectExecutorError(
+          'DATABASE_UNAVAILABLE',
+          503,
+          undefined,
+          "The operator's messages could not be read to check whether they ruled out a web search; retry.",
+        )
+      }
+      if (sourcesOnly.pastedOnly && input.sourceUrls.length === 0) throw new Error(pastedLinksMissingRefusal(operatorLinks))
       // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
       const earlierArticleId = turnState.research.articleId ?? null
       // ENG-991 — the model's "evergreen" would drop a scheduled run's window altogether, so on a
@@ -2126,6 +2146,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         fromLibraryArticleId: input.fromLibraryArticleId,
         // ENG-890 follow-up — the durable twin of the inline producer's background parts.
         ...(backgroundTopics.length ? { backgroundTopics } : {}),
+        // ENG-1218 — only the pasted links are read and cited: no corroboration search, no reuse.
+        ...(sourcesOnly.pastedOnly ? { pastedSourcesOnly: true } : {}),
         posture: researchPosture,
         deadlineAt: now.getTime() + researchDeadlineMs(),
         recency: {
@@ -2414,6 +2436,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         selection: input.selection,
         protectedAreas: input.protectedAreas ?? [],
         requestKey: input.context.effect.id,
+        taskId: input.context.task.id,
       })
       const data = {
         editId: edit.id,
@@ -2446,6 +2469,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         prompt: input.prompt,
         size: input.size,
         requestKey: input.context.effect.id,
+        taskId: input.context.task.id,
       })
       const data = {
         decompositionId: job.id,

@@ -348,3 +348,86 @@ describe('ENG-1078: a brand\u2019s own websites are not two independent sources 
     expect(results.get('p')).toMatchObject({ qualifies: false, viaWeb: false })
   })
 })
+
+describe('ENG-1216: the subject’s or organiser’s own site is not an independent website', () => {
+  // A47 News backup e26bcc04 (9 Oct) — exactly the two sources it qualified on.
+  const AHK = 'https://vae.ahk.de/en/events-folder/events-2026/ahk-oktoberfest-2026'
+  const TIMEOUT = 'https://www.timeoutdubai.com/things-to-do/dubais-biggest-oktoberfest-is-returning-this-october'
+  const HEADLINE = 'AHK Oktoberfest returns to Grand Hyatt Dubai this weekend'
+
+  it('names the organiser’s own site, and leaves independent outlets alone', async () => {
+    const { isSubjectsOwnSite } = await import('../outlet-reputability')
+    expect(isSubjectsOwnSite(AHK, HEADLINE)).toBe(true)
+    expect(isSubjectsOwnSite("https://artdubai.ae/fair", 'Art Dubai 2026 opens at Madinat Jumeirah')).toBe(true)
+    expect(isSubjectsOwnSite('https://www.gitex.com/news', "GITEX's biggest edition opens Monday")).toBe(true)
+    // Independent outlets that merely cover the event.
+    expect(isSubjectsOwnSite(TIMEOUT, HEADLINE)).toBe(false)
+    expect(isSubjectsOwnSite('https://www.whatson.ae/x', HEADLINE)).toBe(false)
+    // ⚠ false positives the rule must never make.
+    expect(isSubjectsOwnSite('https://time.com/x', 'For the first time, Dubai opens a night beach')).toBe(false)
+    expect(isSubjectsOwnSite('https://time.com/x', 'First Time Buyers Rush To Dubai Marina')).toBe(false)
+    expect(isSubjectsOwnSite('https://www.theverge.com/x', 'Dubai startup on The Verge of a record raise')).toBe(false)
+    expect(isSubjectsOwnSite('https://www.dubai.ae/x', 'Dubai opens a new beach')).toBe(false)
+    expect(isSubjectsOwnSite('https://www.gulfnews.com/x', 'Gulf News readers pick the best brunch')).toBe(true)
+    expect(isSubjectsOwnSite('https://www.gulfnews.com/x', 'Best brunch in Dubai, picked by readers')).toBe(false)
+    // Review: the tail of a longer name is not a name of its own.
+    expect(isSubjectsOwnSite('https://www.designweek.co.uk/x', 'Dubai Design Week 2026 opens')).toBe(false)
+    expect(isSubjectsOwnSite('https://lovin.co/dubai/x', "We're Lovin' This New Beach Club")).toBe(false)
+    expect(isSubjectsOwnSite(AHK, 'The AHK Oktoberfest returns')).toBe(true)
+    expect(isSubjectsOwnSite(AHK, 'Dubai: AHK Oktoberfest returns')).toBe(true)
+    // A lower-case word is not a name: "ahk" in running text proves nothing.
+    expect(isSubjectsOwnSite(AHK, 'an ahk sound at the oktoberfest')).toBe(false)
+  })
+
+  it('the AHK Oktoberfest does not qualify on two websites when the post names AHK', async () => {
+    const story = { key: 'o', query: 'AHK Oktoberfest Dubai', matchText: 'AHK Oktoberfest is back at Grand Hyatt Dubai this weekend', web: true, posters: ['@gulfbuzz'] }
+    const search = vi.fn(async (_q: string, topic: string) => ({
+      status: 'ok' as const,
+      sources: topic === 'news' ? [] : [
+        report(AHK, 'Oktoberfest is back at Grand Hyatt Dubai this weekend with Bavarian beer tents'),
+        report(TIMEOUT, 'Oktoberfest is back at Grand Hyatt Dubai this weekend with Bavarian food'),
+      ],
+    }))
+    const { results } = await findTwoReputableSources([story], { now: NOW, search, outlets: outlets() })
+    expect(results.get('o')).toMatchObject({ qualifies: false, viaWeb: false })
+    // The same two pages for a post that does not name the organiser still qualify (the gate then
+    // checks the plan item's headline).
+    const unnamed = await findTwoReputableSources(
+      [{ ...story, matchText: 'Oktoberfest is back at Grand Hyatt Dubai this weekend' }],
+      { now: NOW, search, outlets: outlets() },
+    )
+    expect(unnamed.results.get('o')).toMatchObject({ qualifies: true, viaWeb: true })
+  })
+
+  it('the post-model gate passes over a two-website item whose second site is the subject’s own', async () => {
+    const { enforceTwoSources, ONE_OUTLET_REASON } = await import('../two-source-gate')
+    const item = (headline: string, urls: string[]) => ({
+      headline,
+      angle: null,
+      bucket: 'daily_brief' as const,
+      format: 'carousel' as const,
+      slide_count: 6,
+      slot_time: '13:00',
+      sources: urls.map((url) => ({ title: headline, url, publisher: null, published_at: null, feed_article_id: null })),
+      reason: 'r',
+      scores: null,
+      risk_flag: false,
+      risk_note: null,
+      material: { story_from: 'watch_list', via_web: true, watch_list: { accounts: ['@gulfbuzz'], first_by: '@gulfbuzz', top_engagement: 521, post_url: null } },
+      rejection_gate: null,
+      rejection_reason: null,
+    })
+    const search = vi.fn(async () => ({ status: 'ok' as const, sources: [] }))
+    const run = (headline: string, urls: string[]) => enforceTwoSources(
+      { picks: [item(headline, urls)], backups: [], rejected: [], parked: [], thinDay: false, thinDayReason: null, notes: [] } as never,
+      { candidates: [] },
+      { now: NOW, search, outlets: outlets() },
+    )
+    const held = await run(HEADLINE, [AHK, TIMEOUT])
+    expect(held.plan.picks).toHaveLength(0)
+    expect(held.plan.rejected[0]).toMatchObject({ rejection_gate: 'G2', rejection_reason: ONE_OUTLET_REASON })
+    // Two independent websites still carry it, exactly as before.
+    const kept = await run('Oktoberfest returns to Grand Hyatt Dubai this weekend', [TIMEOUT, 'https://www.whatson.ae/oktoberfest'])
+    expect(kept.plan.picks).toHaveLength(1)
+  })
+})

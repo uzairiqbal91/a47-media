@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 import { VideoReferenceUploader, type ClientVideoReference } from './VideoReferenceUploader'
 import { ReferenceUploadZone, type UploadedReference } from './ReferenceUploadZone'
+import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
 
@@ -20,18 +21,18 @@ function response(data: object) {
   return { ok: true, json: async () => data } as Response
 }
 
-function Harness({ initial = [], disabled = false }: { initial?: ClientVideoReference[]; disabled?: boolean }) {
+function Harness({ initial = [], disabled = false, limits }: { initial?: ClientVideoReference[]; disabled?: boolean; limits?: SeedanceReferenceLimits }) {
   const [references, setReferences] = useState(initial)
   return <>
-    <VideoReferenceUploader references={references} onChange={setReferences} requireVisualCompanionForAudio={false} disabled={disabled} />
+    <VideoReferenceUploader references={references} onChange={setReferences} requireVisualCompanionForAudio={false} disabled={disabled} limits={limits} />
     <div data-testid="references">{JSON.stringify(references)}</div>
   </>
 }
 
-function ManualHarness() {
+function ManualHarness({ referenceLimits }: { referenceLimits?: SeedanceReferenceLimits } = {}) {
   const [references, setReferences] = useState<UploadedReference[]>([])
   return <>
-    <ReferenceUploadZone references={references} onChange={setReferences} mode="reference" onModeChange={vi.fn()} />
+    <ReferenceUploadZone references={references} onChange={setReferences} mode="reference" onModeChange={vi.fn()} referenceLimits={referenceLimits} />
     <div data-testid="references">{JSON.stringify(references)}</div>
   </>
 }
@@ -221,6 +222,42 @@ describe('VideoReferenceUploader', () => {
     selectFiles([type === 'image' ? image() : type === 'video' ? video() : audio()])
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`Maximum ${count} ${type} files allowed`))
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('takes a 4th video on Seedance 2.5 and stops at 10 (ENG-1193)', async () => {
+    const initial = Array.from({ length: 3 }, (_, i) => ({ id: crypto.randomUUID(), type: 'video' as const, url: `https://storage.test/${i}`, fileName: `${i}` }))
+    const { unmount } = render(<Harness initial={initial} limits={seedanceReferenceLimits('seedance-2-5')} />)
+    selectFiles([video()])
+    await waitFor(() => expect(references()).toHaveLength(4))
+    unmount()
+
+    const full = Array.from({ length: 10 }, (_, i) => ({ id: crypto.randomUUID(), type: 'video' as const, url: `https://storage.test/${i}`, fileName: `${i}` }))
+    render(<Harness initial={full} limits={seedanceReferenceLimits('seedance-2-5')} />)
+    selectFiles([video()])
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Maximum 10 video files allowed'))
+  })
+
+  it('refuses a second clip that pushes Seedance 2.5 over 30 s in total', async () => {
+    videoMetadata = { width: 1280, height: 720, duration: 20 }
+    render(<ManualHarness referenceLimits={seedanceReferenceLimits('seedance-2-5')} />)
+    selectFiles([video()])
+    await waitFor(() => expect(references()).toHaveLength(1))
+    selectFiles([video()])
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Combined reference video duration must not exceed 30 seconds'))
+    expect(references()).toHaveLength(1)
+  })
+
+  it('uploads a 20 s clip on Seedance 2.5 and refuses it on Seedance 2.0 (ENG-1193)', async () => {
+    videoMetadata = { width: 1280, height: 720, duration: 20 }
+    const { unmount } = render(<ManualHarness referenceLimits={seedanceReferenceLimits('seedance-2-5')} />)
+    selectFiles([video()])
+    await waitFor(() => expect(references()).toEqual([expect.objectContaining({ type: 'video', durationSec: 20 })]))
+    unmount()
+
+    render(<ManualHarness referenceLimits={seedanceReferenceLimits('seedance-2-0')} />)
+    selectFiles([video()])
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Maximum 15 seconds per reference video')))
+    expect(references()).toEqual([])
   })
 
   it('caps a batch at 12 total references', async () => {

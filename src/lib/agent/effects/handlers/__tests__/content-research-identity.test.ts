@@ -665,3 +665,72 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     })
   })
 })
+
+describe('ENG-1218 — "from this video only, no web search" reads only the pasted video (durable producer)', () => {
+  const VIDEO = 'https://x.com/a16z/status/2108287764303372392'
+  const MESSAGE = `Write a short LinkedIn text post (no images) from this video only, no web search: ${VIDEO}`
+  const okPinned = () => ({
+    ok: true,
+    article: {
+      news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: VIDEO }],
+      pinned_urls: [VIDEO], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 0,
+    },
+  })
+
+  /** The staging call, argument for argument (Torchlight 10, 10 Oct). */
+  function stagingCall() {
+    return createDefaultContentEffectCapabilities().research({
+      topic: 'a16z video on crypto',
+      sourceUrls: [VIDEO],
+      fromLibraryArticleId: 'x.com/a16z/status/2108287764303372392:video-only',
+      widenSearch: 'all',
+      client: fakeClient(),
+      context: context(),
+    })
+  }
+
+  it('the production call reaches the engine with the pasted-only rule', async () => {
+    researchTopicMock.mockResolvedValue(okPinned())
+    seedTurnState(MESSAGE)
+    requestWordsMock.mockResolvedValue(operatorWords({ message: MESSAGE }))
+
+    await stagingCall()
+
+    const call = researchTopicMock.mock.calls[0][0]
+    expect(call).toMatchObject({ sourceUrls: [VIDEO], pastedSourcesOnly: true })
+  })
+
+  it('review round 1 — the rule holds but the model left the link out: refused, nothing searched', async () => {
+    seedTurnState(MESSAGE)
+    dbState.turnState!.urls = { urls: [{ url: VIDEO, state: 'unresolved' }] }
+    requestWordsMock.mockResolvedValue(operatorWords({ message: MESSAGE }))
+
+    await expect(createDefaultContentEffectCapabilities().research({
+      topic: 'a16z video on crypto',
+      sourceUrls: [],
+      explicitPosture: 'current_news',
+      client: fakeClient(),
+      context: context(),
+    })).rejects.toThrow(`Call research_topic again with their link in source_urls (${VIDEO})`)
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
+
+  it('a pasted video with no such words keeps the corroboration search (unchanged)', async () => {
+    researchTopicMock.mockResolvedValue(okPinned())
+    const plain = `Write a short LinkedIn text post from this video: ${VIDEO}`
+    seedTurnState(plain)
+    requestWordsMock.mockResolvedValue(operatorWords({ message: plain }))
+
+    await stagingCall()
+
+    expect(researchTopicMock.mock.calls[0][0]).not.toHaveProperty('pastedSourcesOnly')
+  })
+
+  it('a failed read of the operator\'s words is retried (503), never researched with a search', async () => {
+    seedTurnState(MESSAGE)
+    requestWordsMock.mockResolvedValue(operatorWords({ readFailed: true }))
+
+    await expect(stagingCall()).rejects.toMatchObject({ code: 'DATABASE_UNAVAILABLE' })
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
+})

@@ -20,6 +20,7 @@ import {
 import { canUserGenerate } from '@/lib/workspace/mc-capabilities'
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
+import { NO_AI_VIDEO_GUIDANCE } from './no-ai-video'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { checkResearchTopicRateLimit } from '@/lib/ai/research-rate-limit'
 import type { RateLimitResult } from '@/lib/api/rate-limit'
@@ -101,6 +102,7 @@ import { recencyWindowFields, recordRecencyWidening } from './recency-window-fie
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from './widen-guard'
 import { runBackgroundGuard } from './background-guard'
+import { pastedLinksMissingRefusal, readPastedSourcesOnly } from './pasted-sources-only'
 import { backgroundNotResearchedFields, loadReplacedArticle, replacedResearchFields } from './research-result-notes'
 import {
   articleIdRescueFields,
@@ -1151,10 +1153,10 @@ export async function executeAgentEffectTool(
     let result: ToolExecutionResult
     switch (toolName) {
       case 'edit_carousel_image':
-        result = await executeEditCarouselImage(validatedArgs, actor)
+        result = await executeEditCarouselImage(validatedArgs, actor, context?.agentTaskId ?? null)
         break
       case 'decompose_carousel_image':
-        result = await executeDecomposeCarouselImage(validatedArgs, actor)
+        result = await executeDecomposeCarouselImage(validatedArgs, actor, context?.agentTaskId ?? null)
         break
       case 'publish_content':
         result = await executePublishContent(validatedArgs, userId, actor, serviceClient, context)
@@ -1220,7 +1222,7 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
   if (toolName === 'generate_full_pipeline') {
     const modality = String(args.modality ?? args.format ?? '').toLowerCase()
     if (modality === 'video') {
-      return 'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now. If you only need the spoken SCRIPT as text, use modality "text".'
+      return `generate_full_pipeline does not make videos. ${NO_AI_VIDEO_GUIDANCE}`
     }
     if (!String(args.format_description ?? '').trim()) {
       return 'format_description is required — describe the format the operator asked for.'
@@ -1449,6 +1451,19 @@ async function executeResearchTopic(
     return { success: false, error: "The operator's messages could not be read to check the background parts; try again." }
   }
   const backgroundTopics = guard.kept
+  // ENG-1218 — the durable twin's rule: their words ruled out a search, so only the pasted links count.
+  const operatorLinks = (context?.urls?.urls ?? []).map((entry) => entry.url)
+  const sourcesOnly = await readPastedSourcesOnly(serviceClient, {
+    sourceUrls,
+    operatorLinks,
+    taskId: context?.agentTaskId,
+    workspaceId,
+    conversationId,
+  })
+  if (sourcesOnly.readFailed) {
+    return { success: false, error: "The operator's messages could not be read to check whether they ruled out a web search; try again." }
+  }
+  if (sourcesOnly.pastedOnly && sourceUrls.length === 0) return { success: false, error: pastedLinksMissingRefusal(operatorLinks) }
   // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
   const earlierArticleId = context?.research?.articleId ?? null
   const now = new Date()
@@ -1459,6 +1474,8 @@ async function executeResearchTopic(
     // ENG-890 follow-up — the background parts, researched into this same article (durable twin:
     // `effects/handlers/content.ts`). The engine drops blanks and placeholders.
     ...(backgroundTopics.length > 0 ? { backgroundTopics } : {}),
+    // ENG-1218 — only the pasted links are read and cited: no corroboration search, no reuse.
+    ...(sourcesOnly.pastedOnly ? { pastedSourcesOnly: true } : {}),
     userId,
     // ENG-442 — the server-resolved workspace this tool is already scoped by, never a model argument.
     workspaceId,
@@ -1954,8 +1971,7 @@ async function executeGenerateFullPipeline(
   if (modality === 'video') {
     return {
       success: false,
-      error:
-        'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now (it auto-routes to a storyboard for approval). Do not report failure. If you only need the spoken SCRIPT as text, call generate_full_pipeline again with modality "text".',
+      error: `Nothing was made: generate_full_pipeline does not make videos. ${NO_AI_VIDEO_GUIDANCE}`,
     }
   }
 
@@ -2671,6 +2687,8 @@ function describeCarouselLayerDecompositionReadStatus(
 async function executeEditCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
+  /** ENG-1152 — the chat turn, so a staff "Run on A47" choice is honoured by the payer. */
+  taskId: string | null = null,
 ): Promise<ToolExecutionResult> {
   const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
   if (!canGenerate) {
@@ -2700,6 +2718,7 @@ async function executeEditCarouselImage(
     selection,
     protectedAreas: protectedAreas ?? [],
     requestKey: randomUUID(),
+    taskId,
   })
 
   return {
@@ -2720,6 +2739,8 @@ async function executeEditCarouselImage(
 async function executeDecomposeCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
+  /** ENG-1152 — the chat turn, so a staff "Run on A47" choice is honoured by the payer. */
+  taskId: string | null = null,
 ): Promise<ToolExecutionResult> {
   const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
   if (!canGenerate) {
@@ -2743,6 +2764,7 @@ async function executeDecomposeCarouselImage(
     prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
     size,
     requestKey: randomUUID(),
+    taskId,
   })
   return {
     success: true,
@@ -3649,9 +3671,9 @@ function executeReframeAsOpinion(args: Record<string, unknown>, context?: AgentT
         'pasted their OWN copy for a carousel, call generate_full_pipeline now with modality "carousel", ' +
         'that copy VERBATIM in operator_copy and NO article_id: it is made from their draft as the ' +
         "brand's own copy, and every specific claim no source backs is flagged for their reviewer " +
-        '(never removed). Without their own copy there is nothing to ground a written piece on: offer a ' +
-        'source-less video/avatar opinion piece through generate_video with NO article_id instead. ' +
-        'Either way, label it clearly as opinion/analysis rather than reported fact.',
+        '(never removed). Without their own copy there is nothing to ground a written piece on: ask the ' +
+        'operator for their own words to make it from. ' +
+        'Label it clearly as opinion/analysis rather than reported fact.',
     },
   }
 }

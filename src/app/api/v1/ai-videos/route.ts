@@ -11,7 +11,7 @@ import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import { studioDurableValue, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingCharacterOrientation, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingCharacterOrientation, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -440,11 +440,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     const refs = safeOptions.references as unknown[]
     const VALID_ROLES: Seedance2ReferenceRole[] = ['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio']
 
-    // Count by type
-    let imageCount = 0, videoCount = 0, audioCount = 0
-    let hasFirstLastFrame = false
-    let hasReferenceRoles = false
-
+    // normalizeVideoSubmission already checked each clip's length and every count against the
+    // model's own limits (ENG-1193). This loop only proves each URL is the caller's own upload.
     for (const entry of refs) {
       // The array comes off the request body, so `as Array<Record<string, unknown>>` is a
       // compile-time assertion only: a `references: [null]` post would TypeError on `.url`
@@ -463,62 +460,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       if (!isValidFrameUrl(ref.url as string, publisherId)) {
         return NextResponse.json({ error: 'Reference URLs must be uploaded through the upload endpoint' }, { status: 400 })
       }
-
-      const role = ref.role as Seedance2ReferenceRole
-      const expectedType = role === 'reference_video'
-        ? 'video'
-        : role === 'reference_audio'
-          ? 'audio'
-          : 'image'
-      if (ref.type !== expectedType) {
-        return NextResponse.json({ error: 'Reference type does not match its role' }, { status: 400 })
-      }
-      if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
-      if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
-
-      if (ref.type === 'image') imageCount++
-      if (ref.type === 'video') videoCount++
-      if (ref.type === 'audio') audioCount++
-
-      if (role === 'reference_video') {
-        if (typeof ref.durationSec !== 'number'
-          || !Number.isFinite(ref.durationSec)
-          || ref.durationSec < 2
-          || ref.durationSec > 15) {
-          return NextResponse.json(
-            { error: 'Reference video duration must be between 2 and 15 seconds' },
-            { status: 400 },
-          )
-        }
-      }
-    }
-
-    // Mutual exclusivity: first/last frame cannot mix with reference_* roles
-    if (hasFirstLastFrame && hasReferenceRoles) {
-      return NextResponse.json({ error: 'First/last frame mode and multimodal reference mode cannot be combined' }, { status: 400 })
-    }
-
-    // Count limits
-    if (imageCount > 9) return NextResponse.json({ error: 'Maximum 9 reference images allowed' }, { status: 400 })
-    if (videoCount > 3) return NextResponse.json({ error: 'Maximum 3 reference videos allowed' }, { status: 400 })
-    if (audioCount > 3) return NextResponse.json({ error: 'Maximum 3 reference audio files allowed' }, { status: 400 })
-    if (refs.length > 12) return NextResponse.json({ error: 'Maximum 12 total references allowed' }, { status: 400 })
-
-    const totalReferenceVideoDuration = refs.reduce<number>((total, entry) => {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return total
-      const ref = entry as Record<string, unknown>
-      return ref.role === 'reference_video' && typeof ref.durationSec === 'number'
-        ? total + ref.durationSec
-        : total
-    }, 0)
-    if (totalReferenceVideoDuration > 15) {
-      return NextResponse.json({ error: 'Combined reference video duration must not exceed 15 seconds' }, { status: 400 })
-    }
-    hasSeedanceVideoReference = videoCount > 0
-
-    // Audio requires at least one image or video
-    if (audioCount > 0 && imageCount === 0 && videoCount === 0) {
-      return NextResponse.json({ error: 'Audio references require at least one image or video' }, { status: 400 })
+      if (ref.type === 'video') hasSeedanceVideoReference = true
     }
 
     validatedReferences = (refs as Array<Record<string, unknown>>).map(r => {
@@ -824,7 +766,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   )
   let perVideoCost = seedance25Tier
     ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec)
-    : calculateVideoCreditCost(model, billableDuration, resolution, hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? 15 : 0, typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : undefined)
+    : calculateVideoCreditCost(model, billableDuration, resolution, hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? seedanceReferenceVideoHoldSeconds(model, safeOptions.omniReferenceTaskType === 'extend' || safeOptions.omniReferenceTaskType === 'edit') : 0, typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : undefined)
   let totalCost = perVideoCost * quantity
 
   // Route-level billing, persistence, and dispatch all consume the single normalized result.

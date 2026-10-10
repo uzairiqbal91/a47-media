@@ -98,6 +98,19 @@ describe('makeSlideshowFromCarousel', () => {
     expect(m.cost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ runId: 'run-9', operation: 'slideshow_compose', externalId: 'co-9:slideshow-compose' }))
   })
 
+  it('ENG-1225 — the slideshow stores its carousel\'s full caption (kept on carousel_copy), never the headline', async () => {
+    m.row = { ...m.row!, content: 'CAROUSEL_FORMAT', carousel_copy: { ...CAROUSEL, caption: 'The full carousel caption. Via Gulf News' } }
+    await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1' }, { render: m.render as never })
+    expect((m.create.mock.calls[0] as unknown[])[1]).toMatchObject({ headline: 'Paramount wins', caption: 'The full carousel caption. Via Gulf News' })
+  })
+
+  it('ENG-1224 — a morning slideshow is marked with its carousel story; one made by hand is not', async () => {
+    await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', planItemId: 'item-1' }, { render: m.render as never })
+    expect((m.create.mock.calls[0] as unknown[])[1]).toMatchObject({ morningPlanItemId: 'item-1' })
+    await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1' }, { render: m.render as never })
+    expect((m.create.mock.calls[1] as unknown[])[1]).toMatchObject({ morningPlanItemId: null })
+  })
+
   it('only an approved (or posted) carousel', async () => {
     m.row = { ...m.row!, review_status: 'pending_review' }
     expect(await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'u' })).toEqual({ ok: false, reason: expect.stringMatching(/Approve it first/) })

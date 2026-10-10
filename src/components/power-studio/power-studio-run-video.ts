@@ -6,12 +6,16 @@ import {
   AI_VIDEO_MODELS,
   getDefaultOptions,
   isSeedance2,
+  SEEDANCE_EXTEND_MAX_CLIP_SECONDS,
+  seedanceReferenceLimits,
   type ModelId,
+  type SeedanceReferenceLimits,
 } from '@/lib/ai/ai-video-models'
 import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
 import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
-import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
+import { readsAsSeedanceEdit, SEEDANCE_EDIT_REFUSAL_MESSAGE, seedanceEditPrompt, seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
+import { productSizeFromOptions, productSizeLine } from '@/lib/studio/product-size'
 import type { Edge } from '@xyflow/react'
 import { seedanceCanvasPorts, videoCanvasPorts } from './power-studio-catalog'
 import {
@@ -49,6 +53,39 @@ export function isSeedance25DraftResolution(resolution: unknown): boolean {
   return resolution === '480p'
 }
 
+/** A Seedance 2.5 reference block with a clip wired in can edit that clip (ENG-1155). Extend has its own flow. */
+export function canvasCanEditClip(
+  modelId: string | null | undefined,
+  catalogId: string | null | undefined,
+  options: Record<string, unknown>,
+  hasWiredVideo: boolean,
+): boolean {
+  return modelId === 'seedance-2-5' && videoCanvasPorts(catalogId) === 'reference'
+    && options.extendTask !== true && hasWiredVideo
+}
+
+/** Why the block's Edit switch is on or off: the prompt's first word until a person (or Seedance) decides. */
+export type SeedanceEditState = { on: boolean; why: 'prompt' | 'user' | 'seedance' | 'off' }
+
+export function seedanceEditState(
+  options: Record<string, unknown>,
+  prompt: string,
+  canEdit: boolean,
+): SeedanceEditState {
+  if (!canEdit) return { on: false, why: 'off' }
+  const source = options.editTaskSource
+  if (source === 'user' || source === 'seedance') return { on: options.editTask === true, why: source }
+  return readsAsSeedanceEdit(prompt) ? { on: true, why: 'prompt' } : { on: false, why: 'off' }
+}
+
+/** BytePlus's refusal when its prompt reading says "edit" but the request carried a length, raw or as we store it (ENG-1155). */
+export function isSeedanceEditRefusal(message: string | null | undefined): boolean {
+  return typeof message === 'string' && (message === SEEDANCE_EDIT_REFUSAL_MESSAGE || /identified your task as video editing/i.test(message))
+}
+
+export const SEEDANCE_EDIT_REFUSAL_TOAST =
+  'Seedance read this prompt as an edit of the clip, so "Edit the clip" is now on. Press Try again.'
+
 export type ResolveVideoRunError =
   | { code: 'not_video_gen' }
   | { code: 'no_model' }
@@ -59,8 +96,15 @@ export type ResolveVideoRunError =
   | { code: 'missing_seedance_reference' }
   | { code: 'missing_first_frame' }
   | { code: 'missing_video_duration' }
-  | { code: 'video_duration_out_of_range' }
+  | { code: 'video_duration_out_of_range'; minSec: number; maxSec: number }
   | { code: 'extend_length' }
+  | { code: 'extend_one_video' }
+  | { code: 'too_many_reference_videos'; max: number }
+  | { code: 'too_many_reference_images'; max: number }
+  | { code: 'reference_video_total'; maxSec: number }
+  | { code: 'edit_one_video' }
+  | { code: 'edit_length' }
+  | { code: 'reads_as_edit' }
   | { code: 'no_camera_move' }
   | { code: 'missing_genjutsu_video' }
   | { code: 'genjutsu_clip_too_short' }
@@ -367,11 +411,25 @@ export async function bridgeSeedanceImageReferences(
   return { ok: true, request: { ...request, options: nextOptions } }
 }
 
-/** Seedance API requires reference_video durationSec in [2, 15]. */
-export function seedanceVideoReferenceDurationSec(raw: number | null | undefined): number | null {
+/** A reference clip's length when the model accepts it (Seedance 2.0: 2–15 s, 2.5: 2–30 s; ENG-1193). */
+export function seedanceVideoReferenceDurationSec(
+  raw: number | null | undefined,
+  limits: SeedanceReferenceLimits = seedanceReferenceLimits('seedance-2-0'),
+): number | null {
   if (raw == null || !Number.isFinite(raw)) return null
-  if (raw < 2 || raw > 15) return null
+  if (raw < limits.minVideoSec || raw > limits.maxVideoSec) return null
   return raw
+}
+
+/** Another reference clip once this model is already at its clip count (ENG-1193). Null when it still fits. */
+export function referenceVideoLimitMessage(
+  modelId: string | null | undefined,
+  existingVideoCount: number,
+): string | null {
+  if (modelId !== 'seedance-2-5' && modelId !== 'seedance-2-0') return null
+  const max = seedanceReferenceLimits(modelId).maxVideos
+  if (existingVideoCount >= max) return `Maximum ${max} reference videos allowed`
+  return null
 }
 
 /** Browser helper: read duration from a playable video URL (public/signed). */
@@ -486,7 +544,16 @@ export function resolveVideoRunRequest(
 
   const cameraLine = cameraLineForOptions(node.data.options)
   if (cameraLine === 'missing') return { ok: false, error: { code: 'no_camera_move' } }
-  const runPrompt = cameraLine ? applyCameraPhrase(prompt, cameraLine) : prompt
+  const withCamera = cameraLine ? applyCameraPhrase(prompt, cameraLine) : prompt
+  // ENG-1194 — a product image with a known size says so, so Seedance keeps it true to life.
+  const sizeLines = isSeedance2(modelId) && canvasPorts !== 'frames'
+    ? imageSources.flatMap((item, index) => {
+        const size = productSizeFromOptions(nodes.find(n => n.id === item.sourceId)?.data.options)
+        const line = size ? productSizeLine(index + 1, size) : null
+        return line ? [line] : []
+      })
+    : []
+  const runPrompt = [withCamera, ...sizeLines].filter(Boolean).join(' ')
 
   if (canvasPorts === 'frames' && lastFrame && !firstFrame) {
     return { ok: false, error: { code: 'missing_first_frame' } }
@@ -539,6 +606,7 @@ export function resolveVideoRunRequest(
 
   let outboundPrompt = runPrompt
   if (node.data.options.extendTask === true) {
+    if (videoSources.length !== 1) return { ok: false, error: { code: 'extend_one_video' } }
     const source = videoSources[0]
     if (!source || source.durationSec == null || source.durationSec < 4 || source.durationSec > 30) {
       return { ok: false, error: { code: 'extend_length' } }
@@ -550,7 +618,25 @@ export function resolveVideoRunRequest(
     nodeOptions.omniReferenceTaskType = 'extend'
     delete nodeOptions.extendTask
     outboundPrompt = seedanceExtendPrompt(runPrompt)
+  } else if (
+    seedanceEditState(
+      node.data.options,
+      runPrompt,
+      canvasCanEditClip(modelId, node.data.catalogId, node.data.options, videoSources.length > 0),
+    ).on
+  ) {
+    // ENG-1155: an edit keeps the clip's own length and shape, or Seedance refuses it.
+    if (videoSources.length !== 1) return { ok: false, error: { code: 'edit_one_video' } }
+    nodeOptions.duration = -1
+    nodeOptions.ratio = 'adaptive'
+    nodeOptions.omniReferenceTaskType = 'edit'
+    outboundPrompt = seedanceEditPrompt(runPrompt)
+  } else if (isSeedance2(modelId) && videoSources.length > 0 && readsAsSeedanceEdit(runPrompt)) {
+    // Edit was turned off by hand, but Seedance would still read this as an edit and refuse the length.
+    return { ok: false, error: { code: 'reads_as_edit' } }
   }
+  delete nodeOptions.editTask
+  delete nodeOptions.editTaskSource
 
   const options: Record<string, unknown> = {
     ...defaults,
@@ -601,18 +687,31 @@ export function resolveVideoRunRequest(
       fileName: string
       durationSec: number
     }> = []
+    const limits = seedanceReferenceLimits(modelId)
+    if (videoSources.length > limits.maxVideos) {
+      return { ok: false, error: { code: 'too_many_reference_videos', max: limits.maxVideos } }
+    }
+    if (imageSources.length > limits.maxImages) {
+      return { ok: false, error: { code: 'too_many_reference_images', max: limits.maxImages } }
+    }
     for (const [index, source] of videoSources.entries()) {
-      const extending = options.omniReferenceTaskType === 'extend'
-      const durationSec = extending
-        ? (typeof source.durationSec === 'number' && source.durationSec >= 4 && source.durationSec <= 30
+      // An extend or edit clip may run 4–30 s (BytePlus's Seedance 2.5 task rules).
+      const clipTask = options.omniReferenceTaskType === 'extend' || options.omniReferenceTaskType === 'edit'
+      const durationSec = clipTask
+        ? (typeof source.durationSec === 'number' && source.durationSec >= 4 && source.durationSec <= SEEDANCE_EXTEND_MAX_CLIP_SECONDS
           ? source.durationSec
           : null)
-        : seedanceVideoReferenceDurationSec(source.durationSec)
+        : seedanceVideoReferenceDurationSec(source.durationSec, limits)
       if (source.durationSec == null) {
         return { ok: false, error: { code: 'missing_video_duration' } }
       }
       if (durationSec == null) {
-        return { ok: false, error: { code: 'video_duration_out_of_range' } }
+        if (options.omniReferenceTaskType === 'edit') return { ok: false, error: { code: 'edit_length' } }
+        return { ok: false, error: {
+          code: 'video_duration_out_of_range',
+          minSec: clipTask ? 4 : limits.minVideoSec,
+          maxSec: clipTask ? SEEDANCE_EXTEND_MAX_CLIP_SECONDS : limits.maxVideoSec,
+        } }
       }
       videoRefs.push({
         type: 'video',
@@ -621,6 +720,13 @@ export function resolveVideoRunRequest(
         fileName: `ref_video_${index + 1}.mp4`,
         durationSec,
       })
+    }
+    const clipTask = options.omniReferenceTaskType === 'extend' || options.omniReferenceTaskType === 'edit'
+    if (!clipTask) {
+      const totalSec = videoRefs.reduce((sum, ref) => sum + ref.durationSec, 0)
+      if (totalSec > limits.maxTotalVideoSec) {
+        return { ok: false, error: { code: 'reference_video_total', maxSec: limits.maxTotalVideoSec } }
+      }
     }
     options.references = [
       ...imageSources.map((source, index) => ({
@@ -727,11 +833,25 @@ export function videoRunErrorMessage(error: ResolveVideoRunError): string {
     case 'missing_first_frame':
       return 'Add a first frame. A last frame needs a start picture.'
     case 'missing_video_duration':
-      return 'Re-upload the reference video so we can read its length (2–15s)'
+      return 'Re-upload the reference video so we can read its length'
     case 'video_duration_out_of_range':
-      return 'Reference video must be between 2 and 15 seconds'
+      return `Reference video must be between ${error.minSec} and ${error.maxSec} seconds`
     case 'extend_length':
       return 'Seedance can extend a clip between 4 and 30 seconds, and it needs a length on the file.'
+    case 'extend_one_video':
+      return 'Extend changes one clip. Wire exactly one video into this block.'
+    case 'too_many_reference_videos':
+      return `Maximum ${error.max} reference videos allowed`
+    case 'too_many_reference_images':
+      return `Maximum ${error.max} reference images allowed`
+    case 'reference_video_total':
+      return `Combined reference video duration must not exceed ${error.maxSec} seconds`
+    case 'edit_length':
+      return 'Seedance can edit a clip between 4 and 30 seconds.'
+    case 'edit_one_video':
+      return 'Edit changes one clip. Wire exactly one video into this block.'
+    case 'reads_as_edit':
+      return 'Your prompt starts with "Edit", so Seedance will treat it as an edit. Turn "Edit the clip" back on, or reword the prompt.'
     case 'no_camera_move':
       return 'Pick a camera shot, or switch Camera back to Static.'
     case 'missing_genjutsu_video':

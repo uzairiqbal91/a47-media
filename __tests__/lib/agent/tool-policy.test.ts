@@ -25,13 +25,15 @@ describe('resolveEnabledTools', () => {
     expect(enabled.has('publish_content')).toBe(false)
   })
 
-  it('offers every non-gated tool by default, so nothing else regresses', () => {
+  it('offers every non-gated, non-retired tool by default, so nothing else regresses', () => {
     const enabled = resolveEnabledTools({ enabledTools: [] })
 
     for (const def of AGENT_TOOL_DEFINITIONS) {
       const name = def.function.name as never
       const gated = GATED_TOOLS.includes(name)
-      expect(enabled.has(name)).toBe(!gated)
+      // ENG-1217 — a retired tool (the dropped agent AI video) is never enabled.
+      const retired = AGENT_TOOL_REGISTRY.find((tool) => tool.name === name)?.catalogStatus === 'retired'
+      expect(enabled.has(name)).toBe(!gated && !retired)
     }
   })
 

@@ -579,7 +579,9 @@ describe('VoiceStudio', () => {
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
     fireEvent.click(generateButton())
     await waitFor(() => expect(screen.getByText('Ujian suara.')).toBeInTheDocument())
-    expect(screen.getByLabelText(/download mp3/i)).toHaveAttribute('href', 'https://signed.example/gen-1.mp3')
+    // ENG-1062 — the download is a save button now, not a link; the player carries the signed URL.
+    expect(screen.getByRole('button', { name: /download mp3/i })).toBeInTheDocument()
+    expect(document.querySelector('audio')).toHaveAttribute('src', 'https://signed.example/gen-1.mp3')
     // the composer clears for the next job — the script lives on in the library entry
     expect(scriptBox()).toHaveValue('')
   })

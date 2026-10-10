@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import ffmpegStatic from 'ffmpeg-static'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { burnShowcaseLogo, showcaseFfmpegPath, showcaseLogoChoice, showcaseLogoOverlay, showcaseLogoPixelWidth, showcaseLogoReady } from '../showcase-logo'
 import { showcaseVideoUrlAllowed } from '../showcase-logo-publish'
@@ -30,6 +30,11 @@ describe('showcase video url', () => {
 })
 
 describe('showcase logo', () => {
+  // `npm run build` stages the binary the logo route ships with; a plain test run has to stage it too.
+  beforeAll(async () => {
+    await promisify(execFile)(process.execPath, [join(process.cwd(), 'scripts/stage-showcase-ffmpeg.mjs')])
+  })
+
   it('stays off until corner, width, and margin are all stored', () => {
     expect(showcaseLogoReady({ logo_corner: null, logo_width_ratio: 0.12, logo_margin_px: 16 })).toBeNull()
     expect(showcaseLogoReady({ logo_corner: 'bottom-right', logo_width_ratio: null, logo_margin_px: 16 })).toBeNull()

@@ -63,6 +63,7 @@ import {
 } from '@/lib/ai/verify-sources'
 import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
+import { VIDEO_CAPTION_LABEL, VIDEO_SPOKEN_LABEL } from '@/lib/content/sources'
 import { fetchXPost, fetchXThread, isXHost, isXArticle, threadText, type XThreadCache } from '@/lib/ai/x-post'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { fetchThreadsPost, isThreadsHost } from '@/lib/ai/threads-post'
@@ -137,8 +138,9 @@ export type OperatorReadFailureReason =
 /**
  * ENG-998 — HTTP answers that mean "we are being kept out", not "the link is wrong". Only these
  * start the second reader; a 404 or a 500 says nothing a residential connection would change.
+ * ENG-1188 — 418 too: Under Armour's shop answers a server with "I'm a teapot".
  */
-export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429])
+export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 418, 429])
 
 /**
  * ENG-998 — the second reader, injected for the same reasons as {@link OperatorVideoReader}: it is a
@@ -445,6 +447,61 @@ function hostLabel(url: string): string {
  * Shared with the U2 adapter path (a post's text arrives here as `page.text` with the author as the
  * subject line), so there is one place where a pinned excerpt is decided, hashed and version-stamped.
  */
+/** At most this share of a spoken video's excerpt goes to its caption; the rest is the transcript. */
+const CAPTION_EXCERPT_SHARE = 0.4
+
+/**
+ * ENG-1216 (ENG-575 item 11) — a spoken video's source text, with the poster's caption and the
+ * transcript each under its own label ({@link VIDEO_CAPTION_LABEL}, {@link VIDEO_SPOKEN_LABEL}).
+ *
+ * The caption used to sit unlabelled in front of the transcript while the `video` note told the
+ * writer and the claim judge that the whole excerpt was what was said on camera: a claim taken from
+ * the caption passed the gate, attributed to a speaker who never said it.
+ *
+ * Built to fit the excerpt budget WHOLE, so `pinnedSurvivorFromPage`'s window never starts past a
+ * label and leaves words unmarked. Each part is windowed on the video's own subject, as before. One
+ * line — `buildSynthesisInput` needs byte parity with the collapsed excerpt.
+ */
+export function labelledSpokenVideoText(
+  caption: string,
+  transcript: string,
+  subject: string,
+  maxChars: number,
+): string {
+  // A poster who TYPES a label into the caption must not be able to move their words under the
+  // other one, so neither label survives inside either part.
+  const unlabelled = (text: string) =>
+    text.split(VIDEO_CAPTION_LABEL).join(' ').split(VIDEO_SPOKEN_LABEL).join(' ').replace(/\s+/g, ' ').trim()
+  const cleanCaption = unlabelled(caption)
+  const cleanTranscript = unlabelled(transcript)
+  const spokenRoom = (captionPart: string) =>
+    maxChars - VIDEO_SPOKEN_LABEL.length - 1 - (captionPart ? VIDEO_CAPTION_LABEL.length + captionPart.length + 2 : 0)
+  const captionRoom = Math.max(0, Math.floor(maxChars * CAPTION_EXCERPT_SHARE) - VIDEO_CAPTION_LABEL.length - 1)
+  const captionPart = cleanCaption && captionRoom > 0 ? selectRelevantExcerpt(cleanCaption, subject, captionRoom) : ''
+  const spokenPart = selectRelevantExcerpt(cleanTranscript, subject, Math.max(0, spokenRoom(captionPart)))
+  return [
+    captionPart ? `${VIDEO_CAPTION_LABEL} ${captionPart}` : '',
+    `${VIDEO_SPOKEN_LABEL} ${spokenPart}`,
+  ].filter(Boolean).join(' ')
+}
+
+/**
+ * ENG-1216 review — cut a labelled spoken-video excerpt down to a smaller allowance WITHOUT losing a
+ * label. `selectCitedSurvivors` shares the excerpt budget between pasted links, and re-windowing the
+ * raw string can start past `[Caption, written by the poster]`, leaving caption words unmarked in
+ * front of `[Spoken on camera]`. Splits at the spoken label and rebuilds both parts to fit. Null for
+ * an excerpt without the spoken label (a row written before the labels), which the caller cuts as
+ * before.
+ */
+export function rewindowLabelledVideoExcerpt(excerpt: string, subject: string, maxChars: number): string | null {
+  const spokenAt = excerpt.indexOf(VIDEO_SPOKEN_LABEL)
+  if (spokenAt < 0) return null
+  const head = excerpt.slice(0, spokenAt).trim()
+  // Anything in front of the spoken label is the poster's caption, labelled or not.
+  const caption = head.startsWith(VIDEO_CAPTION_LABEL) ? head.slice(VIDEO_CAPTION_LABEL.length) : head
+  return labelledSpokenVideoText(caption, excerpt.slice(spokenAt + VIDEO_SPOKEN_LABEL.length), subject, maxChars)
+}
+
 function pinnedSurvivorFromPage(
   originalUrl: string,
   page: FetchedSourcePage,
@@ -577,17 +634,21 @@ export async function readOperatorUrl(
         httpStatus: 200,
       }
     }
+    // ENG-781 — a short caption IS the headline (a YouTube title); otherwise the platform label,
+    // which `isPlatformLabelTitle` lets a consumer tell apart from a real subject.
+    const headline = (watched.video.platform === 'youtube' ? captionAsHeadline(watched.video.caption) : null) ?? videoHeadline(watched.video)
     const page: FetchedSourcePage = {
       finalUrl: watched.video.canonicalUrl,
       httpStatus: 200,
       // Caption first, then the words: the caption is what the poster SAYS the video is, and it is
       // the closest thing to a standfirst. When there is speech the words are the transcript; when
       // there is none they are what the video puts on screen. Every part is the platform's, none
-      // is ours.
-      text: [caption, transcript || onScreenText].filter(Boolean).join(' '),
-      // ENG-781 — a short caption IS the headline (a YouTube title); otherwise the platform label,
-      // which `isPlatformLabelTitle` lets a consumer tell apart from a real subject.
-      headline: (watched.video.platform === 'youtube' ? captionAsHeadline(watched.video.caption) : null) ?? videoHeadline(watched.video),
+      // is ours. A spoken video labels which part is which (ENG-1216): both are typed by the poster
+      // in a silent one, so its `video_captions` note already covers every word.
+      text: silent
+        ? [caption, onScreenText].filter(Boolean).join(' ')
+        : labelledSpokenVideoText(caption, transcript, headline, opts.maxExcerptChars ?? EXCERPT_MAX_CHARS),
+      headline,
       docTitle: '',
     }
     const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {
@@ -651,7 +712,9 @@ export async function readOperatorUrl(
       finalUrl: post.post.statusUrl,
       httpStatus: 200,
       // The post text IS the body — every tweet of the author's thread, numbered, head first.
-      // There is no article extraction to do and none to fake.
+      // There is no article extraction to do and none to fake. ENG-1221: a video post's speech is
+      // never read here (the watch path does not claim X), so the post's typed words cannot sit
+      // beside a transcript; one that ever adds speech must label both as ENG-1216 does.
       text: threadText(thread),
       // Our own label, in the shape {@link isPlatformLabelTitle} recognises, so ENG-781 takes the
       // post's opening words as the story's subject rather than the author's display name. It is
@@ -701,7 +764,9 @@ export async function readOperatorUrl(
 
   if (
     !fetched.ok
-    && trust === 'operator'
+    // A followed destination never starts a paid read. A top-level search-class read may (ENG-1188:
+    // the UGC product link), but only when its caller passes a reader.
+    && (trust === 'operator' || !opts.noFollow)
     && opts.blockedPageReader
     && fetched.rejected.reason === 'fetch_failed'
     && fetched.rejected.httpStatus !== null

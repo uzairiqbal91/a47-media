@@ -947,6 +947,40 @@ describe('the submission', () => {
     expect(params.media).toEqual([{ url: 'https://cdn.example/reel.mp4?signed=1' }])
   })
 
+  it('ENG-1225 — a slideshow saved with only its headline posts with its carousel\'s full caption', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content: { kind: 'slideshow_reel', slideshow_of: 'car-1', headline: 'Hackathon launched', text: 'Hackathon launched', caption: 'Hackathon launched' },
+      generated_image_urls: [],
+      video_url: 'https://cdn.example/slideshow.mp4',
+      video_status: 'completed',
+    } as never)
+    const { client, filters } = makeClient({
+      format: 'video',
+      specName: 'Reel',
+      connection: { postforme_account_id: 'acct-1' },
+      // The source carousel, as stored: the format marker as content, the caption on its copy.
+      contentOutput: { content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'The full carousel caption. Via Gulf News' }, review_status: 'approved', reviewed_by: DECIDER },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(true)
+    expect(vi.mocked(createPost).mock.calls[0][0].caption).toBe('The full carousel caption. Via Gulf News')
+    // The carousel is read from the same client only: the two filters sit side by side on one query.
+    const reads = filters.content_outputs
+    const at = reads.findIndex(([column, value]) => column === 'id' && value === 'car-1')
+    expect(reads[at + 1]).toEqual(['client_workspace_id', WORKSPACE])
+
+    // An operator's own text still wins, and the carousel is not read for it.
+    vi.mocked(createPost).mockClear()
+    const second = makeClient({ format: 'video', specName: 'Reel', connection: { postforme_account_id: 'acct-1' } })
+    const edited = await publishContentOutputHeadless(second.client as never, input({ payload: { text: 'Our own words.' } }))
+    expect(edited.ok).toBe(true)
+    expect(vi.mocked(createPost).mock.calls[0][0].caption).toBe('Our own words.')
+    expect(second.filters.content_outputs ?? []).not.toContainEqual(['id', 'car-1'])
+  })
+
   it('a provider AUTH failure disconnects the workspace row and only the workspace row', async () => {
     vi.mocked(createPost).mockRejectedValue(
       Object.assign(new Error('Post for Me API error: token has expired'), {

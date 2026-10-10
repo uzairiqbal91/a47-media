@@ -7,6 +7,7 @@
 import { buildUgcAdPrompt } from '@/lib/ai/ugc-ad-prompt'
 import { GRAPH_STATE_VERSION, type PowerGraphState } from '@/lib/power-studio/graph-state'
 import { catalogNode } from '@/lib/power-studio/templates/catalog-node'
+import { withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 
 export const UGC_AD_TEMPLATE_ID = 'ugc_ad' as const
 export const UGC_AD_TEMPLATE_NAME = 'UGC Ad'
@@ -130,6 +131,8 @@ export type UgcAdProjectSnapshot = {
   durationSec?: number
   personPreviewUrl?: string | null
   productPreviewUrl?: string | null
+  /** ENG-1188 — the product's real size read from its page, kept on the product block's options. */
+  productSize?: ProductSize | null
   /** Optional finished draft clip on the Seedance cube. */
   videoPreviewUrl?: string | null
   videoGenerationId?: string | null
@@ -160,10 +163,13 @@ export function createProjectFromUgcSnapshot(snapshot: UgcAdProjectSnapshot = {}
           data: { ...node.data, previewUrl: personUrl.slice(0, 4_000), status: 'done' as const },
         }
       }
-      if (node.id === 'uploadImage-product' && productUrl) {
+      if (node.id === 'uploadImage-product' && (productUrl || snapshot.productSize)) {
+        const options = withProductSizeOptions(node.data.options, snapshot.productSize ?? null)
         return {
           ...node,
-          data: { ...node.data, previewUrl: productUrl.slice(0, 4_000), status: 'done' as const },
+          data: productUrl
+            ? { ...node.data, options, previewUrl: productUrl.slice(0, 4_000), status: 'done' as const }
+            : { ...node.data, options },
         }
       }
       if (node.id === 'videoGen-ugc' && videoUrl) {

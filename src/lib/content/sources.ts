@@ -56,6 +56,15 @@ export function isVideoSourceClass(value: unknown): boolean {
   return typeof value === 'string' && (VIDEO_SOURCE_CLASSES as readonly string[]).includes(value)
 }
 
+/**
+ * ENG-1216 (ENG-575 item 11) — the two markers inside a SPOKEN video's excerpt. The reader writes
+ * them (`read-operator-url.ts`) and {@link sourceClassNote} explains them, from one definition, so
+ * the writer, the claim judge and the excerpt can never disagree about which words were typed and
+ * which were said.
+ */
+export const VIDEO_CAPTION_LABEL = '[Caption, written by the poster]'
+export const VIDEO_SPOKEN_LABEL = '[Spoken on camera]'
+
 /** Narrow an untrusted jsonb value to the closed enum. Anything else is treated as unlabelled. */
 export function isSourceClass(value: unknown): value is SourceClass {
   return typeof value === 'string' && (SOURCE_CLASSES as readonly string[]).includes(value)
@@ -75,10 +84,15 @@ export function sourceClassNote(sourceClass: SourceClass): string {
     case 'press_release':
       return 'company press release — attribute as the company\'s own statement, never as an '
         + 'independent study or finding'
+    // ENG-1216 (ENG-575 item 11) — the excerpt carries the poster's caption AND the transcript, so
+    // the note says which is which. Told only "transcript", the judge passed a claim taken from the
+    // caption while the writer attributed it to the speaker.
     case 'video':
-      return 'transcript of a video the operator supplied — attribute as what the speaker said on '
-        + 'camera, quote only words the transcript actually contains, and never describe it as a '
-        + 'published report'
+      return `transcript of a video the operator supplied. Text after ${VIDEO_SPOKEN_LABEL} is what `
+        + 'was said on camera — attribute it as what the speaker said, and quote only words the '
+        + `transcript actually contains. Text after ${VIDEO_CAPTION_LABEL} is the poster's typed `
+        + 'caption — attribute it as what the post says in writing, never as anything a speaker said '
+        + 'on camera. Never describe either as a published report'
     // ENG-577 — the SILENT twin, and the distinction is the entire reason it is a separate class.
     // Handed the `video` note, a writer working from a caption would attribute the poster's typed
     // words to a speaker, and the claim judge would enforce that same wrong rule: both would agree,

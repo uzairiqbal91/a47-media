@@ -12,6 +12,7 @@ import {
   offeredAgentTools,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
+import { resolveEnabledTools, toolDefinitionsFor } from '@/lib/agent/tool-policy'
 import {
   MAX_CLARIFYING_OPTION_CHARS,
   MAX_CLARIFYING_QUESTION_CHARS,
@@ -435,6 +436,37 @@ describe('production agent tool registry', () => {
       'remember_desk_habit',
       'ask_operator',
     ])
+  })
+
+  // ENG-1217 — agent AI video was dropped on 10 Oct 2026. Its tools stay REGISTERED (old conversations,
+  // effect-ledger rows and approvals still resolve the name) but the model is never offered them.
+  it('never offers the dropped agent AI video tools to the model, but keeps them registered', () => {
+    const dropped = ['generate_video', 'resolve_partial_video', 'render_video', 'get_video_assembly', 'reorder_video_scenes'] as const
+    const allEnabled = new Set(AGENT_TOOL_REGISTRY.map((tool) => tool.name))
+    const offered = offeredAgentTools({ enabled: allEnabled })
+    const modelDefinitions = toolDefinitionsFor(allEnabled).map((definition) => definition.function.name)
+    for (const name of dropped) {
+      expect(getAgentToolRegistration(name)).toBeDefined()
+      expect(getAgentToolRegistration(name)!.catalogStatus).not.toBe('active')
+      expect(offered).not.toContain(name)
+      expect(modelDefinitions).not.toContain(name)
+    }
+    // Retired = refused by the tool policy too, even for a workspace whose saved config names it.
+    expect(getAgentToolRegistration('generate_video')!.catalogStatus).toBe('retired')
+    expect(getAgentToolRegistration('resolve_partial_video')!.catalogStatus).toBe('retired')
+    for (const enabled of [
+      resolveEnabledTools({}),
+      resolveEnabledTools({ enabledTools: ['generate_video', 'resolve_partial_video', 'research_topic'] }),
+    ]) {
+      expect(enabled.has('generate_video')).toBe(false)
+      expect(enabled.has('resolve_partial_video')).toBe(false)
+    }
+    // No other tool points the model at generate_video — including make_reel / make_slideshow, which
+    // are hidden here unless CHAT_REELS_ENABLED was set when the registry loaded.
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      if ((dropped as readonly string[]).includes(tool.name)) continue
+      expect(tool.description, tool.name).not.toContain('generate_video')
+    }
   })
 
   it('declares versioned validation, approval, effect, retry, limits, and redaction metadata', () => {

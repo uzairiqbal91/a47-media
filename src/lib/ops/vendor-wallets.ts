@@ -10,8 +10,9 @@ import { countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS } from '@/lib/ai/seedanc
  * New because: no vendor-wallet reader existed. The editorial watchdog is ingest health, not
  * billing. Settings → Usage is user Studio credits, not these wallets.
  *
- * Prepaid remaining is only proven for OpenRouter (`/credits`) and Fal billing (Admin key).
- * PAYG vendors have no remaining % — auth probes + generate-path 402 only.
+ * Prepaid remaining: OpenRouter (`/credits`), Fal billing (Admin key), Apify monthly cap,
+ * and Monid (`GET /v1/wallet/balance`). PAYG vendors have no remaining % — auth probes +
+ * generate-path 402 only.
  */
 
 export const WALLET_KIND = 'vendor_wallet'
@@ -82,14 +83,15 @@ export function dailyBurnFromTopup(remaining: number, lastTopup: number, topupAt
   const started = Date.parse(topupAtIso)
   if (!Number.isFinite(started)) return null
   const days = (now.getTime() - started) / (24 * 60 * 60 * 1000)
-  if (days <= 0) return null
+  // Same floor as Apify: a partial first day turns a small spend into a false critical.
+  if (days < 1) return null
   const spent = lastTopup - remaining
   if (spent <= 0) return 0
   return spent / days
 }
 
-/** ENG-1148 — Apify joins as a capped monthly account: "remaining" is the cap minus this month's use. */
-export type WalletProvider = 'fal' | 'openrouter' | 'apify'
+/** ENG-1148 / ENG-1159 — Apify is a capped monthly account; Monid is a prepaid USD wallet. */
+export type WalletProvider = 'fal' | 'openrouter' | 'apify' | 'monid'
 
 export type WalletRead =
   | {
@@ -202,6 +204,69 @@ export async function readApifyWallet(fetchJson: JsonFetch = defaultJsonFetch, n
     lastTopup: cap,
     dailyBurn: Number.isFinite(days) && days >= 1 ? used / days : null,
     source: 'GET /v2/users/me/limits',
+  }
+}
+
+/**
+ * ENG-1159 — Monid is the backup social reader (Facebook / Instagram / TikTok after Apify).
+ * Prepaid USD wallet: remaining is `GET /v1/wallet/balance`. Last top-up comes from
+ * `GET /v1/wallet/activities` (or optional `MONID_LAST_TOPUP_USD` / `MONID_LAST_TOPUP_AT`).
+ * HTTP 402 on this GET means the wallet is already empty — remaining 0, not a read failure.
+ */
+export async function readMonidWallet(fetchJson: JsonFetch = defaultJsonFetch, now = new Date()): Promise<WalletRead> {
+  const key = process.env.MONID_API_KEY?.trim()
+  if (!key) return { ok: false, provider: 'monid', reason: 'missing_key', detail: 'MONID_API_KEY is unset' }
+  const base = (process.env.MONID_API_BASE_URL?.trim() || 'https://api.monid.ai').replace(/\/+$/, '')
+  const headers = {
+    Authorization: `Bearer ${key}`,
+    Accept: 'application/json',
+    'X-Monid-Client': 'a47-newsroom',
+  }
+  const { status, json } = await fetchJson(`${base}/v1/wallet/balance`, headers)
+  if (status === 401 || status === 403) {
+    return { ok: false, provider: 'monid', reason: 'forbidden', detail: 'The Monid key was rejected by /v1/wallet/balance' }
+  }
+  if (status !== 200 && status !== 402) {
+    return { ok: false, provider: 'monid', reason: 'http', detail: `Monid wallet HTTP ${status}` }
+  }
+  const remaining = status === 402 ? 0 : num((json as { balance?: { value?: unknown } } | null)?.balance?.value)
+  if (remaining == null) {
+    return { ok: false, provider: 'monid', reason: 'parse', detail: 'Monid wallet JSON had no balance.value' }
+  }
+  const last = await readMonidLastTopup(fetchJson, base, headers)
+  const lastTopup = envFloat('MONID_LAST_TOPUP_USD') ?? last.amount
+  const topupAt = process.env.MONID_LAST_TOPUP_AT?.trim() || last.at
+  return {
+    ok: true,
+    provider: 'monid',
+    remaining,
+    lastTopup,
+    dailyBurn: lastTopup != null && topupAt ? dailyBurnFromTopup(remaining, lastTopup, topupAt, now) : null,
+    source: status === 402 ? 'GET /v1/wallet/balance (HTTP 402)' : 'GET /v1/wallet/balance + /v1/wallet/activities',
+  }
+}
+
+async function readMonidLastTopup(
+  fetchJson: JsonFetch,
+  base: string,
+  headers: Record<string, string>,
+): Promise<{ amount: number | null; at: string | null }> {
+  try {
+    const { status, json } = await fetchJson(`${base}/v1/wallet/activities?limit=25`, headers)
+    if (status !== 200) return { amount: null, at: null }
+    const items = (json as { items?: unknown } | null)?.items
+    if (!Array.isArray(items) || items.length === 0) return { amount: null, at: null }
+    const match = items.find((item) => {
+      const type = item && typeof item === 'object' && 'type' in item && typeof item.type === 'string' ? item.type : ''
+      return /top-?up|credit/i.test(type)
+    }) ?? items[0]
+    if (!match || typeof match !== 'object') return { amount: null, at: null }
+    const row = match as { amount?: unknown; createdAt?: unknown }
+    const amount = num(row.amount)
+    const at = typeof row.createdAt === 'string' && Number.isFinite(Date.parse(row.createdAt)) ? row.createdAt : null
+    return { amount: amount != null && amount > 0 ? amount : null, at }
+  } catch {
+    return { amount: null, at: null }
   }
 }
 
@@ -502,5 +567,6 @@ export function walletRunbook(): string {
     '- BytePlus Ark + Seed Audio — Andre (console login andre_2734) — PAYG ModelArk billing.',
     '- DashScope / Gemini / Higgsfield — Andre — PAYG consoles.',
     '- Apify (Instagram / TikTok reader) — Andre — console.apify.com → Billing → raise the monthly usage limit (a cap, not a balance; it resets each cycle).',
+    '- Monid (Facebook / Instagram / TikTok backup reader) — Andre — app.monid.ai → wallet (prepaid USD via Stripe; GET /v1/wallet/balance).',
   ].join('\n')
 }

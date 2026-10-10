@@ -20,6 +20,7 @@ import {
   type PowerNodeOptionValue,
   type PortKind,
 } from './power-studio-graph'
+import { CATALOG_CARD_COPY, type CatalogCardCopy } from './power-studio-catalog-copy'
 
 export type CatalogCategory = 'tools' | 'image' | 'video'
 
@@ -33,6 +34,8 @@ export type CatalogEntry = {
   modelId?: string
   videoProductKey?: string
   videoModes?: { mode: VideoGenerationMode; modelId: ModelId; label: string }[]
+  /** The hover card (ENG-1147), from `power-studio-catalog-copy.ts`. */
+  card?: CatalogCardCopy
 }
 
 export const CATALOG_CATEGORY_LABEL: Record<CatalogCategory, string> = {
@@ -179,7 +182,10 @@ let cachedCatalog: CatalogEntry[] | null = null
 /** Full flat catalog (tools, then images, then videos). */
 export function getPowerStudioCatalog(): CatalogEntry[] {
   if (!cachedCatalog) {
-    cachedCatalog = [...TOOL_ENTRIES, ...imageEntries(), ...videoEntries()]
+    cachedCatalog = [...TOOL_ENTRIES, ...imageEntries(), ...videoEntries()].map(entry => ({
+      ...entry,
+      card: CATALOG_CARD_COPY[entry.id],
+    }))
   }
   return cachedCatalog
 }

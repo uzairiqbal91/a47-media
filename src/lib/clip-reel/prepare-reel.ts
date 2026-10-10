@@ -44,13 +44,15 @@ import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel
 import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { writeReelCopy } from './reel-copy'
 import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageClutter, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
-import { pickCoverFrame } from './reel-cover'
-import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, cleanCoverFrame, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
+import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
+import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
+import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
+import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
@@ -118,7 +120,12 @@ const COVER_EDIT_MIN_MS = 45_000
 const COVER_EDIT_MAX_MS = 90_000
 const COVER_STILL_RENDER_MS = 30_000
 const COVER_SLACK_MS = 15_000
-const COVER_CLEAN_NEEDS_MS = COVER_EDIT_MIN_MS + COVER_STILL_RENDER_MS + AFTER_RENDER_MS + COVER_SLACK_MS
+// ENG-1177 — and a look before the clean-up and one after it.
+const COVER_CLEAN_NEEDS_MS = COVER_EDIT_MIN_MS + 2 * COVER_LOOK_MIN_MS + COVER_STILL_RENDER_MS + AFTER_RENDER_MS + COVER_SLACK_MS
+/** The look that picks the main-action frame, when the watch's moment is not in the reel. */
+const COVER_PICK_MS = 20_000
+/** What that look is assumed to cost before it runs (Gemini Flash, eight small frames: well under a cent). */
+const COVER_PICK_ESTIMATE_USD = 0.01
 const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
 
 export type PrepareReelOutcome =
@@ -463,11 +470,39 @@ export async function prepareReel(
     if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS) return finish('skipped', 'This video is over 5 minutes long, so it is not used.')
     if (probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) return finish('skipped', 'This video is too short to make a reel from.')
 
-    let kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string } | null = null
+    let kept: KeptSource | null = null
+    /** ENG-1230 — a download too large to keep whole is kept once the watch has chosen its window. */
+    let keepAfterWatch = false
+    /** The kept copy's length when it was cut: the reel's source is then that copy. */
+    let cutSeconds: number | null = null
+    const keepName = () => `reel-src-${reel.id}-${randomUUID()}`
+    const recordKeep = async (seconds: number) => {
+      costRefs.push(await recordComposeCost(service, {
+        workspaceId: reel.client_workspace_id,
+        ownerUserId: context.ownerUserId,
+        externalId: `${costKey}:reel-keep:${reel.version}:${reel.attempts}`,
+        seconds,
+        planItemId: reel.plan_item_id,
+      }))
+      await saveCosts()
+    }
     if (!edit || edit.kind === 'swap') {
       // Kept so a later headline or trim change re-renders without paying for a second download.
       // A fresh name each time: a public URL is never reused for a different clip (CDN caches).
-      kept = (prewatched && !keepOwnSource ? prewatched.kept : null) ?? await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
+      if (prewatched && !keepOwnSource) kept = prewatched.kept
+      else {
+        // The candidate's cut (ENG-1230) does not describe the reel's own cropped or joined file.
+        if (keepOwnSource && analysis && 'kept_cut' in analysis) {
+          analysis = { ...analysis }
+          delete (analysis as Record<string, unknown>).kept_cut
+        }
+        // A cropped or joined file is already short: a large one is re-encoded whole (its times stay).
+        const keeping = await keepSource(service, context.ownerUserId, keepName(), source.path, keepOwnSource
+          ? { durationSeconds: probed.durationSeconds, window: null, budgetMs: () => timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS, onCompute: recordKeep }
+          : undefined)
+        kept = keeping.kept
+        keepAfterWatch = !keeping.kept && keeping.why === 'too_large' && !prewatched
+      }
       // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
       if (prewatched && keepOwnSource && kept && (reel.candidate_id || chat)) {
         if (reel.candidate_id) await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
@@ -509,8 +544,30 @@ export async function prepareReel(
         })
         costRefs.push(...watched.costRefs)
         await saveCosts()
+        // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: never made from a
+        // guessed window (the clamp once posted a clip's last 15 s instead of its six).
+        if (watched.held) return finish('skipped', watched.held)
         window = watched.window
         analysis = watched.analysis
+        if (keepAfterWatch) {
+          // ENG-1230 — kept cut to the chosen window (plus a margin), and the reel is made from that
+          // copy, so the row's times and its kept file share one timeline for every later change.
+          const late = await keepSource(service, context.ownerUserId, keepName(), source.path, {
+            durationSeconds: probed.durationSeconds,
+            window,
+            budgetMs: () => timeLeft() - AFTER_WATCH_MS,
+            onCompute: recordKeep,
+          })
+          if (late.kept) {
+            kept = late.kept
+            if (late.cut) {
+              ({ window, analysis } = rebaseOntoCut(window, analysis, late.cut))
+              source = { ...source, path: late.path, bytes: (await stat(late.path)).size }
+              cutSeconds = late.cut.seconds
+            }
+            if (!edit) await updateReel(service, reel.id, { source_seconds: cutSeconds ?? probed.durationSeconds, ...kept })
+          }
+        }
       }
 
       // 4 — headline and caption, in the brand's voice, credited in the caption.
@@ -586,7 +643,7 @@ export async function prepareReel(
         ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
         : montageEdit ? null : subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
       // ENG-1202 — the words kept from an earlier make of this same clip, when they cover the window.
-      const keptPath = kept?.source_storage_path ?? reel.source_storage_path ?? null
+      const keptPath = !edit || edit.kind === 'swap' ? kept?.source_storage_path ?? null : reel.source_storage_path ?? null
       const cached = skip ? null : cachedSubtitleWords(reel.subtitle_words, keptPath, window.startSeconds, renderSeconds)
       if (montageEdit) {
         spokenWords = cached
@@ -683,8 +740,9 @@ export async function prepareReel(
       window.endSeconds - window.startSeconds,
       context.style.recipe?.headline.timing === 'first_seconds' ? context.style.recipe.headline.seconds : Infinity,
     )
-    // ENG-1177 — the cover: at the moment the watch named as the main action, cleaned of the clip's
-    // own text and logos, then checked; the brand layer is drawn on the cleaned frame as on the video.
+    // ENG-1177 — the cover: at the moment the watch named as the main action, cleaned of what was
+    // added on top of the video and of board advertising, then checked (a look must find nothing
+    // left); the brand layer is drawn on the cleaned frame as on the video.
     // Only a fresh watch (a first make, a swapped clip) speaks this window's timeline: a reviewer's
     // later change re-brands the cleaned frame kept at the first make (no second clean-up), and a
     // montage is not cleaned (its clips' text would need mapping onto the montage canvas).
@@ -698,7 +756,37 @@ export async function prepareReel(
       ? keptCover.seconds - window.startSeconds
       : freshWatch && typeof analysis?.main_action_seconds === 'number' ? analysis.main_action_seconds - timeline.start : null
     const subtitleSpansOn = rendered.subtitles && 'spans' in rendered.subtitles ? rendered.subtitles.spans : []
-    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir, mainAction, subtitleSpansOn)
+    // ENG-1177 — every cover look is paid for like the clean-up itself (so it counts toward the $2 cap).
+    const recordCoverLook = async (looked: LookResult<unknown>) => {
+      if (!looked.called) return
+      const completion = looked.completion
+      const recorded = completion
+        ? await recordOpenRouterCost(service, {
+          workspaceId: reel.client_workspace_id,
+          actorUserId: context.ownerUserId,
+          operation: COVER_CLEAN_LEDGER_OPERATION,
+          completion,
+          planItemId: reel.plan_item_id,
+        }).catch(() => ({ recorded: false as const }))
+        : { recorded: false as const }
+      costRefs.push({ provider: 'openrouter', externalId: completion?.requestId ?? null, costUsd: completion?.costUsd ?? null, recorded: recorded.recorded })
+      await saveCosts()
+    }
+    // ENG-1177 — when the watch's moment is not in this reel (on 4cca57f0 it named 350 s of a 285 s
+    // clip), a look picks the frame that shows the main action; sharpness alone chose a player resting.
+    // The day's video spend, read once for the cover's paid looks and clean-up (a chat reel has no cap).
+    const coverSpend = freshWatch
+      ? (chat ? { totalUsd: 0 } : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string).catch(() => null))
+      : null
+    const chooseAction: ChooseActionFrame | undefined = coverSpend && !overVideoBudget({ totalUsd: coverSpend.totalUsd + COVER_PICK_ESTIMATE_USD })
+      && timeLeft() >= COVER_PICK_MS + COVER_STILL_RENDER_MS + AFTER_RENDER_MS
+      ? async (frames) => {
+        const picked = await pickActionFrame(frames, analysis?.story_point || headline || '', { timeoutMs: COVER_PICK_MS })
+        await recordCoverLook(picked)
+        return picked.value
+      }
+      : undefined
+    const cover = await pickCoverFrame(outPath, Math.max(1, Math.min(rendered.durationSeconds, coverSpan)), workDir, mainAction, subtitleSpansOn, chooseAction)
     let coverPng = cover?.png ?? null
     let coverCleaned = false
     // The cover's place in the reel (sent with the image, and alone where a platform takes no image).
@@ -723,43 +811,51 @@ export async function prepareReel(
           ? { ...analysis, clutter: shiftBands(analysis.clutter ?? [], timeline.crop) }
           : analysis
       const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds) : null
-      if (mask) {
-        const spendNow = chat ? { totalUsd: 0 } : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string).catch(() => null)
-        const frame = timeLeft() >= COVER_CLEAN_NEEDS_MS && spendNow && !overVideoBudget({ totalUsd: spendNow.totalUsd + COVER_CLEAN_ESTIMATE_USD })
-          ? await extractClipFrame(source.path, join(workDir, 'cover-source.png'), window.startSeconds + cover.seconds)
-          : null
-        // Sized AFTER the frame grab: the clean-up only starts with room for the cover's render and the store after it.
-        const editMs = Math.min(COVER_EDIT_MAX_MS, timeLeft() - COVER_STILL_RENDER_MS - AFTER_RENDER_MS - COVER_SLACK_MS)
-        if (!spendNow || overVideoBudget({ totalUsd: (spendNow?.totalUsd ?? Infinity) + COVER_CLEAN_ESTIMATE_USD })) {
-          coverNote = "Today's video budget is nearly used, so the cover was not cleaned."
-        } else if (!frame || editMs < COVER_EDIT_MIN_MS) {
-          coverNote = 'There was no time to clean the cover, so the plain frame is used.'
-        } else {
-          const cleaned = await cleanCoverFrame({
-            frame,
-            mask,
-            faces: analysis?.keepClear ?? [],
-            timeoutMs: editMs,
-            workspaceId: reel.client_workspace_id,
-            planItemId: reel.plan_item_id,
-          })
-          if (cleaned.called) {
-            const coverKey = `${costKey}:reel-cover:${reel.version}:${reel.attempts}`
-            const recorded = cleaned.costUsd !== null
-              ? await recordOpenRouterCost(service, {
-                workspaceId: reel.client_workspace_id,
-                actorUserId: context.ownerUserId,
-                operation: COVER_CLEAN_LEDGER_OPERATION,
-                completion: { costUsd: cleaned.costUsd, requestId: coverKey },
-                planItemId: reel.plan_item_id,
-              }).catch(() => ({ recorded: false as const }))
-              : { recorded: false as const }
-            costRefs.push({ provider: 'openrouter', externalId: recorded.recorded ? coverKey : null, costUsd: cleaned.costUsd, recorded: recorded.recorded })
-            await saveCosts()
-          }
-          coverNote = cleaned.note
-          if (cleaned.png) cleanedFrame = { png: cleaned.png, cleared: cleaned.cleared ?? { bands: [], corners: [] }, sourceSeconds: window.startSeconds + cover.seconds }
+      // ENG-1177 — the frame is looked at even when the watch saw nothing on it: the watch missed the
+      // creator's "to be continued……" and the LED boards on 4cca57f0 (10 Oct).
+      const affordable = coverSpend !== null && !overVideoBudget({ totalUsd: coverSpend.totalUsd + COVER_PICK_ESTIMATE_USD + COVER_CLEAN_ESTIMATE_USD })
+      const frame = timeLeft() >= COVER_CLEAN_NEEDS_MS && affordable
+        ? await extractClipFrame(source.path, join(workDir, 'cover-source.png'), window.startSeconds + cover.seconds)
+        : null
+      if (!affordable) {
+        if (mask) coverNote = "Today's video budget is nearly used, so the cover was not cleaned."
+      } else if (!frame) {
+        if (mask) coverNote = 'There was no time to clean the cover, so the plain frame is used.'
+      } else {
+        const cleaned = await cleanCheckedCover({
+          frame,
+          watchMask: mask,
+          faces: analysis?.keepClear ?? [],
+          look: async (png, timeoutMs) => {
+            const looked = await lookAtCover(png, { timeoutMs })
+            await recordCoverLook(looked)
+            return looked.value
+          },
+          // The clean-up only runs with room for the cover's render and the store after it.
+          editMsLeft: () => timeLeft() - COVER_STILL_RENDER_MS - AFTER_RENDER_MS - COVER_SLACK_MS,
+          minEditMs: COVER_EDIT_MIN_MS,
+          maxEditMs: COVER_EDIT_MAX_MS,
+          workspaceId: reel.client_workspace_id,
+          planItemId: reel.plan_item_id,
+        })
+        // One cost row per image edit (the second try has its own key), so a known cost is never lost
+        // to an unknown one beside it.
+        for (const [n, costUsd] of cleaned.attemptCosts.entries()) {
+          const coverKey = `${costKey}:reel-cover:${reel.version}:${reel.attempts}${n > 0 ? `:retry${n}` : ''}`
+          const recorded = costUsd !== null
+            ? await recordOpenRouterCost(service, {
+              workspaceId: reel.client_workspace_id,
+              actorUserId: context.ownerUserId,
+              operation: COVER_CLEAN_LEDGER_OPERATION,
+              completion: { costUsd, requestId: coverKey },
+              planItemId: reel.plan_item_id,
+            }).catch(() => ({ recorded: false as const }))
+            : { recorded: false as const }
+          costRefs.push({ provider: 'openrouter', externalId: recorded.recorded ? coverKey : null, costUsd, recorded: recorded.recorded })
         }
+        if (cleaned.attemptCosts.length > 0) await saveCosts()
+        coverNote = cleaned.note
+        if (cleaned.png) cleanedFrame = { png: cleaned.png, cleared: cleaned.cleared ?? { bands: [], corners: [] }, sourceSeconds: window.startSeconds + cover.seconds }
       }
     }
     if (cleanedFrame) {
@@ -869,7 +965,7 @@ export async function prepareReel(
       edit: null,
       edit_error: null,
       version: reel.version + (edit ? 1 : 0),
-      ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
+      ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: cutSeconds ?? probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
       // ENG-1173 — the card names and links whom the caption credits (a clean copy's ORIGINAL creator).
       ...(prewatched ? { source_post_url: source.postUrl, account: source.account, platform: source.platform } : {}),
       // ENG-1176 — what the montage used (the card lists every creator); a swapped-in clip is one clip.
@@ -1218,19 +1314,72 @@ function isReelSourcePlatform(platform: string): platform is ReelSourcePlatform 
 /** `@handle` from an Instagram or TikTok post link, when the link names one. */
 const handleFromUrl = handleFromPostUrl
 
-/** ENG-1039 — keep the downloaded source in storage; a failure only means a later edit re-downloads. */
+/**
+ * ENG-1039 — keep the downloaded source in storage; a failure only means a later edit re-downloads.
+ *
+ * ENG-1230 — a file over the bucket's limit is kept as a smaller copy (`keep-source.ts`): cut to
+ * `fit.window` plus a margin and re-encoded to fit, one ffmpeg at a time (`withRenderSlot`) inside
+ * `fit.budgetMs`. A cut is returned so the caller moves its times onto the copy (`rebaseOntoCut`).
+ * Without `fit` (the window is not known yet) a large file is not kept: `too_large`, so the caller
+ * keeps it once the watch has chosen the window.
+ */
 export async function keepSource(
   service: SupabaseClient,
   ownerUserId: string,
   rowId: string,
   path: string,
-): Promise<{ source_storage_path: string; source_storage_provider: string; source_video_url: string } | null> {
+  fit?: {
+    durationSeconds: number
+    window: { startSeconds: number; endSeconds: number } | null
+    /** How long the copy may take, its wait for the render slot included. */
+    budgetMs: () => number
+    /** The copy's compute, recorded like a render's. */
+    onCompute?: (seconds: number) => Promise<void>
+  },
+): Promise<KeepResult> {
   try {
-    const uploaded = await uploadVideoToStorage(await readFile(path), ownerUserId, rowId, service, true)
-    return { source_storage_path: uploaded.storagePath, source_storage_provider: uploaded.storageProvider, source_video_url: uploaded.videoUrl }
+    let keepPath = path
+    let cut: KeptCut | null = null
+    const bytes = (await stat(path)).size
+    if (bytes > KEPT_SOURCE_SAFE_BYTES) {
+      const plan = fit ? planKeptCopy({ bytes, durationSeconds: fit.durationSeconds }, fit.window) : null
+      if (!fit || !plan) return { kept: null, why: 'too_large' }
+      const copyPath = `${path}.kept.mp4`
+      const needs = shrinkNeedsMs(plan)
+      let startedAt: number | null = null
+      try {
+        const made = await withRenderSlot(fit.budgetMs() - needs, async () => {
+          const room = fit.budgetMs()
+          if (room < needs) return false
+          startedAt = Date.now()
+          await shrinkForKeeping(path, copyPath, plan, room)
+          return true
+        })
+        if (!made) {
+          console.warn('[prepare-reel] no time to make a smaller copy of a large clip', { bytes })
+          return { kept: null, why: 'too_large' }
+        }
+      } catch (error) {
+        console.warn('[prepare-reel] a smaller copy of a large clip could not be made', { bytes, error: (error as Error).message })
+        return { kept: null, why: 'too_large' }
+      } finally {
+        if (startedAt !== null) await fit.onCompute?.((Date.now() - startedAt) / 1000).catch(() => undefined)
+      }
+      const copyBytes = (await stat(copyPath)).size
+      if (copyBytes > KEPT_SOURCE_SAFE_BYTES) {
+        console.warn('[prepare-reel] the smaller copy is still over the limit', { bytes, copyBytes })
+        return { kept: null, why: 'too_large' }
+      }
+      const probed = await probeMedia(copyPath).catch(() => null)
+      cut = { fromSeconds: plan.fromSeconds, seconds: probed?.durationSeconds ?? plan.seconds, originalSeconds: fit.durationSeconds }
+      keepPath = copyPath
+    }
+    const uploaded = await uploadVideoToStorage(await readFile(keepPath), ownerUserId, rowId, service, true)
+    const kept: KeptSource = { source_storage_path: uploaded.storagePath, source_storage_provider: uploaded.storageProvider, source_video_url: uploaded.videoUrl }
+    return { kept, cut, path: keepPath }
   } catch (error) {
     console.warn('[prepare-reel] could not keep the source clip; edits will need a swap', { error: (error as Error).message })
-    return null
+    return { kept: null, why: 'failed' }
   }
 }
 

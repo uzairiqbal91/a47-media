@@ -10,6 +10,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import {
   generatedContentTitle,
+  madeVideoTitle,
   protectedTopicFromRunMetadata,
   resolveArticleTextTitle,
   resolveNonTextPieceTitle,
@@ -516,6 +517,7 @@ export async function GET(req: NextRequest) {
             sourceTitle: news?.title ?? null,
           })
         : resolveNonTextPieceTitle({
+            reelTitle: madeVideoTitle(item.content),
             sourceTitle: news?.title ?? null,
             carouselCopy: item.carousel_copy,
             protectedTopic: protectedTopicFromRunMetadata(run?.metadata),

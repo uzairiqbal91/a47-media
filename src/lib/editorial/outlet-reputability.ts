@@ -168,6 +168,68 @@ const GENERIC_MASTHEAD_WORDS = new Set([
   'bahrain', 'muscat', 'india', 'pakistan', 'malaysia', 'singapore', 'london',
 ])
 
+/**
+ * Names that are also everyday words or titles every site uses: "the first Time", "a Variety of",
+ * "Events this weekend". A site named after one of these proves nothing about who the story is about.
+ */
+const EVERYDAY_NAME_WORDS = new Set([
+  'time', 'variety', 'fortune', 'wired', 'billboard', 'vice', 'slate', 'salon', 'news', 'post',
+  'mail', 'week', 'city', 'life', 'live', 'guide', 'event', 'events', 'travel', 'food', 'style',
+  'health', 'money', 'business', 'tech', 'sport', 'sports', 'music', 'arts', 'culture', 'home',
+  'gulf', 'middleeast', 'gcc', 'mena', 'uae', 'ksa',
+])
+
+/**
+ * ENG-1216 — is this site NAMED AFTER the story's own subject? `vae.ahk.de` for "AHK Oktoberfest
+ * returns to Grand Hyatt Dubai" (A47 News backup e26bcc04, 9 Oct): the German-Emirati chamber's own
+ * page for its own event, counted as one of "two independent websites" beside timeoutdubai.com.
+ * An organiser's or subject's own page is its publicity, not independent coverage — the same reason
+ * a company press room (`hardNoReason`) and two sites of one owner (`sameOwner`) never count twice.
+ *
+ * The rule, so a person can check it by eye: the site's brand word (`ahk` from `vae.ahk.de`,
+ * `artdubai` from `artdubai.ae`) is spelled by a run of one to four consecutive words of the story's
+ * text that are written as a NAME (each starting with a capital or a digit): "AHK", "Art Dubai".
+ * The run must START a name — the word right before it is not another capitalised word — so the
+ * tail of a longer name never matches: "Design Week" inside "Dubai Design Week" is not
+ * designweek.co.uk, "Lovin'" in "We're Lovin' This" is not lovin.co (review, ENG-1216).
+ *
+ * Built to miss rather than over-reach — a site wrongly refused costs a story its two-website
+ * qualification, so an everyday or place word (`time`, `dubai`), a masthead word (`times`), a run
+ * starting with "The" (`theverge` from "on The Verge of") and a brand shorter than three letters
+ * never match. The caller exempts the major outlets (the client's feeds, the verified catalogue).
+ */
+export function isSubjectsOwnSite(url: string, storyText: string): boolean {
+  const key = outletKey(url)
+  if (!key) return false
+  const brand = brandWord(key).replace(/[^a-z0-9]/g, '')
+  if (brand.length < 3 || GENERIC_MASTHEAD_WORDS.has(brand) || EVERYDAY_NAME_WORDS.has(brand)) return false
+  const words = [...storyText.matchAll(/[\p{L}\p{N}][\p{L}\p{N}'’&-]*/gu)].map((m) => ({ text: m[0], at: m.index ?? 0 }))
+  const isName = (word: string) => /^[\p{Lu}\p{N}]/u.test(word)
+  for (let start = 0; start < words.length; start += 1) {
+    if (words[start].text.toLowerCase() === 'the') continue
+    const before = words[start - 1]
+    // Joined to the previous word by a space only, and that word is a name too (other than an
+    // article): this run is the tail of a longer name, not a name of its own.
+    if (
+      before
+      && /^\s+$/.test(storyText.slice(before.at + before.text.length, words[start].at))
+      && isName(before.text)
+      && !ARTICLES.has(before.text.toLowerCase())
+    ) continue
+    let run = ''
+    for (let end = start; end < Math.min(words.length, start + 4); end += 1) {
+      const word = words[end].text
+      if (!isName(word)) break
+      run += word.toLowerCase().replace(/['’]s$/, '').replace(/[^\p{L}\p{N}]/gu, '')
+      if (run === brand) return true
+      if (run.length >= brand.length) break
+    }
+  }
+  return false
+}
+
+const ARTICLES = new Set(['the', 'a', 'an'])
+
 /** ENG-1078 — how many different owners a set of outlet keys has. */
 export function distinctOwners(keys: Iterable<string>): number {
   // Grouped through every link, so the order the keys arrive in never changes the count (review).

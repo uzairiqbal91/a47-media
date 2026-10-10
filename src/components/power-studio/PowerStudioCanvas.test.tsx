@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 const { creditState } = vi.hoisted(() => ({ creditState: { balance: 20 as number | null } }))
@@ -99,7 +99,10 @@ vi.mock('@xyflow/react', () => ({
   Controls: () => null,
   Handle: ({
     'aria-label': label,
+    className,
+    'data-connected': connected,
     style,
+    tabIndex,
     onClick,
     onMouseEnter,
     onMouseLeave,
@@ -107,7 +110,10 @@ vi.mock('@xyflow/react', () => ({
     onBlur,
   }: {
     'aria-label'?: string
-    style?: { top?: string; backgroundColor?: string }
+    className?: string
+    'data-connected'?: boolean
+    tabIndex?: number
+    style?: { top?: string; backgroundColor?: string; borderColor?: string }
     onClick?: (event: { clientX: number; clientY: number; stopPropagation: () => void }) => void
     onMouseEnter?: (event: { currentTarget: EventTarget }) => void
     onMouseLeave?: (event: { currentTarget: EventTarget }) => void
@@ -118,6 +124,9 @@ vi.mock('@xyflow/react', () => ({
       type="button"
       aria-label={label}
       data-handle={label}
+      data-connected={connected || undefined}
+      className={className}
+      tabIndex={tabIndex}
       style={style}
       onMouseEnter={event => onMouseEnter?.(event)}
       onMouseLeave={event => onMouseLeave?.(event)}
@@ -270,6 +279,71 @@ describe('Power Studio canvas', () => {
     expect(product).toHaveTextContent('Upload image')
     expect(within(product).getByLabelText('Upload image file')).toBeInTheDocument()
     expect(container.querySelector('[data-node-id^="uploadVideo-"]')).toBeNull()
+  })
+
+  it('fills the product size from the page, says where it came from, and lets the user correct it (ENG-1188)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        brief: { prompt: 'A short clip' },
+        productPhotoUrl: null,
+        productPhotoError: null,
+        productSize: { heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, source: 'photo' },
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+
+    expect(screen.getByText('Paste the product page, or type the size in cm.')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://botolhub.com/p' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+
+    expect(await screen.findByText('Read from a size photo on the page. Check it.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Product height in cm')).toHaveValue(7.3)
+    expect(screen.getByLabelText('Product depth in cm')).toHaveValue(4.5)
+
+    fireEvent.change(screen.getByLabelText('Product height in cm'), { target: { value: '7.5' } })
+    expect(screen.getByLabelText('Product height in cm')).toHaveValue(7.5)
+    expect(screen.getByText('Typed by you.')).toBeInTheDocument()
+    vi.unstubAllGlobals()
+  })
+
+  it('clears the last product photo when the next link has none (ENG-1194)', async () => {
+    const read = (productPhotoUrl: string | null) => ({
+      ok: true,
+      json: async () => ({ brief: { prompt: 'A short clip' }, productPhotoUrl, productPhotoError: null, productSize: null }),
+    })
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(read('https://signed.test/goal.jpg'))
+      .mockResolvedValueOnce(read(null)))
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    const { container } = render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+    const productPhoto = () => container.querySelector('[data-node-id="uploadImage-product"] img[src="https://signed.test/goal.jpg"]')
+
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/goal' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    await waitFor(() => expect(productPhoto()).not.toBeNull())
+
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/bottle' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText('This page has no product photo we can save. Upload a product photo instead.')).toBeInTheDocument()
+    expect(productPhoto()).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('asks the user to type the size when the page has none', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ brief: { prompt: 'A short clip' }, productPhotoUrl: null, productPhotoError: null, productSize: null }),
+    }))
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/soap' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText('We could not find the size on that page. Type it in cm.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Product height in cm')).toHaveValue(null)
+    vi.unstubAllGlobals()
   })
 
   it('shows the generating screen on an image or video that is still running', () => {
@@ -529,20 +603,21 @@ describe('Power Studio canvas', () => {
     expect(imageNode).toHaveTextContent('GPT Image 2.5 Flare')
   })
 
-  it('shows provider logos on image and video model tiles in the sidebar', () => {
+  it('shows provider logos on image and video families and tiles in the sidebar', () => {
     render(<PowerStudioCanvas />)
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
-    const gptTile = [...catalog.querySelectorAll('button')].find(btn =>
-      btn.textContent?.includes('GPT Image 2.5 Flare'),
-    )
-    expect(gptTile?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
+    const gptFamily = within(catalog).getByRole('button', { name: /GPT Image 2\.5.*Long, exact prompts/ })
+    expect(gptFamily.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
 
     fireEvent.click(screen.getByRole('tab', { name: 'Video' }))
-    const seedance = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Seedance 2.5'))
-    expect(seedance?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+    const seedance = within(catalog).getByRole('button', { name: /Seedance 2\.5.*From words, frames/ })
+    expect(seedance.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
 
-    const objectSwap = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Object swap'))
-    expect(objectSwap?.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
+    const editClip = within(catalog).getByRole('button', { name: /Edit your clip/ })
+    expect(editClip.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
+
+    const gemini = within(catalog).getByRole('button', { name: /Gemini Omni Flash/ })
+    expect(gemini.querySelector('img')).toBeTruthy()
   })
 
   it('shows a provider logo on the GPT Image 2.5 Flare canvas node', () => {
@@ -976,37 +1051,43 @@ describe('Power Studio canvas', () => {
     expect(within(video as HTMLElement).queryByRole('button', { name: 'Add another input' })).toBeNull()
   })
 
-  it('shows an incoming port name only while that port is hovered', () => {
+  it('names every port, hidden at rest and revealed by block or port hover (ENG-1185)', () => {
     const { container } = render(<PowerStudioCanvas />)
     const video = container.querySelector('[data-node-id="videoGen-1"]') as HTMLElement
-    expect(video.querySelector('[data-port-label]')).toBeNull()
+    const wrapper = video.querySelector('.group\\/node') as HTMLElement
+    expect(wrapper).toBeTruthy()
+
+    const textName = video.querySelector('[data-port-label="Text*"]') as HTMLElement
+    const refName = video.querySelector('[data-port-label="First Frame"]') as HTMLElement
+    const outName = video.querySelector('[data-port-label="Video"]') as HTMLElement
+    for (const name of [textName, refName, outName]) {
+      expect(name).toBeTruthy()
+      expect(name.getAttribute('aria-hidden')).toBe('true')
+      expect(name.className).toContain('opacity-0')
+      expect(name.className).toContain('group-hover/node:opacity-100')
+      expect(name.className).toContain('group-focus-within/node:opacity-100')
+      expect(name.className).toContain('group-data-[selected]/node:opacity-100')
+      expect(name.firstElementChild?.className).not.toContain('opacity-60')
+      expect(name.firstElementChild?.className).toContain('group-has-[:hover]/port:underline')
+      expect(name.firstElementChild?.className).toContain('group-has-[:focus-visible]/port:underline')
+      expect(name.parentElement?.className).toContain('group/port')
+      expect(name.className).toContain('pointer-events-none')
+    }
+    expect(textName.style.color).toContain('--port-text')
+    expect(refName.style.color).toContain('--port-image')
+    expect(textName.style.left).toBe('0px')
+    expect(textName.style.transform).toContain('-100%')
+    expect(outName.style.color).toContain('--port-video-text')
+    expect(outName.style.right).toBe('0px')
+    expect(outName.style.transform).toContain('calc(100% + 14px)')
 
     const text = video.querySelector(
       '[data-handle="target Text required empty — click to add"]',
     ) as HTMLElement
-    fireEvent.mouseEnter(text)
-    const textName = video.querySelector('[data-port-label="Text*"]') as HTMLElement
-    expect(textName).toBeTruthy()
-    expect(textName.textContent).toBe('Text*')
-    expect(textName.style.color).toContain('--port-text')
-    expect(textName.style.left).toBe('0px')
-    expect(textName.style.transform).toContain('translate')
-    expect(video.querySelector('[data-port-label="First Frame"]')).toBeNull()
-
-    fireEvent.mouseLeave(text)
-    expect(video.querySelector('[data-port-label]')).toBeNull()
+    expect(text.className).toContain('!cursor-crosshair')
+    expect(text.getAttribute('tabindex')).toBe('0')
+    expect(text.hasAttribute('data-connected')).toBe(false)
     expect(text.getAttribute('aria-label')).toContain('Text')
-
-    const ref = video.querySelector(
-      '[data-handle="target First Frame empty — click to add"]',
-    ) as HTMLElement
-    fireEvent.focus(ref)
-    const refName = video.querySelector('[data-port-label="First Frame"]') as HTMLElement
-    expect(refName).toBeTruthy()
-    expect(refName.textContent).toBe('First Frame')
-    expect(refName.style.color).toContain('--port-image')
-    fireEvent.blur(ref)
-    expect(video.querySelector('[data-port-label]')).toBeNull()
   })
 
   it('colours text and reference ports differently on GPT Image 2.5 Flare', () => {
@@ -1016,8 +1097,11 @@ describe('Power Studio canvas', () => {
     const ref = image?.querySelector(
       '[data-handle="target Reference 1 empty — click to add"]',
     ) as HTMLElement | null
-    expect(text?.style.backgroundColor).toContain('--port-text')
-    expect(ref?.style.backgroundColor).toContain('--port-image')
+    expect(text?.style.borderColor).toContain('--port-text')
+    expect(ref?.style.borderColor).toContain('--port-image')
+    // The text port is wired from the starter prompt, so it is filled; the empty reference stays a ring.
+    expect(text?.hasAttribute('data-connected')).toBe(true)
+    expect(ref?.hasAttribute('data-connected')).toBe(false)
   })
 
   it('shows run needs in the inspector for the selected cube', () => {

@@ -114,6 +114,16 @@ describe('handles — free, and only what the watch path reads', () => {
     expect(r.handles('https://vimeo.com/12345')).toBe(false)
   })
 
+  // ENG-1221 — an X video post is read by the X adapter as post TEXT, never watched as a research
+  // source, so its typed words cannot sit unlabelled beside a transcript. Claiming X here would send
+  // every pasted X post to the paid watch path; if that is ever wanted, label as ENG-1216 does.
+  it('does not claim an X video post', () => {
+    const r = makeReader()
+    expect(r.handles('https://x.com/a16z/status/2108287764303372392')).toBe(false)
+    expect(r.handles('https://x.com/a16z/status/2108287764303372392/video/1')).toBe(false)
+    expect(r.handles('https://twitter.com/a16z/status/2108287764303372392')).toBe(false)
+  })
+
   it('costs nothing — no charge, no watch', () => {
     makeReader().handles(TIKTOK)
     expect(calls).toHaveLength(0)

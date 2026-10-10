@@ -276,3 +276,40 @@ describe('PR #1247 round 3 — the inline executor matches the durable one', () 
     expect(research.articleId).toBe('news-second')
   })
 })
+
+describe('ENG-1218 — "from this video only, no web search" on the inline executor', () => {
+  const VIDEO = 'https://x.com/a16z/status/2108287764303372392'
+  const MESSAGE = `Write a short LinkedIn text post (no images) from this video only, no web search: ${VIDEO}`
+  const args = {
+    topic: 'a16z video on crypto',
+    source_urls: [VIDEO],
+    from_library_article_id: 'x.com/a16z/status/2108287764303372392:video-only',
+    widen_search: 'all',
+  }
+
+  it('the staging call reaches the engine with the pasted-only rule', async () => {
+    requestWordsMock.mockResolvedValue(operatorWords({ message: MESSAGE }))
+    await runResearch('user-1218-a', args, createTurnUrlState(MESSAGE))
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({ sourceUrls: [VIDEO], pastedSourcesOnly: true }))
+  })
+
+  it('review round 1 — the model left the link out of source_urls: refused, nothing searched', async () => {
+    requestWordsMock.mockResolvedValue(operatorWords({ message: MESSAGE }))
+    const refused = await runResearch('user-1218-d', { topic: 'a16z video on crypto' }, createTurnUrlState(MESSAGE))
+    expect(refused).toMatchObject({ success: false })
+    expect(String((refused as { error: string }).error)).toContain('Call research_topic again with their link in source_urls')
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
+
+  it('without those words nothing changes; a failed read is retried and researches nothing', async () => {
+    requestWordsMock.mockResolvedValueOnce(operatorWords({ message: `A LinkedIn post from this video: ${VIDEO}` }))
+    await runResearch('user-1218-b', args, createTurnUrlState(MESSAGE))
+    expect(researchTopicMock.mock.calls[0][0]).not.toHaveProperty('pastedSourcesOnly')
+
+    researchTopicMock.mockClear()
+    requestWordsMock.mockResolvedValueOnce(operatorWords({ readFailed: true }))
+    const refused = await runResearch('user-1218-c', args, createTurnUrlState(MESSAGE))
+    expect(refused).toMatchObject({ success: false })
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
+})

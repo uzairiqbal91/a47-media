@@ -31,6 +31,15 @@ vi.mock('@/lib/ai/research-topic', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ai/research-topic')>()),
   researchTopicToArticle: (...args: unknown[]) => researchTopicMock(...args),
 }))
+// ENG-1218 — a call pinning a link reads the operator's words (did they rule out a search?). This
+// fake has no `agent_tasks` messages; the operator here said nothing about searching.
+vi.mock('@/lib/content/operator-brief', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/content/operator-brief')>()),
+  loadOperatorRequestWords: vi.fn(async () => ({
+    brief: null, context: null, plannedHeadline: null, message: 'Make a post from this link', requestMessages: [],
+    earlierMessages: [], requestAnswers: [], conversationAnswers: [], readFailed: false,
+  })),
+}))
 
 const dbState: { turnState: Record<string, unknown> | undefined; saved: Record<string, unknown> | null } = {
   turnState: undefined,

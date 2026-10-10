@@ -149,12 +149,22 @@ describe('persisted preview runtime boundary', () => {
       return await tools.generate_full_pipeline.execute({ modality: 'carousel', format_description: 'carousel' }, { toolCallId: 'gen-1' })
         .catch((error: unknown) => error)
     }
-    const { QUESTIONS_FIRST_HOLD } = await import('../agent-turn')
+    const { QUESTIONS_FIRST_HOLD, FORMAT_MISSING_HOLD } = await import('../agent-turn')
     const hold = { success: false, error: QUESTIONS_FIRST_HOLD }
     expect(await run('chat', 'Ask me questions first, then make a carousel about the metro line.')).toEqual(hold)
     // Unarmed: the call goes on to the real adapter (which fails here for want of a database).
     expect(await run('chat', 'Make a carousel about the metro line.')).not.toEqual(hold)
     expect(await run('automation', 'Ask me questions first, then make a carousel about the metro line.')).not.toEqual(hold)
+    const formatHold = { success: false, error: FORMAT_MISSING_HOLD }
+    expect(await run('chat', "Need something on Kenya's coffee harvest this week for the desk.")).toEqual(formatHold)
+    expect(await run('chat', 'Cover the writers-vs-AI-drafts debate for Asad. Keep it useful for editors.')).toEqual(formatHold)
+    expect(await run('chat', 'Kenya coffee prices and also the writers editing AI drafts thing. Go with whichever is stronger.')).toEqual(formatHold)
+    expect(await run('chat', 'Carousel on Kenya coffee farmers. I have not decided on photos yet.')).toEqual(formatHold)
+    expect(await run('chat', 'Write about whether publishers should ban raw AI copy. Make it punchy.')).toEqual(formatHold)
+    expect(await run('chat', 'Write an article about whether publishers should ban raw AI copy. Make it punchy.')).toEqual(formatHold)
+    expect(await run('chat', 'Something short on voice and originality when editing AI drafts.')).toEqual(formatHold)
+    expect(await run('chat', 'Write an article, start now, no photos.')).not.toEqual(formatHold)
+    expect(await run('automation', "Need something on Kenya's coffee harvest this week for the desk.")).not.toEqual(formatHold)
   })
   it('ENG-1001 — a slot timeout mid-turn ends the model loop at the next step boundary', async () => {
     let stop = false

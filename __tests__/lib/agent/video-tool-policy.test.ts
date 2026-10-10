@@ -1,5 +1,9 @@
 /**
- * U8 — `generate_video` obeys the `agent_config.enabledTools` policy, while `publish_content` stays
+ * ENG-1217 — agent AI video was dropped on 10 Oct 2026: `generate_video` is RETIRED. It stays
+ * registered (old conversations and ledger rows still resolve it) but is in no workspace's enabled
+ * set and the executor boundary refuses it, whatever the saved config says.
+ *
+ * U8 (history) — `generate_video` obeyed the `agent_config.enabledTools` policy, while `publish_content` stays
  * gated. Two layers: the tool list is filtered (a hint), AND `assertToolEnabled` is the boundary the
  * executor re-checks on every call (a model can emit a name it was never offered).
  */
@@ -27,10 +31,12 @@ describe('generate_video tool policy (U8)', () => {
     expect(AGENT_TOOL_DEFINITIONS.map((t) => t.function.name)).toContain('generate_video')
   })
 
-  it('is in the DEFAULT set (empty enabledTools); publish_content is NOT', () => {
+  it('is NOT in the DEFAULT set (retired, ENG-1217), nor in a config that names it; publish_content is NOT either', () => {
     const enabled = resolveEnabledTools({})
-    expect(enabled.has('generate_video')).toBe(true)
+    expect(enabled.has('generate_video')).toBe(false)
     expect(enabled.has('publish_content')).toBe(false)
+    expect(resolveEnabledTools({ enabledTools: ['generate_video'] }).has('generate_video')).toBe(false)
+    expect(toolDefinitionsFor(enabled).map((t) => t.function.name)).not.toContain('generate_video')
   })
 
   it('is filtered out of the model tool list when a non-empty allowlist omits it', () => {
@@ -47,8 +53,11 @@ describe('generate_video tool policy (U8)', () => {
     ).rejects.toBeInstanceOf(ToolNotEnabledError)
   })
 
-  it('allows generate_video through the boundary under the default config', async () => {
-    await expect(assertToolEnabled('generate_video', 'ws-1', clientWithConfig({}))).resolves.toBeUndefined()
+  it('refuses generate_video at the boundary under the default config, and even when the config names it (ENG-1217)', async () => {
+    await expect(assertToolEnabled('generate_video', 'ws-1', clientWithConfig({})))
+      .rejects.toBeInstanceOf(ToolNotEnabledError)
+    await expect(assertToolEnabled('generate_video', 'ws-1', clientWithConfig({ enabledTools: ['generate_video'] })))
+      .rejects.toBeInstanceOf(ToolNotEnabledError)
   })
 
   it('publish_content stays gated: refused under default, allowed only when explicitly enabled', async () => {

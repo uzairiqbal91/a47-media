@@ -6,6 +6,9 @@ import {
   queueCarouselSlideLayerJob,
   queueSeedreamLayerJob,
 } from './seedream-layer-jobs'
+// ENG-1152 — the queue reads who pays for the workspace; this double has no client_workspaces.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
 
 beforeEach(() => {
   vi.stubEnv('VERCEL_ENV', 'development')

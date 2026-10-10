@@ -1,7 +1,7 @@
 import { ClientUsageBar } from '@/components/mission-control/ClientUsageBar'
 import { getClientUsageDisplay } from '@/lib/usage/workspace-billing-display'
-import { createClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { getRequestAuth } from '@/lib/auth/request-auth'
+import { resolveWorkspaceActorForRender } from '@/lib/workspace/render-workspace-actor'
 import { canReviewWorkspace } from '@/lib/workspace/mc-capabilities'
 import { isClientView } from '@/lib/workspace/client-view'
 import { getViewerCapabilities } from '@/lib/workspace/client-view-gate'
@@ -55,25 +55,30 @@ export default async function WorkspaceLayout({
   params: Promise<{ workspaceId: string }>
 }) {
   const { workspaceId } = await params
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  // ENG-1219 — one Auth call per request, shared with the page and the tab title.
+  const { supabase, user } = await getRequestAuth()
 
   if (!user) {
     redirect('/auth/login')
   }
 
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // ENG-885: Determine if user is external (limited access) via capability model
+  // Do NOT use actor.via === 'allowlist' — owner short-circuit would show ChatPanel to allowlisted owners
+  // Request-cached, so the page under this layout reuses the same lookup.
+  //
+  // ENG-1219 — it needs only the user id, so it starts now and runs beside the access check instead
+  // of after it. Nothing reads it until the actor is authorized below, and a failure still surfaces
+  // only after that check, exactly as when the two ran one after the other.
+  const capabilitiesRead = getViewerCapabilities(user.id)
+  capabilitiesRead.catch(() => {})
+
+  const actor = await resolveWorkspaceActorForRender(workspaceId, user.id)
   if (!actor.ok) {
     if (actor.reason === 'infra_error') throw new Error('Unable to verify workspace access')
     notFound()
   }
 
-  // ENG-885: Determine if user is external (limited access) via capability model
-  // Do NOT use actor.via === 'allowlist' — owner short-circuit would show ChatPanel to allowlisted owners
-  // Request-cached, so the page under this layout reuses the same lookup.
-  const capabilities = await getViewerCapabilities(user.id)
+  const capabilities = await capabilitiesRead
   const isExternalUser = capabilities.kind === 'external'
   const canReview = canReviewWorkspace(capabilities, workspaceId)
 
@@ -100,6 +105,12 @@ export default async function WorkspaceLayout({
       </>
     )
   }
+
+  // ENG-1144 — staff see the client account's weekly usage under the header. ENG-1219: started with
+  // the batch below rather than after it (three reads in a row). Whether it is SHOWN is still decided
+  // by `is_staff` below, exactly as before; this only starts the read early for a staff viewer.
+  const clientUsageRead = capabilities.kind === 'staff' ? getClientUsageDisplay(workspaceId) : null
+  clientUsageRead?.catch(() => {})
 
   // Authorize the production workspace before credits or any workspace content is loaded.
   const [workspaceResult, sidebarRows, creditsResult, viewerResult, staffResult] = await Promise.all([
@@ -131,9 +142,8 @@ export default async function WorkspaceLayout({
     notFound()
   }
 
-  // ENG-1144 — staff see the client account's weekly usage under the header. Read-only, cached
-  // for the request; never shown to the client or an external reviewer.
-  const clientUsage = isStaffViewer ? await getClientUsageDisplay(workspaceId) : null
+  // ENG-1144 — read-only, cached for the request; never shown to the client or an external reviewer.
+  const clientUsage = isStaffViewer ? await (clientUsageRead ?? getClientUsageDisplay(workspaceId)) : null
 
   // O6 hard gate (UI): a workspace that has not gone live has no usable full surface yet — send
   // every tab to the onboarding flow, which is where its Master Lens is generated and promoted.

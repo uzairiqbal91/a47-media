@@ -112,6 +112,7 @@ describe('UgcAdIntake', () => {
           brief,
           productPhotoUrl: 'https://signed.test/product.jpg',
           productPhotoError: null,
+          productSize: { heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, source: 'photo' },
         })
       }
       if (url === '/api/power-studio/projects' && init?.method === 'POST') {
@@ -147,6 +148,9 @@ describe('UgcAdIntake', () => {
       body.graphState.nodes.find((n: { id: string }) => n.id === 'uploadImage-product').data
         .previewUrl,
     ).toBe('https://signed.test/product.jpg')
+    expect(
+      body.graphState.nodes.find((n: { id: string }) => n.id === 'uploadImage-product').data.options,
+    ).toMatchObject({ heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, sizeSource: 'photo' })
   })
 
   it('surfaces a plain error when the page cannot be read', async () => {

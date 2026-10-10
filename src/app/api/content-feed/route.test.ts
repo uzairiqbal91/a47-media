@@ -298,6 +298,24 @@ describe('GET /api/content-feed — cross-staff visibility (U1)', () => {
     expect(body.items[0].title).toBe('Untitled')
   })
 
+  it('ENG-1222: names a chat-made clip reel from its own headline, not Untitled', async () => {
+    const headline = 'Video shows traditionally dressed robots presented with a stroller at an expo.'
+    const item = coItem({
+      content: { kind: 'clip_reel', modality: 'video', title: headline, headline },
+      runs: {
+        ...coItem().runs,
+        format_specs: { id: 'fs-1', spec_name: '30-second video', format: 'video' },
+        news: null,
+      },
+    })
+    const { client } = makeActorClient({ contentOutputs: [item] })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+
+    expect(body.items[0].title).toBe(headline)
+  })
+
   it('names a carousel from its cover headline when the news title is missing', async () => {
     const item = coItem({
       content: 'CAROUSEL_FORMAT',

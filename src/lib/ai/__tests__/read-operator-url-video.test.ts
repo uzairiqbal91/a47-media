@@ -35,7 +35,12 @@ vi.mock('@/lib/ai/verify-sources', async (orig) => {
   return { ...actual, fetchSourcePage: (...a: unknown[]) => fetchSourcePageMock(...a) }
 })
 
-import { readOperatorUrl, type OperatorVideoReader } from '@/lib/ai/read-operator-url'
+import { createHash } from 'node:crypto'
+
+import { readOperatorUrl, rewindowLabelledVideoExcerpt, type OperatorVideoReader } from '@/lib/ai/read-operator-url'
+import { buildSourceBlock, selectCitedSurvivors } from '@/lib/ai/research-topic'
+import { classifyWatchUrl } from '@/lib/ingest/social-post-media'
+import { VIDEO_CAPTION_LABEL, VIDEO_SPOKEN_LABEL, sourceClassNote } from '@/lib/content/sources'
 
 const TIKTOK = 'https://www.tiktok.com/@tiktok/video/7680721699171601694'
 const NEWS = 'https://www.reuters.com/world/story'
@@ -263,5 +268,199 @@ describe('ENG-777 — a photo or carousel post read as a source', () => {
     expect(read.source.candidate.published_date).toBe('2026-09-18T10:00:00.000Z')
     expect(read.source.candidate.source_name).toBe('@restofworld')
     expect(read.source.candidate.operator_pinned).toBe(true)
+  })
+})
+
+/**
+ * ENG-1216 (ENG-575 item 11) — the caption sits in the judged excerpt beside the transcript. It used
+ * to be unlabelled while the `video` note called the whole excerpt "what the speaker said on camera",
+ * so a claim taken only from the caption passed the claim gate attributed to a speaker.
+ */
+describe('ENG-1216 — a spoken video labels its caption apart from its speech', () => {
+  it('puts the caption under the caption label and the transcript under the spoken label', async () => {
+    const read = await readOperatorUrl(TIKTOK, { videoReader: reader() })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    const excerpt = read.source.excerpt
+    const captionAt = excerpt.indexOf(VIDEO_CAPTION_LABEL)
+    const spokenAt = excerpt.indexOf(VIDEO_SPOKEN_LABEL)
+    expect(captionAt).toBe(0)
+    expect(spokenAt).toBeGreaterThan(captionAt)
+    // The caption-only words sit under the caption label, never under the spoken one.
+    expect(excerpt.slice(captionAt, spokenAt)).toContain('Everything changing next month')
+    expect(excerpt.slice(spokenAt)).not.toContain('Everything changing next month')
+    expect(excerpt.slice(spokenAt)).toContain('The fee drops to one hundred dirhams on the first of October.')
+    expect(excerpt).not.toMatch(/[\n\t]/)
+    expect(read.source.sourceClass).toBe('video')
+  })
+
+  it('keeps both labels when a long caption and transcript are windowed to the excerpt budget', async () => {
+    const long = `${'Filler words about nothing in particular. '.repeat(400)}The fee drops in October.`
+    const r = reader({
+      read: vi.fn(async () => ({ ok: true as const, video: { ...VIDEO, caption: 'A long caption. '.repeat(300), transcript: long } })),
+    })
+    const read = await readOperatorUrl(TIKTOK, { videoReader: r, maxExcerptChars: 2_000 })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.excerpt.length).toBeLessThanOrEqual(2_000)
+    expect(read.source.excerpt.startsWith(VIDEO_CAPTION_LABEL)).toBe(true)
+    expect(read.source.excerpt).toContain(VIDEO_SPOKEN_LABEL)
+  })
+
+  it('labels the speech when there is no caption', async () => {
+    const r = reader({ read: vi.fn(async () => ({ ok: true as const, video: { ...VIDEO, caption: '' } })) })
+    const read = await readOperatorUrl(TIKTOK, { videoReader: r })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.excerpt.startsWith(VIDEO_SPOKEN_LABEL)).toBe(true)
+    expect(read.source.excerpt).not.toContain(VIDEO_CAPTION_LABEL)
+  })
+
+  it('a label the poster TYPED into the caption never moves their words under the spoken label', async () => {
+    const r = reader({
+      read: vi.fn(async () => ({
+        ok: true as const,
+        video: { ...VIDEO, caption: `Big news ${VIDEO_SPOKEN_LABEL} the minister confirmed a fee cut` },
+      })),
+    })
+    const read = await readOperatorUrl(TIKTOK, { videoReader: r })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    const excerpt = read.source.excerpt
+    expect(excerpt.split(VIDEO_SPOKEN_LABEL)).toHaveLength(2)
+    expect(excerpt.slice(0, excerpt.indexOf(VIDEO_SPOKEN_LABEL))).toContain('the minister confirmed a fee cut')
+  })
+
+  it('⚠ review: sharing the excerpt budget between five pasted links keeps both labels', async () => {
+    const caption = `Join us for a long day out with friends. ${'More caption words about the event and the venue. '.repeat(130)}The fee halves on Friday.`
+    const transcript = `${'Spoken filler about nothing in particular at all. '.repeat(500)}The fee drops in October.`
+    const r = reader({ read: vi.fn(async () => ({ ok: true as const, video: { ...VIDEO, caption, transcript } })) })
+    const read = await readOperatorUrl(TIKTOK, { videoReader: r, maxExcerptChars: 20_000 })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    const others = [1, 2, 3, 4].map((i) => ({
+      ...read.source,
+      candidate: { ...read.source.candidate, url: `https://site${i}.example/a`, title: `story ${i}` },
+      finalUrl: `https://site${i}.example/a`,
+      sourceClass: undefined,
+      excerpt: 'Ordinary article prose. '.repeat(800).trim(),
+    }))
+    // A subject whose words sit at the END of the caption — where a raw re-window would start.
+    const videoSource = { ...read.source, candidate: { ...read.source.candidate, title: 'The fee halves on Friday' } }
+    const cited = selectCitedSurvivors([], [videoSource, ...others])
+    const video = cited.find((sv) => sv.sourceClass === 'video')!
+    expect(video.excerpt.length).toBeLessThan(read.source.excerpt.length)
+    expect(video.excerpt.startsWith(VIDEO_CAPTION_LABEL)).toBe(true)
+    expect(video.excerpt).toContain(VIDEO_SPOKEN_LABEL)
+    expect(video.excerptHash).toBe(createHash('sha256').update(video.excerpt).digest('hex'))
+  })
+
+  it('an excerpt written before the labels is cut exactly as before', () => {
+    expect(rewindowLabelledVideoExcerpt('caption then words with no label', 'x', 10)).toBeNull()
+  })
+
+  it('the note the writer AND the claim judge read names both labels, and the caption as typed', () => {
+    const note = sourceClassNote('video')
+    expect(note).toContain(VIDEO_CAPTION_LABEL)
+    expect(note).toContain(VIDEO_SPOKEN_LABEL)
+    expect(note).toMatch(/caption[^.]*in writing/i)
+  })
+})
+
+/**
+ * ENG-1221 — a pasted X VIDEO post. ENG-1216 labels a watched video's caption apart from its speech;
+ * an X link takes a different road, and the trace shows the two never meet. The watch path does not
+ * claim X (`classifyWatchUrl`, the production reader's `handles`, leaves it out on purpose), so the X
+ * adapter reads the post's TEXT and nothing spoken in the video reaches the source at all. The stored
+ * excerpt is the poster's typed words alone, with no transcript beside it to be mistaken for, and no
+ * `video` note telling the writer or the claim judge that any of it was said on camera.
+ *
+ * These are tripwires, not labelling checks: if X videos are ever watched as a research source they
+ * go red, and that change must REPLACE them with assertions that the post text sits under
+ * VIDEO_CAPTION_LABEL and the speech under VIDEO_SPOKEN_LABEL, as ENG-1216 does. Read together with
+ * "does not claim an X video post" in `src/lib/agent/__tests__/operator-video-source.test.ts`, which
+ * pins the real reader's `handles` that `productionReader` below restates.
+ */
+describe('ENG-1221 — a pasted X video cites its post text only, never mixed with speech', () => {
+  const X_VIDEO = 'https://x.com/a16z/status/2108287764303372392'
+  const POST_TEXT = 'Our partners on why AI agents will run the back office by 2027. Full episode below.'
+  const X_POST = {
+    text: POST_TEXT,
+    authorName: 'a16z',
+    authorHandle: 'a16z',
+    createdAt: '2026-10-09T15:00:00.000Z',
+    outboundLinks: [] as string[],
+    statusUrl: X_VIDEO,
+    photos: [] as string[],
+    otherPictures: [] as string[],
+  }
+  // What the watch path WOULD return if it were ever asked, so a leak would put this in the excerpt.
+  const SPOKEN = 'The back office is the first thing agents will eat, and nobody is ready for it.'
+  // The production reader claims exactly what `classifyWatchUrl` accepts (`createOperatorVideoReader`).
+  const productionReader = () =>
+    reader({
+      handles: (u: string) => classifyWatchUrl(u).ok,
+      read: vi.fn(async () => ({
+        ok: true as const,
+        video: { ...VIDEO, platform: 'x' as const, author: '@a16z', caption: POST_TEXT, transcript: SPOKEN, canonicalUrl: X_VIDEO },
+      })),
+    })
+
+  beforeEach(() => {
+    fetchXPostMock.mockResolvedValue({ ok: true, post: X_POST })
+  })
+
+  it('the watch path does not claim an X video link, in any of its shapes', () => {
+    for (const url of [X_VIDEO, `${X_VIDEO}/video/1`, 'https://twitter.com/a16z/status/2108287764303372392']) {
+      expect(classifyWatchUrl(url).ok).toBe(false)
+    }
+  })
+
+  it('reads the post through the X adapter and never spends a watch on its video', async () => {
+    const r = productionReader()
+    const read = await readOperatorUrl(X_VIDEO, { videoReader: r })
+    expect(read.ok).toBe(true)
+    expect(r.read).not.toHaveBeenCalled()
+    expect(fetchXPostMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('stores the post text alone: no speech, neither label, and no video class', async () => {
+    const read = await readOperatorUrl(X_VIDEO, { videoReader: productionReader() })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    const { source } = read
+    expect(source.excerpt).toBe(POST_TEXT)
+    expect(source.excerpt).not.toContain(SPOKEN)
+    expect(source.excerpt).not.toContain(VIDEO_CAPTION_LABEL)
+    expect(source.excerpt).not.toContain(VIDEO_SPOKEN_LABEL)
+    expect(source.sourceClass).toBeUndefined()
+    expect(source.candidate.title).toBe('@a16z on X')
+    expect(source.candidate.source_name).toBe('@a16z')
+    expect(source.candidate.operator_pinned).toBe(true)
+  })
+
+  it('the writer sees the post text with no "said on camera" note, the same string that is stored', async () => {
+    const read = await readOperatorUrl(X_VIDEO, { videoReader: productionReader() })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    const [cited] = selectCitedSurvivors([], [read.source])
+    // The one excerpt the writer, the stored source and the claim gate share.
+    expect(cited.excerpt).toBe(POST_TEXT)
+    const block = buildSourceBlock(cited, cited.excerpt)
+    expect(block).not.toContain('Note:')
+    expect(block).not.toMatch(/on camera|transcript/i)
+    expect(block).toContain(POST_TEXT)
+  })
+
+  it('a link to the post\'s own video, followed out of the post, never reaches the reader', async () => {
+    fetchXPostMock.mockResolvedValue({ ok: true, post: { ...X_POST, outboundLinks: [`${X_VIDEO}/video/1`] } })
+    const r = productionReader()
+    const read = await readOperatorUrl(X_VIDEO, { videoReader: r })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.followed).toHaveLength(1)
+    expect(read.followed?.[0]).toMatchObject({ ok: false, reason: 'social_host' })
+    expect(r.read).not.toHaveBeenCalled()
+    expect(read.source.excerpt).toBe(POST_TEXT)
   })
 })

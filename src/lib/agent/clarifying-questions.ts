@@ -22,6 +22,7 @@
  */
 
 import { z } from 'zod'
+import { INTENT_BOUNDS } from '@/lib/content/format-intent'
 
 export const MAX_CLARIFYING_QUESTIONS = 3
 export const MIN_CLARIFYING_OPTIONS = 2
@@ -195,4 +196,38 @@ export function operatorAnswersFromTranscript(body: string): string[] {
 /** True when the operator left at least one question unanswered. Drives the "say what you assumed" copy. */
 export function hasSkippedAnswer(answers: readonly ClarifyingAnswer[]): boolean {
   return answers.some((answer) => answer.source === 'skipped')
+}
+
+/**
+ * ENG-1205 — the writer never sees the chat transcript. If the pick only lives on the chip, the
+ * article can ignore it. These words go into `generate_full_pipeline.instructions`, which the
+ * writer reads as OPERATOR DIRECTION.
+ */
+export const PIPELINE_OPERATOR_ANSWERS_PREFIX =
+  'OPERATOR ANSWERS — the piece MUST follow these:'
+
+/** `ask_operator`'s tool result `data.answers`, or empty when there is nothing to follow. */
+export function askResultAnswersForPipeline(result: unknown): string {
+  if (!result || typeof result !== 'object') return ''
+  const data = (result as { data?: { answers?: unknown } }).data
+  return typeof data?.answers === 'string' ? data.answers.trim() : ''
+}
+
+/**
+ * Put the operator's pick on `generate_full_pipeline.instructions` so the writer follows it, even
+ * when the model omits `instructions`. Idempotent. Empty answers leave the call alone.
+ */
+export function applyOperatorAnswersToPipelineArgs(args: unknown, answers: string): unknown {
+  const text = answers.trim()
+  if (!text) return args
+  const obj =
+    args && typeof args === 'object' && !Array.isArray(args)
+      ? { ...(args as Record<string, unknown>) }
+      : {}
+  const existing = typeof obj.instructions === 'string' ? obj.instructions.trim() : ''
+  if (existing.includes(text)) return obj
+  const prefix = `${PIPELINE_OPERATOR_ANSWERS_PREFIX}\n${text}`
+  const merged = existing ? `${prefix}\n\n${existing}` : prefix
+  obj.instructions = merged.slice(0, INTENT_BOUNDS.instructionsMaxChars)
+  return obj
 }

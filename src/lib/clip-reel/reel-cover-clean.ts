@@ -4,11 +4,14 @@
  * FROM THE CLIP only — never news or agency photos.
  *
  * The frame at the main action is taken from the clip itself (before the brand layer), the app's
- * image model (GPT Image 2.5 Flare, ENG-1138) removes overlaid text, logos and flags, and then the
- * result is CHECKED, never trusted: lined up again (the model drifts by a few pixels), it must show the
+ * image model (GPT Image 2.5 Flare, ENG-1138) removes what was added on top of the video and the
+ * venue's advertising boards (never kits, crests or faces — Andre, 10 Oct), and then the result is
+ * CHECKED, never trusted: lined up again (the model drifts by a few pixels), it must show the
  * same scene and the same faces, and something must actually have been removed — and only the areas
  * that held text or logos (never a face) are taken from it; every other pixel stays the original's.
- * Any doubt keeps the plain frame. The brand layer is drawn on the cleaned frame afterwards, exactly as on the video.
+ * Any doubt keeps the plain frame. A look at the cleaned frame must then find nothing left
+ * (`cleanCheckedCover`), or the cover is not called clean. The brand layer is drawn on the cleaned
+ * frame afterwards, exactly as on the video.
  */
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -17,6 +20,7 @@ import sharp from 'sharp'
 import { GPT_IMAGE_25_FLARE_OPENROUTER_MODEL, callOpenRouterImageGen } from '@/lib/ai/openrouter'
 
 import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
+import { describeMarks, type CoverLook, type CoverMark } from './cover-look'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { ClutterItem } from './reel-watch'
 
@@ -24,8 +28,11 @@ const execFileAsync = promisify(execFile)
 
 export const COVER_CLEAN_LEDGER_OPERATION = 'reel_cover'
 export const COVER_CLEAN_TAG = 'reel.cover_clean'
-/** What one clean-up is assumed to cost before it runs (Flare medium measured ~$0.05–0.06). */
-export const COVER_CLEAN_ESTIMATE_USD = 0.06
+/**
+ * What the clean-up is assumed to cost before it runs: up to two image edits (Flare medium measured
+ * ~$0.02–0.06 each) and three looks (Gemini Flash, well under a cent each).
+ */
+export const COVER_CLEAN_ESTIMATE_USD = 0.13
 
 /** A creator's corner logo is looked for in this much of the frame. */
 const CORNER_WIDTH = 0.32
@@ -69,17 +76,61 @@ const GROW_MIN = 4
 /** Rows and columns darker than this are letterbox bars, not picture. */
 const BAR_LEVEL = 14
 
-const CLEAN_PROMPT = [
-  'Edit this video frame. Remove ONLY the overlaid graphics: captions, subtitles, text, titles, logos, watermarks,',
-  'account handles, flags and stickers that were added on top of the picture. Fill each removed area with the',
-  'natural background behind it. Keep EVERYTHING else exactly as it is: the people, their faces and expressions,',
-  'the scene, the colours, the lighting and the framing. Do not add anything. Do not crop or zoom.',
+/**
+ * What the clean-up removes (Andre, 10 Oct, after reel 4cca57f0 kept its LED boards and the creator's
+ * "to be continued……"): everything added ON TOP of the video, and the venue's advertising boards.
+ * What people wear stays (crests, shirt sponsors), so people look unchanged; faces never change.
+ */
+export const CLEAN_PROMPT = [
+  'Edit this video frame. Remove exactly two kinds of thing and nothing else.',
+  '(1) Everything added ON TOP of the video: captions, subtitles, text, titles, watermarks, account handles,',
+  'broadcaster or channel logos, score bugs and score bars, tickers, stickers and other on-screen graphics.',
+  '(2) Advertising in the venue: stadium, LED, perimeter and pitch-side advertising boards and hoardings, and',
+  'sponsor banners on walls or fences. Make each board plain and blank, with the same colour and lighting, and no lettering or logo.',
+  'Fill each removed area with the natural background behind it.',
+  'KEEP exactly as they are: every person, their face, expression, body and pose; their kits and clothing, team',
+  'crests, shirt sponsors, names and numbers; the scene, the colours, the lighting and the framing. Never change a face.',
+  'Do not add anything. Do not crop or zoom.',
 ].join(' ')
+
+/** A box on the frame, as fractions of the width (left, right) and the height (top, bottom). */
+export interface CoverBox { left: number; top: number; right: number; bottom: number }
 
 export interface CoverMask {
   /** Horizontal bands (fractions of the height) that held text, captions or graphics. */
   bands: Array<{ top: number; bottom: number }>
   corners: OwnLogoCorner[]
+  /** Boxes a look at the frame found holding text, a logo, a score graphic or board advertising. */
+  boxes?: CoverBox[]
+  /** Boxes that must never change (faces), whatever else covers them. */
+  keep?: CoverBox[]
+}
+
+/** At least this share of the frame must stay outside what may change, or nothing can be compared. */
+export const MIN_UNTOUCHED_SHARE = 0.5
+/** One found mark bigger than this share of the frame is not trusted as a mask (it is still "left"). */
+export const MAX_MARK_AREA = 0.35
+/** A look at a frame boxes the mark itself tightly: the clean-up may reach this far beyond it. */
+const BOX_MARGIN = 0.02
+/** A face's box is grown by this share of its own size on each side (hair, chin, the box's slack). */
+const KEEP_GROW = 0.3
+
+function inBox(box: CoverBox, x: number, y: number, margin: number): boolean {
+  return x >= box.left - margin && x <= box.right + margin && y >= box.top - margin && y <= box.bottom + margin
+}
+
+/** Inside a box the look found a mark in. PURE. */
+export function inMarkBox(mask: CoverMask, x: number, y: number): boolean {
+  return (mask.boxes ?? []).some((box) => inBox(box, x, y, BOX_MARGIN))
+}
+
+/** On a face the look found (grown a little): never changed. PURE. */
+export function inKeep(mask: CoverMask, x: number, y: number): boolean {
+  return (mask.keep ?? []).some((box) => {
+    const gx = (box.right - box.left) * KEEP_GROW + 0.01
+    const gy = (box.bottom - box.top) * KEEP_GROW + 0.01
+    return x >= box.left - gx && x <= box.right + gx && y >= box.top - gy && y <= box.bottom + gy
+  })
 }
 
 /**
@@ -118,23 +169,34 @@ export function inCorner(mask: CoverMask, x: number, y: number, box: PictureBox 
   })
 }
 
-/** Whether a point (fractions of width and height) lies in an area the clean-up may change. PURE. */
-export function inMask(mask: CoverMask, x: number, y: number, box: PictureBox = WHOLE_FRAME): boolean {
-  if (mask.bands.some((band) => y >= band.top - MASK_MARGIN && y <= band.bottom + MASK_MARGIN)) return true
-  return inCorner(mask, x, y, box)
-}
-
 function onFaceRow(faces: readonly KeepClearBand[], y: number): boolean {
   return faces.some((band) => band.kind === 'face' && y >= band.top && y <= band.bottom)
 }
 
 /**
- * Where the cleaned frame is used: only where something was really removed (`removed`), inside a text
- * band (never on a face's rows) or a logo corner (a logo may sit beside a face). PURE.
+ * A found mark's box may change this point. On the watch's face rows only when the look also found
+ * the faces (then each face is kept by its own box); a look that found no face cannot say where they
+ * are, so the face rows stay off limits as for a text band. PURE.
+ */
+export function markBoxApplies(mask: CoverMask, faces: readonly KeepClearBand[], x: number, y: number): boolean {
+  return inMarkBox(mask, x, y) && ((mask.keep ?? []).length > 0 || !onFaceRow(faces, y))
+}
+
+/** Whether a point (fractions of width and height) lies in an area the clean-up may change. PURE. */
+export function inMask(mask: CoverMask, x: number, y: number, box: PictureBox = WHOLE_FRAME, faces: readonly KeepClearBand[] = []): boolean {
+  if (inKeep(mask, x, y)) return false
+  if (mask.bands.some((band) => y >= band.top - MASK_MARGIN && y <= band.bottom + MASK_MARGIN)) return true
+  return inCorner(mask, x, y, box) || markBoxApplies(mask, faces, x, y)
+}
+
+/**
+ * Where the cleaned frame is used: only where something was really removed (`removed`), never on a
+ * face the look found, inside a text band (never on a face's rows), a logo corner (a logo may sit
+ * beside a face) or a box the look found a mark in (a board behind a player's head). PURE.
  */
 export function editable(mask: CoverMask, faces: readonly KeepClearBand[], x: number, y: number, removed: boolean, box: PictureBox = WHOLE_FRAME): boolean {
-  if (!removed) return false
-  if (inCorner(mask, x, y, box)) return true
+  if (!removed || inKeep(mask, x, y)) return false
+  if (inCorner(mask, x, y, box) || markBoxApplies(mask, faces, x, y)) return true
   return mask.bands.some((band) => y >= band.top - MASK_MARGIN && y <= band.bottom + MASK_MARGIN) && !onFaceRow(faces, y)
 }
 
@@ -189,8 +251,10 @@ export async function compareCleaned(original: Buffer, cleaned: Buffer, mask: Co
     const y = (row + 0.5) / height
     const face = faceRows.some((band) => y >= band.top && y <= band.bottom)
     for (let col = 0; col < width; col += 1) {
-      masked[row * width + col] = inMask(mask, (col + 0.5) / width, y, box) ? 1 : 0
-      onFace[row * width + col] = face ? 1 : 0
+      const x = (col + 0.5) / width
+      masked[row * width + col] = inMask(mask, x, y, box, faces) ? 1 : 0
+      // A face the look found is a face wherever it is (and `inMask` never covers it).
+      onFace[row * width + col] = face || inKeep(mask, x, y) ? 1 : 0
     }
   }
   // Line up on what should be untouched.
@@ -236,8 +300,12 @@ export async function compareCleaned(original: Buffer, cleaned: Buffer, mask: Co
   const outside = mean(sums.outside)
   const inside = mean(sums.inside)
   const face = mean(sums.face)
+  // Too little left to compare against: the "same scene" check would mean nothing.
+  const untouched = sums.outside[1] / Math.max(1, width * height)
   const reason = face > MAX_FACE_CHANGE
     ? 'The clean-up changed a face, so the plain frame is used.'
+    : untouched < MIN_UNTOUCHED_SHARE
+      ? 'The clean-up would change too much of the frame, so the plain frame is used.'
     : outside > MAX_SCENE_CHANGE
       ? 'The clean-up changed more than the text and logos, so the plain frame is used.'
       // (Whether anything was removed is judged by the AREA that really changed, in the finish step:
@@ -304,13 +372,15 @@ export async function finishCleanedFrame(original: Buffer, modelFrame: Buffer, m
   }
   // Softened where it meets the original.
   const softAlpha = await sharp(alpha, raw).blur(FEATHER_SIGMA).extractChannel(0).raw().toBuffer()
-  // A text band never bleeds onto a face's rows (only a logo corner's real change reaches them), and
-  // the soft edge never reaches the pulled-in strip.
+  // A text band never bleeds onto a face's rows (only a logo corner's or a found mark's real change
+  // reaches them), the soft edge never reaches a face the look found, nor the pulled-in strip.
   for (let row = 0; row < H; row += 1) {
-    const face = onFaceRow(faces, (row + 0.5) / H)
+    const y = (row + 0.5) / H
+    const face = onFaceRow(faces, y)
     for (let col = 0; col < W; col += 1) {
       const i = row * W + col
-      if (pulledIn(row, col) || (face && !inCorner(mask, (col + 0.5) / W, (row + 0.5) / H, check.box))) softAlpha[i] = 0
+      const x = (col + 0.5) / W
+      if (pulledIn(row, col) || inKeep(mask, x, y) || (face && !inCorner(mask, x, y, check.box) && !markBoxApplies(mask, faces, x, y))) softAlpha[i] = 0
     }
   }
   // How much really changed, where: nothing removed, or a face-sized change on a face's rows, keeps
@@ -326,7 +396,9 @@ export async function finishCleanedFrame(original: Buffer, modelFrame: Buffer, m
       const x = (col + 0.5) / W
       const used = alpha[row * W + col] > 0
       if (used) changed += 1
-      if (used && face) onFaceRows += 1
+      // A found mark's box on a face's rows (a board behind a head) is meant to change; the face
+      // itself is protected by its own box.
+      if (used && face && !markBoxApplies(mask, faces, x, y)) onFaceRows += 1
       mask.bands.forEach((band, b) => {
         if (y >= band.top && y <= band.bottom) { bandHits[b][1] += 1; if (used) bandHits[b][0] += 1 }
       })
@@ -424,11 +496,126 @@ export async function cleanCoverFrame(params: {
       .toBuffer()
     const finished = await finishCleanedFrame(params.frame, cleaned, params.mask, params.faces)
     if (!finished.png) return { png: null, note: finished.check.reason ?? 'The cleaned cover did not pass its check.', costUsd, called, check: finished.check, candidate: cleaned }
-    return { png: finished.png, note: 'Cover cleaned of text and logos.', costUsd, called, check: finished.check, candidate: cleaned, cleared: finished.cleared }
+    return { png: finished.png, note: COVER_CLEANED_NOTE, costUsd, called, check: finished.check, candidate: cleaned, cleared: finished.cleared }
   } catch (error) {
     console.warn('[reel-cover-clean] clean-up failed; the plain frame is kept', { error: (error as Error).message })
     return { png: null, note: 'The cover could not be cleaned, so the plain frame is used.', costUsd, called }
   }
+}
+
+/** The clean note a reel's card and its cover flag rely on. */
+export const COVER_CLEANED_NOTE = 'Cover cleaned of text and logos.'
+/** A look needs this much time; with less, the cleaned frame cannot be checked and is not used. */
+export const COVER_LOOK_MIN_MS = 10_000
+const COVER_LOOK_MAX_MS = 30_000
+
+/** The watch's mask with the boxes a look found (and the faces it must keep). Null: nothing to clean. PURE. */
+export function withLook(mask: CoverMask | null, look: CoverLook | null): CoverMask | null {
+  const marks = look?.marks ?? []
+  const merged: CoverMask = {
+    bands: [...(mask?.bands ?? [])],
+    corners: [...(mask?.corners ?? [])],
+    boxes: [
+      ...(mask?.boxes ?? []),
+      ...marks
+        .filter((mark) => (mark.right - mark.left) * (mark.bottom - mark.top) <= MAX_MARK_AREA)
+        .map(({ left, top, right, bottom }) => ({ left, top, right, bottom })),
+    ],
+    keep: [...(mask?.keep ?? []), ...(look?.faces ?? [])],
+  }
+  return merged.bands.length > 0 || merged.corners.length > 0 || (merged.boxes ?? []).length > 0 ? merged : null
+}
+
+function joinCleared(a: CoverMask, b: CoverMask | undefined): CoverMask {
+  const key = (band: { top: number; bottom: number }) => `${band.top}:${band.bottom}`
+  const bands = [...a.bands, ...(b?.bands ?? []).filter((band) => !a.bands.some((x) => key(x) === key(band)))]
+  return { bands, corners: [...new Set([...a.corners, ...(b?.corners ?? [])])] }
+}
+
+export interface CheckedCoverResult {
+  /** The cleaned frame, used only when a look at it found nothing left to remove. */
+  png: Buffer | null
+  /** Plain words for the card; null when the frame had nothing to clean. */
+  note: string | null
+  /** The image model's cost, one entry per call made (null = that call's cost is unknown). */
+  attemptCosts: Array<number | null>
+  attempts: number
+  cleared?: CoverMask
+  /** What a look still found on the last cleaned frame. */
+  remaining?: CoverMark[]
+}
+
+/**
+ * ENG-1177 — the cover clean-up, checked by a second pair of eyes. A look at the plain frame finds
+ * what must go (with the watch's bands and logo corners) and the faces that must stay; the image
+ * model cleans; a look at the cleaned frame must find nothing left. Anything left: ONE more try on
+ * the cleaned frame, aimed at what remained. Still something left, or the look could not be made:
+ * the plain frame, with an honest note — the cover is never called clean when it is not.
+ *
+ * `look` makes (and pays for) one look; `editMsLeft` is the time the clean-up may still use.
+ */
+export async function cleanCheckedCover(params: {
+  frame: Buffer
+  watchMask: CoverMask | null
+  faces: readonly KeepClearBand[]
+  look: (png: Buffer, timeoutMs: number) => Promise<CoverLook | null>
+  editMsLeft: () => number
+  minEditMs: number
+  maxEditMs: number
+  workspaceId: string
+  planItemId?: string | null
+  imageGen?: typeof callOpenRouterImageGen
+}): Promise<CheckedCoverResult> {
+  const attemptCosts: Array<number | null> = []
+  let attempts = 0
+  const lookMs = () => Math.min(COVER_LOOK_MAX_MS, params.editMsLeft())
+  const result = (fields: Partial<CheckedCoverResult> & { note: string | null }): CheckedCoverResult => ({
+    png: null, attemptCosts, attempts, ...fields,
+  })
+  const remainedNote = (marks: readonly CoverMark[]) => `Cover not cleaned: ${describeMarks(marks)} remained, so the plain frame is used.`
+  const uncheckedNote = 'Cover not cleaned: the cleaned cover could not be checked, so the plain frame is used.'
+
+  const before = lookMs() >= COVER_LOOK_MIN_MS ? await params.look(params.frame, lookMs()) : null
+  let mask = withLook(params.watchMask, before)
+  if (!mask) {
+    // Nothing to clean — unless nobody could tell (a failed look, or a reply naming marks unreadably).
+    if (before && before.marks.length > 0) return result({ note: `Cover not cleaned: ${describeMarks(before.marks)} covered too much of the frame to remove safely.` })
+    return result({ note: before && before.unreadable === 0 ? null : 'The cover could not be checked for text or advertising, so it was not cleaned.' })
+  }
+
+  let current = params.frame
+  let cleared: CoverMask = { bands: [], corners: [] }
+  let remaining: CoverMark[] = []
+  while (attempts < 2) {
+    // Room for the edit AND the look that checks it.
+    const editMs = Math.min(params.maxEditMs, params.editMsLeft() - COVER_LOOK_MIN_MS)
+    if (editMs < params.minEditMs) {
+      return attempts === 0
+        ? result({ note: 'There was no time to clean the cover, so the plain frame is used.' })
+        : result({ note: remainedNote(remaining), remaining })
+    }
+    attempts += 1
+    const cleaned = await cleanCoverFrame({
+      frame: current, mask, faces: params.faces, timeoutMs: editMs,
+      workspaceId: params.workspaceId, planItemId: params.planItemId, imageGen: params.imageGen,
+    })
+    if (cleaned.called) attemptCosts.push(cleaned.costUsd)
+    // Refused (a face changed, more than the marks changed, nothing removed) or failed: its reason —
+    // on the second try, that the first left something.
+    if (!cleaned.png) {
+      return attempts > 1 ? result({ note: remainedNote(remaining), remaining }) : result({ note: cleaned.note })
+    }
+    current = cleaned.png
+    cleared = joinCleared(cleared, cleaned.cleared)
+    const after = lookMs() >= COVER_LOOK_MIN_MS ? await params.look(current, lookMs()) : null
+    if (!after) return result({ note: uncheckedNote })
+    // Clean ONLY when the look named nothing at all: a mark it named unreadably is not "nothing".
+    if (after.marks.length === 0) return after.unreadable === 0 ? result({ png: current, note: COVER_CLEANED_NOTE, cleared }) : result({ note: uncheckedNote })
+    remaining = after.marks
+    // The second try: the cleaned frame, aimed at what is left too (faces still kept).
+    mask = withLook(mask, after) ?? mask
+  }
+  return result({ note: remainedNote(remaining), remaining })
 }
 
 /** A short clip of one still with silent sound, so the reel renderer can draw the brand layer on it. */

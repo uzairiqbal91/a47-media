@@ -2,7 +2,15 @@ import { tavilySearchWithStatus, type TavilySearchOutcome, type WebSource } from
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 
-import { judgeOutlets, outletHost, outletKey, sameOwner, type JudgeOutletsDeps, type OutletBasis } from './outlet-reputability'
+import {
+  isSubjectsOwnSite,
+  judgeOutlets,
+  outletHost,
+  outletKey,
+  sameOwner,
+  type JudgeOutletsDeps,
+  type OutletBasis,
+} from './outlet-reputability'
 import { SAME_STORY_RESULTS_PER_STORY, distinctiveWords, worthAsking, type SameStoryJudge } from './same-story-judge'
 import { buildWordWeights, sameStory } from './story-clusters'
 
@@ -238,6 +246,16 @@ export function isPostersOwnSite(url: string, posters: readonly string[]): boole
 }
 
 /**
+ * ENG-1216 — the two-website rule's subject check, ONE definition for the pre-model search and the
+ * post-model gate (`two-source-gate.ts`). A major outlet (the client's own feeds, the verified
+ * catalogue) is a newsroom whatever the story names; anything else named after the story's subject
+ * (`isSubjectsOwnSite`) is that subject's own publicity, never an independent website.
+ */
+export function isSubjectsOwnWebsite(url: string, basis: OutletBasis, storyText: string): boolean {
+  return !isMajorOutlet(basis) && isSubjectsOwnSite(url, storyText)
+}
+
+/**
  * Two pages report the same story as each other: both confirmed by the judge, or the word matcher
  * says so, or — for the two-website rule only — they share three or more DISTINCTIVE words. The
  * last is needed because the matcher, weighting words across just these two texts, gives the very
@@ -439,6 +457,8 @@ export async function findTwoReputableSources(
       if (!host || !outlet || !verdict) continue
       if (verdict.verdict !== 'reputable' && verdict.verdict !== 'unsure') continue
       if (unreadableArticlePublisher(report.url) || isPostersOwnSite(report.url, story.posters ?? [])) continue
+      // ENG-1216 — nor the subject's or organiser's own site (vae.ahk.de for "AHK Oktoberfest").
+      if (isSubjectsOwnWebsite(report.url, verdict.basis, story.matchText)) continue
       // ENG-1078 — never two sites of one owner (newsroom.porsche.com + iconsofporsche.com).
       if ([...sitesTaken].some((taken) => sameOwner(taken, outlet))) continue
       // The two sites must report the SAME story as each other, exactly as the news rule demands —

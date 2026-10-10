@@ -33,3 +33,20 @@ export function readAcceptedVideoCarousel(material: unknown): AcceptedVideoCarou
   const parsed = acceptedVideoCarouselSchema.safeParse((material as { video_carousel?: unknown } | null)?.video_carousel)
   return parsed.success ? parsed.data : null
 }
+
+/**
+ * ENG-1224 — what `material.slideshow_piece` records on the plan item an approved morning slideshow
+ * posts from: the slideshow piece and the carousel story it was made from.
+ */
+const slideshowPieceSchema = z.object({
+  content_output_id: z.string(),
+  carousel_item_id: z.string(),
+  slot_date: z.string().nullable().optional(),
+}).loose()
+
+export type SlideshowPiece = z.infer<typeof slideshowPieceSchema>
+
+export function readSlideshowPiece(material: unknown): SlideshowPiece | null {
+  const parsed = slideshowPieceSchema.safeParse((material as { slideshow_piece?: unknown } | null)?.slideshow_piece)
+  return parsed.success ? parsed.data : null
+}

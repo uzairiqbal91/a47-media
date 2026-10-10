@@ -153,6 +153,36 @@ describe('registrableDomainOf / countIndependentSources (KTD5)', () => {
       { url: null },
     ])).toBe(2)
   })
+
+  // ENG-1216 (ENG-575 item 12) — first-hand material never fills the second independent slot.
+  it('an article plus a video transcript of the same story is ONE independent source', () => {
+    expect(countIndependentSources([
+      { url: 'https://www.reuters.com/a' },
+      { url: 'https://www.youtube.com/watch?v=abc', source_class: 'video' },
+    ])).toBe(1)
+  })
+
+  it('an article plus a post caption or a social post is ONE independent source', () => {
+    expect(countIndependentSources([
+      { url: 'https://www.thenational.ae/a' },
+      { url: 'https://www.instagram.com/p/xyz/', source_class: 'video_captions' },
+      { url: 'https://x.com/someone/status/1' },
+    ])).toBe(1)
+  })
+
+  it('a pasted video on its own is still the piece\'s one source', () => {
+    expect(countIndependentSources([
+      { url: 'https://www.youtube.com/watch?v=abc', source_class: 'video' },
+      { url: 'https://www.tiktok.com/@a/video/2', source_class: 'video' },
+    ])).toBe(1)
+  })
+
+  it('a press release still counts as its outlet (unchanged)', () => {
+    expect(countIndependentSources([
+      { url: 'https://www.reuters.com/a' },
+      { url: 'https://www.prnewswire.com/b', source_class: 'press_release' },
+    ])).toBe(2)
+  })
 })
 
 describe('buildWritingRuleCheck (R3, R4)', () => {

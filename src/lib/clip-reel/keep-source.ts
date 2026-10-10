@@ -1,0 +1,154 @@
+/**
+ * ENG-1230 — a clip too large for the video bucket is kept as a smaller copy, never lost.
+ *
+ * `keepSource` (prepare-reel.ts) keeps the downloaded clip so a later headline, trim or style change
+ * re-renders without a second download. The `ai_videos` bucket refuses any file over 50 MB
+ * (`file_size_limit`, staging and production), and a 285 s, 60 MB X clip was refused: a chat reel
+ * failed with "the clip could not be kept", and a morning reel posted with nothing kept to edit.
+ *
+ * A file over `KEPT_SOURCE_SAFE_BYTES` is re-encoded before it is kept:
+ *  - cut to the chosen window plus `KEPT_CUT_MARGIN_SECONDS` either side (room for a reviewer's
+ *    trim), when the window is known; the whole file otherwise (a crop or montage, already short);
+ *  - at a bitrate sized so the copy lands under the safe size, never above the source's own.
+ *
+ * A cut moves time 0: every time stored with the kept file (the window, the watch's moments,
+ * sentence ends, clutter, a clean plan's trim) is moved onto the copy's timeline by `rebaseOntoCut`,
+ * and the cut is recorded in the analysis (`kept_cut`), so the row and its file always agree — the
+ * same rule a cropped clip follows (ENG-1173: the cropped file is the reel's own kept source).
+ */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+import { FFMPEG_TIMEOUT_MS, ffmpegBinaryPath } from './compose-seventy-thirty'
+import type { ClutterItem } from './reel-watch'
+
+const execFileAsync = promisify(execFile)
+
+/** The bucket's limit is 50 MB; anything over this is shrunk first (headroom for the container). */
+export const KEPT_SOURCE_SAFE_BYTES = 45 * 1024 * 1024
+/** What a shrunk copy aims at: a single-pass bitrate can land a little over its target. */
+const SHRINK_TARGET_BYTES = 38 * 1024 * 1024
+/** Seconds kept either side of the chosen window, so a reviewer can still widen the trim. */
+export const KEPT_CUT_MARGIN_SECONDS = 30
+const AUDIO_KBPS = 128
+/** Below this the picture is not worth keeping: the clip is reported too large instead. */
+const MIN_VIDEO_KBPS = 250
+/**
+ * The least time a shrink is started with: 20 s, or 0.3 s per second of the span. Measured on the
+ * 285 s, 60 MB clip of ENG-1230: a 90 s cut took 3.5 s on a laptop; a server is allowed ~8× that.
+ */
+export const SHRINK_MIN_MS = 20_000
+export function shrinkNeedsMs(plan: Pick<KeptCopyPlan, 'seconds'>): number {
+  return Math.max(SHRINK_MIN_MS, Math.ceil(plan.seconds * 300))
+}
+
+export interface KeptSource {
+  source_storage_path: string
+  source_storage_provider: string
+  source_video_url: string
+}
+
+/** Where the kept copy sits in the original clip: its time 0 is `fromSeconds` there. */
+export interface KeptCut {
+  fromSeconds: number
+  seconds: number
+  originalSeconds: number
+}
+
+export type KeepResult =
+  /** `path` is the local file that was kept (the smaller copy when `cut` is set). */
+  | { kept: KeptSource; cut: KeptCut | null; path: string }
+  | { kept: null; why: 'too_large' | 'failed' }
+
+export interface KeptCopyPlan {
+  fromSeconds: number
+  seconds: number
+  videoKbps: number
+}
+
+/**
+ * The smaller copy to keep: the window plus a margin (inside the clip), or the whole clip, at a
+ * bitrate that fits. Null when no picture worth keeping would fit. PURE.
+ */
+export function planKeptCopy(
+  file: { bytes: number; durationSeconds: number },
+  window: { startSeconds: number; endSeconds: number } | null,
+): KeptCopyPlan | null {
+  const duration = file.durationSeconds
+  if (!(duration > 0)) return null
+  const from = window ? Math.max(0, window.startSeconds - KEPT_CUT_MARGIN_SECONDS) : 0
+  const to = window ? Math.min(duration, window.endSeconds + KEPT_CUT_MARGIN_SECONDS) : duration
+  const seconds = to - from
+  if (!(seconds > 0)) return null
+  const fitKbps = Math.floor((SHRINK_TARGET_BYTES * 8) / 1000 / seconds) - AUDIO_KBPS
+  // Never more than the source itself carried: a re-encode cannot add detail, only size.
+  const sourceKbps = Math.floor((file.bytes * 8) / 1000 / duration)
+  const videoKbps = Math.min(fitKbps, sourceKbps)
+  if (videoKbps < MIN_VIDEO_KBPS) return null
+  return { fromSeconds: round(from), seconds: round(seconds), videoKbps }
+}
+
+/** The copy, encoded. Throws on an ffmpeg failure or timeout. */
+export async function shrinkForKeeping(srcPath: string, destPath: string, plan: KeptCopyPlan, timeoutMs: number): Promise<void> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg is not available')
+  await execFileAsync(binary, [
+    '-hide_banner', '-nostdin', '-y',
+    // Seeking before the input with a re-encode is frame-accurate: the copy's 0 is `fromSeconds`.
+    '-ss', plan.fromSeconds.toFixed(3), '-t', plan.seconds.toFixed(3),
+    '-i', srcPath,
+    '-map', '0:v:0', '-map', '0:a:0?',
+    '-c:v', 'libx264', '-preset', 'veryfast',
+    '-b:v', `${plan.videoKbps}k`, '-maxrate', `${plan.videoKbps}k`, '-bufsize', `${plan.videoKbps * 2}k`,
+    '-c:a', 'aac', '-b:a', `${AUDIO_KBPS}k`,
+    '-movflags', '+faststart', destPath,
+  ], { timeout: Math.min(FFMPEG_TIMEOUT_MS, timeoutMs), maxBuffer: 8 * 1024 * 1024 })
+}
+
+/** The analysis's moments: null when the cut left them out. */
+const MOMENT_KEYS = ['payoff_seconds', 'main_action_seconds', 'outro_starts_seconds'] as const
+
+/**
+ * Every clip time stored with a kept file, moved onto a cut copy's timeline (time 0 = the cut's
+ * start): the window, the watch's moments, sentence ends, clutter, a clean plan's trim. What the cut
+ * left out is dropped (a moment becomes null). The cut is recorded as `kept_cut`. PURE.
+ */
+export function rebaseOntoCut<W extends { startSeconds: number; endSeconds: number }, A extends object | null>(
+  window: W,
+  analysis: A,
+  cut: KeptCut,
+): { window: W; analysis: A } {
+  const shift = (t: number) => round(t - cut.fromSeconds)
+  const inside = (t: number) => t >= 0 && t <= cut.seconds
+  const movedWindow = { ...window, startSeconds: Math.max(0, shift(window.startSeconds)), endSeconds: Math.min(cut.seconds, shift(window.endSeconds)) }
+  if (!analysis) return { window: movedWindow, analysis }
+  const source = analysis as Record<string, unknown>
+  const moved: Record<string, unknown> = { ...source }
+  for (const key of MOMENT_KEYS) {
+    const t = source[key]
+    if (typeof t === 'number') moved[key] = inside(shift(t)) ? shift(t) : null
+  }
+  if (Array.isArray(source.sentence_end_seconds)) {
+    moved.sentence_end_seconds = (source.sentence_end_seconds as unknown[])
+      .filter((t): t is number => typeof t === 'number')
+      .map(shift)
+      .filter((t) => t > 0 && t <= cut.seconds)
+  }
+  if (Array.isArray(source.clutter)) {
+    // Null times mean "the whole video", which the copy still is.
+    moved.clutter = (source.clutter as ClutterItem[]).flatMap((item) => {
+      const from = item.from_seconds == null ? null : shift(item.from_seconds)
+      const to = item.to_seconds == null ? null : shift(item.to_seconds)
+      if ((to !== null && to < 0) || (from !== null && from > cut.seconds)) return []
+      return [{ ...item, from_seconds: from === null ? null : Math.max(0, from), to_seconds: to === null ? null : Math.min(cut.seconds, to) }]
+    })
+  }
+  const plan = source.clean_plan as { kind?: unknown; startSeconds?: unknown } | undefined
+  if (plan?.kind === 'trim' && typeof plan.startSeconds === 'number') {
+    moved.clean_plan = { ...plan, startSeconds: Math.max(0, shift(plan.startSeconds)) }
+  }
+  moved.kept_cut = { from_seconds: cut.fromSeconds, seconds: cut.seconds, original_seconds: cut.originalSeconds }
+  return { window: movedWindow, analysis: moved as A }
+}
+
+const round = (value: number) => Math.round(value * 1000) / 1000

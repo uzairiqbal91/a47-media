@@ -82,8 +82,9 @@ describe('reframe_as_opinion', () => {
     const instruction = (res.data as { instruction: string }).instruction
     expect(instruction).toMatch(/generate_full_pipeline/)
     expect(instruction).toMatch(/operator_copy/)
-    // Without their own copy the old offer stands.
-    expect(instruction).toMatch(/generate_video/)
+    // Without their own copy, ask for their words — never the dropped AI video (ENG-1217).
+    expect(instruction).not.toMatch(/generate_video/)
+    expect(instruction).toMatch(/ask the operator for their own words/)
     expect(instruction).not.toMatch(/not yet supported/)
   })
 

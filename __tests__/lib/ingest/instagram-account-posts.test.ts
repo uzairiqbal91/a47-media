@@ -82,6 +82,8 @@ describe('parseAccountPost', () => {
       views: null,
       // ENG-1033 — the video's length, for the 8 s–5 min rule. A Sidecar has none.
       durationSeconds: null,
+      // ENG-1133 — the watched account the post was found through (the owner here).
+      foundThrough: '@a47news',
     })
   })
 

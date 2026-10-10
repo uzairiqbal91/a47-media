@@ -26,6 +26,7 @@ export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
 import type { ContentOutputDetails } from '@/types/content-output'
 import { markdownToPlainText } from './markdown-to-plain-text'
 import { isFormatSentinel } from '@/lib/content/article-body'
+import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import {
   isBlogPostOutput,
   isLinkedInPostOutput,
@@ -116,6 +117,31 @@ export function extractBestText(details: ContentOutputDetailsLike | null | undef
   }
 
   return ''
+}
+
+/**
+ * The caption the publish composer opens with (the detail route's `defaultText`).
+ *
+ * ENG-1214 — a video we made (a reposted clip, a slideshow, a video carousel) keeps the caption it
+ * posts with on `content.text`, the field the publisher reads first (`extractCaption`): for a video
+ * carousel that is the source carousel's caption, its photo credits, then one "🎥 @creator" line
+ * per video creator (ENG-1038). A video carousel also carries its source carousel's
+ * `carousel_copy`, whose caption has NO creator credit, so reading that first opened the composer
+ * without the credit and posted it uncredited.
+ *
+ * Every other piece: the authored carousel/graphic caption, else the assembled text. Truthiness,
+ * not `??`: an empty-string carousel caption falls through to the assembled slide text.
+ */
+export function composerDefaultText(details: ContentOutputDetailsLike | null | undefined): string {
+  if (!details) return ''
+  const content = details.content as { kind?: unknown; text?: unknown } | null | undefined
+  if (content && typeof content === 'object' && isMadeVideoKind(content.kind)
+    && typeof content.text === 'string' && content.text.trim()) {
+    return content.text
+  }
+  const caption = details.carousel_copy?.caption
+  if (typeof caption === 'string' && caption.trim()) return caption
+  return extractBestText(details)
 }
 
 /**
