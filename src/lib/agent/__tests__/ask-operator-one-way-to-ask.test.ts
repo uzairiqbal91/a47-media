@@ -134,6 +134,17 @@ describe('ENG-848 · understand first, ask at most once', () => {
     expect(prompt).toMatch(/put the questions in ask_operator, never in your reply/)
     expect(description).toMatch(/EXCEPTION: when the operator asked you to ask them questions first/)
   })
+
+  it('a brief that does not name the format is a second exception to "act"', () => {
+    expect(prompt).toMatch(/ANOTHER EXCEPTION to "act": when they asked for a piece but did not name the format/)
+    expect(prompt).toMatch(/I have not decided on photos/)
+    expect(prompt).toMatch(/write about whether/)
+    expect(prompt).toMatch(/so the finished piece follows the pick/)
+    expect(description).toMatch(/when they asked for a piece but did not name the format/)
+    expect(description).toMatch(/I have not decided on photos/)
+    expect(description).toMatch(/write about whether/)
+    expect(description).toMatch(/so the piece follows the pick/)
+  })
 })
 
 describe('ENG-478 D9 · the measurement is declared before it is emitted', () => {

@@ -51,6 +51,8 @@ import {
   formatInterviewForTranscript,
   formatProseInterviewForTranscript,
   hasSkippedAnswer,
+  askResultAnswersForPipeline,
+  applyOperatorAnswersToPipelineArgs,
   type ClarifyingQuestion,
 } from '@/lib/agent/clarifying-questions'
 import type { CreateQuestionSetInput } from '@/lib/agent/durable/approval-store'
@@ -66,6 +68,7 @@ import {
 } from '@/lib/agent/durable/workflow-messages'
 import { stripHeadlessOperatorBlock } from '@/lib/automation/client-visible-instruction'
 import { asksForQuestionsFirst } from '@/lib/agent/questions-first'
+import { briefNeedsClarifyingQuestion } from '@/lib/agent/vague-brief'
 import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
 import { createServiceClient } from '@/lib/supabase/service'
@@ -541,6 +544,18 @@ export const QUESTIONS_FIRST_COMPLETION_HOLD =
   + 'reply end the turn without waiting for them. Call ask_operator now with those questions; do not '
   + 'write them out again. After they answer, make what they asked for.'
 
+export const FORMAT_MISSING_HOLD =
+  'The operator left a choice that would change the piece (the format, which topic, photos, '
+  + 'audience, opinion vs reported, or length/shape) and you have not asked yet. Nothing was made. '
+  + 'Call ask_operator now with that choice (put it there, not in your reply). After they answer, '
+  + 'put their chosen words into generate_full_pipeline as modality, format_description, '
+  + 'photo_policy, and instructions so the piece follows the pick.'
+
+export const FORMAT_MISSING_COMPLETION_HOLD =
+  'Not complete: the operator left a choice that would change the piece, and questions written in '
+  + 'your reply end the turn without waiting for them. Call ask_operator now with that choice; do '
+  + 'not write it out again. After they answer, make the piece from their answer.'
+
 /**
  * ENG-1004 — when the operator's message asks to be asked first, hold every piece-making tool until
  * `ask_operator` has come back. The system prompt says so too, but on production its "when the
@@ -561,8 +576,11 @@ export const QUESTIONS_FIRST_COMPLETION_HOLD =
 export function holdPieceToolsUntilAsked<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
   tools: T,
   armed: boolean,
+  copy: { hold?: string; completionHold?: string } = {},
 ): T {
   if (!armed || !tools.ask_operator) return tools
+  const hold = copy.hold ?? QUESTIONS_FIRST_HOLD
+  const completionHold = copy.completionHold ?? QUESTIONS_FIRST_COMPLETION_HOLD
   let asked = false
   let completionHeld = false
   return Object.fromEntries(Object.entries(tools).map(([name, tool]) => {
@@ -583,7 +601,7 @@ export function holdPieceToolsUntilAsked<T extends Record<string, { execute: (..
         execute: async (...args: any[]) => {
           if (asked || completionHeld) return await tool.execute(...args)
           completionHeld = true
-          return { success: false, error: QUESTIONS_FIRST_COMPLETION_HOLD }
+          return { success: false, error: completionHold }
         },
       }]
     }
@@ -593,10 +611,43 @@ export function holdPieceToolsUntilAsked<T extends Record<string, { execute: (..
       execute: async (...args: any[]) => {
         if (asked) return await tool.execute(...args)
         console.info('[agent-turn] questions-first hold refused a tool', { toolName: name })
-        return { success: false, error: QUESTIONS_FIRST_HOLD }
+        return { success: false, error: hold }
       },
     }]
   })) as T
+}
+
+/**
+ * ENG-1205 — after a pick, put those words on `generate_full_pipeline.instructions` so the writer
+ * follows the answer, not only the chip. Runs even when the questions-first hold is not armed
+ * (named format + an open audience still asks, then writes).
+ */
+export function carryOperatorAnswersIntoPipeline<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
+  tools: T,
+): T {
+  if (!tools.ask_operator || !tools.generate_full_pipeline) return tools
+  let answers = ''
+  return {
+    ...tools,
+    ask_operator: {
+      ...tools.ask_operator,
+      execute: async (...args: any[]) => {
+        const result = await tools.ask_operator.execute(...args)
+        const next = askResultAnswersForPipeline(result)
+        if (next) answers = next
+        return result
+      },
+    },
+    generate_full_pipeline: {
+      ...tools.generate_full_pipeline,
+      execute: async (args: unknown, ...rest: any[]) => {
+        return tools.generate_full_pipeline.execute(
+          applyOperatorAnswersToPipelineArgs(args, answers),
+          ...rest,
+        )
+      },
+    },
+  }
 }
 
 function isGenerationTool(name: string | undefined): name is GenerationToolName {
@@ -931,7 +982,15 @@ async function runWorkflowAgentStream(
   const soleCompletionCallIds = new Set<string>()
   // ENG-1004 — only a chat turn has someone to ask; `holdPieceToolsUntilAsked` also stands down
   // when `ask_operator` is not offered, so an armed turn can never be held with no way out.
+  // Format-missing (9 Oct): a vague brief without article/carousel/post still has someone to ask.
   const questionsFirst = loaded.task.triggerType === 'chat' && asksForQuestionsFirst(loaded.userInstruction)
+  const formatMissing = loaded.task.triggerType === 'chat' && briefNeedsClarifyingQuestion(loaded.userInstruction)
+  const mustAskBeforeMaking = questionsFirst || formatMissing
+  const askHoldCopy = questionsFirst
+    ? undefined
+    : formatMissing
+      ? { hold: FORMAT_MISSING_HOLD, completionHold: FORMAT_MISSING_COMPLETION_HOLD }
+      : undefined
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(turnModel.modelId, {
@@ -946,7 +1005,7 @@ async function runWorkflowAgentStream(
       ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(holdPieceToolsUntilAsked(observeSoleCompletions(createWorkflowToolAdapters({
+    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(holdPieceToolsUntilAsked(observeSoleCompletions(carryOperatorAnswersIntoPipeline(createWorkflowToolAdapters({
       task: {
         id: loaded.task.id,
         workspaceId: loaded.task.workspaceId,
@@ -962,7 +1021,7 @@ async function runWorkflowAgentStream(
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
       askOperator: loaded.askOperator,
-    }), soleCompletionCallIds), questionsFirst), loaded.finishLine)) as any,
+    })), soleCompletionCallIds), mustAskBeforeMaking, askHoldCopy), loaded.finishLine)) as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
       : [
