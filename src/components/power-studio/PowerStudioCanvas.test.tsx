@@ -538,20 +538,21 @@ describe('Power Studio canvas', () => {
     expect(imageNode).toHaveTextContent('GPT Image 2.5 Flare')
   })
 
-  it('shows provider logos on image and video model tiles in the sidebar', () => {
+  it('shows provider logos on image and video families and tiles in the sidebar', () => {
     render(<PowerStudioCanvas />)
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
-    const gptTile = [...catalog.querySelectorAll('button')].find(btn =>
-      btn.textContent?.includes('GPT Image 2.5 Flare'),
-    )
-    expect(gptTile?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
+    const gptFamily = within(catalog).getByRole('button', { name: /GPT Image 2\.5.*Long, exact prompts/ })
+    expect(gptFamily.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
 
     fireEvent.click(screen.getByRole('tab', { name: 'Video' }))
-    const seedance = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Seedance 2.5'))
-    expect(seedance?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+    const seedance = within(catalog).getByRole('button', { name: /Seedance 2\.5.*From words, frames/ })
+    expect(seedance.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
 
-    const objectSwap = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Object swap'))
-    expect(objectSwap?.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
+    const editClip = within(catalog).getByRole('button', { name: /Edit your clip/ })
+    expect(editClip.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
+
+    const gemini = within(catalog).getByRole('button', { name: /Gemini Omni Flash/ })
+    expect(gemini.querySelector('img')).toBeTruthy()
   })
 
   it('shows a provider logo on the GPT Image 2.5 Flare canvas node', () => {
