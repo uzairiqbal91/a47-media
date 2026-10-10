@@ -281,6 +281,16 @@ export interface ProductionAgentRuntime {
     waitSequence: number
   }) => Promise<AgentTaskInputWakeResult | { outcome: 'expired' }>
   /**
+   * ENG-1211 — register the durable hook BEFORE the question row is visible. `createQuestionSet` is
+   * what makes Asking you clickable. `createHook()` alone does not register the token; the arm
+   * must suspend (`hook.getConflict()`) before that row, or a click resumes a token the workflow
+   * has not committed and the operator sees "Hook not found".
+   */
+  armOperatorAnswerHook?: (input: {
+    taskId: string
+    waitSequence: number
+  }) => Promise<{ pending: Promise<AgentTaskInputWakeResult | { outcome: 'expired' }> }>
+  /**
    * ENG-573 / ENG-478 — after the operator answers in-turn, every pasted link waiting in `asked`
    * goes back to `unresolved` in the persisted turn state, so the research they just approved is
    * not refused for the rest of the turn. Returns how many links were released.
@@ -1059,15 +1069,34 @@ async function deriveInputWaitTokenFromStep(input: {
  * Workflow 4.7.0 (docs/foundations/common-patterns), and `sleep` is durable, so the deadline
  * survives a redeploy.
  */
+async function armOperatorAnswerHookFromWorkflow(input: {
+  taskId: string
+  waitSequence: number
+}): Promise<{ pending: Promise<AgentTaskInputWakeResult | { outcome: 'expired' }> }> {
+  const token = await deriveInputWaitTokenFromStep(input)
+  const hook = createTaskInputWaitHook(token)
+  // createHook() does not register the token. Workflow 4.7 commits registration only when the
+  // run suspends, and a step started in that same turn (createQuestionSet) can finish first —
+  // the chips are clickable, resumeHook throws Hook not found. getConflict() is that suspension:
+  // it resolves once the hook is registered, without waiting for the operator's answer.
+  const conflict = await hook.getConflict()
+  if (conflict) {
+    throw new Error('Operator answer hook is already owned by another run')
+  }
+  return {
+    pending: Promise.race([
+      hook,
+      sleep(`${CLARIFYING_QUESTION_EXPIRY_HOURS}h`).then(() => ({ outcome: 'expired' as const })),
+    ]),
+  }
+}
+
 async function waitForOperatorAnswersFromHook(input: {
   taskId: string
   waitSequence: number
 }): Promise<AgentTaskInputWakeResult | { outcome: 'expired' }> {
-  const token = await deriveInputWaitTokenFromStep(input)
-  return await Promise.race([
-    createTaskInputWaitHook(token),
-    sleep(`${CLARIFYING_QUESTION_EXPIRY_HOURS}h`).then(() => ({ outcome: 'expired' as const })),
-  ])
+  const { pending } = await armOperatorAnswerHookFromWorkflow(input)
+  return await pending
 }
 
 async function createQuestionSetFromStep(
@@ -1730,6 +1759,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     closeQuestionSet: (input) => closeQuestionSetFromStep(input),
     loadTaskInput: (inputId) => loadTaskInputFromStep(inputId),
     waitForOperatorAnswers: waitForOperatorAnswersFromHook,
+    armOperatorAnswerHook: armOperatorAnswerHookFromWorkflow,
     releaseAskedUrls: (taskId, workspaceId) => releaseAskedUrlsFromStep(taskId, workspaceId),
     acquireComputeSlot: (taskId, claimOwner, leaseSeconds) =>
       acquireComputeSlotFromStep(taskId, claimOwner, leaseSeconds),
@@ -2081,7 +2111,8 @@ export async function runProductionAgent(input: {
 
   /**
    * ENG-478. The twin of `requestApproval` above, and it must keep that shape:
-   * `beginWait` → release the compute slot → create the row → wait → `reacquireAfterWait()`.
+   * `beginWait` → release the compute slot → arm the hook → create the row → wait → `reacquireAfterWait()`.
+   * ENG-1211 — the hook must be listening before `createQuestionSet` makes the chips clickable.
    *
    * The slot release is not optional. A task waiting on a human holds a workspace concurrency slot
    * for as long as the human takes, and a question can legitimately sit for hours.
@@ -2127,6 +2158,12 @@ export async function runProductionAgent(input: {
     const expiresAt = new Date(
       runtime.now().getTime() + CLARIFYING_QUESTION_EXPIRY_HOURS * 60 * 60 * 1_000,
     ).toISOString()
+    const armed = runtime.armOperatorAnswerHook
+      ? await runtime.armOperatorAnswerHook({
+          taskId: loaded.task.id,
+          waitSequence,
+        })
+      : { pending: runtime.waitForOperatorAnswers({ taskId: loaded.task.id, waitSequence }) }
     await runtime.createQuestionSet({
       workspaceId: loaded.task.workspaceId,
       taskId: loaded.task.id,
@@ -2136,10 +2173,7 @@ export async function runProductionAgent(input: {
       requestedBy: loaded.task.actorUserId,
       expiresAt,
     })
-    const wake = await runtime.waitForOperatorAnswers({
-      taskId: loaded.task.id,
-      waitSequence,
-    })
+    const wake = await armed.pending
     await reacquireAfterWait()
 
     if (wake.outcome !== 'received') {

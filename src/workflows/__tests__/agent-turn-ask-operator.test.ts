@@ -171,13 +171,55 @@ describe('ask_operator durable wait', () => {
 
     // THE assertion this whole unit exists for: the turn reaches `beginWait` with `user_input`.
     // Before ENG-478 this reason was declared in the contracts and never once produced.
-    expect(order).toEqual(['begin:user_input', 'create-questions', 'hook', 'reload-input', 'close'])
+    expect(order).toEqual(['begin:user_input', 'hook', 'create-questions', 'reload-input', 'close'])
     expect(deps.beginWait).toHaveBeenCalledWith({
       taskId,
       expectedStatus: 'running',
       reason: 'user_input',
       currentStage: 'ask_operator',
     })
+  })
+
+  it('ENG-1211 — arms the resume hook before the question set is visible', async () => {
+    const order: string[] = []
+    const capture: { result?: unknown } = {}
+    let finishWait: ((wake: { outcome: 'received'; inputId: string }) => void) | undefined
+    const pending = new Promise<{ outcome: 'received'; inputId: string }>((resolve) => {
+      finishWait = resolve
+    })
+    const deps = runtime({
+      beginWait: vi.fn(async () => {
+        order.push('begin')
+        return 1
+      }),
+      armOperatorAnswerHook: vi.fn(async () => {
+        order.push('arm')
+        return { pending }
+      }),
+      createQuestionSet: vi.fn(async () => {
+        order.push('create-questions')
+        finishWait?.({ outcome: 'received', inputId })
+        return { id: '66666666-6666-4666-8666-666666666666' }
+      }),
+      loadTaskInput: vi.fn(async () => {
+        order.push('reload-input')
+        return {
+          wait_sequence: 1,
+          content: { message: 'The regulatory angle' },
+        }
+      }),
+      closeQuestionSet: vi.fn(async () => {
+        order.push('close')
+        return {}
+      }),
+    })
+    deps.runAgentStream = streamThatAsks(capture)
+
+    await expect(runProductionAgent({ taskId, runtime: deps }))
+      .resolves.toMatchObject({ status: 'completed' })
+
+    expect(order).toEqual(['begin', 'arm', 'create-questions', 'reload-input', 'close'])
+    expect(deps.waitForOperatorAnswers).not.toHaveBeenCalled()
   })
 
   it('writes one question set for the whole walk-through, never one per question', async () => {
