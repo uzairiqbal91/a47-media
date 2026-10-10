@@ -1,3 +1,5 @@
+import { isMadeVideoKind } from './agent-media-kinds'
+
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
 }
@@ -66,6 +68,19 @@ export function carouselCoverHeadline(carouselCopy: unknown): string | null {
 
   const slide = first as { source_content?: unknown; content?: unknown }
   return headlineOf(slide.source_content) ?? headlineOf(slide.content)
+}
+
+/**
+ * ENG-535 / ENG-1222 — a video we MADE (clip reel, slideshow, video carousel) has no `news` row and
+ * carries its headline on `content.title` (and `content.headline`). The feed card and the piece
+ * panel both name it from here, so the card can no longer say "Untitled" while the panel shows the
+ * headline. Nested `content.content.title` is still ignored (writer scaffolding).
+ */
+export function madeVideoTitle(content: unknown): string | null {
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return null
+  const root = content as { kind?: unknown; title?: unknown; headline?: unknown }
+  if (!isMadeVideoKind(root.kind)) return null
+  return nonEmptyString(root.title) ?? nonEmptyString(root.headline)
 }
 
 /**

@@ -13,13 +13,14 @@ import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapsh
 import type { ContentOutputDetails } from '@/types/content-output'
 import {
   generatedContentTitle,
+  madeVideoTitle,
   protectedTopicFromRunMetadata,
   resolveArticleTextTitle,
   resolveNonTextPieceTitle,
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import { isMadeVideoKind, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
@@ -404,14 +405,8 @@ export async function GET(
     canRetract = retractAuth
   }
 
-  // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it.
-  // Nested `content.content.title` is still ignored (writer scaffolding). Carousel cover
-  // copy and the run's protected topic name the piece when `news.title` is missing.
-  const reelTitle = isMadeVideoKind((row.content as { kind?: unknown; title?: unknown } | null)?.kind)
-    && typeof (row.content as { title?: unknown }).title === 'string'
-    && (row.content as { title: string }).title.trim()
-    ? (row.content as { title: string }).title
-    : null
+  // ENG-535 / ENG-1222: a video we made is named by its own title (see `madeVideoTitle`).
+  const reelTitle = madeVideoTitle(row.content)
   const title = fmt?.format === 'text'
     ? resolveArticleTextTitle({
         modality: fmt.format,
