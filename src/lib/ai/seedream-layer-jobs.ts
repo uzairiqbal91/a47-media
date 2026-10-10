@@ -2,6 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { dispatchSeedreamLayerJobSafely } from './seedream-layer-dispatch'
 import { SEEDREAM_LAYER_MAX_RESERVED_CREDITS } from './seedream-layer-pricing'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
+import {
+  clientOutOfUsageError,
+  resolveWorkspaceMediaPayer,
+  type WorkspaceMediaPayer,
+} from '@/lib/usage/workspace-media-payer'
 
 export { SEEDREAM_LAYER_MAX_RESERVED_CREDITS }
 
@@ -71,6 +76,8 @@ type QueueSeedreamLayerJobInput = {
   prompt?: string
   size: SeedreamLayerJobSize
   requestKey: string
+  /** The chat turn that asked for it, when there is one (a staff "Run on A47" choice applies). */
+  taskId?: string | null
 }
 
 /**
@@ -85,7 +92,17 @@ export async function queueSeedreamLayerJob(
   // Fail before reserving credits if a local/preview runtime is pointed at production (or vice
   // versa). This guard belongs at the shared queue boundary so UI and Mission Control cannot drift.
   assertSeedreamLayerRuntimeSafe()
+  // ENG-1152 — a workspace's split stays owned by the acting human; the workspace's client account
+  // pays when it is the one paying (ENG-1144). Omitted when the owner pays, so that call is unchanged.
+  const payer: WorkspaceMediaPayer | null = input.workspaceId
+    ? await resolveWorkspaceMediaPayer(client, {
+      workspaceId: input.workspaceId,
+      ownerId: input.publisherId,
+      taskId: input.taskId,
+    })
+    : null
   const { data, error } = await client.rpc('queue_image_layer_decomposition', {
+    ...(payer?.billingPublisherId ? { p_billing_publisher_id: payer.billingPublisherId } : {}),
     p_publisher_id: input.publisherId,
     p_source_kind: input.sourceKind,
     p_source_image_generation_id: input.sourceImageGenerationId ?? null,
@@ -97,7 +114,7 @@ export async function queueSeedreamLayerJob(
     p_size: input.size,
     p_request_key: input.requestKey,
   })
-  if (error) throw new Error(error.message)
+  if (error) throw await clientOutOfUsageError(client, payer, error.message, 'a carousel layer split')
   const row = Array.isArray(data) ? data[0] : data
   if (!row?.id) throw new Error('Layer decomposition queue returned no job')
   const job = row as QueuedSeedreamLayerJob
@@ -158,6 +175,7 @@ export async function queueCarouselSlideLayerJob(input: {
   prompt?: string
   size: SeedreamLayerJobSize
   requestKey: string
+  taskId?: string | null
 }): Promise<QueuedSeedreamLayerJob> {
   const { data, error } = await input.client
     .from('content_render_variants')
@@ -186,5 +204,6 @@ export async function queueCarouselSlideLayerJob(input: {
     prompt: input.prompt,
     size: input.size,
     requestKey: input.requestKey,
+    taskId: input.taskId,
   })
 }

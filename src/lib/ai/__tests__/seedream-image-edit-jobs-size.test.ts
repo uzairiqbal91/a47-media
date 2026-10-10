@@ -10,6 +10,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ai/seedream-layer-runtime', () => ({ assertSeedreamLayerRuntimeSafe: () => undefined }))
 vi.mock('@/lib/ai/seedream-targeted-edit', () => ({ requireSeedreamTargetedEditApiKey: () => undefined }))
 vi.mock('@/lib/ai/seedream-image-edit-dispatch', () => ({ dispatchSeedreamImageEditSafely: vi.fn(async () => undefined) }))
+// ENG-1152 — the queue reads who pays for the workspace; this double has no client_workspaces.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
 
 import { queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
 

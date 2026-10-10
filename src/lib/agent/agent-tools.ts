@@ -1152,10 +1152,10 @@ export async function executeAgentEffectTool(
     let result: ToolExecutionResult
     switch (toolName) {
       case 'edit_carousel_image':
-        result = await executeEditCarouselImage(validatedArgs, actor)
+        result = await executeEditCarouselImage(validatedArgs, actor, context?.agentTaskId ?? null)
         break
       case 'decompose_carousel_image':
-        result = await executeDecomposeCarouselImage(validatedArgs, actor)
+        result = await executeDecomposeCarouselImage(validatedArgs, actor, context?.agentTaskId ?? null)
         break
       case 'publish_content':
         result = await executePublishContent(validatedArgs, userId, actor, serviceClient, context)
@@ -2671,6 +2671,8 @@ function describeCarouselLayerDecompositionReadStatus(
 async function executeEditCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
+  /** ENG-1152 — the chat turn, so a staff "Run on A47" choice is honoured by the payer. */
+  taskId: string | null = null,
 ): Promise<ToolExecutionResult> {
   const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
   if (!canGenerate) {
@@ -2700,6 +2702,7 @@ async function executeEditCarouselImage(
     selection,
     protectedAreas: protectedAreas ?? [],
     requestKey: randomUUID(),
+    taskId,
   })
 
   return {
@@ -2720,6 +2723,8 @@ async function executeEditCarouselImage(
 async function executeDecomposeCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
+  /** ENG-1152 — the chat turn, so a staff "Run on A47" choice is honoured by the payer. */
+  taskId: string | null = null,
 ): Promise<ToolExecutionResult> {
   const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
   if (!canGenerate) {
@@ -2743,6 +2748,7 @@ async function executeDecomposeCarouselImage(
     prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
     size,
     requestKey: randomUUID(),
+    taskId,
   })
   return {
     success: true,

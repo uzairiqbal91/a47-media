@@ -2414,6 +2414,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         selection: input.selection,
         protectedAreas: input.protectedAreas ?? [],
         requestKey: input.context.effect.id,
+        taskId: input.context.task.id,
       })
       const data = {
         editId: edit.id,
@@ -2446,6 +2447,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         prompt: input.prompt,
         size: input.size,
         requestKey: input.context.effect.id,
+        taskId: input.context.task.id,
       })
       const data = {
         decompositionId: job.id,
