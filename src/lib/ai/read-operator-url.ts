@@ -711,7 +711,9 @@ export async function readOperatorUrl(
       finalUrl: post.post.statusUrl,
       httpStatus: 200,
       // The post text IS the body — every tweet of the author's thread, numbered, head first.
-      // There is no article extraction to do and none to fake.
+      // There is no article extraction to do and none to fake. ENG-1221: a video post's speech is
+      // never read here (the watch path does not claim X), so the post's typed words cannot sit
+      // beside a transcript; one that ever adds speech must label both as ENG-1216 does.
       text: threadText(thread),
       // Our own label, in the shape {@link isPlatformLabelTitle} recognises, so ENG-781 takes the
       // post's opening words as the story's subject rather than the author's display name. It is
