@@ -27,7 +27,8 @@ import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/uplo
 import { candidateCostRows, claimCandidate, getHunt, updateCandidate, type CandidateStatus, type VideoCandidateRow } from './candidate-store'
 import { findCleanCopy, planAroundClutter, type CleanPlan } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
-import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource } from './prepare-reel'
+import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
+import { rebaseOntoCut, type KeptSource } from './keep-source'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
 
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
@@ -60,11 +61,16 @@ export async function vetCandidate(
   if (!candidate) return { status: 'not_claimed', candidateId }
 
   const costRefs: ReelCostRef[] = []
-  let kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string } | null = null
+  let kept: KeptSource | null = null
+  /** ENG-1230 — a download too large to keep whole is kept at the end, cut to its final window. */
+  let keepLater: { path: string; seconds: number } | null = null
   const saveCosts = () => updateCandidate(service, candidate.id, { cost_refs: candidateCostRows(costRefs) }).catch(() => false)
+  const dropKept = async (file: KeptSource | null) => {
+    if (file) await deleteVideoFromStorage(file.source_storage_path, file.source_storage_provider as StorageProvider, service).catch(() => undefined)
+  }
   const finish = async (status: 'unfit' | 'failed' | 'skipped', reason: string): Promise<VetOutcome> => {
     // A download nobody will use is not kept.
-    if (kept) await deleteVideoFromStorage(kept.source_storage_path, kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+    await dropKept(kept)
     await updateCandidate(service, candidate.id, {
       status,
       reason,
@@ -116,9 +122,16 @@ export async function vetCandidate(
     if (probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) return finish('skipped', 'This video is too short to make a reel from.')
 
     // 3 — kept, so the reel is made from it without a second download.
-    kept = await keepSource(service, hunt.brief.ownerUserId, `vet-src-${candidate.id}-${randomUUID()}`, acquired.path)
+    const keeping = await keepSource(service, hunt.brief.ownerUserId, `vet-src-${candidate.id}-${randomUUID()}`, acquired.path)
+    kept = keeping.kept
     // On the row at once, so a slot that dies from here on leaves a file the sweep can find and delete.
     if (kept) await updateCandidate(service, candidate.id, kept, 'watching').catch(() => false)
+    // Too large for the bucket whole: kept once the watch has chosen its window, cut to it.
+    else if (!keeping.kept && keeping.why === 'too_large') keepLater = { path: acquired.path, seconds: probed.durationSeconds }
+    const recordKeep = (name: string) => async (seconds: number) => {
+      costRefs.push(await recordComposeCost(service, { workspaceId: candidate.client_workspace_id, ownerUserId: hunt.brief.ownerUserId, externalId: name, seconds, planItemId: null }))
+      await saveCosts()
+    }
 
     // 4 — watch: the trim, and the brand verdict.
     if (timeLeft() < AFTER_DOWNLOAD_MS) return finish('failed', 'Watching this video took too long, so it was stopped.')
@@ -212,22 +225,43 @@ export async function vetCandidate(
         ? planAroundClutter(rewatched.analysis.clutter ?? [], rewatched.analysis.keepClear, rewatched.window, copyProbe.durationSeconds)
         : null
       if (copy && copyProbe?.durationSeconds && copyProbe.width && copyProbe.height && rewatched?.analysis && copyPlan && copyPlan.kind !== 'drop') {
-        const copyKept = await keepSource(service, hunt.brief.ownerUserId, `vet-src-${candidate.id}-${randomUUID()}`, copy.path)
+        // ENG-1230 — the copy's final window is known here, so a copy too large to keep whole is kept
+        // cut to it. It is adopted only once its file is kept; otherwise the original's plan holds.
+        const copyName = `vet-src-${candidate.id}-${randomUUID()}`
+        const copyFinal = copyPlan.kind === 'trim' ? { ...rewatched.window, startSeconds: copyPlan.startSeconds } : rewatched.window
+        const copyKeeping = await keepSource(service, hunt.brief.ownerUserId, copyName, copy.path, {
+          durationSeconds: copyProbe.durationSeconds,
+          window: copyFinal,
+          budgetMs: () => timeLeft() - 10_000,
+          onCompute: recordKeep(copyName),
+        })
+        const copyKept = copyKeeping.kept
         // The row points at the new file BEFORE the old one is deleted, so a slot that dies in
         // between leaves a file the sweep can find, never a row pointing at nothing.
         if (copyKept && await updateCandidate(service, candidate.id, copyKept, 'watching').catch(() => false)) {
-          if (kept) await deleteVideoFromStorage(kept.source_storage_path, kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+          await dropKept(kept)
           kept = copyKept
-          window = rewatched.window
-          facts = { seconds: copyProbe.durationSeconds, width: copyProbe.width, height: copyProbe.height, caption: copy.caption }
-          analysis = {
+          keepLater = null
+          let copyWindow = rewatched.window
+          let copyAnalysis: Record<string, unknown> = {
             ...rewatched.analysis,
             clean_copy: { post_url: copy.postUrl, account: copy.account },
             credit: { account: copy.creditAccount, post_url: copy.creditPostUrl, platform: copy.creditPlatform },
           }
-          plan = copyPlan
+          let adopted: CleanPlan = copyPlan
+          let copySeconds = copyProbe.durationSeconds
+          if (copyKeeping.cut) {
+            const cut = copyKeeping.cut
+            ;({ window: copyWindow, analysis: copyAnalysis } = rebaseOntoCut(copyWindow, copyAnalysis, cut))
+            if (adopted.kind === 'trim') adopted = { ...adopted, startSeconds: Math.max(0, adopted.startSeconds - cut.fromSeconds) }
+            copySeconds = cut.seconds
+          }
+          window = copyWindow
+          facts = { seconds: copySeconds, width: copyProbe.width, height: copyProbe.height, caption: copy.caption }
+          analysis = copyAnalysis
+          plan = adopted
         } else if (copyKept) {
-          await deleteVideoFromStorage(copyKept.source_storage_path, copyKept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+          await dropKept(copyKept)
         }
       }
     }
@@ -235,6 +269,34 @@ export async function vetCandidate(
     if (plan.kind === 'drop') return finish('unfit', plan.reason)
     if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, 'started after the clutter'] }
     if (plan.kind === 'crop') analysis = { ...analysis, clean_plan: plan }
+
+    // ENG-1230 — a file too large to keep whole, kept now as a smaller copy cut to the final window;
+    // every time on the row moves onto the copy.
+    if (keepLater) {
+      const name = `vet-src-${candidate.id}-${randomUUID()}`
+      const late = await keepSource(service, hunt.brief.ownerUserId, name, keepLater.path, {
+        durationSeconds: keepLater.seconds,
+        window,
+        budgetMs: () => timeLeft() - 10_000,
+        onCompute: recordKeep(name),
+      })
+      if (late.kept) {
+        kept = late.kept
+        // On the row at once, so a slot that dies before the last write leaves a file the sweep can find.
+        await updateCandidate(service, candidate.id, kept, 'watching').catch(() => false)
+        if (late.cut) {
+          ({ window, analysis } = rebaseOntoCut(window, analysis, late.cut))
+          facts = { ...facts, seconds: late.cut.seconds }
+        }
+      }
+    }
+    // With no kept file the reel downloads the post again and makes it with no crop or cut: a clip
+    // with clutter to remove is not used then (ENG-1173). A clean one may be, as before.
+    if (!kept && plan.kind !== 'clean') {
+      return finish('skipped', keepLater
+        ? 'This video is too large to store, so its clutter cannot be cropped or cut off; it is not used.'
+        : 'This video could not be stored, so its clutter cannot be cropped or cut off; it is not used.')
+    }
 
     const written = await updateCandidate(service, candidate.id, {
       status,
@@ -255,7 +317,7 @@ export async function vetCandidate(
       watched_at: new Date().toISOString(),
     } satisfies Partial<VideoCandidateRow>, 'watching')
     // The hunt gave up on it while it was being watched: its download is not kept.
-    if (!written && kept) await deleteVideoFromStorage(kept.source_storage_path, kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+    if (!written) await dropKept(kept)
     return { status, candidateId: candidate.id, planId: candidate.plan_id, reason: fit.reason }
   } catch (error) {
     console.error('[vet-candidate] failed', { candidateId: candidate.id, error: error instanceof Error ? error.message : String(error) })

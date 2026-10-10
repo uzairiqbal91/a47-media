@@ -4,7 +4,7 @@
  * accounts off the never-repost list, watch the best two for brand fit, keep the best fit on the row
  * (credited to its creator) and hand the make step on; nothing fits → failed with the reason, refunded.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const m = vi.hoisted(() => ({
   row: null as Record<string, unknown> | null,
@@ -12,7 +12,7 @@ const m = vi.hoisted(() => ({
   acquire: vi.fn(),
   watch: vi.fn(),
   probe: vi.fn(async () => ({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })),
-  keep: vi.fn(async () => ({ source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4' })),
+  keep: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ kept: { source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4' }, cut: null, path: '/tmp/x.mp4' })),
   refund: vi.fn(async () => undefined),
   blocked: new Set<string>(),
 }))
@@ -22,7 +22,7 @@ vi.mock('@/lib/ingest/social-post-media', () => ({
 }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: m.watch }))
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: m.probe }))
-vi.mock('../prepare-reel', () => ({ keepSource: m.keep, apifyRef: () => ({ provider: 'apify', externalId: 'run', costUsd: 0.01, recorded: false }) }))
+vi.mock('../prepare-reel', () => ({ keepSource: m.keep, recordComposeCost: vi.fn(async () => ({ provider: 'ffmpeg', externalId: 'k', costUsd: 0.001, recorded: true })), apifyRef: () => ({ provider: 'apify', externalId: 'run', costUsd: 0.01, recorded: false }) }))
 vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund }))
 vi.mock('@/lib/editorial/never-repost', async (orig) => ({ ...(await orig<typeof import('@/lib/editorial/never-repost')>()), loadNeverRepostKeys: async () => m.blocked }))
 vi.mock('@/lib/editorial/morning-pack-loader', () => ({ readGuidelineGuardrails: async () => ({ bannedBeats: [], redLines: [], thingsWeNeverDo: [] }) }))
@@ -183,6 +183,57 @@ describe('findChatReelClip', () => {
     const out = await findChatReelClip(service(), 'reel-1', { search: search as never })
     expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/Fewer than two.*separate reels/) })
     expect(m.refund).toHaveBeenCalledTimes(1)
+  })
+
+  describe('ENG-1230 — a clip over the video bucket\'s 50 MB limit', () => {
+    const pasted = 'https://x.com/Nafees_22/status/2108399972819632200'
+    const longWatch = () => ({
+      ...fitWatch(8),
+      window: { startSeconds: 200, endSeconds: 230, reason: 'r', trimChecked: true, adjustments: [] },
+      analysis: { story_point: 's', keepClear: [], clutter: [], main_action_seconds: 215, sentence_end_seconds: [120, 229.5] },
+    })
+    beforeEach(() => {
+      m.row = { ...m.row, chat_request: { story: null, postUrl: pasted } }
+      m.probe.mockResolvedValue({ durationSeconds: 285, width: 960, height: 720, hasAudio: true })
+      m.acquire.mockResolvedValue({ ok: true, platform: 'x', path: '/tmp/x.mp4', bytes: 62_893_481, caption: 'cap', authorHandle: '@Nafees_22' })
+      m.watch.mockResolvedValue(longWatch())
+    })
+    afterEach(() => {
+      m.probe.mockResolvedValue({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+      m.watch.mockReset()
+    })
+
+    it('is kept as a smaller copy cut to its window: the row\'s times are the copy\'s, and the cut is recorded', async () => {
+      m.keep.mockResolvedValueOnce({ kept: { source_storage_path: 'u/cut.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/cut.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285 }, path: '/tmp/x.mp4.kept.mp4' })
+      const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(out.status).toBe('found')
+      // The keep is given the chosen window, so it can cut to it.
+      expect((m.keep.mock.calls[0] as unknown[])[4]).toMatchObject({ durationSeconds: 285, window: { startSeconds: 200, endSeconds: 230 } })
+      const row = m.updates.at(-1)!
+      expect(row).toMatchObject({ status: 'queued', source_storage_path: 'u/cut.mp4', source_seconds: 90, window_start: 30, window_end: 60 })
+      // The cover's moment and the sentence ends move with it; a sentence end the cut left out is dropped.
+      expect(row.analysis).toMatchObject({ main_action_seconds: 45, sentence_end_seconds: [59.5], kept_cut: { from_seconds: 170, seconds: 90, original_seconds: 285 } })
+    })
+
+    it('that cannot be kept even cut: the reason is plain and true, never "No clip fit the brand"', async () => {
+      m.keep.mockResolvedValueOnce({ kept: null, why: 'too_large' })
+      const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })
+      expect(out).toMatchObject({ status: 'failed', reason: 'No clip could be used. @Nafees_22: the clip is too large to store, so it is not used.' })
+      expect((out as { reason: string }).reason).not.toMatch(/fit the brand/)
+      expect(m.refund).toHaveBeenCalledTimes(1)
+    })
+
+    it('a roundup story whose clip is too large says so', async () => {
+      m.row = { ...m.row, chat_request: { story: 'a | b', stories: ['Garden reopens', 'Metro opens', 'Big story'] } }
+      const search = vi.fn(async ({ topic }: { topic: string }) => ({ videos: [found(topic === 'Garden reopens' ? '1' : topic === 'Metro opens' ? '2' : '3')], searches: [] }))
+      // One clip per story, watched at once: whichever is kept third is the one too large.
+      const ok = { kept: { source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4' }, cut: null, path: '/tmp/x.mp4' }
+      m.keep.mockResolvedValueOnce(ok).mockResolvedValueOnce(ok).mockResolvedValueOnce({ kept: null, why: 'too_large' })
+      const out = await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(out.status).toBe('found')
+      const kept = m.updates.at(-1)!.chat_request as { left_out: Array<{ story: string; reason: string }> }
+      expect(kept.left_out).toEqual([{ story: expect.any(String), reason: 'its video is too large to store' }])
+    })
   })
 
   it('another slot has it: nothing happens', async () => {

@@ -52,6 +52,7 @@ import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type Clutt
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
+import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
@@ -469,11 +470,39 @@ export async function prepareReel(
     if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS) return finish('skipped', 'This video is over 5 minutes long, so it is not used.')
     if (probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) return finish('skipped', 'This video is too short to make a reel from.')
 
-    let kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string } | null = null
+    let kept: KeptSource | null = null
+    /** ENG-1230 — a download too large to keep whole is kept once the watch has chosen its window. */
+    let keepAfterWatch = false
+    /** The kept copy's length when it was cut: the reel's source is then that copy. */
+    let cutSeconds: number | null = null
+    const keepName = () => `reel-src-${reel.id}-${randomUUID()}`
+    const recordKeep = async (seconds: number) => {
+      costRefs.push(await recordComposeCost(service, {
+        workspaceId: reel.client_workspace_id,
+        ownerUserId: context.ownerUserId,
+        externalId: `${costKey}:reel-keep:${reel.version}:${reel.attempts}`,
+        seconds,
+        planItemId: reel.plan_item_id,
+      }))
+      await saveCosts()
+    }
     if (!edit || edit.kind === 'swap') {
       // Kept so a later headline or trim change re-renders without paying for a second download.
       // A fresh name each time: a public URL is never reused for a different clip (CDN caches).
-      kept = (prewatched && !keepOwnSource ? prewatched.kept : null) ?? await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
+      if (prewatched && !keepOwnSource) kept = prewatched.kept
+      else {
+        // The candidate's cut (ENG-1230) does not describe the reel's own cropped or joined file.
+        if (keepOwnSource && analysis && 'kept_cut' in analysis) {
+          analysis = { ...analysis }
+          delete (analysis as Record<string, unknown>).kept_cut
+        }
+        // A cropped or joined file is already short: a large one is re-encoded whole (its times stay).
+        const keeping = await keepSource(service, context.ownerUserId, keepName(), source.path, keepOwnSource
+          ? { durationSeconds: probed.durationSeconds, window: null, budgetMs: () => timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS, onCompute: recordKeep }
+          : undefined)
+        kept = keeping.kept
+        keepAfterWatch = !keeping.kept && keeping.why === 'too_large' && !prewatched
+      }
       // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
       if (prewatched && keepOwnSource && kept && (reel.candidate_id || chat)) {
         if (reel.candidate_id) await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
@@ -520,6 +549,25 @@ export async function prepareReel(
         if (watched.held) return finish('skipped', watched.held)
         window = watched.window
         analysis = watched.analysis
+        if (keepAfterWatch) {
+          // ENG-1230 — kept cut to the chosen window (plus a margin), and the reel is made from that
+          // copy, so the row's times and its kept file share one timeline for every later change.
+          const late = await keepSource(service, context.ownerUserId, keepName(), source.path, {
+            durationSeconds: probed.durationSeconds,
+            window,
+            budgetMs: () => timeLeft() - AFTER_WATCH_MS,
+            onCompute: recordKeep,
+          })
+          if (late.kept) {
+            kept = late.kept
+            if (late.cut) {
+              ({ window, analysis } = rebaseOntoCut(window, analysis, late.cut))
+              source = { ...source, path: late.path, bytes: (await stat(late.path)).size }
+              cutSeconds = late.cut.seconds
+            }
+            if (!edit) await updateReel(service, reel.id, { source_seconds: cutSeconds ?? probed.durationSeconds, ...kept })
+          }
+        }
       }
 
       // 4 — headline and caption, in the brand's voice, credited in the caption.
@@ -595,7 +643,7 @@ export async function prepareReel(
         ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
         : montageEdit ? null : subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
       // ENG-1202 — the words kept from an earlier make of this same clip, when they cover the window.
-      const keptPath = kept?.source_storage_path ?? reel.source_storage_path ?? null
+      const keptPath = !edit || edit.kind === 'swap' ? kept?.source_storage_path ?? null : reel.source_storage_path ?? null
       const cached = skip ? null : cachedSubtitleWords(reel.subtitle_words, keptPath, window.startSeconds, renderSeconds)
       if (montageEdit) {
         spokenWords = cached
@@ -917,7 +965,7 @@ export async function prepareReel(
       edit: null,
       edit_error: null,
       version: reel.version + (edit ? 1 : 0),
-      ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
+      ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: cutSeconds ?? probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
       // ENG-1173 — the card names and links whom the caption credits (a clean copy's ORIGINAL creator).
       ...(prewatched ? { source_post_url: source.postUrl, account: source.account, platform: source.platform } : {}),
       // ENG-1176 — what the montage used (the card lists every creator); a swapped-in clip is one clip.
@@ -1266,19 +1314,72 @@ function isReelSourcePlatform(platform: string): platform is ReelSourcePlatform 
 /** `@handle` from an Instagram or TikTok post link, when the link names one. */
 const handleFromUrl = handleFromPostUrl
 
-/** ENG-1039 — keep the downloaded source in storage; a failure only means a later edit re-downloads. */
+/**
+ * ENG-1039 — keep the downloaded source in storage; a failure only means a later edit re-downloads.
+ *
+ * ENG-1230 — a file over the bucket's limit is kept as a smaller copy (`keep-source.ts`): cut to
+ * `fit.window` plus a margin and re-encoded to fit, one ffmpeg at a time (`withRenderSlot`) inside
+ * `fit.budgetMs`. A cut is returned so the caller moves its times onto the copy (`rebaseOntoCut`).
+ * Without `fit` (the window is not known yet) a large file is not kept: `too_large`, so the caller
+ * keeps it once the watch has chosen the window.
+ */
 export async function keepSource(
   service: SupabaseClient,
   ownerUserId: string,
   rowId: string,
   path: string,
-): Promise<{ source_storage_path: string; source_storage_provider: string; source_video_url: string } | null> {
+  fit?: {
+    durationSeconds: number
+    window: { startSeconds: number; endSeconds: number } | null
+    /** How long the copy may take, its wait for the render slot included. */
+    budgetMs: () => number
+    /** The copy's compute, recorded like a render's. */
+    onCompute?: (seconds: number) => Promise<void>
+  },
+): Promise<KeepResult> {
   try {
-    const uploaded = await uploadVideoToStorage(await readFile(path), ownerUserId, rowId, service, true)
-    return { source_storage_path: uploaded.storagePath, source_storage_provider: uploaded.storageProvider, source_video_url: uploaded.videoUrl }
+    let keepPath = path
+    let cut: KeptCut | null = null
+    const bytes = (await stat(path)).size
+    if (bytes > KEPT_SOURCE_SAFE_BYTES) {
+      const plan = fit ? planKeptCopy({ bytes, durationSeconds: fit.durationSeconds }, fit.window) : null
+      if (!fit || !plan) return { kept: null, why: 'too_large' }
+      const copyPath = `${path}.kept.mp4`
+      const needs = shrinkNeedsMs(plan)
+      let startedAt: number | null = null
+      try {
+        const made = await withRenderSlot(fit.budgetMs() - needs, async () => {
+          const room = fit.budgetMs()
+          if (room < needs) return false
+          startedAt = Date.now()
+          await shrinkForKeeping(path, copyPath, plan, room)
+          return true
+        })
+        if (!made) {
+          console.warn('[prepare-reel] no time to make a smaller copy of a large clip', { bytes })
+          return { kept: null, why: 'too_large' }
+        }
+      } catch (error) {
+        console.warn('[prepare-reel] a smaller copy of a large clip could not be made', { bytes, error: (error as Error).message })
+        return { kept: null, why: 'too_large' }
+      } finally {
+        if (startedAt !== null) await fit.onCompute?.((Date.now() - startedAt) / 1000).catch(() => undefined)
+      }
+      const copyBytes = (await stat(copyPath)).size
+      if (copyBytes > KEPT_SOURCE_SAFE_BYTES) {
+        console.warn('[prepare-reel] the smaller copy is still over the limit', { bytes, copyBytes })
+        return { kept: null, why: 'too_large' }
+      }
+      const probed = await probeMedia(copyPath).catch(() => null)
+      cut = { fromSeconds: plan.fromSeconds, seconds: probed?.durationSeconds ?? plan.seconds, originalSeconds: fit.durationSeconds }
+      keepPath = copyPath
+    }
+    const uploaded = await uploadVideoToStorage(await readFile(keepPath), ownerUserId, rowId, service, true)
+    const kept: KeptSource = { source_storage_path: uploaded.storagePath, source_storage_provider: uploaded.storageProvider, source_video_url: uploaded.videoUrl }
+    return { kept, cut, path: keepPath }
   } catch (error) {
     console.warn('[prepare-reel] could not keep the source clip; edits will need a swap', { error: (error as Error).message })
-    return null
+    return { kept: null, why: 'failed' }
   }
 }
 

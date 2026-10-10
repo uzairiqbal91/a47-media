@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({
   spend: vi.fn(async () => ({ totalUsd: 0, fromLedgerUsd: 0, reportedUsd: 0, unknownCalls: 0 })),
   acquire: vi.fn(),
   probe: vi.fn(async () => ({ durationSeconds: 30, width: 1080, height: 1920, hasAudio: true })),
-  keep: vi.fn(async () => ({ source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' })),
+  keep: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ kept: { source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' }, cut: null, path: '/tmp/x.mp4' })),
   watch: vi.fn(),
   remove: vi.fn(async () => undefined),
   findCopy: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
@@ -122,6 +122,38 @@ describe('vetCandidate', () => {
     expect(lastWrite()[2].cost_refs).toEqual([{ provider: 'apify', external_id: 'run-2', cost_usd: 0.002, recorded: true }])
   })
 
+  it('ENG-1230 — a download too large for the bucket is kept once its window is known, cut to it, with every time moved onto the copy', async () => {
+    m.probe.mockResolvedValueOnce({ durationSeconds: 285, width: 960, height: 720, hasAudio: true })
+    m.watch.mockResolvedValueOnce({
+      ...WATCH_OK,
+      window: { startSeconds: 200, endSeconds: 230, reason: 'r', trimChecked: true, adjustments: [] },
+      analysis: { story_point: 's', keepClear: [], main_action_seconds: 215, sentence_end_seconds: [150, 229.5], clutter: [] },
+      fit: { fits: true, score: 8, reason: 'fits', hardRule: null, viralScore: 7 },
+    })
+    m.keep
+      .mockResolvedValueOnce({ kept: null, why: 'too_large' })
+      .mockResolvedValueOnce({ kept: { source_storage_path: 'o/cut.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/cut.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285 }, path: '/tmp/x.mp4.kept.mp4' })
+    expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+    // The first try (no window yet) is not kept; the second is given the chosen window.
+    expect(m.keep).toHaveBeenCalledTimes(2)
+    expect((m.keep.mock.calls[0] as unknown[])[4]).toBeUndefined()
+    expect((m.keep.mock.calls[1] as unknown[])[3]).toBe('/tmp/x.mp4')
+    expect((m.keep.mock.calls[1] as unknown[])[4]).toMatchObject({ durationSeconds: 285, window: { startSeconds: 200, endSeconds: 230 } })
+    const patch = lastWrite()[2]
+    expect(patch).toMatchObject({ window_start: 30, window_end: 60, source_seconds: 90, source_storage_path: 'o/cut.mp4' })
+    expect(patch.analysis).toMatchObject({ main_action_seconds: 45, sentence_end_seconds: [59.5], kept_cut: { from_seconds: 170, seconds: 90, original_seconds: 285 } })
+    expect(m.remove).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1230 — a large download that cannot be kept even cut is still a fit, with no file on the row', async () => {
+    m.watch.mockResolvedValueOnce({ ...WATCH_OK, fit: { fits: true, score: 8, reason: 'fits', hardRule: null, viralScore: 7 } })
+    m.keep.mockResolvedValueOnce({ kept: null, why: 'too_large' }).mockResolvedValueOnce({ kept: null, why: 'too_large' })
+    expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+    const patch = lastWrite()[2]
+    expect(patch).toMatchObject({ window_start: 2, window_end: 25 })
+    expect(patch).not.toHaveProperty('source_storage_path')
+  })
+
   it('a candidate another slot has is left alone', async () => {
     m.claim.mockResolvedValueOnce(null)
     expect(await vetCandidate(service, 'cand-1')).toEqual({ status: 'not_claimed', candidateId: 'cand-1' })
@@ -173,14 +205,56 @@ describe('vetCandidate', () => {
     it('a clean copy replaces it: its own download and trim, credited to the ORIGINAL creator', async () => {
       m.watch.mockResolvedValueOnce(fitWith([captions])).mockResolvedValueOnce({ ...WATCH_OK, window: { ...WATCH_OK.window, startSeconds: 1, endSeconds: 20 }, analysis: { story_point: 'clean', keepClear: [], clutter: [] } })
       m.findCopy.mockResolvedValueOnce({ postUrl: 'https://x.com/clean/status/1111111111111111111', account: '@clean', path: '/tmp/copy.mp4', bytes: 5, caption: 'copy', creditAccount: '@creator', creditPostUrl: 'https://x.com/creator/status/1111111111111111112', creditPlatform: 'x' })
-      m.keep.mockResolvedValueOnce({ source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' })
-        .mockResolvedValueOnce({ source_storage_path: 'o/copy.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/copy.mp4' })
+      m.keep.mockResolvedValueOnce({ kept: { source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' }, cut: null, path: '/tmp/x.mp4' })
+        .mockResolvedValueOnce({ kept: { source_storage_path: 'o/copy.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/copy.mp4' }, cut: null, path: '/tmp/copy.mp4' })
       expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
       const patch = lastWrite()[2]
       expect(patch).toMatchObject({ window_start: 1, window_end: 20, source_storage_path: 'o/copy.mp4' })
       expect(patch.analysis).toMatchObject({ credit: { account: '@creator', platform: 'x' }, clean_copy: { account: '@clean' } })
       // The cluttered download is not kept.
       expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
+    })
+
+    const largeCopy = () => {
+      m.probe.mockResolvedValueOnce({ durationSeconds: 30, width: 1080, height: 1920, hasAudio: true })
+        .mockResolvedValueOnce({ durationSeconds: 200, width: 1080, height: 1920, hasAudio: true })
+      m.watch.mockResolvedValueOnce(fitWith([captions])).mockResolvedValueOnce({ ...WATCH_OK, window: { ...WATCH_OK.window, startSeconds: 100, endSeconds: 120 }, analysis: { story_point: 'clean', keepClear: [], clutter: [], main_action_seconds: 110 } })
+      m.findCopy.mockResolvedValueOnce({ postUrl: 'https://x.com/clean/status/1111111111111111111', account: '@clean', path: '/tmp/copy.mp4', bytes: 5, caption: 'copy', creditAccount: '@creator', creditPostUrl: 'https://x.com/creator/status/1111111111111111112', creditPlatform: 'x' })
+    }
+
+    it('ENG-1230 — a clean copy too large to keep whole is kept cut to its window, its times moved onto the cut', async () => {
+      largeCopy()
+      m.keep.mockResolvedValueOnce({ kept: { source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' }, cut: null, path: '/tmp/x.mp4' })
+        .mockResolvedValueOnce({ kept: { source_storage_path: 'o/copy-cut.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/copy-cut.mp4' }, cut: { fromSeconds: 70, seconds: 80, originalSeconds: 200 }, path: '/tmp/copy.mp4.kept.mp4' })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      // The copy's keep is given its window, so it can cut to it.
+      expect((m.keep.mock.calls[1] as unknown[])[3]).toBe('/tmp/copy.mp4')
+      expect((m.keep.mock.calls[1] as unknown[])[4]).toMatchObject({ durationSeconds: 200, window: { startSeconds: 100, endSeconds: 120 } })
+      const patch = lastWrite()[2]
+      expect(patch).toMatchObject({ window_start: 30, window_end: 50, source_seconds: 80, source_storage_path: 'o/copy-cut.mp4' })
+      expect(patch.analysis).toMatchObject({ main_action_seconds: 40, credit: { account: '@creator' }, kept_cut: { from_seconds: 70 } })
+      // The row pointed at the original until it pointed at the copy's file; only then is it deleted.
+      expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
+      const pointedAtCopy = m.update.mock.calls.findIndex((call) => (call as unknown[])[2] && ((call as unknown[])[2] as Record<string, unknown>).source_storage_path === 'o/copy-cut.mp4')
+      expect(m.remove.mock.invocationCallOrder[0]).toBeGreaterThan(m.update.mock.invocationCallOrder[pointedAtCopy])
+    })
+
+    it('review: a clean copy that cannot be kept at all is NOT adopted: the original and its crop hold', async () => {
+      largeCopy()
+      m.keep.mockResolvedValueOnce({ kept: { source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' }, cut: null, path: '/tmp/x.mp4' })
+        .mockResolvedValueOnce({ kept: null, why: 'too_large' })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+      const patch = lastWrite()[2]
+      expect(patch).toMatchObject({ window_start: 2, window_end: 25, source_storage_path: 'o/src.mp4' })
+      expect(patch.analysis).toMatchObject({ clean_plan: { kind: 'crop' } })
+      expect(patch.analysis).not.toHaveProperty('credit')
+      expect(m.remove).not.toHaveBeenCalled()
+    })
+
+    it('review: a cluttered clip that cannot be kept is skipped — the reel could not crop it', async () => {
+      m.watch.mockResolvedValueOnce(fitWith([captions]))
+      m.keep.mockResolvedValueOnce({ kept: null, why: 'too_large' }).mockResolvedValueOnce({ kept: null, why: 'too_large' })
+      expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/too large to store/) })
     })
   })
 })

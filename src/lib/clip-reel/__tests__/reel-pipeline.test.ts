@@ -83,7 +83,11 @@ vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../ree
 vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
 vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create, updateClipReelContentOutput: mocks.updateOutput }))
 vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep, deleteVideoFromStorage: mocks.del }))
-vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4'), stat: async () => ({ size: 1234 }) }))
+// ENG-1230 — a file's size on disk, by path (1234 bytes unless a test says otherwise).
+const fileSizes = vi.hoisted(() => new Map<string, number>())
+vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4'), stat: async (p: unknown) => ({ size: fileSizes.get(String(p)) ?? 1234 }) }))
+const shrinkMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
+vi.mock('../keep-source', async (orig) => ({ ...(await orig<typeof import('../keep-source')>()), shrinkForKeeping: shrinkMock }))
 vi.mock('../reel-brand', async (orig) => ({
   ...(await orig<typeof import('../reel-brand')>()),
   loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }),
@@ -515,6 +519,50 @@ describe('prepareReel', () => {
     } finally {
       styleMock.resolve = null
     }
+  })
+
+  it('ENG-1230 — a download over the bucket\'s limit is kept after the watch, cut to its window, and the reel is made from that copy on its timeline', async () => {
+    fileSizes.set('/tmp/x.mp4', 62_893_481)
+    mocks.acquire.mockResolvedValue(okAcquire)
+    // The download (285 s), then the kept copy (90 s).
+    mocks.probe.mockResolvedValueOnce({ durationSeconds: 285, width: 960, height: 720, hasAudio: true })
+      .mockResolvedValueOnce({ durationSeconds: 90, width: 960, height: 720, hasAudio: true })
+    mocks.watch.mockResolvedValueOnce({
+      ...okWatch,
+      window: { startSeconds: 200, endSeconds: 230, reason: 'r', trimChecked: true, adjustments: [] },
+      analysis: { ...okWatch.analysis, main_action_seconds: 215, sentence_end_seconds: [120, 229.5] },
+    })
+    try {
+      const { svc, ledgerInserts } = service()
+      expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+      // Nothing over the limit reached the bucket: one upload, of the copy, after the watch.
+      expect(mocks.keep).toHaveBeenCalledTimes(1)
+      expect(mocks.watch.mock.invocationCallOrder[0]).toBeLessThan(mocks.keep.mock.invocationCallOrder[0])
+      expect(shrinkMock).toHaveBeenCalledWith('/tmp/x.mp4', '/tmp/x.mp4.kept.mp4', expect.objectContaining({ fromSeconds: 170, seconds: 90 }), expect.any(Number))
+      // The reel is drawn from the copy, its window moved onto it (200 s → 30 s).
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ clipPath: '/tmp/x.mp4.kept.mp4', startSeconds: 30, durationSeconds: 30, sentenceEnds: [29.5] })
+      // The row: the copy, its length, and the window in its time — what a later trim or style switch reads.
+      expect(mocks.update.mock.calls.some((call) => {
+        const patch = (call as unknown[])[2] as Record<string, unknown>
+        return patch.source_seconds === 90 && typeof patch.source_storage_path === 'string'
+      })).toBe(true)
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ status: 'ready', window_start: 30, window_end: 60 })
+      expect(ready.analysis).toMatchObject({ main_action_seconds: 45, kept_cut: { from_seconds: 170, seconds: 90, original_seconds: 285 } })
+      // The copy's compute is recorded like a render's.
+      expect(ledgerInserts.some((row) => String((row as { external_id: string }).external_id).includes(':reel-keep:'))).toBe(true)
+    } finally {
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1230 — an under-limit download is kept as it is, before the watch', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect(shrinkMock).not.toHaveBeenCalled()
+    expect(mocks.keep).toHaveBeenCalledTimes(1)
+    expect(mocks.keep.mock.invocationCallOrder[0]).toBeLessThan(mocks.watch.mock.invocationCallOrder[0])
+    expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ clipPath: '/tmp/x.mp4', startSeconds: 10 })
   })
 
   it('ENG-1173 — a clean copy is credited to the ORIGINAL creator, and planned clutter is cropped off first', async () => {
