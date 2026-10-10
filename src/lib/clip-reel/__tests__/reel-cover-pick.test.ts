@@ -11,7 +11,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { NEAR_SHARPNESS_SHARE, actionFrameAmong, coverSampleTimes, coverTimesBetween, nearestActionFrame } from '../reel-cover'
-import { describeMarks, parseActionPick, parseCoverLook, pickActionFrame } from '../cover-look'
+import { actionPickPrompt, describeMarks, parseActionPick, parseCoverLook, pickActionFrame } from '../cover-look'
 import { REEL_WATCH_SYSTEM } from '../reel-watch'
 
 const f = (seconds: number, sharpness: number, flat = false) => ({ seconds, sharpness, flat, png: Buffer.from(`f${seconds}`) })
@@ -76,6 +76,14 @@ describe('the main action when the watch\'s moment is not in the reel', () => {
     expect(REEL_WATCH_SYSTEM).toMatch(/main_action_seconds: inside your window, the moment the main action HAPPENS/)
     expect(REEL_WATCH_SYSTEM).toMatch(/the shot, goal, catch, wicket or six itself/)
     expect(REEL_WATCH_SYSTEM).toMatch(/Sharpness matters only between equally good moments/)
+  })
+})
+
+describe('ENG-1231: the pick avoids a blink', () => {
+  it('asks for open eyes and a clear face, not a mid-blink frame', () => {
+    const prompt = actionPickPrompt('AWS makes cloud setup easier for AI agents', 8)
+    expect(prompt).toMatch(/eyes are closed or half-closed \(a blink\)/)
+    expect(prompt).toMatch(/eyes are open/)
   })
 })
 
