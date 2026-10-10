@@ -515,6 +515,9 @@ export async function prepareReel(
         })
         costRefs.push(...watched.costRefs)
         await saveCosts()
+        // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: never made from a
+        // guessed window (the clamp once posted a clip's last 15 s instead of its six).
+        if (watched.held) return finish('skipped', watched.held)
         window = watched.window
         analysis = watched.analysis
       }

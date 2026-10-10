@@ -196,6 +196,8 @@ export async function findChatReelClip(
         attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
       })
       costRefs.push(...watched.costRefs)
+      // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
+      if (watched.held) { reasons.push(`${account}: ${watched.held}`); return null }
       if (!watched.analysis || !watched.fit) { reasons.push(`${account}: it could not be watched.`); return null }
       if (!watched.fit.fits) { reasons.push(`${account}: ${watched.fit.reason}`); return null }
       const analysis: Record<string, unknown> = { ...watched.analysis }

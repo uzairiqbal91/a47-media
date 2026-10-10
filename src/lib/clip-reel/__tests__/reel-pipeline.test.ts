@@ -654,6 +654,16 @@ describe('prepareReel', () => {
     }
   })
 
+  it('ENG-1229 — a watch held for times past the clip\'s end is not made from a guessed window: skipped with the reason, refunded', async () => {
+    const held = 'The agent\'s timings for this clip ran past the end of the video (it named 443 s in a 285 s clip), so it is not used.'
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, analysis: null, held, window: { startSeconds: 0, endSeconds: 60, reason: 'x', trimChecked: false, adjustments: [] } })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out).toMatchObject({ status: 'skipped', reason: held })
+    expect(mocks.render).not.toHaveBeenCalled()
+    expect(usage.refund).toHaveBeenCalledTimes(1)
+  })
+
   it('a failed download is retried once, and BOTH runs are on the row', async () => {
     mocks.acquire.mockResolvedValueOnce({ ok: false, code: 'vendor_error', reason: 'fetch failed', runId: 'run-0', costUsd: 0.001 }).mockResolvedValueOnce(okAcquire)
     const out = await prepareReel(service().svc, 'reel-1')

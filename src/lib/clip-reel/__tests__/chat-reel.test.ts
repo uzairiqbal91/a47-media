@@ -119,6 +119,14 @@ describe('findChatReelClip', () => {
     expect(m.refund).toHaveBeenCalledTimes(1)
   })
 
+  it('ENG-1229 — a clip whose watch was held for times past its end is not used, and the reason says why', async () => {
+    const held = 'The agent\'s timings for this clip ran past the end of the video (it named 443 s in a 285 s clip), so it is not used.'
+    m.watch.mockResolvedValue({ ...fitWatch(8), analysis: null, fit: null, held })
+    const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringContaining('ran past the end of the video') })
+    expect(m.refund).toHaveBeenCalledTimes(1)
+  })
+
   it('nothing found: a plain answer that says how to give a video instead', async () => {
     const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [], searches: [] })) as never })
     expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/Paste a video link/) })

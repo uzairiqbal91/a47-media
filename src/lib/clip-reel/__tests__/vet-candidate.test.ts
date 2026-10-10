@@ -92,6 +92,14 @@ describe('vetCandidate', () => {
     expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'failed' })
   })
 
+  it('ENG-1229: a watch held for times past the clip\'s end is skipped with that reason, never a fit', async () => {
+    const held = 'The agent\'s timings for this clip ran past the end of the video (it named 443 s in a 285 s clip), so it is not used.'
+    m.watch.mockResolvedValueOnce({ ...WATCH_OK, analysis: null, fit: null, held, window: { ...WATCH_OK.window, trimChecked: false } })
+    expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'skipped', reason: held })
+    expect(lastWrite()[2]).toMatchObject({ status: 'skipped', reason: held, source_storage_path: null })
+    expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
+  })
+
   it('the cap is checked before any spend', async () => {
     m.spend.mockResolvedValueOnce({ totalUsd: 2.01, fromLedgerUsd: 2.01, reportedUsd: 0, unknownCalls: 0 })
     expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/budget/) })

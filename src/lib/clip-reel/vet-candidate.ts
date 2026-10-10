@@ -139,6 +139,8 @@ export async function vetCandidate(
     })
     costRefs.push(...watched.costRefs)
     await saveCosts()
+    // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
+    if (watched.held) return finish('skipped', watched.held)
     if (!watched.analysis) return finish('failed', 'The video could not be watched, so it is not used.')
     const fit = watched.fit ?? null
     if (!fit) return finish('failed', NOT_JUDGED_REASON)
