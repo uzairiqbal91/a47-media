@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { runPublishDispatch } from '../sweep/publish-dispatch'
 import { CLIENT, NOW, OWNER, WS, buildContext, buildDb, eventsOfType, itemRow, planRow, routineRow, type FakeRow } from '../sweep/__tests__/world'
 import { fakeClient } from './fake-supabase'
-import { freeVideoSlotOn, recentApprovedMorningSlideshows, scheduleApprovedMorningSlideshow } from '../morning-slideshow-slot'
+import { carouselStillToPost, freeVideoSlotOn, recentApprovedMorningSlideshows, scheduleApprovedMorningSlideshow } from '../morning-slideshow-slot'
 import { postApprovedMorningSlideshows, slideshowSlotNote, startAcceptedMorningExtras } from '../morning-slideshow'
 import { readSlideshowPiece } from '../morning-slideshow-state'
 
@@ -68,6 +68,36 @@ describe('freeVideoSlotOn', () => {
   it('all of the day\'s slots past or taken, or no slots at all: none', () => {
     expect(freeVideoSlotOn({ ...base, taken: [], now: new Date('2026-09-06T18:00:00.000Z') })).toBeNull()
     expect(freeVideoSlotOn({ ...base, slotTimes: [], taken: [], now: AT })).toBeNull()
+  })
+})
+
+describe('ENG-1235 — a morning slideshow posts after its own carousel (Andre, 11 Oct)', () => {
+  const base = { slotTimes: ['13:00:00', '17:00:00', '21:00:00'], timezone: 'Asia/Dubai', date: '2026-09-06' }
+
+  it('freeVideoSlotOn: only a slot after the carousel\'s', () => {
+    // Its carousel at 21:00 Dubai (17:00 UTC): 17:45 is free but before it, so 21:45.
+    expect(freeVideoSlotOn({ ...base, taken: [], now: AT, notBefore: new Date('2026-09-06T17:00:00.000Z') })).toMatchObject({ slotTime: '21:45' })
+    expect(freeVideoSlotOn({ ...base, taken: [], now: AT, notBefore: null })).toMatchObject({ slotTime: '17:45' })
+  })
+
+  it('carouselStillToPost — PURE: waited for only while it is still to post at a known slot', () => {
+    expect(carouselStillToPost({ slot_at: '2026-09-06T17:00:00.000Z', execution_status: 'made' })).toBe(true)
+    expect(carouselStillToPost({ slot_at: '2026-09-06T17:00:00.000Z', execution_status: 'pending' })).toBe(true)
+    for (const status of ['cancelled', 'failed', 'held', 'published']) expect(carouselStillToPost({ slot_at: '2026-09-06T17:00:00.000Z', execution_status: status })).toBe(false)
+    expect(carouselStillToPost({ slot_at: '2026-09-06T17:00:00.000Z', execution_status: 'made', published_at: '2026-09-06T17:01:00.000Z' })).toBe(false)
+    expect(carouselStillToPost({ slot_at: null, execution_status: 'made' })).toBe(false)
+  })
+
+  it('the Phantom case: carousel still to post at 21:00 Dubai → the slideshow takes 21:45, not the free 17:45', async () => {
+    const db = world({ items: [itemRow({ id: 'item-1', execution_status: 'made', slot_time: '21:00:00', slot_at: '2026-09-06T17:00:00.000Z', content_output_id: 'car-1', material: ACCEPTED })] })
+    const out = await scheduleApprovedMorningSlideshow(fakeClient(db), 'show-1', AT)
+    expect(out).toMatchObject({ scheduled: true, created: true, slotTime: '21:45' })
+  })
+
+  it('a cancelled carousel is not waited for: the first free slot', async () => {
+    const db = world({ items: [itemRow({ id: 'item-1', execution_status: 'cancelled', slot_time: '21:00:00', slot_at: '2026-09-06T17:00:00.000Z', content_output_id: 'car-1', material: ACCEPTED })] })
+    const out = await scheduleApprovedMorningSlideshow(fakeClient(db), 'show-1', AT)
+    expect(out).toMatchObject({ scheduled: true, slotTime: '17:45' })
   })
 })
 

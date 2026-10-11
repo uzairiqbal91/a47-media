@@ -69,12 +69,15 @@ export function freeVideoSlotOn(params: {
   /** Instants already held by a video, in any ISO form. */
   taken: readonly string[]
   now: Date
+  /** ENG-1235 — only a slot strictly after this instant (its carousel's slot): it posts after its carousel. */
+  notBefore?: Date | null
 }): FreeVideoSlot | null {
   const held = new Set(params.taken.map((at) => new Date(at).getTime()))
   const times = [...new Set(videoSlotTimes(params.slotTimes.map((t) => t.slice(0, 5)), VIDEO_DAILY_MAX).filter((t): t is string => Boolean(t)))]
   for (const slotTime of times) {
     const slotAt = slotAtFor({ timezone: params.timezone ?? undefined }, params.date, slotTime)
     if (!slotAt || slotAt.getTime() <= params.now.getTime() || held.has(slotAt.getTime())) continue
+    if (params.notBefore && slotAt.getTime() <= params.notBefore.getTime()) continue
     return { date: params.date, slotTime, slotAt }
   }
   return null
@@ -116,6 +119,17 @@ interface SlideshowRow {
 
 interface PlanRow { id: string; routine_id: string; client_workspace_id: string; status: string; plan_date: string; timezone: string | null }
 
+/**
+ * ENG-1235 (Andre, 11 Oct) — a morning slideshow posts AFTER its own carousel: production, 11 Oct, the
+ * Phantom slideshow took the 13:45 video slot and went out before its 17:00 carousel. Waited for only
+ * while that carousel is still to post at a known slot; one posted, cancelled, held or failed is not. PURE.
+ */
+export function carouselStillToPost(carousel: { slot_at?: string | null; execution_status?: string | null; published_at?: string | null }): boolean {
+  if (!carousel.slot_at || carousel.published_at) return false
+  if (Number.isNaN(new Date(carousel.slot_at).getTime())) return false
+  return !['cancelled', 'failed', 'held', 'published'].includes(carousel.execution_status ?? '')
+}
+
 /** The carousel item a slideshow was offered on, when it is a morning slideshow. PURE. */
 export function morningSlideshowCarouselItem(content: unknown): string | null {
   if (!content || typeof content !== 'object') return null
@@ -153,12 +167,12 @@ export async function scheduleApprovedMorningSlideshow(
   // The carousel story it was offered on: the same client's, and a person accepted the offer there.
   const { data: carouselRow, error: carouselError } = await service
     .from('daily_plan_items')
-    .select('id, plan_id, client_workspace_id, headline, bucket, sources, material')
+    .select('id, plan_id, client_workspace_id, headline, bucket, sources, material, slot_at, execution_status, published_at')
     .eq('id', carouselItemId)
     .eq('client_workspace_id', workspaceId)
     .maybeSingle()
   if (carouselError) return { scheduled: false, reason: 'read_failed' }
-  const carousel = carouselRow as { id: string; plan_id: string; headline: string; bucket: string | null; sources: unknown; material: Record<string, unknown> | null } | null
+  const carousel = carouselRow as { id: string; plan_id: string; headline: string; bucket: string | null; sources: unknown; material: Record<string, unknown> | null; slot_at?: string | null; execution_status?: string | null; published_at?: string | null } | null
   if (!carousel || !readAcceptedSlideshow(carousel.material)) return { scheduled: false, reason: 'no_carousel_item' }
 
   const { data: planRow, error: planError } = await service
@@ -192,6 +206,7 @@ export async function scheduleApprovedMorningSlideshow(
   if (!OPEN_PLAN_STATUSES.includes(plan.status)) return { scheduled: false, reason: 'day_stopped', carouselItemId }
 
   const fromDate = plan.plan_date > today ? plan.plan_date : today
+  const notBefore = carouselStillToPost(carousel) ? new Date(carousel.slot_at as string) : null
   let target: { plan: PlanRow; slot: FreeVideoSlot } | null = null
   for (let day = 0; day < SLOT_SEARCH_DAYS && !target; day++) {
     const date = addDaysToPlanDate(fromDate, day)
@@ -227,6 +242,7 @@ export async function scheduleApprovedMorningSlideshow(
       date,
       taken: ((takenRows ?? []) as Array<{ slot_at: string | null }>).flatMap((row) => (row.slot_at ? [row.slot_at] : [])),
       now,
+      notBefore,
     })
     if (slot) target = { plan: dayPlan, slot }
   }
