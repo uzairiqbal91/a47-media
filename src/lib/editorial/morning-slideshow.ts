@@ -17,6 +17,7 @@ import { after } from 'next/server'
 
 import { dispatchSlideshow, dispatchVideoCarouselFromCandidate } from '@/lib/clip-reel/reel-dispatch'
 import { overVideoBudget, videoSpendForDay } from '@/lib/clip-reel/video-budget'
+import { MORNING_SLIDESHOW_MIN_PHOTOS, slidesFromCarousel, tooFewPhotosReason } from '@/lib/clip-reel/slideshow-slides'
 import { CAN_TAKE_VIDEO } from '@/lib/clip-reel/video-carousel-source'
 import { carouselQaHasHardBlocker, carouselRequiresQaEvidence, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow, type AcceptedVideoCarousel } from './morning-slideshow-state'
@@ -30,13 +31,19 @@ export interface SlideshowOffer {
   headline: string
 }
 
+/** ENG-1233 — how many real photos a slideshow of this carousel would use (its selected render's first). */
+export async function slideshowPhotoCount(service: SupabaseClient, carouselId: string, carouselCopy: unknown): Promise<number> {
+  const { data } = await service.from('content_render_variants').select('render_metadata').eq('content_output_id', carouselId).eq('is_selected', true).limit(1).maybeSingle()
+  return slidesFromCarousel(carouselCopy, (data as { render_metadata?: unknown } | null)?.render_metadata ?? null).length
+}
+
 /** The carousel stories a slideshow may be offered for: at most `room`, most important first. [] on any error. */
 export async function slideshowOffersForPlan(service: SupabaseClient, planId: string, room: number): Promise<SlideshowOffer[]> {
   if (room <= 0) return []
   try {
     const { data, error } = await service
       .from('daily_plan_items')
-      .select('id, headline, position')
+      .select('id, headline, position, content_output_id')
       .eq('plan_id', planId)
       .eq('kind', 'pick')
       .eq('format', 'carousel')
@@ -44,9 +51,22 @@ export async function slideshowOffersForPlan(service: SupabaseClient, planId: st
       // An undecided story (no decision yet) counts; only a dropped one does not.
       .or('decision.is.null,decision.neq.drop')
       .order('position', { ascending: true })
-      .limit(room)
+      // A few more than the room: a story skipped for too few photos leaves its place to the next.
+      .limit(room + 3)
     if (error) return []
-    return ((data ?? []) as Array<{ id: string; headline: string }>).map((row) => ({ item_id: row.id, headline: row.headline }))
+    const rows = (data ?? []) as Array<{ id: string; headline: string; content_output_id?: string | null }>
+    // ENG-1233 — a carousel already made with fewer than 3 real photos is not offered one.
+    const offered: SlideshowOffer[] = []
+    for (const row of rows) {
+      if (row.content_output_id) {
+        const { data: piece } = await service.from('content_outputs').select('carousel_copy').eq('id', row.content_output_id).maybeSingle()
+        const copy = (piece as { carousel_copy?: unknown } | null)?.carousel_copy
+        if (await slideshowPhotoCount(service, row.content_output_id, copy) < MORNING_SLIDESHOW_MIN_PHOTOS) continue
+      }
+      offered.push({ item_id: row.id, headline: row.headline })
+      if (offered.length >= room) break
+    }
+    return offered
   } catch {
     // An offer is never worth failing the hunt's ending for.
     return []
@@ -140,11 +160,18 @@ export async function startAcceptedSlideshow(service: SupabaseClient, contentOut
 
     const { data: piece } = await service
       .from('content_outputs')
-      .select('review_status, runs!inner (publisher_id)')
+      .select('review_status, carousel_copy, runs!inner (publisher_id)')
       .eq('id', contentOutputId)
       .maybeSingle()
-    const row = piece as { review_status: string; runs: { publisher_id: string } | Array<{ publisher_id: string }> } | null
+    const row = piece as { review_status: string; carousel_copy: unknown; runs: { publisher_id: string } | Array<{ publisher_id: string }> } | null
     if (!row || (row.review_status !== 'approved' && row.review_status !== 'published')) return { started: false, note: null }
+    // ENG-1233 — fewer than 3 real photos: not made, nothing spent, and the card says why (Andre, 11 Oct).
+    const photos = await slideshowPhotoCount(service, contentOutputId, row.carousel_copy)
+    if (photos < MORNING_SLIDESHOW_MIN_PHOTOS) {
+      const note = `This carousel ${tooFewPhotosReason(photos).replace(/^it /, '')}.`
+      await updateSlideshow(service, item.id, (current) => (current && !current.started_at && current.note !== note ? { ...current, note } : null))
+      return { started: false, note }
+    }
     const owner = Array.isArray(row.runs) ? row.runs[0]?.publisher_id : row.runs?.publisher_id
     if (!owner) return { started: false, note: null }
 

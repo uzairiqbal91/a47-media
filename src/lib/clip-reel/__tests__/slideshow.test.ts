@@ -111,6 +111,15 @@ describe('makeSlideshowFromCarousel', () => {
     expect((m.create.mock.calls[1] as unknown[])[1]).toMatchObject({ morningPlanItemId: null })
   })
 
+  it('ENG-1233 — a morning slideshow of a carousel with 1 real photo is not made (nothing rendered); one made by hand still is', async () => {
+    m.row = { ...m.row!, carousel_copy: { slides: [{ position: 6, kept_photo_url: 'https://img/6.jpg', content: { headline: 'Four decades of Phantom' } }] } }
+    expect(await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', planItemId: 'item-1' }, { render: m.render as never }))
+      .toEqual({ ok: false, reason: 'it has only 1 real photo (a slideshow needs at least 3), so no slideshow was made' })
+    expect(m.render).not.toHaveBeenCalled()
+    await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1' }, { render: m.render as never })
+    expect(m.render).toHaveBeenCalledTimes(1)
+  })
+
   it('only an approved (or posted) carousel', async () => {
     m.row = { ...m.row!, review_status: 'pending_review' }
     expect(await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'u' })).toEqual({ ok: false, reason: expect.stringMatching(/Approve it first/) })

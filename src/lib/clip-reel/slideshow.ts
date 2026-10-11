@@ -51,7 +51,7 @@ const PHOTO_FETCH_BUDGET_MS = 25_000
 const RENDER_TIMEOUT_MS = 150_000
 const FPS = 30
 
-import { SLIDESHOW_MAX_SLIDES, slidesFromCarousel, type SlideshowSlide } from './slideshow-slides'
+import { MORNING_SLIDESHOW_MIN_PHOTOS, SLIDESHOW_MAX_SLIDES, slidesFromCarousel, tooFewPhotosReason, type SlideshowSlide } from './slideshow-slides'
 import { MORNING_SLIDESHOW_OPERATION } from './video-budget'
 export { slidesFromCarousel, type SlideshowSlide }
 
@@ -236,6 +236,8 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
   if (!approved && !fromThisChat) return { ok: false, reason: 'Only an approved carousel can become a slideshow. Approve it first.' }
   const slides = slidesFromCarousel(row.carousel_copy, await selectedVariantMetadata(service, params.carouselId))
   if (slides.length === 0) return { ok: false, reason: 'This carousel has no photos to make a slideshow from.' }
+  // ENG-1233 — a morning slideshow of one or two photos is not made (nothing is spent on it).
+  if (params.planItemId && slides.length < MORNING_SLIDESHOW_MIN_PHOTOS) return { ok: false, reason: tooFewPhotosReason(slides.length) }
 
   const workDir = await mkdtemp(join(tmpdir(), `slideshow-${params.carouselId.slice(0, 8)}-`))
   try {
@@ -245,6 +247,7 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
     const captions: string[] = []
     fetched.forEach((path, i) => { if (path) { photos.push(path); captions.push(slides[i].caption) } })
     if (photos.length === 0) return { ok: false, reason: 'None of the carousel\'s photos could be read.' }
+    if (params.planItemId && photos.length < MORNING_SLIDESHOW_MIN_PHOTOS) return { ok: false, reason: tooFewPhotosReason(photos.length) }
     const [branding, { data: ws }] = await Promise.all([
       loadReelBranding(service, params.workspaceId),
       service.from('client_workspaces').select('brand_kit_id').eq('id', params.workspaceId).maybeSingle(),
