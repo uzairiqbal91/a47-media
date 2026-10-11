@@ -356,3 +356,12 @@ describe('pastedVideoLinks — PURE', () => {
     expect(pastedVideoLinks('no links here')).toEqual([])
   })
 })
+
+describe('ENG-1236 — the note says what the reel is made from', () => {
+  it('a pasted link, a search, or a roundup — said first, so the agent cannot claim a video nobody used', async () => {
+    const { sourceSentence } = await import('@/lib/agent/make-reel-tool')
+    expect(sourceSentence('https://www.tiktok.com/@a/video/1', null)).toBe('Made from the video the operator pasted: https://www.tiktok.com/@a/video/1.')
+    expect(sourceSentence(null, null)).toMatch(/SEARCH for the story: no video link was used/)
+    expect(sourceSentence(null, ['a', 'b'])).toMatch(/search for each of the 2 stories/)
+  })
+})

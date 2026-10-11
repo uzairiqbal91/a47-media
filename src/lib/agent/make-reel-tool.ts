@@ -169,9 +169,20 @@ export async function executeMakeReel(
       reelId,
       status: 'started',
       // A lost hand-off is picked up by the minute sweep; the operator need not ask again.
-      note: handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`,
+      note: `${sourceSentence(postUrl, roundup)} ${handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`}`,
     },
   }
+}
+
+/**
+ * ENG-1236 (staging, 11 Oct) — what this reel is made from, said first, so the agent tells the operator
+ * the truth: it once said "using the earlier TikTok clip" for a reel that was searched. PURE.
+ */
+export function sourceSentence(postUrl: string | null, roundup: readonly string[] | null): string {
+  if (roundup) return `Made from a search for each of the ${roundup.length} stories (no video link was used).`
+  return postUrl
+    ? `Made from the video the operator pasted: ${postUrl}.`
+    : 'Made from a SEARCH for the story: no video link was used, so do not tell the operator it uses a video they sent.'
 }
 
 /** ENG-1236 — the Instagram, TikTok and X video links in the operator's words, in order, once each. PURE. */
