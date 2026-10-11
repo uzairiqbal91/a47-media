@@ -835,6 +835,7 @@ export function createAgentToolRegistry(
         own_photo_path: z.string().trim().min(1).max(4_000).optional().describe('action "redo" on ONE slide only, and only when the operator ATTACHED (or linked) their own photo: its attachment-manifest path, exactly as listed. It goes on the slide as they gave it. Never a description of a photo (that is photo_subject), and never with search_again.'),
         search_again: z.boolean().optional().describe('action "redo" only: true when the operator asks to search again for (or find) a real photo for those slides.'),
         photo_subject: z.string().trim().min(1).max(1_000).optional().describe('action "redo" with search_again: what the photo should show, in the operator\'s words ("MrBeast portrait"). Leave it out when they named nothing.'),
+        paint_artwork: z.boolean().optional().describe('action "redo" only (ENG-1237): true ONLY after the operator agreed to have those slides painted as artwork in the deck\'s own style, when a search for a real photo found none on a deck of real photos only (the result says so). No photo is searched. Never with own_photo_path, search_again or photo_subject.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // An operator's request in chat: an unattended run has nobody asking for a slide.

@@ -89,6 +89,11 @@ export interface CarouselSlideChangeRequest {
   searchAgain?: boolean
   /** ENG-921 — what the photo should show, from the operator's words; implies `searchAgain`. */
   photoSubject?: string
+  /**
+   * ENG-1237 — redo the slides as artwork in the deck's own style, with no photo search: on a deck that
+   * uses real photos only, after the operator agreed to it (Andre, 11 Oct: ask before painting).
+   */
+  paintArtwork?: boolean
   deadlineAt?: number
 }
 
@@ -272,6 +277,29 @@ async function isPieceOperatorLogo(client: SupabaseClient, runId: string, raw: s
 }
 
 /**
+ * ENG-1237 review — `paint_artwork` is for a deck of real photos only ("no illustrations", the
+ * operator's or the lessons'), on slides that show no real photo and have a picture area: on any other
+ * deck a plain redo already paints a picture, and artwork asked for there would quietly not be painted.
+ */
+function refusePaintArtwork(request: CarouselSlideChangeRequest, context: { slides: number[]; copy: Copy; variant: VariantRow }): void {
+  if (request.searchAgain || request.photoSubject || request.operatorPhoto) {
+    throw new CarouselSlideChangeRefusal('paint_artwork paints the slides as artwork with no photo: pass it without own_photo_path, search_again or photo_subject. Nothing was painted.')
+  }
+  const metadata = (context.variant.render_metadata && typeof context.variant.render_metadata === 'object' ? context.variant.render_metadata : {}) as Record<string, unknown>
+  const realPhotosOnly = metadata.no_illustrations === true || (Array.isArray(metadata.no_illustrations_lessons) && metadata.no_illustrations_lessons.length > 0)
+  if (!realPhotosOnly) {
+    throw new CarouselSlideChangeRefusal('paint_artwork is only for a deck of real photos only. This deck allows pictures: a plain redo (action "redo", without paint_artwork) already repaints the slide in the deck\'s own style. Nothing was painted.')
+  }
+  const endCards = context.slides.filter((position) => (slidesOf(context.copy)[position - 1] as { copy_policy?: { archetype_role?: unknown } } | undefined)?.copy_policy?.archetype_role === 'close_cta')
+  const noPicture = context.slides.filter((position) => slideHasNoPictureArea(context.variant.render_metadata, position))
+  const withPhoto = context.slides.filter((position) => slidePhotoResults(context.variant.render_metadata, [position])[0]?.placed)
+  const refused = Array.from(new Set([...endCards, ...noPicture, ...withPhoto])).sort((a, b) => a - b)
+  if (refused.length > 0) {
+    throw new CarouselSlideChangeRefusal(`${label(refused)[0].toUpperCase()}${label(refused).slice(1)} ${refused.length === 1 ? 'shows a real photo or has no picture area' : 'show a real photo or have no picture area'}, so no artwork is painted there. paint_artwork is only for slides that came out with no real photo. Nothing was painted.`)
+  }
+}
+
+/**
  * ENG-921 — the photo the operator asked for on the redone slides: their own (one slide), or a search
  * again. Checked before anything is painted; undefined when the redo asks for neither.
  */
@@ -383,14 +411,18 @@ export async function prepareCarouselSlideChange(client: SupabaseClient, request
     if (slides.length > MAX_CHANGED_SLIDES) throw new CarouselSlideChangeRefusal(`At most ${MAX_CHANGED_SLIDES} slides can be redone at once. Redo the first ${MAX_CHANGED_SLIDES}, then the rest.`)
     const outside = slides.filter((slide) => !Number.isInteger(slide) || slide < 1 || slide > total)
     if (outside.length > 0) throw new CarouselSlideChangeRefusal(`This carousel has ${total} slides, so ${label(outside)} cannot be redone.`)
+    if (request.paintArtwork) refusePaintArtwork(request, { slides, copy, variant })
     // ENG-921 — the photo the operator asked for on those slides, checked before anything is painted.
-    const photo = await preparePhotoRequests(client, request, { slides, copy, variant })
+    const photo = request.paintArtwork ? undefined : await preparePhotoRequests(client, request, { slides, copy, variant })
     // Review round 1 — a slide painted as artwork on a "no illustrations" deck stays artwork when redone
     // (ENG-921: unless a photo is now asked for on it).
-    const artwork = photo
-      ? []
-      : slidesCarrying(variant.render_metadata, [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE])
-        .filter((position) => slides.includes(position))
+    // ENG-1237 — or the operator agreed to artwork for them.
+    const artwork = request.paintArtwork
+      ? slides
+      : photo
+        ? []
+        : slidesCarrying(variant.render_metadata, [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE])
+          .filter((position) => slides.includes(position))
     await claimRender(client, variant.id, request.owner)
     return {
       ...base,
@@ -571,15 +603,23 @@ async function paintAndApply(
     await retireUnapplied(client, variant, why)
     return failed(`${why} Nothing was changed: the carousel the operator had is still selected. Do not say the photo is on the slide.`)
   }
-  if (target.photo?.kind === 'search_again' && !photoResults.some((result) => result.placed)) {
+  // ENG-1237 (production, 11 Oct) — a search that placed no photo used to retire the whole render, even
+  // when the slide had been repainted fine in the deck's own style. Now (Andre, 11 Oct): on a deck that
+  // allows pictures, that repaint is the redo and is offered; on a deck of real photos only (the slide
+  // came out text-only), nothing is applied and the operator is asked before artwork is painted.
+  const searchFoundNone = target.photo?.kind === 'search_again' && !photoResults.some((result) => result.placed)
+  if (searchFoundNone) {
     const why = searchAgainNote(photoResults)
-    await retireUnapplied(client, variant, `Searched again: no photo passed. ${why}`)
-    return {
-      status: 'no_photo_found',
-      renderedCount: render.rendered,
-      expectedCount: render.total,
-      slideCount: total,
-      note: `${why} Nothing was changed: the carousel the operator had is still selected.`,
+    const textOnly = slidesCarrying(variant.renderMetadata, [NO_REAL_PHOTO_TEXT_ONLY_CODE]).filter((position) => target.positions.includes(position))
+    if (textOnly.length > 0) {
+      await retireUnapplied(client, variant, `Searched again: no photo passed. ${why}`)
+      return {
+        status: 'no_photo_found',
+        renderedCount: render.rendered,
+        expectedCount: render.total,
+        slideCount: total,
+        note: `${why} Nothing was changed: the carousel the operator had is still selected. This deck uses real photos only, so ask the operator whether to paint ${named} as artwork in the deck's own style instead. Only if they agree, call change_carousel_slides again (action "redo", the same slides) with paint_artwork true.`,
+      }
     }
   }
 
@@ -667,7 +707,11 @@ async function paintAndApply(
     : ''
   const photoNote = target.photo?.kind === 'operator_photo'
     ? ` ${named[0].toUpperCase()}${named.slice(1)} now shows the operator's own photo, placed as they gave it (never redrawn).`
-    : target.photo?.kind === 'search_again' ? ` ${searchAgainNote(photoResults)}` : ''
+    : target.photo?.kind === 'search_again'
+      ? ` ${searchAgainNote(photoResults)}${searchFoundNone ? ` So ${named} was repainted in the deck's own style instead, with no real photo.` : ''}`
+      : target.artworkPositions?.length && target.action === 'redo' && target.photo === undefined && target.artworkPositions.length === target.positions.length
+        ? ` ${named[0].toUpperCase()}${named.slice(1)} ${one ? 'is' : 'are'} now artwork in the deck's own style.`
+        : ''
   const note = target.action === 'add'
     ? `Added ${named} to the carousel, which now has ${total} slides. Only the new ${one ? 'slide was' : 'slides were'} painted, in the deck's own style; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : `Redid ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted${target.differentPicture ? ' (the photo it showed is not reused)' : ''}; every other slide is exactly as it was.${photoNote} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
@@ -708,6 +752,7 @@ export function carouselSlideChangeRequest(args: Record<string, unknown>, worksp
     ...(str(args.operator_words) ? { operatorWords: str(args.operator_words) } : {}),
     ...(typeof args.different_picture === 'boolean' ? { differentPicture: args.different_picture } : {}),
     ...ownPhotoArgs(str(args.own_photo_path), args.search_again === true, str(args.photo_subject)),
+    ...(args.paint_artwork === true ? { paintArtwork: true } : {}),
   }
 }
 
