@@ -835,6 +835,7 @@ export function createAgentToolRegistry(
         own_photo_path: z.string().trim().min(1).max(4_000).optional().describe('action "redo" on ONE slide only, and only when the operator ATTACHED (or linked) their own photo: its attachment-manifest path, exactly as listed. It goes on the slide as they gave it. Never a description of a photo (that is photo_subject), and never with search_again.'),
         search_again: z.boolean().optional().describe('action "redo" only: true when the operator asks to search again for (or find) a real photo for those slides.'),
         photo_subject: z.string().trim().min(1).max(1_000).optional().describe('action "redo" with search_again: what the photo should show, in the operator\'s words ("MrBeast portrait"). Leave it out when they named nothing.'),
+        paint_artwork: z.boolean().optional().describe('action "redo" only (ENG-1237): true ONLY after the operator agreed to have those slides painted as artwork in the deck\'s own style, when a search for a real photo found none on a deck of real photos only (the result says so). No photo is searched. Never with own_photo_path, search_again or photo_subject.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // An operator's request in chat: an unattended run has nobody asking for a slide.
@@ -1177,7 +1178,7 @@ export function createAgentToolRegistry(
         + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
       inputSchema: z.object({
         story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
-        post_url: workflowHttpUrl('ONLY a video link the OPERATOR pasted in this conversation (Instagram, TikTok or X). Never a link you found, remember or guess — leave it out and the story is searched.').max(2_048).optional(),
+        post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess. A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
         stories: z.array(z.string().trim().min(1).max(300)).max(4).optional()
           .describe('ONLY after the operator chose "One roundup reel": the 2 to 4 stories, one sentence each. They play back to back, each with its own headline card. For "A separate reel for each story", call make_reel once per story instead.'),

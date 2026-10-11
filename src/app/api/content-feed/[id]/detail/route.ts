@@ -22,7 +22,7 @@ import {
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
-import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
+import { staleVideoCarouselReason, videoCarouselSourceWaiting } from '@/lib/clip-reel/video-carousel-source'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
@@ -487,7 +487,13 @@ export async function GET(
     // ENG-1179 — slide 1 is a video: the card plays it, then shows the slides.
     videoCarousel: isVideoCarouselContent(row.content),
     // Its carousel rejected or re-rendered since: the copy is stale and will not post (the publisher refuses too).
-    videoCarouselStale: isVideoCarouselContent(row.content) ? await staleVideoCarouselReason(service, row as never) : null,
+    // ENG-1215 — before its own approval, a carousel still waiting for review is not stale: approving this approves both.
+    videoCarouselStale: isVideoCarouselContent(row.content)
+      ? await staleVideoCarouselReason(service, row as never, { beforeApproval: row.review_status === 'pending_review' || row.review_status === 'draft' })
+      : null,
+    videoCarouselApprovesCarousel: isVideoCarouselContent(row.content) && (row.review_status === 'pending_review' || row.review_status === 'draft')
+      ? await videoCarouselSourceWaiting(service, row as never)
+      : false,
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],
     renderRun,

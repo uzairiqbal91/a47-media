@@ -8,6 +8,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
+import { INTERVIEW_TRANSCRIPT_PREFIX } from '@/lib/agent/clarifying-questions'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
 import { dispatchChatReel, dispatchSlideshow } from '@/lib/clip-reel/reel-dispatch'
@@ -45,9 +46,41 @@ export async function executeMakeReel(
   const loneStory = Array.isArray(args.stories) && args.stories.length === 1 && typeof args.stories[0] === 'string' ? (args.stories[0] as string).trim() : ''
   const story = typeof args.story === 'string' && args.story.trim() ? args.story.trim() : loneStory
   const offeredUrl = typeof args.post_url === 'string' && args.post_url.trim() ? args.post_url.trim() : null
-  // A link counts only if the PERSON pasted it in this conversation (staging, 9 Oct: the model
-  // supplied an Instagram link nobody gave). Any other link is ignored and the story is searched.
-  const postUrl = offeredUrl && await operatorPasted(service, conversationId, offeredUrl) ? offeredUrl : null
+  // ENG-1236 — the video comes from the operator's OWN message for this turn, read here, never from
+  // the model's argument alone (production, 11 Oct: the model dropped a pasted Instagram link, so the
+  // reel searched other clips; then it carried that old link into a new request).
+  const turn = taskId ? await readTurnMessage(service, taskId, scope.workspaceId) : null
+  if (turn?.readFailed) {
+    return { success: false, error: 'The operator\'s message could not be read, so no reel was started and nothing was charged. Try make_reel again.' }
+  }
+  const askingRoundup = Array.isArray(args.stories) && args.stories.length >= 2
+  // A roundup searches each story itself: no link of this message is pressed on it (review of #1592).
+  const turnLinks = turn && !askingRoundup ? pastedVideoLinks(turn.message) : []
+  const offeredKey = offeredUrl ? postKey(offeredUrl) : null
+  const named = turnLinks.find((link) => offeredKey !== null && postKey(link) === offeredKey) ?? null
+  // Each link of this message makes one reel: a second call in the same turn ("a reel from this link,
+  // and another about the Metro story") gets the next unused link, or none and is searched (review of #1592).
+  const unused = !named && !offeredUrl && turnLinks.length > 0 && turn
+    ? await firstUnusedTurnLink(service, conversationId, turn.createdAt, turnLinks)
+    : null
+  let postUrl: string | null
+  if (named || unused) {
+    // A link in this message is the source, whatever the model passed. Never a search.
+    postUrl = named ?? unused
+  } else if (offeredUrl && turnLinks.length > 0) {
+    // The model named a link that is not in this message: the message's own link wins.
+    postUrl = turnLinks[0]
+  } else if (offeredUrl && await operatorPasted(service, conversationId, offeredUrl)) {
+    // A link the operator pasted EARLIER, and none in this message: used only once they answered our
+    // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
+    // An unreadable turn (no task row) asks too: never fails open.
+    const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
+    if (!answered) return { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl) }
+    postUrl = offeredUrl
+  } else {
+    // A link nobody pasted (staging, 9 Oct: an Instagram link nobody gave) is ignored: the story is searched.
+    postUrl = null
+  }
   const style = typeof args.style === 'string' && args.style.trim() ? args.style.trim() : null
   // ENG-1183 — a roundup: the operator chose "one roundup reel" for several stories.
   const stories = Array.isArray(args.stories) ? (args.stories as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim() !== '').map((s) => s.trim()) : []
@@ -136,9 +169,138 @@ export async function executeMakeReel(
       reelId,
       status: 'started',
       // A lost hand-off is picked up by the minute sweep; the operator need not ask again.
-      note: handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`,
+      note: `${sourceSentence(postUrl, roundup)} ${handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`}`,
     },
   }
+}
+
+/**
+ * ENG-1236 (staging, 11 Oct) — what this reel is made from, said first, so the agent tells the operator
+ * the truth: it once said "using the earlier TikTok clip" for a reel that was searched. PURE.
+ */
+export function sourceSentence(postUrl: string | null, roundup: readonly string[] | null): string {
+  if (roundup) return `Made from a search for each of the ${roundup.length} stories (no video link was used).`
+  return postUrl
+    ? `Made from the video the operator pasted: ${postUrl}.`
+    : 'Made from a SEARCH for the story: no video link was used, so do not tell the operator it uses a video they sent.'
+}
+
+/** ENG-1236 — the Instagram, TikTok and X video links in the operator's words, in order, once each. PURE. */
+export function pastedVideoLinks(text: string): string[] {
+  const links: string[] = []
+  for (const raw of text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? []) {
+    // A link at the end of a sentence or in brackets keeps none of the punctuation around it.
+    const url = raw.replace(/[.,;:!?)\]}>]+$/, '')
+    const target = classifyReelSourceUrl(url)
+    if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x')) continue
+    const key = postKey(url)
+    if (key && !links.some((link) => postKey(link) === key)) links.push(url)
+  }
+  return links
+}
+
+/** ENG-1236 — what the model asks when only an EARLIER link is in play. PURE. */
+export function askWhichVideo(url: string): string {
+  return 'Nothing was started or charged. The operator\'s latest message has no video link, but they pasted one earlier. '
+    + `Ask them with ask_operator: "Should I make the reel from the video you pasted earlier (${url}), or search for a clip of the story?" `
+    + 'Then call make_reel again: with that link in post_url if they choose it, or with only the story if they want a search.'
+}
+
+/** This turn's message (the operator's words for it) and when it was sent. `readFailed` is never read as "no link". */
+export async function readTurnMessage(service: SupabaseClient, taskId: string, workspaceId: string): Promise<{ message: string; createdAt: string | null; readFailed: boolean } | null> {
+  const { data, error } = await service
+    .from('agent_tasks')
+    .select('created_at, message:input->>message')
+    .eq('id', taskId)
+    .eq('workspace_id', workspaceId)
+    .maybeSingle()
+  if (error) return { message: '', createdAt: null, readFailed: true }
+  if (!data) return null
+  const row = data as { message?: unknown; created_at?: string | null }
+  return { message: typeof row.message === 'string' ? row.message : '', createdAt: row.created_at ?? null, readFailed: false }
+}
+
+/**
+ * ENG-1236 — whether the operator was asked about this very link (the question `askWhichVideo` has the
+ * agent put, which names the link) and answered: an answered question in THIS turn (ask_operator pauses
+ * and resumes the same task; its question and answer are one transcript row, review of #1592), or the
+ * agent's last words before this turn (asked in plain text, answered in a new message).
+ */
+export async function askedAboutLink(service: SupabaseClient, input: { conversationId: string | null; taskId: string; before: string | null; url: string }): Promise<boolean> {
+  const key = postKey(input.url)
+  if (!key) return false
+  const path = key.slice(key.indexOf('/'))
+  const names = (rows: unknown) => Array.isArray(rows) && (rows as Array<{ content?: unknown }>).some((row) => typeof row.content === 'string' && row.content.toLowerCase().includes(path))
+  const { data: answered, error } = await service
+    .from('agent_messages')
+    .select('content, created_at')
+    .eq('task_id', input.taskId)
+    .eq('message_type', 'structured_choice')
+    .like('content', `${INTERVIEW_TRANSCRIPT_PREFIX}%`)
+    .order('created_at', { ascending: false })
+    .limit(5)
+  if (!error && names(answered)) return true
+  // Staging, 11 Oct — the model asks "Use the PCB video you pasted earlier, or search?" without the
+  // link, the transcript row lands after the next call, and a tool row's outcome is filled in late
+  // (all three seen in runtime logs). The question's own row is marked answered the moment the operator
+  // answers: a question of THIS turn about an earlier/pasted video, answered, is the answer we asked for.
+  const { data: questions, error: questionsError } = await service
+    .from('agent_task_questions')
+    .select('questions')
+    .eq('task_id', input.taskId)
+    .eq('status', 'answered')
+    .limit(5)
+  if (!questionsError && Array.isArray(questions) && questions.some((row) => asksAboutEarlierVideo((row as { questions?: unknown }).questions, path))) {
+    // …and the operator chose the earlier video, not a search (their answer, stored the moment they gave it).
+    const { data: inputs, error: inputsError } = await service
+      .from('agent_task_inputs')
+      .select('content')
+      .eq('task_id', input.taskId)
+      .order('created_at', { ascending: false })
+      .limit(3)
+    if (!inputsError && Array.isArray(inputs) && inputs.some((row) => choseEarlierVideo((row as { content?: unknown }).content))) return true
+  }
+  if (!input.conversationId || !input.before) return false
+  const { data: earlier, error: earlierError } = await service
+    .from('agent_messages')
+    .select('content')
+    .eq('conversation_id', input.conversationId)
+    .eq('role', 'agent')
+    .lt('created_at', input.before)
+    .order('created_at', { ascending: false })
+    .limit(3)
+  return !earlierError && names(earlier)
+}
+
+/** ENG-1236 — whether an ask_operator question set asks about an earlier/pasted video (or names its link). PURE. */
+export function asksAboutEarlierVideo(questions: unknown, linkPath: string): boolean {
+  const texts = (Array.isArray(questions) ? questions : []).map((q) => (typeof (q as { question?: unknown })?.question === 'string' ? (q as { question: string }).question.toLowerCase() : ''))
+  return texts.some((text) => text.includes(linkPath) || /\b(earlier|pasted|previous|before|same)\b/.test(text))
+}
+
+/** ENG-1236 — whether the operator's answers chose the earlier video (an answer that is not a search). PURE. */
+export function choseEarlierVideo(content: unknown): boolean {
+  const answers = (content as { answers?: unknown } | null)?.answers
+  return Array.isArray(answers) && answers.some((entry) => {
+    const answer = typeof (entry as { answer?: unknown })?.answer === 'string' ? (entry as { answer: string }).answer.toLowerCase() : ''
+    return answer !== '' && !/\bsearch|find (another|a different|a new)|different clip|another clip/.test(answer)
+  })
+}
+
+/** ENG-1236 — the first of this message's links no reel of this turn has taken yet, or null. */
+export async function firstUnusedTurnLink(service: SupabaseClient, conversationId: string | null, since: string | null, links: readonly string[]): Promise<string | null> {
+  if (!conversationId || !since) return links[0] ?? null
+  const { data, error } = await service
+    .from('editorial_reels')
+    .select('chat_request')
+    .eq('conversation_id', conversationId)
+    .gte('created_at', since)
+  // Unreadable: the first link (the operator's own), never a search.
+  if (error || !Array.isArray(data)) return links[0] ?? null
+  const used = new Set((data as Array<{ chat_request?: { postUrl?: unknown } | null }>)
+    .map((row) => (typeof row.chat_request?.postUrl === 'string' ? postKey(row.chat_request.postUrl) : null))
+    .filter((k): k is string => Boolean(k)))
+  return links.find((link) => !used.has(postKey(link) ?? '')) ?? null
 }
 
 /** The part of a post link that names the post (its path), lower-cased, for matching what was pasted. PURE. */

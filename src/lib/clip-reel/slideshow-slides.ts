@@ -4,6 +4,17 @@
  */
 export const SLIDESHOW_MAX_SLIDES = 12
 
+/**
+ * ENG-1233 — a MORNING slideshow needs at least this many real photos (Andre, 11 Oct): a painted
+ * carousel with one real photo became 8 s of a single still. AI-painted slides never fill one.
+ */
+export const MORNING_SLIDESHOW_MIN_PHOTOS = 3
+
+/** Why a morning slideshow was not made: too few real photos. PURE. */
+export function tooFewPhotosReason(count: number): string {
+  return `it has only ${count} real photo${count === 1 ? '' : 's'} (a slideshow needs at least ${MORNING_SLIDESHOW_MIN_PHOTOS}), so no slideshow was made`
+}
+
 export interface SlideshowSlide {
   /** The slide's photo WITHOUT its text (the real photo, else the clean background). */
   photoUrl: string

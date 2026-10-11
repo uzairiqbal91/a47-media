@@ -28,6 +28,7 @@ import { pickCoverFrame } from './reel-cover'
 import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
 import { getCandidate } from './candidate-store'
 import { cropClip, shiftBands } from './clean-copy'
+import { CAN_TAKE_VIDEO } from './video-carousel-source'
 import { loadReelBranding } from './reel-brand'
 import { plannerTemplateFor } from './reel-style-recipe'
 import { resolveReelStyle } from './reel-style-store'
@@ -145,7 +146,9 @@ export type VideoCarouselOutcome = { ok: true; contentOutputId: string } | { ok:
 export function videoCarouselRefusal(carousel: { review_status: string; generated_image_urls: string[] | null; content?: unknown }): string | null {
   // A video we made (a reel, a slideshow, another video carousel) has no slides of its own to add.
   if (isMadeVideoKind((carousel.content as { kind?: unknown } | null)?.kind)) return 'Only a carousel can take a reel as slide 1.'
-  if (carousel.review_status !== 'approved' && carousel.review_status !== 'published') return 'Only an approved carousel can take a video. Approve it first.'
+  // ENG-1215 — a carousel still waiting for review may take one too: approving the video carousel
+  // approves it as well, after its own checks (`carouselApprovedWithVideo`).
+  if (!CAN_TAKE_VIDEO.includes(carousel.review_status)) return 'This carousel was rejected, so it cannot take a video.'
   const slides = carousel.generated_image_urls ?? []
   if (slides.length === 0) return 'This carousel has no finished slides yet.'
   if (slides.length > VIDEO_CAROUSEL_MAX_SLIDES) return `Instagram takes 10 items, so a carousel of ${slides.length} slides has no room for a video. Use one of ${VIDEO_CAROUSEL_MAX_SLIDES} slides or fewer.`

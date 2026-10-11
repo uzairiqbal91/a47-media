@@ -136,6 +136,10 @@ export function actionPickPrompt(storyPoint: string, count: number): string {
     'Pick the ONE frame that shows the main action itself, as it happens: for sport, the shot, goal, catch, wicket or six',
     '(the hit, the kick or the ball in play), not the celebration, the replay graphic, the crowd or a player resting afterwards;',
     'otherwise, a clear view of who or what the story is about. Ignore any headline card or text drawn on the frames.',
+    // ENG-1231 — frames placed between subtitle cues often land on a pause: on staging reel 1914e143 (10 Oct)
+    // the look picked the speaker mid-blink.
+    'A frame where the main person\'s eyes are closed or half-closed (a blink), their face is turned away or their mouth is caught',
+    'in an awkward half-word is a poor cover: prefer a frame of the same moment where their face is clear and their eyes are open.',
     'When two frames show it equally well, pick the sharper one.',
     'Reply with JSON only: {"frame": 3}. If no frame shows it: {"frame": null}.',
   ].join('\n')

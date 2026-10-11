@@ -314,3 +314,20 @@ describe('publish settlement (ENG-534)', () => {
     expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing' })
   })
 })
+
+describe('ENG-1234 — a video carousel posted in place of its carousel is the post settled', () => {
+  it('reads the video carousel\'s post and marks it AND the carousel it replaced published (never offered again)', async () => {
+    const db = buildDb({
+      plans: [executing()],
+      items: [publishing({ material: { posted_piece: 'vc-1' } })],
+      contentOutputs: [{ id: 'vc-1', client_workspace_id: 'ws-1', review_status: 'approved' }, { id: 'out-1', client_workspace_id: 'ws-1', review_status: 'approved' }],
+      // Only the video carousel was posted: the carousel's own id has no post row.
+      posts: [post({ content_output_id: 'vc-1', status: 'completed', url: 'https://instagram.com/p/vc' })],
+    })
+    const summary = await runPublishSettlement(await buildContext(db))
+    expect(summary).toMatchObject({ published: 1 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'published', published_url: 'https://instagram.com/p/vc' })
+    expect(db.row('content_outputs', 'vc-1')).toMatchObject({ review_status: 'published' })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'published' })
+  })
+})

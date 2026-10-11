@@ -80,7 +80,10 @@ export type CalendarPlanItemRow = Pick<
   | 'content_output_id'
   | 'published_at'
   | 'published_url'
->
+> & {
+  /** ENG-1234 — the video carousel the slot posted in this carousel's place (`material->>posted_piece`). */
+  posted_piece?: string | null
+}
 
 export interface CalendarPostRow {
   id: string
@@ -102,7 +105,7 @@ export interface CalendarOutputRow {
 }
 
 const PLAN_ITEM_COLUMNS =
-  'id, kind, decision, swapped_from_item_id, position, headline, slot_at, execution_status, content_output_id, published_at, published_url'
+  'id, kind, decision, swapped_from_item_id, position, headline, slot_at, execution_status, content_output_id, published_at, published_url, posted_piece:material->>posted_piece'
 const POST_COLUMNS = 'id, content_output_id, platform, status, url, updated_at, content_outputs!inner(client_workspace_id)'
 // `content->>…` reads the two keys a clip reel's poster needs without pulling the whole `content` body.
 const OUTPUT_COLUMNS =
@@ -184,8 +187,11 @@ export function buildCalendarEntries(input: BuildCalendarEntriesInput): ClientCa
     if (item.execution_status === 'cancelled' || !item.slot_at) continue
     const outputId = item.content_output_id
     const output = outputId ? input.outputs.get(outputId) ?? null : null
-    const piecePosts = outputId ? [...(postsByPiece.get(outputId)?.values() ?? [])] : []
+    // ENG-1234 — the piece the slot posted: its video carousel, when that replaced the carousel.
+    const postedId = item.posted_piece || outputId
+    const piecePosts = postedId ? [...(postsByPiece.get(postedId)?.values() ?? [])] : []
     if (outputId) covered.add(outputId)
+    if (postedId) covered.add(postedId)
 
     const completed = piecePosts.find((post) => post.status === 'completed') ?? null
     const latest = latestPost(piecePosts)
@@ -337,7 +343,7 @@ export async function loadClientCalendar(
   const items = (effectivePicksFromItems(rawItems as unknown as DailyPlanItemRow[]) as unknown as CalendarPlanItemRow[])
     .filter((item) => item.execution_status !== 'cancelled')
 
-  const itemOutputIds = new Set(items.map((item) => item.content_output_id).filter((id): id is string => !!id))
+  const itemOutputIds = new Set(items.flatMap((item) => [item.content_output_id, item.posted_piece ?? null]).filter((id): id is string => !!id))
   const orphanPostIds = [
     ...new Set(
       posts
@@ -424,6 +430,17 @@ async function readPlannedElsewhere(
     }
     for (const row of (data ?? []) as { content_output_id: string | null }[]) {
       if (row.content_output_id) planned.add(row.content_output_id)
+    }
+    // ENG-1234 — a video carousel an item outside the window posted in its carousel's place.
+    const { data: replaced, error: replacedError } = await client
+      .from('daily_plan_items')
+      .select('posted_piece:material->>posted_piece')
+      .eq('client_workspace_id', workspaceId)
+      .in('material->>posted_piece', ids100)
+      .limit(ID_CHUNK * 2)
+    if (replacedError && !isMissingTable(replacedError)) throw new Error(`daily_plan_items read failed: ${replacedError.message}`)
+    for (const row of (replaced ?? []) as { posted_piece: string | null }[]) {
+      if (row.posted_piece) planned.add(row.posted_piece)
     }
   }
   return planned

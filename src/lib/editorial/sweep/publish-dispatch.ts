@@ -13,6 +13,7 @@ import {
   type PublishRefusalCode,
 } from '@/lib/social/publish-headless'
 
+import { approvedVideoCarouselFor, fallsBackToCarousel, isCarouselStory, writePostedPiece } from '@/lib/editorial/video-carousel-swap'
 import { approverFor, checksHoldAtSlot } from './approve-from-plan'
 import {
   loadSweepItems,
@@ -55,6 +56,8 @@ const MAX_DUE_SCANNED = 100
 
 export interface PublishDispatchDeps {
   publish?: typeof publishContentOutputHeadless
+  /** ENG-1234 — the approved video carousel that replaces a carousel at its slot. Test seam. */
+  videoCarouselFor?: typeof approvedVideoCarouselFor
 }
 
 export interface PublishDispatchSummary {
@@ -143,7 +146,7 @@ export async function runPublishDispatch(
 
   for (const entry of due) {
     if (sliceSpent(ctx, 'publish')) break
-    const outcome = await dispatchOne(ctx, entry, publish)
+    const outcome = await dispatchOne(ctx, entry, publish, deps.videoCarouselFor ?? approvedVideoCarouselFor)
     await ctx.ledger.note(
       {
         routineId: entry.routine.id,
@@ -170,6 +173,7 @@ async function dispatchOne(
   ctx: SweepContext,
   entry: SweepItem,
   publish: typeof publishContentOutputHeadless,
+  videoCarouselFor: typeof approvedVideoCarouselFor,
 ): Promise<DispatchOutcome> {
   const { item, plan, routine } = entry
 
@@ -210,6 +214,11 @@ async function dispatchOne(
     return holdItem(ctx, entry, reason, ['made'], { blockers: checksHold })
   }
 
+  // ENG-1234 — a video carousel a person approved for this carousel story posts INSTEAD of it, at its
+  // slot (never both). Not approved by now, or stale: the plain carousel posts on time.
+  const replacement = isCarouselStory(item)
+    ? await videoCarouselFor(ctx.service, plan.client_workspace_id, item.content_output_id)
+    : null
   const claimed = await transitionItemExecution(ctx.service, {
     itemId: item.id,
     from: ['made'],
@@ -217,29 +226,44 @@ async function dispatchOne(
     patch: { publish_scheduled_at: ctx.now.toISOString() },
   })
   if (!claimed) return 'lost_claim'
+  // The piece posted is recorded (or an old record cleared) before anything is sent: the settlement
+  // reads it. A write that cannot land puts the item back for the next tick rather than risk a mismatch.
+  if (!(await writePostedPiece(ctx.service, item.id, replacement))) {
+    await transitionItemExecution(ctx.service, { itemId: item.id, from: ['publishing'], to: 'made', patch: { publish_scheduled_at: null } })
+    return 'lost_claim'
+  }
+
+  const publishPiece = (contentOutputId: string) => publish(ctx.service, {
+    contentOutputId,
+    workspaceId: plan.client_workspace_id,
+    platform: PLATFORM,
+    // The HUMAN whose decision authorises this: the client who answered this pick, else whoever
+    // confirmed the day, else — for a silence confirmation — the routine's owner. The same
+    // resolution the approval stamp used, from the same helper, so the two can never disagree.
+    actorUserId: approverFor(item, plan, routine),
+    // The account the post is BOOKED to. Always the routine owner: a client who confirms someone
+    // else's plan must not become the publisher of record.
+    publisherUserId: routine.owner_user_id,
+    placement: item.format_delivered === 'clip_reel' ? 'reels' : 'timeline',
+    reason: {
+      kind: 'daily_routine',
+      planId: plan.id,
+      planItemId: item.id,
+      // ENG-1072 — a piece a person approved on its own (a refreshed story) is a human decision.
+      decisionKind: item.decided_by ? 'human' : plan.confirmation_kind ?? 'silence',
+    },
+  })
 
   let result: PublishHeadlessResult
+  let replacementRefused: string | null = null
   try {
-    result = await publish(ctx.service, {
-      contentOutputId: item.content_output_id,
-      workspaceId: plan.client_workspace_id,
-      platform: PLATFORM,
-      // The HUMAN whose decision authorises this: the client who answered this pick, else whoever
-      // confirmed the day, else — for a silence confirmation — the routine's owner. The same
-      // resolution the approval stamp used, from the same helper, so the two can never disagree.
-      actorUserId: approverFor(item, plan, routine),
-      // The account the post is BOOKED to. Always the routine owner: a client who confirms someone
-      // else's plan must not become the publisher of record.
-      publisherUserId: routine.owner_user_id,
-      placement: item.format_delivered === 'clip_reel' ? 'reels' : 'timeline',
-      reason: {
-        kind: 'daily_routine',
-        planId: plan.id,
-        planItemId: item.id,
-        // ENG-1072 — a piece a person approved on its own (a refreshed story) is a human decision.
-        decisionKind: item.decided_by ? 'human' : plan.confirmation_kind ?? 'silence',
-      },
-    })
+    result = await publishPiece(replacement ?? item.content_output_id)
+    if (replacement && !result.ok && fallsBackToCarousel(result.refusal.code, result.submitted)) {
+      // ENG-1234 — the video carousel itself was refused before anything was sent: the plain carousel
+      // posts. Only if the record is cleared first (else the item waits as refused below).
+      replacementRefused = result.refusal.code
+      if (await writePostedPiece(ctx.service, item.id, null)) result = await publishPiece(item.content_output_id)
+    }
   } catch (error) {
     // A THROW is not a refusal. We do not know whether `createPost` was reached, so the row stays
     // `publishing` and the lost-submission observer decides. Never retry here.
@@ -278,6 +302,9 @@ async function dispatchOne(
         decision_kind: plan.confirmation_kind,
         sources_omitted: result.sourcesOmitted,
         headline: item.headline,
+        // ENG-1234 — which piece went out, and why a video carousel did not.
+        ...(replacement && !replacementRefused ? { posted_piece: replacement } : {}),
+        ...(replacementRefused ? { video_carousel_refused: replacementRefused } : {}),
       },
     })
     return 'dispatched'

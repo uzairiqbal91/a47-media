@@ -13,6 +13,11 @@
  * ENG-1177 — the cover shows the main action: the frame at the moment the watch named comes first
  * (sharpness only breaks a tie), and when that moment is not in the reel a look picks the frame that
  * shows it; sharpness alone decides only when there is no look.
+ *
+ * ENG-1231 — the look always gets frames to choose among: when subtitles cover all but one of the
+ * evenly spaced samples (reel 7ec20986, 10 Oct: the one clear sample, a soft helmet close-up, won
+ * without a look while the shot itself sat 5 s away), the samples go into the gaps between the
+ * subtitles instead.
  */
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -54,6 +59,40 @@ export function coverTimesNear(preferSeconds: number, durationSeconds: number): 
   const hi = Math.max(lo, durationSeconds - EDGE_SECONDS)
   const times = [-1, -0.5, 0, 0.5, 1].map((d) => Math.round(Math.min(hi, Math.max(lo, preferSeconds + d)) * 100) / 100)
   return [...new Set(times)]
+}
+
+/** A subtitle span is avoided this far either side (a cue's edge is not frame-exact). */
+const SUBTITLE_MARGIN_SECONDS = 0.05
+/** A gap between subtitles narrower than about a frame is no gap. */
+const MIN_GAP_SECONDS = 0.04
+
+/**
+ * ENG-1231 — sample times in the gaps the subtitles leave: one in each gap, spread across the reel
+ * when there are more gaps than samples, and the rest shared among the widest gaps. Empty when
+ * there is no gap. PURE.
+ */
+export function coverTimesBetween(durationSeconds: number, avoid: ReadonlyArray<{ from: number; to: number }>, samples = COVER_SAMPLES): number[] {
+  const lo = Math.min(EDGE_SECONDS, durationSeconds / 2)
+  const hi = Math.max(lo, durationSeconds - EDGE_SECONDS)
+  const spans = avoid.map((span) => ({ from: span.from - SUBTITLE_MARGIN_SECONDS, to: span.to + SUBTITLE_MARGIN_SECONDS })).sort((a, b) => a.from - b.from)
+  const gaps: Array<{ from: number; to: number; count: number }> = []
+  let at = lo
+  for (const span of spans) {
+    if (span.from > at) gaps.push({ from: at, to: Math.min(span.from, hi), count: 1 })
+    at = Math.max(at, span.to)
+  }
+  if (at < hi) gaps.push({ from: at, to: hi, count: 1 })
+  const open = gaps.filter((gap) => gap.to - gap.from >= MIN_GAP_SECONDS)
+  if (open.length === 0 || samples < 1) return []
+  const chosen = open.length > samples
+    ? [...new Set(Array.from({ length: samples }, (_, i) => Math.round((samples === 1 ? 0.5 : i / (samples - 1)) * (open.length - 1))))].map((i) => open[i])
+    : open
+  for (let extra = samples - chosen.length; extra > 0; extra -= 1) {
+    const widest = chosen.reduce((best, gap) => ((gap.to - gap.from) / (gap.count + 1) > (best.to - best.from) / (best.count + 1) ? gap : best))
+    widest.count += 1
+  }
+  const times = chosen.flatMap((gap) => Array.from({ length: gap.count }, (_, j) => gap.from + ((j + 1) * (gap.to - gap.from)) / (gap.count + 1)))
+  return [...new Set(times.map((t) => Math.round(t * 100) / 100))]
 }
 
 /** Sharpness and flatness of one frame. Exported for tests. */
@@ -133,10 +172,13 @@ export async function pickCoverFrame(
   // ENG-1177 — the main action first; the whole reel only when none of those frames will do.
   const near = typeof preferSeconds === 'number' && preferSeconds >= 0 && preferSeconds <= durationSeconds ? coverTimesNear(preferSeconds, durationSeconds) : []
   // ENG-1180 — never a frame with a subtitle on it, unless every sample has one.
-  const clear = (t: number) => !avoid.some((span) => t >= span.from - 0.05 && t <= span.to + 0.05)
+  const clear = (t: number) => !avoid.some((span) => t >= span.from - SUBTITLE_MARGIN_SECONDS && t <= span.to + SUBTITLE_MARGIN_SECONDS)
   const nearClear = near.filter(clear)
   const samples = coverSampleTimes(durationSeconds)
-  const samplesClear = samples.filter(clear)
+  const evenClear = samples.filter(clear)
+  // ENG-1231 — fewer than two clear samples leaves the look nothing to choose: sample the gaps.
+  const between = evenClear.length < 2 && avoid.length > 0 ? coverTimesBetween(durationSeconds, avoid).filter(clear) : []
+  const samplesClear = between.length > evenClear.length ? between : evenClear
   const anyClear = nearClear.length + samplesClear.length > 0
   let fallback: number | null = null
   let index = 0

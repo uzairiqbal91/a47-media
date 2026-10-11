@@ -424,7 +424,7 @@ describe('ENG-1221 — a pasted X video cites its post text only, never mixed wi
     expect(fetchXPostMock).toHaveBeenCalledTimes(1)
   })
 
-  it('stores the post text alone: no speech, neither label, and no video class', async () => {
+  it('stores the post text alone: no speech, neither label, and the typed-words class (ENG-1228)', async () => {
     const read = await readOperatorUrl(X_VIDEO, { videoReader: productionReader() })
     expect(read.ok).toBe(true)
     if (!read.ok) return
@@ -433,7 +433,8 @@ describe('ENG-1221 — a pasted X video cites its post text only, never mixed wi
     expect(source.excerpt).not.toContain(SPOKEN)
     expect(source.excerpt).not.toContain(VIDEO_CAPTION_LABEL)
     expect(source.excerpt).not.toContain(VIDEO_SPOKEN_LABEL)
-    expect(source.sourceClass).toBeUndefined()
+    // ENG-1228 — the poster's typed words, the same class as a Threads post: never `video`.
+    expect(source.sourceClass).toBe('video_captions')
     expect(source.candidate.title).toBe('@a16z on X')
     expect(source.candidate.source_name).toBe('@a16z')
     expect(source.candidate.operator_pinned).toBe(true)
@@ -447,7 +448,8 @@ describe('ENG-1221 — a pasted X video cites its post text only, never mixed wi
     // The one excerpt the writer, the stored source and the claim gate share.
     expect(cited.excerpt).toBe(POST_TEXT)
     const block = buildSourceBlock(cited, cited.excerpt)
-    expect(block).not.toContain('Note:')
+    // ENG-1228 — the written-post rule, never the spoken-video one.
+    expect(block).toContain('what the post says in writing')
     expect(block).not.toMatch(/on camera|transcript/i)
     expect(block).toContain(POST_TEXT)
   })
