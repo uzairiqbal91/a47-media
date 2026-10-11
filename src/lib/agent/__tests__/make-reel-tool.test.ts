@@ -219,7 +219,9 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
   /** This task's answered ask_operator transcripts (question + answer, one row). */
   const transcripts: string[] = []
   /** This task's answered ask_operator questions (`agent_task_questions`, marked at the answer). */
-  const answeredQuestions: Array<{ answered_at: string }> = []
+  const answeredQuestions: Array<{ questions: Array<{ question: string }> }> = []
+  /** This task's operator answers (`agent_task_inputs`). */
+  const taskInputs: Array<{ content: { answers: Array<{ answer: string }> } }> = []
   /** This task's make_reel calls that were refused (their tool_call rows). */
   const refusedCalls: Array<{ created_at: string }> = []
   /** The reels already made in this conversation this turn. */
@@ -235,7 +237,6 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
         chain.eq = (col: string, val: unknown) => { if (col === 'role') role = String(val); if (col === 'message_type') type = String(val); return chain }
         chain.maybeSingle = async () => {
           if (table === 'agent_tasks') return turn.fail ? { data: null, error: { message: 'down' } } : { data: { created_at: turn.createdAt, message: turn.message }, error: null }
-          if (table === 'agent_task_questions') return { data: answeredQuestions[0] ?? null, error: null }
           return { data: null, error: null }
         }
         chain.insert = (row: Record<string, unknown>) => {
@@ -245,6 +246,7 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
         chain.then = (resolve: (v: unknown) => unknown) => resolve({
           data: table === 'editorial_reels'
             ? reels
+            : table === 'agent_task_questions' ? answeredQuestions : table === 'agent_task_inputs' ? taskInputs
             : type === 'tool_call'
               ? refusedCalls
               : (type === 'structured_choice' ? transcripts : role === 'agent' ? agentMessages : userMessages).map((content) => ({ content, created_at: '2026-10-11T09:14:48Z' })),
@@ -264,6 +266,7 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     reels.length = 0
     refusedCalls.length = 0
     answeredQuestions.length = 0
+    taskInputs.length = 0
   })
 
   it('the production message: the model passed no link, the pasted one is used and no search runs', async () => {
@@ -301,25 +304,18 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
   })
 
-  it('staging, 11 Oct: the question did not name the link ("Use your earlier TikTok video"); a refused make_reel this turn, then the answer, lets it through', async () => {
-    turn.message = 'New request: make me a reel about Maaz Sadaqat\'s no-look six.'
+  it('staging, 11 Oct: the question did not name the link and the transcript lands late — the answered question row and the answer let it through', async () => {
+    turn.message = 'Make another reel of that same PCB video for the highlights story.'
     userMessages.push(`Make a reel from this video: ${IG}`)
-    transcripts.push('Asked and answered:\n- Use your earlier TikTok video for this reel, or search for a clip? → Use the earlier TikTok video')
-    // No refusal recorded this turn: an answer to some other question does not let an old link through.
-    expect((await executeMakeReel({ story: 'Maaz six', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).data).toMatchObject({ needsOperatorChoice: true })
-    refusedCalls.push({ created_at: '2026-10-11T09:04:38Z' })
-    const result = await executeMakeReel({ story: 'Maaz six', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
-    expect(result.success).toBe(true)
-    expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
-  })
-
-  it('staging, 11 Oct (second run): the transcript row not written yet, the question row marked answered after the refusal lets it through', async () => {
-    turn.message = 'Now make a second reel of that same video for the match-report story.'
-    userMessages.push(`Make a reel from this video: ${IG}`)
-    refusedCalls.push({ created_at: '2026-10-11T10:11:37Z' })
-    expect((await executeMakeReel({ story: 'match report', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).data).toMatchObject({ needsOperatorChoice: true })
-    answeredQuestions.push({ answered_at: '2026-10-11T10:12:37Z' })
-    const result = await executeMakeReel({ story: 'match report', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    // Asked, not yet answered: asked again.
+    expect((await executeMakeReel({ story: 'highlights', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).data).toMatchObject({ needsOperatorChoice: true })
+    answeredQuestions.push({ questions: [{ question: 'Use the PCB video you pasted earlier, or search for another clip?' }] })
+    // Answered "search": the earlier link is never used.
+    taskInputs.push({ content: { answers: [{ answer: 'Search for another clip' }] } })
+    expect((await executeMakeReel({ story: 'highlights', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).data).toMatchObject({ needsOperatorChoice: true })
+    taskInputs.length = 0
+    taskInputs.push({ content: { answers: [{ answer: 'Use the earlier PCB video' }] } })
+    const result = await executeMakeReel({ story: 'highlights', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(result.success).toBe(true)
     expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
   })

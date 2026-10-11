@@ -75,8 +75,6 @@ export async function executeMakeReel(
     // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
     // An unreadable turn (no task row) asks too: never fails open.
     const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
-    // ENG-1236 diagnostic (staging, 11 Oct): why an answered "which video?" question still reads unanswered.
-    if (!answered) console.warn('[make_reel] earlier link not yet answered', { taskId, conversationId, hasTurn: turn !== null, turnCreatedAt: turn?.createdAt ?? null })
     if (!answered) return { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl) }
     postUrl = offeredUrl
   } else {
@@ -242,36 +240,25 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
     .order('created_at', { ascending: false })
     .limit(5)
   if (!error && names(answered)) return true
-  // Staging, 11 Oct — the model asked "Use your earlier TikTok video, or search?" without the link in
-  // the question. The server-side mark instead: a make_reel call of THIS turn was refused (the only
-  // refusal that sends an earlier operator-pasted link to a question), and a question was answered after it.
-  // Staging, 11 Oct (second run) — the transcript row lands too late for the call that follows the
-  // answer; the question's own row is marked answered the moment the operator answers.
-  const { data: question } = await service
+  // Staging, 11 Oct — the model asks "Use the PCB video you pasted earlier, or search?" without the
+  // link, the transcript row lands after the next call, and a tool row's outcome is filled in late
+  // (all three seen in runtime logs). The question's own row is marked answered the moment the operator
+  // answers: a question of THIS turn about an earlier/pasted video, answered, is the answer we asked for.
+  const { data: questions, error: questionsError } = await service
     .from('agent_task_questions')
-    .select('answered_at')
+    .select('questions')
     .eq('task_id', input.taskId)
     .eq('status', 'answered')
-    .order('answered_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-  const transcriptAt = !error && Array.isArray(answered) && answered.length > 0 ? (answered[0] as { created_at?: string }).created_at ?? null : null
-  const questionAt = (question as { answered_at?: string | null } | null)?.answered_at ?? null
-  const latestAnswer = [transcriptAt, questionAt].filter((at): at is string => Boolean(at)).sort().pop() ?? null
-  if (latestAnswer) {
-    const { data: refused, error: refusedError } = await service
-      .from('agent_messages')
-      .select('created_at')
+    .limit(5)
+  if (!questionsError && Array.isArray(questions) && questions.some((row) => asksAboutEarlierVideo((row as { questions?: unknown }).questions, path))) {
+    // …and the operator chose the earlier video, not a search (their answer, stored the moment they gave it).
+    const { data: inputs, error: inputsError } = await service
+      .from('agent_task_inputs')
+      .select('content')
       .eq('task_id', input.taskId)
-      .eq('message_type', 'tool_call')
-      .eq('metadata->>toolName', 'make_reel')
-      .eq('metadata->>success', 'false')
-      .lt('created_at', latestAnswer)
-      .limit(1)
-    if (!refusedError && Array.isArray(refused) && refused.length > 0) return true
-    console.warn('[make_reel] answered but no refusal found', { taskId: input.taskId, latestAnswer, refusedError: refusedError?.message ?? null, refused: Array.isArray(refused) ? refused.length : null })
-  } else {
-    console.warn('[make_reel] no answer found', { taskId: input.taskId, transcriptError: error?.message ?? null, transcripts: Array.isArray(answered) ? answered.length : null, questionAt })
+      .order('created_at', { ascending: false })
+      .limit(3)
+    if (!inputsError && Array.isArray(inputs) && inputs.some((row) => choseEarlierVideo((row as { content?: unknown }).content))) return true
   }
   if (!input.conversationId || !input.before) return false
   const { data: earlier, error: earlierError } = await service
@@ -283,6 +270,21 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
     .order('created_at', { ascending: false })
     .limit(3)
   return !earlierError && names(earlier)
+}
+
+/** ENG-1236 — whether an ask_operator question set asks about an earlier/pasted video (or names its link). PURE. */
+export function asksAboutEarlierVideo(questions: unknown, linkPath: string): boolean {
+  const texts = (Array.isArray(questions) ? questions : []).map((q) => (typeof (q as { question?: unknown })?.question === 'string' ? (q as { question: string }).question.toLowerCase() : ''))
+  return texts.some((text) => text.includes(linkPath) || /\b(earlier|pasted|previous|before|same)\b/.test(text))
+}
+
+/** ENG-1236 — whether the operator's answers chose the earlier video (an answer that is not a search). PURE. */
+export function choseEarlierVideo(content: unknown): boolean {
+  const answers = (content as { answers?: unknown } | null)?.answers
+  return Array.isArray(answers) && answers.some((entry) => {
+    const answer = typeof (entry as { answer?: unknown })?.answer === 'string' ? (entry as { answer: string }).answer.toLowerCase() : ''
+    return answer !== '' && !/\bsearch|find (another|a different|a new)|different clip|another clip/.test(answer)
+  })
 }
 
 /** ENG-1236 — the first of this message's links no reel of this turn has taken yet, or null. */
