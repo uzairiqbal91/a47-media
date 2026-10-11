@@ -222,13 +222,29 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
   const names = (rows: unknown) => Array.isArray(rows) && (rows as Array<{ content?: unknown }>).some((row) => typeof row.content === 'string' && row.content.toLowerCase().includes(path))
   const { data: answered, error } = await service
     .from('agent_messages')
-    .select('content')
+    .select('content, created_at')
     .eq('task_id', input.taskId)
     .eq('message_type', 'structured_choice')
     .like('content', `${INTERVIEW_TRANSCRIPT_PREFIX}%`)
     .order('created_at', { ascending: false })
     .limit(5)
   if (!error && names(answered)) return true
+  // Staging, 11 Oct — the model asked "Use your earlier TikTok video, or search?" without the link in
+  // the question. The server-side mark instead: a make_reel call of THIS turn was refused (the only
+  // refusal that sends an earlier operator-pasted link to a question), and a question was answered after it.
+  const latestAnswer = !error && Array.isArray(answered) && answered.length > 0 ? (answered[0] as { created_at?: string }).created_at : null
+  if (latestAnswer) {
+    const { data: refused, error: refusedError } = await service
+      .from('agent_messages')
+      .select('created_at')
+      .eq('task_id', input.taskId)
+      .eq('message_type', 'tool_call')
+      .eq('metadata->>toolName', 'make_reel')
+      .eq('metadata->>success', 'false')
+      .lt('created_at', latestAnswer)
+      .limit(1)
+    if (!refusedError && Array.isArray(refused) && refused.length > 0) return true
+  }
   if (!input.conversationId || !input.before) return false
   const { data: earlier, error: earlierError } = await service
     .from('agent_messages')

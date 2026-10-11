@@ -218,6 +218,8 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
   const agentMessages: string[] = []
   /** This task's answered ask_operator transcripts (question + answer, one row). */
   const transcripts: string[] = []
+  /** This task's make_reel calls that were refused (their tool_call rows). */
+  const refusedCalls: Array<{ created_at: string }> = []
   /** The reels already made in this conversation this turn. */
   const reels: Array<{ chat_request: { postUrl: string | null } }> = []
   function tables() {
@@ -240,7 +242,9 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
         chain.then = (resolve: (v: unknown) => unknown) => resolve({
           data: table === 'editorial_reels'
             ? reels
-            : (type === 'structured_choice' ? transcripts : role === 'agent' ? agentMessages : userMessages).map((content) => ({ content })),
+            : type === 'tool_call'
+              ? refusedCalls
+              : (type === 'structured_choice' ? transcripts : role === 'agent' ? agentMessages : userMessages).map((content) => ({ content, created_at: '2026-10-11T09:14:48Z' })),
           error: null,
         })
         return chain
@@ -255,6 +259,7 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     agentMessages.length = 0
     transcripts.length = 0
     reels.length = 0
+    refusedCalls.length = 0
   })
 
   it('the production message: the model passed no link, the pasted one is used and no search runs', async () => {
@@ -288,6 +293,18 @@ describe('ENG-1236 — the video comes from the operator\'s own message', () => 
     // ask_operator pauses and resumes the same task: the question and answer are one transcript row.
     transcripts.push(`Asked and answered: Should I make the reel from the video you pasted earlier (${IG}), or search for a clip of the story? → The video I pasted earlier`)
     const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
+  })
+
+  it('staging, 11 Oct: the question did not name the link ("Use your earlier TikTok video"); a refused make_reel this turn, then the answer, lets it through', async () => {
+    turn.message = 'New request: make me a reel about Maaz Sadaqat\'s no-look six.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    transcripts.push('Asked and answered:\n- Use your earlier TikTok video for this reel, or search for a clip? → Use the earlier TikTok video')
+    // No refusal recorded this turn: an answer to some other question does not let an old link through.
+    expect((await executeMakeReel({ story: 'Maaz six', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).data).toMatchObject({ needsOperatorChoice: true })
+    refusedCalls.push({ created_at: '2026-10-11T09:04:38Z' })
+    const result = await executeMakeReel({ story: 'Maaz six', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(result.success).toBe(true)
     expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
   })
