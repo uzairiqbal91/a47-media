@@ -143,7 +143,7 @@ function cyberCastingEntry(seedanceReference: CatalogEntry): CatalogEntry {
     preset: {
       from: SEEDANCE_25_REFERENCE_CATALOG_ID,
       text: CYBER_CASTING_PROMPT,
-      options: { duration: 6, generateAudio: false },
+      options: { duration: 6, generateAudio: false, resolution: '480p' },
     },
   }
 }
