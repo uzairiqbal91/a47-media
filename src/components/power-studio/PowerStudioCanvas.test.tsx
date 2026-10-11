@@ -180,7 +180,15 @@ vi.mock('sonner', () => ({
 import { deserializeGraphState } from '@/lib/power-studio/graph-state'
 import { UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates/ugc-ad'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
-import { getPowerStudioCatalog, catalogByCategory, defaultOptionsForModel } from './power-studio-catalog'
+import {
+  getPowerStudioCatalog,
+  catalogByCategory,
+  createDataFromCatalogEntry,
+  CYBER_CASTING_PROMPT,
+  defaultOptionsForModel,
+  findCatalogEntry,
+  SEEDANCE_25_REFERENCE_CATALOG_ID,
+} from './power-studio-catalog'
 import { PowerStudioCanvas, portMenuFromConnectEnd } from './PowerStudioCanvas'
 import { createPowerNodeData } from './power-studio-graph'
 import { isValidPowerConnection } from './power-studio-graph'
@@ -224,12 +232,28 @@ describe('isValidPowerConnection', () => {
 })
 
 describe('power studio catalog', () => {
+  it('adds Cyber casting as a Seedance 2.5 Reference block with the casting script (ENG-1166)', () => {
+    const entry = findCatalogEntry('tool-cyber-casting')!
+    expect(entry.category).toBe('tools')
+    const data = createDataFromCatalogEntry(entry)
+    expect(data).toMatchObject({
+      kind: 'videoGen',
+      label: 'Cyber casting',
+      text: CYBER_CASTING_PROMPT,
+      modelId: 'seedance-2-5',
+      catalogId: SEEDANCE_25_REFERENCE_CATALOG_ID,
+      referenceSlotCount: 1,
+    })
+    expect(data.options).toMatchObject({ duration: 6, generateAudio: false, resolution: '480p' })
+  })
+
   it('lists tools, all image models, and all visible video products', () => {
     const catalog = getPowerStudioCatalog()
     expect(catalogByCategory('tools').map(e => e.boxKind)).toEqual([
       'prompt',
       'uploadImage',
       'uploadVideo',
+      'videoGen',
     ])
     expect(catalogByCategory('image')).toHaveLength(6)
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2.5-flare')).toBe(true)

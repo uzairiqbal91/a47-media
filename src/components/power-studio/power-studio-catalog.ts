@@ -36,6 +36,8 @@ export type CatalogEntry = {
   videoModes?: { mode: VideoGenerationMode; modelId: ModelId; label: string }[]
   /** The hover card (ENG-1147), from `power-studio-catalog-copy.ts`. */
   card?: CatalogCardCopy
+  /** Adds the `from` block with this prompt and these settings already set (Cyber casting, ENG-1166). */
+  preset?: { from: string; text: string; options: Record<string, PowerNodeOptionValue> }
 }
 
 export const CATALOG_CATEGORY_LABEL: Record<CatalogCategory, string> = {
@@ -96,6 +98,12 @@ export function canvasVideoModeChoices(
   ]
 }
 
+/** ENG-1166: a fixed casting script, so every casting clip shows the same turns on the same plain set. */
+export const CYBER_CASTING_PROMPT =
+  'Casting tape of the person in @Image 1. Plain light grey studio background, steady camera at chest height, soft even light. ' +
+  'The person faces the camera, turns slightly to their left, back to the camera, slightly to their right, then faces the camera again. ' +
+  'Calm, natural movement. Same face, hair, body and clothes throughout. No other people, no text, no music.'
+
 const TOOL_ENTRIES: CatalogEntry[] = [
   {
     id: 'tool-prompt',
@@ -119,6 +127,26 @@ const TOOL_ENTRIES: CatalogEntry[] = [
     subtitle: 'Drop a clip into the graph',
   },
 ]
+
+/**
+ * ENG-1166 — use when the same person appears in more than one shot or video. Adds a Seedance 2.5
+ * Reference block with the casting script. Wire the character picture into it, approve the clip
+ * it makes, then wire that clip into the final video's reference slot.
+ */
+function cyberCastingEntry(seedanceReference: CatalogEntry): CatalogEntry {
+  return {
+    ...seedanceReference,
+    id: 'tool-cyber-casting',
+    category: 'tools',
+    title: 'Cyber casting',
+    subtitle: 'Casting clip of a repeat character',
+    preset: {
+      from: SEEDANCE_25_REFERENCE_CATALOG_ID,
+      text: CYBER_CASTING_PROMPT,
+      options: { duration: 6, generateAudio: false },
+    },
+  }
+}
 
 function imageEntries(): CatalogEntry[] {
   return VALID_MODELS.map(id => ({
@@ -182,7 +210,10 @@ let cachedCatalog: CatalogEntry[] | null = null
 /** Full flat catalog (tools, then images, then videos). */
 export function getPowerStudioCatalog(): CatalogEntry[] {
   if (!cachedCatalog) {
-    cachedCatalog = [...TOOL_ENTRIES, ...imageEntries(), ...videoEntries()].map(entry => ({
+    const videos = videoEntries()
+    const seedanceReference = videos.find(entry => entry.id === SEEDANCE_25_REFERENCE_CATALOG_ID)
+    const tools = seedanceReference ? [...TOOL_ENTRIES, cyberCastingEntry(seedanceReference)] : TOOL_ENTRIES
+    cachedCatalog = [...tools, ...imageEntries(), ...videos].map(entry => ({
       ...entry,
       card: CATALOG_CARD_COPY[entry.id],
     }))
@@ -237,6 +268,12 @@ export function defaultOptionsForModel(modelId: string | null | undefined): Reco
 }
 
 export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
+  // A preset becomes an ordinary `from` block, so it runs, prices and reopens like one.
+  const from = entry.preset ? findCatalogEntry(entry.preset.from) : undefined
+  if (entry.preset && from) {
+    const data = createDataFromCatalogEntry(from)
+    return { ...data, label: entry.title, text: entry.preset.text, options: { ...data.options, ...entry.preset.options } }
+  }
   const modelId = entry.modelId ?? null
   const mode = entry.videoModes?.find(item => item.modelId === modelId)?.mode ?? null
   return {

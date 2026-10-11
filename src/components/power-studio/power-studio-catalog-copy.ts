@@ -51,6 +51,12 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'Add your own clip to animate from, copy moves from or restyle.',
     limits: 'MP4 or MOV.',
   },
+  'tool-cyber-casting': {
+    hint: 'For a person who appears in more than one shot',
+    sentence:
+      'A short casting clip of your character turning to the camera, made on Seedance 2.5. Wire in the character picture, check the clip, then wire it into your final video as a reference.',
+    limits: 'Use it when the same person appears in more than one shot or video. Priced like any Seedance 2.5 clip.',
+  },
 
   'image-seedream': {
     hint: 'Quick, many references',
