@@ -205,3 +205,137 @@ describe('reel_status', () => {
     expect(result).toMatchObject({ success: true, data: { reels: [], note: expect.stringMatching(/No reel/) } })
   })
 })
+
+/**
+ * ENG-1236 — production, 11 Oct (andre-trungphan (test)): "Make a reel from this video: <Instagram link>"
+ * reached make_reel with no link, so the reel searched other clips; the next request, about another
+ * story, carried that old link instead. The link now comes from the operator's own message.
+ */
+describe('ENG-1236 — the video comes from the operator\'s own message', () => {
+  const IG = 'https://www.instagram.com/p/DeO-NjwTV7n/'
+  const turn = { message: '', createdAt: '2026-10-11T08:00:00Z', fail: false }
+  const userMessages: string[] = []
+  const agentMessages: string[] = []
+  /** This task's answered ask_operator transcripts (question + answer, one row). */
+  const transcripts: string[] = []
+  /** The reels already made in this conversation this turn. */
+  const reels: Array<{ chat_request: { postUrl: string | null } }> = []
+  function tables() {
+    return {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        let role = ''
+        let type = ''
+        const self = () => chain
+        for (const name of ['select', 'order', 'limit', 'ilike', 'lt', 'like', 'gte']) chain[name] = self
+        chain.eq = (col: string, val: unknown) => { if (col === 'role') role = String(val); if (col === 'message_type') type = String(val); return chain }
+        chain.maybeSingle = async () => {
+          if (table === 'agent_tasks') return turn.fail ? { data: null, error: { message: 'down' } } : { data: { created_at: turn.createdAt, message: turn.message }, error: null }
+          return { data: null, error: null }
+        }
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({
+          data: table === 'editorial_reels'
+            ? reels
+            : (type === 'structured_choice' ? transcripts : role === 'agent' ? agentMessages : userMessages).map((content) => ({ content })),
+          error: null,
+        })
+        return chain
+      },
+    } as never
+  }
+  const dispatch = () => vi.fn(async () => ({ started: ['r'], failed: [] }))
+  beforeEach(() => {
+    turn.message = ''
+    turn.fail = false
+    userMessages.length = 0
+    agentMessages.length = 0
+    transcripts.length = 0
+    reels.length = 0
+  })
+
+  it('the production message: the model passed no link, the pasted one is used and no search runs', async () => {
+    turn.message = `Make a reel from this video: ${IG}`
+    userMessages.push(turn.message)
+    const result = await executeMakeReel({ story: 'Make a reel from the Instagram video supplied by the operator' }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ source_post_url: IG, platform: 'instagram', chat_request: { postUrl: IG } })
+  })
+
+  it('the link in this message wins over a different one the model passed', async () => {
+    turn.message = `Use this one instead: https://x.com/TheRealPCB/status/2108585566610862376.`
+    await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(m.inserted[0]).toMatchObject({ source_post_url: 'https://x.com/TheRealPCB/status/2108585566610862376', platform: 'x' })
+  })
+
+  it('a new story with an OLD link from the model: asked first, nothing made or charged', async () => {
+    turn.message = 'New request: make me a reel about Maaz Sadaqat\'s no-look six.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    const result = await executeMakeReel({ story: 'Maaz Sadaqat no-look six', post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result).toMatchObject({ success: false, data: { needsOperatorChoice: true } })
+    expect(result.error).toMatch(/Nothing was started or charged/)
+    expect(result.error).toContain(IG)
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+  })
+
+  it('review of #1592: asked with ask_operator in THIS turn and answered, the earlier link is used (no loop)', async () => {
+    turn.message = 'Now make a reel of that video.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    // ask_operator pauses and resumes the same task: the question and answer are one transcript row.
+    transcripts.push(`Asked and answered: Should I make the reel from the video you pasted earlier (${IG}), or search for a clip of the story? → The video I pasted earlier`)
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
+  })
+
+  it('asked in plain text last turn, answered in a new message: the earlier link is used', async () => {
+    turn.message = 'The one I pasted earlier.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    agentMessages.push(`Should I make the reel from the video you pasted earlier (${IG}), or search for a clip of the story?`)
+    const result = await executeMakeReel({ post_url: IG }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ source_post_url: IG })
+  })
+
+  it('review of #1592: "a reel from this link, and another about the Metro story": the second call is searched, not the same clip again', async () => {
+    turn.message = `Make a reel from ${IG} and another about the Dubai Metro Blue Line.`
+    reels.push({ chat_request: { postUrl: IG } })
+    await executeMakeReel({ story: 'Dubai Metro Blue Line' }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(m.inserted[0]).toMatchObject({ source_post_url: '', chat_request: { postUrl: null, story: 'Dubai Metro Blue Line' } })
+  })
+
+  it('review of #1592: a roundup in a message with a video link is not refused for it; each story is searched', async () => {
+    turn.message = `One roundup reel please. Context: ${IG}`
+    const result = await executeMakeReel({ stories: ['Story one', 'Story two'] }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ chat_request: { stories: ['Story one', 'Story two'], postUrl: null } })
+  })
+
+  it('a new story with no link: searched, as before', async () => {
+    turn.message = 'Make me a reel about the Dubai Metro Blue Line.'
+    userMessages.push(`Make a reel from this video: ${IG}`)
+    await executeMakeReel({ story: 'Dubai Metro Blue Line' }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(m.inserted[0]).toMatchObject({ source_post_url: '', chat_request: { postUrl: null, story: 'Dubai Metro Blue Line' } })
+  })
+
+  it('the operator\'s message could not be read: nothing started or charged (never read as "no link")', async () => {
+    turn.fail = true
+    const result = await executeMakeReel({ story: 'x' }, SCOPE, tables(), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/could not be read/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+})
+
+describe('pastedVideoLinks — PURE', () => {
+  it('finds Instagram, TikTok and X video links in order, once each, without trailing punctuation', async () => {
+    const { pastedVideoLinks } = await import('@/lib/agent/make-reel-tool')
+    expect(pastedVideoLinks('See https://www.instagram.com/p/DeO-NjwTV7n/. Also (https://x.com/TheRealPCB/status/2108585566610862376) and https://www.instagram.com/p/DeO-NjwTV7n/ again'))
+      .toEqual(['https://www.instagram.com/p/DeO-NjwTV7n/', 'https://x.com/TheRealPCB/status/2108585566610862376'])
+    expect(pastedVideoLinks('An article https://gulfnews.com/uae/story and a channel https://www.youtube.com/watch?v=abc')).toEqual([])
+    expect(pastedVideoLinks('no links here')).toEqual([])
+  })
+})
