@@ -243,7 +243,19 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
   // Staging, 11 Oct — the model asked "Use your earlier TikTok video, or search?" without the link in
   // the question. The server-side mark instead: a make_reel call of THIS turn was refused (the only
   // refusal that sends an earlier operator-pasted link to a question), and a question was answered after it.
-  const latestAnswer = !error && Array.isArray(answered) && answered.length > 0 ? (answered[0] as { created_at?: string }).created_at : null
+  // Staging, 11 Oct (second run) — the transcript row lands too late for the call that follows the
+  // answer; the question's own row is marked answered the moment the operator answers.
+  const { data: question } = await service
+    .from('agent_task_questions')
+    .select('answered_at')
+    .eq('task_id', input.taskId)
+    .eq('status', 'answered')
+    .order('answered_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  const transcriptAt = !error && Array.isArray(answered) && answered.length > 0 ? (answered[0] as { created_at?: string }).created_at ?? null : null
+  const questionAt = (question as { answered_at?: string | null } | null)?.answered_at ?? null
+  const latestAnswer = [transcriptAt, questionAt].filter((at): at is string => Boolean(at)).sort().pop() ?? null
   if (latestAnswer) {
     const { data: refused, error: refusedError } = await service
       .from('agent_messages')
