@@ -33,6 +33,10 @@ interface PostDetail {
   renderVariants: Array<{ isSelected: boolean; imageUrls: string[]; renderMetadata: Record<string, unknown> | null }>
   socialConnections: Array<{ platform: string; connected: boolean; platform_username: string | null }>
   sources: Array<{ name: string; url: string; title?: string }>
+  /** ENG-1215 — a video carousel whose carousel is still waiting: approving it approves both. */
+  videoCarouselApprovesCarousel?: boolean
+  /** ENG-1179 — its carousel changed or was rejected since: approving it is refused. */
+  videoCarouselStale?: string | null
 }
 
 type LoadState =
@@ -340,6 +344,18 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
             <p className="flex items-start gap-2.5 rounded-card bg-muted px-3.5 py-3 text-sm text-foreground" role="note">
               <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
               Posts here are approved through A47&apos;s compliance review, so there is nothing to decide on this page.
+            </p>
+          ) : null}
+
+          {showApprove && detail.videoCarouselStale ? (
+            <p className="flex items-start gap-2.5 rounded-card bg-muted px-3.5 py-3 text-sm text-foreground" role="note">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+              {detail.videoCarouselStale}
+            </p>
+          ) : showApprove && detail.videoCarouselApprovesCarousel ? (
+            <p className="flex items-start gap-2.5 rounded-card bg-muted px-3.5 py-3 text-sm text-foreground" role="note">
+              <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+              Approving this also approves the carousel it was made from.
             </p>
           ) : null}
 

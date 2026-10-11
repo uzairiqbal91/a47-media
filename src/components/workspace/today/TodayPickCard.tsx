@@ -463,7 +463,7 @@ export function TodayPickCard({
             <>
               A video of this story fits your brand:{' '}
               <a href={videoCarouselOffer.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">{videoCarouselOffer.account}</a>.
-              {' '}Open this carousel with it as slide 1 (a video carousel, Instagram only)? It is made once the carousel is approved, and you approve it before it can post.
+              {' '}Open this carousel with it as slide 1 (a video carousel, Instagram only)? It is made once the carousel is ready, and approving it approves the carousel too.
             </>
           )}
           button="Make a video carousel"

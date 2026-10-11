@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({
 vi.mock('@/lib/clip-reel/reel-dispatch', () => ({ dispatchSlideshow: m.dispatch, dispatchVideoCarouselFromCandidate: m.dispatchPair }))
 vi.mock('@/lib/clip-reel/video-budget', () => ({ videoSpendForDay: m.spend, overVideoBudget: (s: { totalUsd: number }) => s.totalUsd >= 2 }))
 
-import { noteMorningExtraFailed, acceptSlideshowOffer, acceptVideoCarouselOffer, readAcceptedSlideshow, readAcceptedVideoCarousel, slideshowOffersForPlan, startAcceptedSlideshow, startAcceptedVideoCarousel } from '../morning-slideshow'
+import { noteMorningExtraFailed, acceptSlideshowOffer, acceptVideoCarouselOffer, readAcceptedSlideshow, readAcceptedVideoCarousel, slideshowOffersForPlan, slidesFinal, startAcceptedSlideshow, startAcceptedVideoCarousel } from '../morning-slideshow'
 
 interface State {
   item: Record<string, unknown> | null
@@ -152,9 +152,9 @@ describe('ENG-1198 — the morning video carousel', () => {
     expect(m.dispatchPair).toHaveBeenCalledWith('car-1', 'cand-9', 'ws-1', 'owner-1', 'item-1')
   })
 
-  it('never before approval, twice, or over the cap', async () => {
+  it('never for a rejected carousel, twice, or over the cap', async () => {
     s.item = { ...s.item!, material: { video_carousel: { accepted_by: 'u', accepted_at: 't', candidate_id: 'cand-9', started_at: null } } }
-    s.piece = { review_status: 'pending_review', runs: { publisher_id: 'owner-1' } }
+    s.piece = { review_status: 'rejected', runs: { publisher_id: 'owner-1' } }
     expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(false)
     s.piece = { review_status: 'approved', runs: { publisher_id: 'owner-1' } }
     m.spend.mockResolvedValueOnce({ totalUsd: 2.5 })
@@ -165,10 +165,38 @@ describe('ENG-1198 — the morning video carousel', () => {
   })
 })
 
+describe('ENG-1215 — the morning video carousel no longer waits for the carousel\'s approval', () => {
+  it('a carousel still waiting for review starts its accepted video carousel (one approval covers both)', async () => {
+    s.item = { ...s.item!, material: { video_carousel: { accepted_by: 'u', accepted_at: 't', candidate_id: 'cand-9', started_at: null } } }
+    s.piece = { review_status: 'pending_review', generated_image_urls: ['a', 'b'], carousel_copy: null, runs: { publisher_id: 'owner-1' } }
+    m.dispatchPair.mockClear()
+    expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(true)
+    expect(m.dispatchPair).toHaveBeenCalledTimes(1)
+  })
+
+  it('review of #1591: a waiting carousel whose slides are not final yet does not start it (no spend, no stale copy)', async () => {
+    s.item = { ...s.item!, material: { video_carousel: { accepted_by: 'u', accepted_at: 't', candidate_id: 'cand-9', started_at: null } } }
+    m.dispatchPair.mockClear()
+    s.piece = { review_status: 'draft', generated_image_urls: [], carousel_copy: null, runs: { publisher_id: 'owner-1' } }
+    expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(false)
+    expect(m.dispatchPair).not.toHaveBeenCalled()
+    expect(readAcceptedVideoCarousel(s.item!.material)?.started_at).toBeNull()
+  })
+
+  it('slidesFinal — PURE: slides, and a slide check finished without a failure', () => {
+    expect(slidesFinal({ generated_image_urls: [], carousel_copy: null })).toBe(false)
+    expect(slidesFinal({ generated_image_urls: ['a'], carousel_copy: null })).toBe(true)
+    // A rendered carousel with no slide check recorded yet is not final.
+    expect(slidesFinal({ generated_image_urls: ['a'], carousel_copy: { slides: [{}], render_metadata: { renderer: 'figma' } } })).toBe(false)
+  })
+})
+
 describe('a morning extra that failed', () => {
   it('the card says why, instead of "being made" for ever', async () => {
     s.item = { ...s.item!, material: { video_carousel: { accepted_by: 'u', accepted_at: 't', candidate_id: 'cand-9', started_at: 't2' } } }
     await noteMorningExtraFailed(service(), 'item-1', 'video_carousel', 'The kept video could not be read back.')
     expect(readAcceptedVideoCarousel(s.item!.material)?.note).toBe('The video carousel could not be made: The kept video could not be read back.')
+    // ENG-1215 — tried again on the carousel's next approval.
+    expect(readAcceptedVideoCarousel(s.item!.material)?.started_at).toBeNull()
   })
 })
