@@ -75,6 +75,8 @@ export async function executeMakeReel(
     // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
     // An unreadable turn (no task row) asks too: never fails open.
     const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
+    // ENG-1236 diagnostic (staging, 11 Oct): why an answered "which video?" question still reads unanswered.
+    if (!answered) console.warn('[make_reel] earlier link not yet answered', { taskId, conversationId, hasTurn: turn !== null, turnCreatedAt: turn?.createdAt ?? null })
     if (!answered) return { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl) }
     postUrl = offeredUrl
   } else {
@@ -267,6 +269,9 @@ export async function askedAboutLink(service: SupabaseClient, input: { conversat
       .lt('created_at', latestAnswer)
       .limit(1)
     if (!refusedError && Array.isArray(refused) && refused.length > 0) return true
+    console.warn('[make_reel] answered but no refusal found', { taskId: input.taskId, latestAnswer, refusedError: refusedError?.message ?? null, refused: Array.isArray(refused) ? refused.length : null })
+  } else {
+    console.warn('[make_reel] no answer found', { taskId: input.taskId, transcriptError: error?.message ?? null, transcripts: Array.isArray(answered) ? answered.length : null, questionAt })
   }
   if (!input.conversationId || !input.before) return false
   const { data: earlier, error: earlierError } = await service
