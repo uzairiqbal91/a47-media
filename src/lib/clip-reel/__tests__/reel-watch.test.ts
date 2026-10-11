@@ -18,6 +18,7 @@ vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: (...a:
 import {
   REEL_WATCH_EXAMPLE,
   REEL_WATCH_SYSTEM,
+  copiesTheExample,
   fallbackReelWindow,
   reelWatchReplySchema,
   repairReelWindow,
@@ -188,10 +189,12 @@ describe('watchReel — one call, charged to the client, retried once', () => {
     callModel: callModel as never,
   })
   const reply = (content: unknown) => ({ content: JSON.stringify(content), finishReason: 'stop', model: 'g', usage: null, costUsd: 0.006, requestId: 'gen-1' })
+  /** A watched answer: the example's shape with this clip's own times (ENG-1232: a copy is re-asked). */
+  const WATCHED = { ...REEL_WATCH_EXAMPLE, start_seconds: 14, end_seconds: 42.5, payoff_seconds: 34, main_action_seconds: 30, outro_starts_seconds: 55 }
 
   it('passes the client on the call, records its cost, and returns the repaired window and the reading', async () => {
     recordMock.mockClear()
-    const call = vi.fn(async () => reply(REEL_WATCH_EXAMPLE))
+    const call = vi.fn(async () => reply(WATCHED))
     const out = await watchReel(params(call))
     expect(call).toHaveBeenCalledTimes(1)
     expect((call.mock.calls[0] as unknown[])[3]).toMatchObject({ workspaceId: 'ws-1', tag: 'reel.watch' })
@@ -205,7 +208,7 @@ describe('watchReel — one call, charged to the client, retried once', () => {
   it('a failed call is retried once (Phase 0: 1 of 30 transport failures)', async () => {
     const call = vi.fn()
       .mockRejectedValueOnce(new Error('OpenRouter Video API transport failure'))
-      .mockResolvedValueOnce(reply(REEL_WATCH_EXAMPLE))
+      .mockResolvedValueOnce(reply(WATCHED))
     const out = await watchReel(params(call))
     expect(call).toHaveBeenCalledTimes(2)
     expect(out.window.trimChecked).toBe(true)
@@ -221,15 +224,15 @@ describe('watchReel — one call, charged to the client, retried once', () => {
   })
 
   it('review P2: a cut-short answer (finish_reason length) is not used as a checked trim', async () => {
-    const truncated = { ...reply(REEL_WATCH_EXAMPLE), finishReason: 'length' }
-    const call = vi.fn().mockResolvedValueOnce(truncated).mockResolvedValueOnce(reply(REEL_WATCH_EXAMPLE))
+    const truncated = { ...reply(WATCHED), finishReason: 'length' }
+    const call = vi.fn().mockResolvedValueOnce(truncated).mockResolvedValueOnce(reply(WATCHED))
     const out = await watchReel(params(call))
     expect(call).toHaveBeenCalledTimes(2)
     expect(out.costRefs).toHaveLength(2)
   })
 
   it('review P2: a call that throws leaves an UNRECORDED cost reference, never nothing', async () => {
-    const call = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(reply(REEL_WATCH_EXAMPLE))
+    const call = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(reply(WATCHED))
     const out = await watchReel(params(call))
     expect(out.costRefs[0]).toEqual({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
   })
@@ -244,7 +247,7 @@ describe('watchReel — one call, charged to the client, retried once', () => {
 
   it('an unusable answer is retried, and its cost is still recorded', async () => {
     recordMock.mockClear()
-    const call = vi.fn().mockResolvedValueOnce(reply('not json at all')).mockResolvedValueOnce(reply(REEL_WATCH_EXAMPLE))
+    const call = vi.fn().mockResolvedValueOnce(reply('not json at all')).mockResolvedValueOnce(reply(WATCHED))
     const out = await watchReel(params(call))
     expect(recordMock).toHaveBeenCalledTimes(2)
     expect(out.costRefs).toHaveLength(2)
@@ -409,5 +412,109 @@ describe('ENG-1229 — a watch whose times run past the clip is re-asked, then h
     const out = await watchReel(params(call, { brandFit }))
     expect(out.held).toMatch(/past the end/)
     expect(out.fit).toBeNull()
+  })
+})
+
+/**
+ * ENG-1232 — staging, 10 Oct (editorial_reels 7ec20986, Kohli six, 32.52 s clip): the watch named the
+ * main action at 31.5 s, the prompt example's own number, for a 3–29.5 s window. A copied answer is now
+ * re-asked once; a main action outside the window is unknown (the cover is chosen by a look).
+ */
+describe('ENG-1232 — the watch copying the example is caught; the main action must be inside the window', () => {
+  let dir: string
+  let path: string
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'reel-watch-1232-'))
+    path = join(dir, 'clip.mp4')
+    await writeFile(path, Buffer.from('fake video bytes'))
+  })
+  afterAll(async () => rm(dir, { recursive: true, force: true }))
+
+  const D = 32.52
+  /** The staging answer, without its outro: only the main action is the example's. */
+  const COPIED = { ...REEL_WATCH_EXAMPLE, start_seconds: 3, end_seconds: 29.5, payoff_seconds: 21, main_action_seconds: 31.5, outro_starts_seconds: null, sentence_end_seconds: [8.5, 13.2, 29.5] }
+  const WATCHED = { ...COPIED, main_action_seconds: 20.5 }
+  const params = (callModel: ReturnType<typeof vi.fn>, extra: Record<string, unknown> = {}) => ({
+    service: {} as never,
+    workspaceId: 'ws-1',
+    actorUserId: 'owner-1',
+    videoPath: path,
+    durationSeconds: D,
+    bytes: 16,
+    account: '@Nafees_22',
+    platform: 'x',
+    caption: 'Kohli six',
+    callModel: callModel as never,
+    ...extra,
+  })
+  const reply = (content: unknown, id = 'gen-1') => ({ content: JSON.stringify(content), finishReason: 'stop', model: 'g', usage: null, costUsd: 0.02, requestId: id })
+  const userTextOf = (call: ReturnType<typeof vi.fn>, i: number) => String((call.mock.calls[i] as unknown[])[2])
+
+  it('the prompt says the example is from a different video and must not be copied', () => {
+    expect(REEL_WATCH_SYSTEM).toMatch(/DIFFERENT video/)
+    expect(REEL_WATCH_SYSTEM).toMatch(/never copy them/)
+  })
+
+  it('copiesTheExample — PURE: the example\'s main action alone, or two of its times', () => {
+    expect(copiesTheExample(REEL_WATCH_EXAMPLE)).toBe(true)
+    expect(copiesTheExample(reelWatchReplySchema.parse(COPIED))).toBe(true)
+    expect(copiesTheExample({ ...base, start_seconds: 12.5, end_seconds: 41, main_action_seconds: 20 })).toBe(true)
+    expect(copiesTheExample(reelWatchReplySchema.parse(WATCHED))).toBe(false)
+    // One shared time is chance, not a copy.
+    expect(copiesTheExample({ ...base, start_seconds: 12.5, end_seconds: 30, payoff_seconds: 20, main_action_seconds: 19 })).toBe(false)
+  })
+
+  it('the staging answer\'s 79 s outro in a 32.5 s clip is caught by the ENG-1229 check (it was made before that check\'s final form)', () => {
+    expect(timesPastTheEnd({ ...COPIED, payoff_seconds: 33.5, outro_starts_seconds: 79, clutter: [] }, D)).toEqual([79])
+  })
+
+  it('a copied main action is re-asked once, saying why, and the watched answer is used', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply(COPIED, 'gen-1'))
+      .mockResolvedValueOnce(reply(WATCHED, 'gen-2'))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(userTextOf(call, 1)).toMatch(/repeated the example's numbers/)
+    expect(userTextOf(call, 0)).not.toMatch(/repeated/)
+    expect(out.analysis?.main_action_seconds).toBe(20.5)
+    expect(out.window.adjustments[0]).toBe('re-asked: the first answer repeated the example\'s times')
+    expect(out.costRefs.map((ref) => ref.externalId)).toEqual(['gen-1', 'gen-2'])
+  })
+
+  it('copied again: the window is kept, its main action is not', async () => {
+    const call = vi.fn(async () => reply(COPIED))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out.window).toMatchObject({ startSeconds: 3, trimChecked: true })
+    expect(out.window.adjustments).toContain('main action ignored: it repeated the example')
+    expect(out.analysis?.main_action_seconds).toBeNull()
+  })
+
+  it('no room to re-ask: one call, the window kept, its main action dropped', async () => {
+    const call = vi.fn(async () => reply(COPIED))
+    const out = await watchReel(params(call, { mayRetry: () => false }))
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(out.window.trimChecked).toBe(true)
+    expect(out.analysis?.main_action_seconds).toBeNull()
+  })
+
+  it('the whole example copied twice is not a trim: the honest fallback', async () => {
+    const call = vi.fn(async () => reply(REEL_WATCH_EXAMPLE))
+    const out = await watchReel({ ...params(call), durationSeconds: 120 })
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out.analysis).toBeNull()
+    expect(out.window.trimChecked).toBe(false)
+    expect(out.error).toMatch(/example/)
+  })
+
+  it('a main action outside the window is unknown; inside it is kept', async () => {
+    const outside = await watchReel(params(vi.fn(async () => reply({ ...WATCHED, main_action_seconds: 31 })), { mayRetry: () => false }))
+    expect(outside.analysis?.main_action_seconds).toBeNull()
+    expect(outside.window.adjustments).toContain('main action outside the window: the cover is chosen by a look')
+    const before = await watchReel(params(vi.fn(async () => reply({ ...WATCHED, main_action_seconds: 1 })), { mayRetry: () => false }))
+    expect(before.analysis?.main_action_seconds).toBeNull()
+    const inside = await watchReel(params(vi.fn(async () => reply(WATCHED))))
+    expect(inside.analysis?.main_action_seconds).toBe(20.5)
+    expect(inside.window.adjustments).not.toContain('main action outside the window: the cover is chosen by a look')
   })
 })
