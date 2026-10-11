@@ -1,6 +1,7 @@
 import { notifyRoutine } from '@/lib/editorial/notify'
 import type { ReviewStatus } from '@/lib/workspace/workspace-types'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
+import { postedPieceOf } from '@/lib/editorial/video-carousel-swap'
 import { FAILURE_REASONS, failureReason } from '@/lib/editorial/types'
 
 import {
@@ -135,8 +136,10 @@ type SettleOutcome = 'published' | 'failed' | 'stalled' | 'reset' | 'waiting'
 async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOutcome> {
   const { item, plan, routine } = entry
   if (!item.content_output_id) return 'waiting'
+  // ENG-1234 — the piece the slot actually posted: its video carousel when that replaced the carousel.
+  const posted = postedPieceOf(item) ?? item.content_output_id
 
-  const post = await readPost(ctx, item.content_output_id)
+  const post = await readPost(ctx, posted)
   const ageMs = ctx.now.getTime() - new Date(item.updated_at).getTime()
 
   if (!post) {
@@ -166,8 +169,10 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
   if (post.status === 'completed') {
     // ENG-713 — before the transition, so a write error is retried next tick with the item still
     // `publishing`; a CAS miss (a reviewer's verdict, or already published) settles the item.
-    const mark = await markOutputPublished(ctx, item.content_output_id)
+    const mark = await markOutputPublished(ctx, posted)
     if (mark.outcome === 'error') return 'waiting'
+    // ENG-1234 review — the carousel its video carousel replaced went out with it: never offered as ready to post again.
+    if (posted !== item.content_output_id && (await markOutputPublished(ctx, item.content_output_id)).outcome === 'error') return 'waiting'
     const published = await transitionItemExecution(ctx.service, {
       itemId: item.id,
       from: ['publishing'],

@@ -124,6 +124,16 @@ describe('clientStatusFor', () => {
 // ─── The pure merge ─────────────────────────────────────────────────────────────────────────────
 
 describe('buildCalendarEntries', () => {
+  it('ENG-1234 — a video carousel posted in its carousel\'s place is ONE entry: the plan item, published, with that post\'s link', () => {
+    const entries = buildCalendarEntries({
+      items: [item({ execution_status: 'published', posted_piece: 'vc-1' })],
+      posts: [post({ content_output_id: 'vc-1', url: 'https://instagram.com/p/vc' })],
+      outputs: new Map([['out-1', output()], ['vc-1', output({ id: 'vc-1' })]]),
+    })
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ key: 'item:item-1', status: 'published', postUrl: 'https://instagram.com/p/vc' })
+  })
+
   it('builds a plan item entry with only whitelisted fields', () => {
     const entries = buildCalendarEntries({
       items: [item({ execution_status: 'published' })],
