@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
-import { routerMockState, routerReplace } from '../__tests__/fixtures/router-mock'
+import { routerMockState, routerPrefetch, routerReplace } from '../__tests__/fixtures/router-mock'
 
 vi.mock('next/navigation', async () => (await import('../__tests__/fixtures/router-mock')).makeRouterMock())
 vi.mock('./ClientViewProvider', () => ({
@@ -114,6 +114,25 @@ describe('ClientApprovals', () => {
 
     // Desktop "Coming up" card from the calendar.
     expect(screen.getByRole('heading', { name: 'Coming up' })).toBeInTheDocument()
+  })
+
+  it('ENG-1226 — a post is prefetched only when its row is pointed at, focused or touched', async () => {
+    routerPrefetch.mockClear()
+    routes({
+      pending_review: { items: [item(), item({ id: 'p2', title: 'Carousel post' })] },
+      rejected: { items: [] },
+      approved: { items: [] },
+    })
+    render(<ClientApprovals />)
+    const review = await screen.findByRole('link', { name: 'Review: Cans are here' })
+    expect(routerPrefetch).not.toHaveBeenCalled()
+
+    fireEvent.mouseEnter(review)
+    expect(routerPrefetch).toHaveBeenCalledTimes(1)
+    expect(routerPrefetch).toHaveBeenCalledWith('/w/ws-1/approvals/p1?from=approvals')
+
+    fireEvent.touchStart(screen.getByRole('link', { name: 'Review: Carousel post' }))
+    expect(routerPrefetch).toHaveBeenLastCalledWith('/w/ws-1/approvals/p2?from=approvals')
   })
 
   it('switches tabs through the URL, and other tabs show chips and View links', async () => {

@@ -40,6 +40,7 @@ function navigate(url: string) {
 export const routerPush = vi.fn(navigate)
 export const routerReplace = vi.fn(navigate)
 export const routerRefresh = vi.fn()
+export const routerPrefetch = vi.fn()
 
 export async function makeRouterMock() {
   const React = await import('react')
@@ -51,7 +52,7 @@ export async function makeRouterMock() {
   }
   const snapshot = () => params
   return {
-    useRouter: () => ({ push: routerPush, replace: routerReplace, refresh: routerRefresh, back: vi.fn() }),
+    useRouter: () => ({ push: routerPush, replace: routerReplace, refresh: routerRefresh, prefetch: routerPrefetch, back: vi.fn() }),
     usePathname: () => path,
     useSearchParams: () => React.useSyncExternalStore(subscribe, snapshot, snapshot),
   }
