@@ -155,6 +155,32 @@ describe('agent feed tools — creator attribution (ENG-68 parity)', () => {
   })
 })
 
+describe('list_content_feed — the caption the Post dialog opens with (ENG-1223)', () => {
+  const CREDIT = '🎥 @gulfnews on Instagram'
+
+  it('a video carousel shows its stored caption, creator credit included, not the plain carousel caption', async () => {
+    const { client } = makeScoped({
+      contentOutputs: [coItem({
+        caption: 'Rain is forecast this weekend.',
+        content_kind: 'video_carousel',
+        content_text: `Rain is forecast this weekend.\n\n${CREDIT}`,
+      })],
+    })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client)
+    const items = (res.data as { items: Array<{ caption?: string }> }).items
+    expect(items[0].caption).toBe(`Rain is forecast this weekend.\n\n${CREDIT}`)
+  })
+
+  it('a plain carousel still shows its authored caption', async () => {
+    const { client } = makeScoped({
+      contentOutputs: [coItem({ caption: 'Gold is up.', content_kind: null, content_text: null })],
+    })
+    const res = await executeAgentTool('list_content_feed', {}, WS, 'staff-b', client)
+    const items = (res.data as { items: Array<{ caption?: string }> }).items
+    expect(items[0].caption).toBe('Gold is up.')
+  })
+})
+
 /**
  * ENG-427 Defect 2 — the feed is workspace-wide, so a row must say whether THIS conversation made it.
  *

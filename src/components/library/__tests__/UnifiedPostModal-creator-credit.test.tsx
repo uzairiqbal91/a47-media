@@ -94,6 +94,40 @@ describe('UnifiedPostModal — video creator credit (ENG-1214)', () => {
   })
 })
 
+describe('UnifiedPostModal — credits longer than the limit (ENG-1223)', () => {
+  const credits = Array.from({ length: 10 }, (_, i) => `🎥 @a_rather_long_creator_handle_${i} on TikTok`).join('\n')
+  const caption = `Rain is forecast this weekend.\n\n${credits}`
+
+  function renderOnX() {
+    return render(
+      <UnifiedPostModal
+        open
+        onOpenChange={() => undefined}
+        contentOutputId="out-1"
+        platform="x"
+        postType="carousel"
+        defaultText={caption}
+        workspaceId="ws-1"
+      />,
+    )
+  }
+
+  it('"Just trim it" keeps the caption and its credits, and says the words cannot fit', () => {
+    renderOnX()
+    fireEvent.click(screen.getByRole('button', { name: 'Just trim it' }))
+    expect((screen.getByLabelText('Tweet') as HTMLTextAreaElement).value).toBe(caption)
+    expect(screen.getByText(/The credit lines alone use \d+ of X's 280 characters, so no words fit/)).toBeTruthy()
+  })
+
+  it('"Write a version" does not ask for a rewrite with no room, and says the words cannot fit', () => {
+    renderOnX()
+    fireEvent.click(screen.getByRole('button', { name: 'Write a version for X' }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect((screen.getByLabelText('Tweet') as HTMLTextAreaElement).value).toBe(caption)
+    expect(screen.getByText(/so no words fit/)).toBeTruthy()
+  })
+})
+
 describe('holdCreditLines', () => {
   it('leaves a caption with no credit lines untouched', () => {
     expect(holdCreditLines('Gold is up.\n\n\nMore.', ['Photo: x.com'])).toEqual({ body: 'Gold is up.\n\n\nMore.', held: '' })

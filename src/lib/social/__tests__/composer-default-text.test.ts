@@ -8,7 +8,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('@/lib/clip-reel/store-reel', () => ({ storeClipReel: vi.fn(), deleteStoredReel: vi.fn() }))
 vi.mock('@/lib/clip-reel/prepare-reel', () => ({ recordComposeCost: vi.fn(), fetchKeptSource: vi.fn() }))
 
-import { composerDefaultText } from '../post-capabilities'
+import { composerDefaultText, postCaption } from '../post-capabilities'
 import { buildReelContent } from '@/lib/clip-reel/create-reel-output'
 import { videoCarouselCaption } from '@/lib/clip-reel/video-carousel'
 
@@ -70,5 +70,14 @@ describe('composerDefaultText (ENG-1214)', () => {
 
   it('a text piece opens with its body', () => {
     expect(composerDefaultText(details({ content: { body: 'A real article body.' } }))).toBe('A real article body.')
+  })
+})
+
+describe('postCaption (ENG-1223)', () => {
+  it('is the made video caption, else the carousel caption, else empty (never the assembled text)', () => {
+    expect(postCaption(details({ kind: 'video_carousel', text: `Rain.\n\n${CREDIT}` }, CAROUSEL_CAPTION))).toBe(`Rain.\n\n${CREDIT}`)
+    expect(postCaption(details(null, CAROUSEL_CAPTION))).toBe(CAROUSEL_CAPTION)
+    expect(postCaption(details({ body: 'A written piece.' }))).toBe('')
+    expect(composerDefaultText(details({ body: 'A written piece.' }))).toBe('A written piece.')
   })
 })

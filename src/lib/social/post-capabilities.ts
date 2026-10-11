@@ -134,6 +134,17 @@ export function extractBestText(details: ContentOutputDetailsLike | null | undef
  */
 export function composerDefaultText(details: ContentOutputDetailsLike | null | undefined): string {
   if (!details) return ''
+  return postCaption(details) || extractBestText(details)
+}
+
+/**
+ * The caption a piece posts with, when it has one: a made video's `content.text` (creator credits
+ * included), else the authored carousel/graphic caption. '' for a written piece, whose text IS the
+ * post. ENG-1223 — the chat's `list_content_feed` reads this too, so the agent quotes the same
+ * caption the Post dialog opens with.
+ */
+export function postCaption(details: Pick<ContentOutputDetailsLike, 'content' | 'carousel_copy'> | null | undefined): string {
+  if (!details) return ''
   const content = details.content as { kind?: unknown; text?: unknown } | null | undefined
   if (content && typeof content === 'object' && isMadeVideoKind(content.kind)
     && typeof content.text === 'string' && content.text.trim()) {
@@ -141,7 +152,7 @@ export function composerDefaultText(details: ContentOutputDetailsLike | null | u
   }
   const caption = details.carousel_copy?.caption
   if (typeof caption === 'string' && caption.trim()) return caption
-  return extractBestText(details)
+  return ''
 }
 
 /**
