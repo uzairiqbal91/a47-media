@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createHmac, timingSafeEqual } from 'crypto'
 import { createServiceClient } from '@/lib/supabase/server'
+import { handleCreatorVideoSocialWebhook } from '@/lib/social/creator-video-social-settlement'
 import {
   markPostCompleted,
   markPostFailed,
@@ -182,6 +183,7 @@ export async function POST(req: NextRequest) {
     switch (resolvedEvent) {
       case 'social.post.result.created':
       case 'social.post.updated': {
+        if (await handleCreatorVideoSocialWebhook(serviceClient, data, resolvedEvent)) break
         await handlePostUpdate(serviceClient, data, resolvedEvent)
         break
       }

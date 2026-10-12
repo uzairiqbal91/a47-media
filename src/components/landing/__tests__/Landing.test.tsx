@@ -43,13 +43,12 @@ afterEach(() => {
 })
 
 describe('Landing — signed-out homepage', () => {
-  it('links to sign-in, sign-up, the B2B page and the Mission Control demo', () => {
+  it('links to sign-in, sign-up and the Mission Control demo', () => {
     render(<Landing />)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/Create any reel\s*you can imagine/)
     const header = screen.getByRole('banner')
     expect(within(header).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/auth/login')
     expect(within(header).getByRole('link', { name: 'Start free' })).toHaveAttribute('href', '/auth/sign-up')
-    expect(screen.getByRole('link', { name: 'For business' })).toHaveAttribute('href', '/for-business')
     expect(screen.getByRole('link', { name: /View Demo/ })).toHaveAttribute('href', '/mission-control/demo')
   })
 
@@ -190,13 +189,11 @@ describe('Landing — signed-out homepage', () => {
     })
   })
 
-  it('opens each footer use case in the showcase', () => {
+  it('has no Use cases column in the footer (Fish, 9 Oct: redundant)', () => {
     render(<Landing />)
     const footer = screen.getByRole('contentinfo')
-    const link = within(footer).getByRole('link', { name: 'UGC videos' })
-    expect(link).toHaveAttribute('href', '#casesShow')
-    fireEvent.click(link)
-    expect(window.scrollTo).toHaveBeenCalled()
+    expect(within(footer).queryByRole('heading', { name: 'Use cases' })).not.toBeInTheDocument()
+    expect(within(footer).queryByRole('link', { name: 'UGC videos' })).not.toBeInTheDocument()
   })
 
   it('has no footer link that leads nowhere', () => {

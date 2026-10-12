@@ -53,6 +53,7 @@ import {
   createDataFromCatalogEntry,
   defaultOptionsForModel,
   findCatalogEntry,
+  isScaleChartData,
   type CatalogCategory,
   type CatalogEntry,
 } from './power-studio-catalog'
@@ -105,6 +106,7 @@ import {
   hideCanvasVideoSetting,
   readVideoDurationSecFromFile,
   readVideoDurationSecFromUrl,
+  requestedClipDurationSec,
   SEEDANCE_25_CANVAS_RESOLUTIONS,
   videoBlockShowsCamera,
   videoRunErrorMessage,
@@ -126,6 +128,14 @@ import { ImprovePromptButton } from './ImprovePromptButton'
 import { RevertPromptButton } from './RevertPromptButton'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
+import { ScaleChartFields } from './ScaleChartFields'
+import {
+  findScaleChartHint,
+  SCALE_CHART_HINT_DISMISSED,
+  scaleChartProductOptions,
+  wireScaleChart,
+} from './power-studio-scale-chart'
+import { SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
 import {
   GRID_STEP,
   UNMEASURED_BLOCK,
@@ -1793,13 +1803,22 @@ function UgcFillPanel({
         return
       }
       const productSize = body.productSize ?? null
+      const productName = typeof body.brief.productName === 'string'
+        ? body.brief.productName.replace(/\s+/g, ' ').trim().slice(0, 120)
+        : ''
       if (productNode) {
         const options = withProductSizeOptions(productNode.data.options, productSize)
+        // The Scale chart picks worn vs floor from the name. A backpack with no name stands on the floor.
+        if (productName) options.productName = productName
         // ENG-1194 — a link with no photo clears the last product's, so the ad is never made with the wrong item.
         onPatch(productNode.id, body.productPhotoUrl
           ? { previewUrl: body.productPhotoUrl, status: 'done', options }
           : { previewUrl: null, status: 'idle', options })
         setSizeMissing(!productSize)
+      }
+      if (productName) {
+        const chart = nodes.find(node => node.data.catalogId === SCALE_CHART_CATALOG_ID)
+        if (chart) onPatch(chart.id, { options: { ...chart.data.options, productName } })
       }
       if (!body.productPhotoUrl) {
         setPageError(body.productPhotoError || 'This page has no product photo we can save. Upload a product photo instead.')
@@ -2581,6 +2600,32 @@ export function PowerStudioCanvas({
     addCatalogEntry(catalogAdd.entry)
   }, [catalogAdd])
 
+  const scaleChartHint = findScaleChartHint(nodes, edges)
+
+  /** ENG-1191 — the hint's button: put a Scale chart between the product photo and the video. */
+  function addScaleChartFromHint() {
+    const entry = findCatalogEntry(SCALE_CHART_CATALOG_ID)
+    const hint = scaleChartHint
+    const product = hint ? nodes.find(node => node.id === hint.productId) : null
+    const video = hint ? nodes.find(node => node.id === hint.videoId) : null
+    if (!entry || !hint || !product || !video) return
+    const position = { x: (product.position.x + video.position.x) / 2, y: product.position.y }
+    const node = createNodeFromEntry(entry, position, nodes.map(n => n.id))
+    const productName = product.data.options.productName
+    if (typeof productName === 'string' && productName.trim()) node.data.options = { productName }
+    const wired = wireScaleChart(hint, node.id, [...nodes, node], edges)
+    placeNewNode(node)
+    setEdges(wired.edges)
+    patchNode(video.id, { referenceSlotCount: wired.videoSlotCount })
+    setSelectedId(node.id)
+  }
+
+  function dismissScaleChartHint() {
+    const product = scaleChartHint ? nodes.find(node => node.id === scaleChartHint.productId) : null
+    if (!product) return
+    patchNode(product.id, { options: { ...product.data.options, [SCALE_CHART_HINT_DISMISSED]: true } })
+  }
+
   function addPortSource(
     entry: CatalogEntry,
     targetId: string,
@@ -2835,8 +2880,9 @@ export function PowerStudioCanvas({
         toast.error(result.message)
         return
       }
-      const versions = [{ generationId: result.generationId, url: result.imageUrl }]
+      const versions = result.images.map(image => ({ generationId: image.generationId, url: image.url }))
       const { runs, activeRunId } = prependOutputRun(target.data.outputRuns ?? [], versions)
+      const drawn = resolved.request.scaleChart
       patchNode(nodeId, {
         status: 'done',
         previewUrl: result.imageUrl,
@@ -2845,6 +2891,10 @@ export function PowerStudioCanvas({
         outputRuns: runs,
         activeOutputRunId: activeRunId,
         runStartedAt: null,
+        // ENG-1191 — keep what the chart drew on the block, so the video's reference line matches it.
+        ...(drawn
+          ? { options: { ...withProductSizeOptions(target.data.options, drawn.size), productName: drawn.productName } }
+          : {}),
       })
       toast.success('Image ready', {
         description: 'This take is in Library too.',
@@ -2881,7 +2931,9 @@ export function PowerStudioCanvas({
       for (const source of wiredMediaSources(nodeId, workingNodes, edges, 'video')) {
         if (source.durationSec != null) continue
         if (source.url.startsWith('blob:')) continue
-        const measured = await readVideoDurationSecFromUrl(source.url)
+        const sourceNode = workingNodes.find(node => node.id === source.sourceId)
+        const measured =
+          (await readVideoDurationSecFromUrl(source.url)) ?? (sourceNode ? requestedClipDurationSec(sourceNode.data) : null)
         if (measured == null) continue
         durationPatches.set(source.sourceId, measured)
         patchNode(source.sourceId, { durationSec: measured })
@@ -3217,6 +3269,34 @@ export function PowerStudioCanvas({
             </p>
           </div>
         ) : null}
+        {scaleChartHint && !onRequestRun ? (
+          <div
+            className="m-3 flex flex-wrap items-center gap-2 rounded-card border border-border bg-card px-3 py-2 text-sm text-foreground"
+            aria-label="Scale chart hint"
+          >
+            <p className="min-w-0 flex-1">
+              Keep the {(() => {
+                const name = nodes.find(node => node.id === scaleChartHint.productId)?.data.options.productName
+                return typeof name === 'string' && name.trim() ? name.trim() : 'product'
+              })()} its real size?{' '}
+              <span className="text-muted-foreground">A Scale chart shows the video how big it is next to the person.</span>
+            </p>
+            <button
+              type="button"
+              className="rounded-control bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+              onClick={addScaleChartFromHint}
+            >
+              Add Scale chart
+            </button>
+            <button
+              type="button"
+              className="rounded-control px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground"
+              onClick={dismissScaleChartHint}
+            >
+              Not now
+            </button>
+          </div>
+        ) : null}
         <div
           ref={paneRef}
           className="theme-creator theme-a47 isolate bg-stage text-stage-foreground relative min-h-[22rem] min-w-0 flex-1 overflow-hidden lg:min-h-0"
@@ -3429,7 +3509,7 @@ export function PowerStudioCanvas({
               </div>
             ) : null}
             {(selected.data.kind === 'prompt' ||
-              selected.data.kind === 'imageGen' ||
+              (selected.data.kind === 'imageGen' && !isScaleChartData(selected.data)) ||
               selected.data.kind === 'videoGen') && (
               <div className="grid gap-1 text-sm">
                 {(() => {
@@ -3688,7 +3768,13 @@ export function PowerStudioCanvas({
                 })()}
               />
             ) : null}
-            {selected.data.kind === 'imageGen' && selected.data.modelId ? (
+            {isScaleChartData(selected.data) ? (
+              <ScaleChartFields
+                options={selected.data.options}
+                productOptions={scaleChartProductOptions(selected.id, nodes, edges)}
+                onChange={next => patchNode(selected.id, { options: next })}
+              />
+            ) : selected.data.kind === 'imageGen' && selected.data.modelId ? (
               <ImageOptionFields
                 modelId={selected.data.modelId}
                 options={selected.data.options}

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   isOwnAiImageReferenceUrl,
+  isOwnStudioImageReferenceUrl,
   isOwnSupabaseUpload,
   ownAiImageStoragePath,
   ownAiVideoStoragePath,
@@ -163,5 +164,30 @@ describe('isOwnAiImageReferenceUrl', () => {
     [`${publicBase}/${ME}-other/photo.webp`, 'a path whose prefix only resembles the user id'],
   ])('rejects %s (%s)', (url) => {
     expect(isOwnAiImageReferenceUrl(url, ME)).toBe(false)
+  })
+})
+
+describe('isOwnStudioImageReferenceUrl', () => {
+  const SUPA = 'https://proj.supabase.co'
+  const ME = 'user-123'
+  const videos = `${SUPA}/storage/v1/object/public/ai_videos`
+  const images = `${SUPA}/storage/v1/object/public/ai-generated-images`
+  const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+
+  beforeAll(() => { process.env.NEXT_PUBLIC_SUPABASE_URL = SUPA })
+  afterAll(() => { process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl })
+
+  it('accepts the caller’s image-bucket file and a JPEG, PNG or WebP in their video uploads', () => {
+    expect(isOwnStudioImageReferenceUrl(`${images}/${ME}/ref.png`, ME)).toBe(true)
+    expect(isOwnStudioImageReferenceUrl(`${videos}/${ME}/uploads/product-1.jpg`, ME)).toBe(true)
+    expect(isOwnStudioImageReferenceUrl(
+      `${SUPA}/storage/v1/object/sign/ai_videos/${ME}/uploads/product-1.webp?token=secret`,
+      ME,
+    )).toBe(true)
+  })
+
+  it('rejects a clip in the same folder, and another person’s product photo', () => {
+    expect(isOwnStudioImageReferenceUrl(`${videos}/${ME}/uploads/clip.mp4`, ME)).toBe(false)
+    expect(isOwnStudioImageReferenceUrl(`${videos}/victim-999/uploads/product-1.jpg`, ME)).toBe(false)
   })
 })

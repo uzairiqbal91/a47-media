@@ -399,3 +399,12 @@ describe('MediaLibrary', () => {
     expect(fetchMock().mock.calls.at(-1)?.[0]).toBe('/api/media-library?type=all&favorite=false&query=&sort=newest')
   })
 })
+
+
+it('routes a saved Library Recreate to original settings without importing the completed image or generating', async () => {
+  render(<MediaLibrary newDirection initialItems={[IMAGE]} />)
+  await userEvent.click(screen.getByRole('button', { name: `Recreate ${IMAGE.title}` }))
+  expect(push).toHaveBeenCalledWith(`/dashboard/ai-images?recreate=${IMAGE.id}`)
+  expect(fetchMock()).not.toHaveBeenCalled()
+  expect(consumeCreationPrefill('image')).toBeNull()
+})

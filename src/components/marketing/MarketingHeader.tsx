@@ -1,19 +1,19 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useSignedIn } from '@/hooks/use-signed-in'
-import { ChevronDown, Menu, X } from 'lucide-react'
+import { Menu, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { CAL_BOOKING_URL, AGENTS, SOLUTIONS, DEEP_AGENT_SLUGS } from './editorial/constants'
+import { CAL_BOOKING_URL } from './editorial/constants'
 
+// Since ENG-1186 this header serves /about-us only (until Andre's About copy moves it to the
+// landing look). How it works, Solutions and Customers redirect to /, so they're off the nav.
 const NAV = [
-  { label: 'How it works', href: '/how-it-works' as const, kind: 'link' as const },
-  { label: 'Solutions', href: '/solutions' as const, kind: 'dropdown' as const },
-  { label: 'Customers', href: '/customers' as const, kind: 'link' as const },
-  { label: 'Company', href: '/company' as const, kind: 'link' as const },
-]
+  { label: 'About us', href: '/about-us' },
+  { label: 'Contact', href: '/contact' },
+] as const
 
 export function MarketingHeader() {
   const pathname = usePathname()
@@ -21,58 +21,26 @@ export function MarketingHeader() {
   // correct label for the visitor who has no session and the harmless one for the
   // visitor who does (the login page already forwards a signed-in user to /dashboard).
   const signedIn = useSignedIn()
-  const [solutionsOpen, setSolutionsOpen] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
-  const leaveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const headerRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        setSolutionsOpen(false)
-        setMobileOpen(false)
-      }
+      if (e.key === 'Escape') setMobileOpen(false)
     }
     document.addEventListener('keydown', handleKey)
     return () => document.removeEventListener('keydown', handleKey)
   }, [])
 
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
-        setSolutionsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClick)
-    return () => document.removeEventListener('mousedown', handleClick)
-  }, [])
-
   // Close menus on route change
   useEffect(() => {
-    setSolutionsOpen(false)
     setMobileOpen(false)
   }, [pathname])
-
-  const onEnter = useCallback(() => {
-    if (leaveTimeout.current) {
-      clearTimeout(leaveTimeout.current)
-      leaveTimeout.current = null
-    }
-    setSolutionsOpen(true)
-  }, [])
-
-  const onLeave = useCallback(() => {
-    leaveTimeout.current = setTimeout(() => setSolutionsOpen(false), 180)
-  }, [])
 
   const isActive = (href: string) =>
     href === '/' ? pathname === '/' : pathname.startsWith(href)
 
   return (
-    <header
-      ref={headerRef}
-      className="sticky top-0 z-50 border-b border-editorial-rule bg-editorial-bg/85 backdrop-blur-md"
-    >
+    <header className="sticky top-0 z-50 border-b border-editorial-rule bg-editorial-bg/85 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6 sm:px-8 lg:h-20 lg:px-10">
         {/* Logo / wordmark */}
         <Link
@@ -90,81 +58,20 @@ export function MarketingHeader() {
 
         {/* Desktop nav */}
         <nav className="hidden items-center gap-9 lg:flex" aria-label="Primary">
-          {NAV.map((item) => {
-            if (item.kind === 'dropdown') {
-              return (
-                <div
-                  key={item.label}
-                  className="relative"
-                  onMouseEnter={onEnter}
-                  onMouseLeave={onLeave}
-                >
-                  <button
-                    type="button"
-                    aria-expanded={solutionsOpen}
-                    aria-haspopup="menu"
-                    className={cn(
-                      'flex items-center gap-1 font-editorial-sans text-[15px] font-medium underline-offset-[6px] decoration-2 transition-colors hover:underline hover:decoration-editorial-rust',
-                      isActive(item.href)
-                        ? 'text-editorial-ink'
-                        : 'text-editorial-ink/70 hover:text-editorial-ink',
-                    )}
-                  >
-                    {item.label}
-                    <ChevronDown
-                      size={14}
-                      className={cn(
-                        'transition-transform duration-150',
-                        solutionsOpen && 'rotate-180',
-                      )}
-                      aria-hidden
-                    />
-                  </button>
-                  {solutionsOpen && (
-                    <div
-                      role="menu"
-                      className="absolute left-1/2 top-full mt-3 w-[320px] -translate-x-1/2 overflow-hidden rounded-sm border border-editorial-rule bg-editorial-bg shadow-lg"
-                      onMouseEnter={onEnter}
-                      onMouseLeave={onLeave}
-                    >
-                      <ul className="flex flex-col">
-                        {SOLUTIONS.map((sol) => (
-                          <li key={sol.slug}>
-                            <Link
-                              href={`/solutions/${sol.slug}`}
-                              role="menuitem"
-                              className="flex flex-col gap-1 border-b border-editorial-rule px-5 py-4 transition-colors last:border-b-0 hover:bg-editorial-callout"
-                            >
-                              <span className="font-editorial-serif text-lg text-editorial-ink">
-                                {sol.name}
-                              </span>
-                              <span className="font-editorial-sans text-[13px] leading-snug text-editorial-muted">
-                                {sol.blurb.split('. ')[0]}.
-                              </span>
-                            </Link>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )
-            }
-            return (
-              <Link
-                key={item.label}
-                href={item.href}
-                className={cn(
-                  'font-editorial-sans text-[15px] font-medium underline-offset-[6px] decoration-2 transition-colors hover:underline hover:decoration-editorial-rust',
-                  isActive(item.href)
-                    ? 'text-editorial-ink'
-                    : 'text-editorial-ink/70 hover:text-editorial-ink',
-                )}
-              >
-                {item.label}
-              </Link>
-            )
-          })}
+          {NAV.map((item) => (
+            <Link
+              key={item.label}
+              href={item.href}
+              className={cn(
+                'font-editorial-sans text-[15px] font-medium underline-offset-[6px] decoration-2 transition-colors hover:underline hover:decoration-editorial-rust',
+                isActive(item.href)
+                  ? 'text-editorial-ink'
+                  : 'text-editorial-ink/70 hover:text-editorial-ink',
+              )}
+            >
+              {item.label}
+            </Link>
+          ))}
         </nav>
 
         {/* Desktop right cluster: Sign in / Go to dashboard + paid-pilot CTA. */}
@@ -212,7 +119,7 @@ export function MarketingHeader() {
         <div className="border-t border-editorial-rule bg-editorial-bg lg:hidden">
           <nav className="mx-auto max-w-6xl px-6 py-6 sm:px-8" aria-label="Mobile">
             <ul className="flex flex-col divide-y divide-editorial-rule">
-              {NAV.filter((n) => n.kind === 'link').map((item) => (
+              {NAV.map((item) => (
                 <li key={item.label}>
                   <Link
                     href={item.href}
@@ -222,44 +129,6 @@ export function MarketingHeader() {
                   </Link>
                 </li>
               ))}
-              <li className="py-4">
-                <p className="mb-3 font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
-                  Solutions
-                </p>
-                <ul className="flex flex-col gap-3">
-                  {SOLUTIONS.map((sol) => (
-                    <li key={sol.slug}>
-                      <Link
-                        href={`/solutions/${sol.slug}`}
-                        className="block font-editorial-serif text-lg text-editorial-ink"
-                      >
-                        {sol.name}
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </li>
-              <li className="py-4">
-                <p className="mb-3 font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
-                  Six agents
-                </p>
-                <ul className="grid grid-cols-2 gap-3">
-                  {AGENTS.map((a) => (
-                    <li key={a.slug}>
-                      <Link
-                        href={
-                          DEEP_AGENT_SLUGS.has(a.slug)
-                            ? `/how-it-works/${a.slug}`
-                            : '/how-it-works'
-                        }
-                        className="block font-editorial-serif text-base text-editorial-ink"
-                      >
-                        {a.name}
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </li>
             </ul>
             <div className="mt-6 flex flex-col gap-3">
               <a

@@ -10,6 +10,7 @@ import {
   hideCanvasVideoSetting,
   looksLikeAiVideoUploadUrl,
   referenceVideoLimitMessage,
+  requestedClipDurationSec,
   resolveVideoRunRequest,
   runVideoGeneration,
   videoBlockShowsCamera,
@@ -182,6 +183,53 @@ describe('resolveVideoRunRequest', () => {
     ])
   })
 
+  describe('reference lines (ENG-1191)', () => {
+    const chartOptions = { productName: 'backpack', heightCm: 46.5, widthCm: 29, depthCm: 17.5, pose: 'worn' }
+    const run = (sources: Array<{ id: string; data: Partial<PowerNodeData> }>, modelEntry = 'video-seedance-2-5') => {
+      const data = createDataFromCatalogEntry(findCatalogEntry(modelEntry)!)
+      data.text = 'He turns to the camera.'
+      const nodes = [
+        node('v', data),
+        ...sources.map(source => node(source.id, { kind: 'imageGen', status: 'done', previewUrl: `https://cdn/${source.id}.jpg`, ...source.data })),
+      ]
+      const edges = sources.map((source, index) => ({ id: `e${index}`, source: source.id, target: 'v', targetHandle: `ref-${index + 1}` }))
+      const resolved = resolveVideoRunRequest('v', nodes, edges)
+      if (!resolved.ok) throw new Error(resolved.error.code)
+      return resolved.request.prompt
+    }
+    const lock = { id: 'lock', data: { catalogId: 'image-character-lock' } }
+    const chart = { id: 'chart', data: { catalogId: 'image-scale-chart', options: chartOptions } }
+    const sizedUpload = {
+      id: 'product',
+      data: { kind: 'uploadImage' as const, options: { heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, sizeSource: 'photo' } },
+    }
+    const chartLine =
+      '@Image 2 is the size reference: the backpack is 46.5 cm tall, its top level with their shoulders and its bottom just above their hips. Keep it exactly this size; do not enlarge it.'
+
+    it('adds no line for plain uploads, even one with a product size', () => {
+      expect(run([{ id: 'person', data: { kind: 'uploadImage' } }, sizedUpload])).toBe('He turns to the camera.')
+    })
+
+    it('adds one line for one consistency block, numbered by send order', () => {
+      expect(run([{ id: 'person', data: { kind: 'uploadImage' } }, chart])).toBe(`He turns to the camera. ${chartLine}`)
+    })
+
+    it('adds one line per consistency block and none for the plain upload', () => {
+      expect(run([lock, chart, sizedUpload])).toBe(
+        `He turns to the camera. @Image 1 is the character sheet: keep this person's face, hair and outfit the same. ${chartLine}`,
+      )
+    })
+
+    it('never writes a size line twice', () => {
+      const prompt = run([lock, chart, sizedUpload])
+      expect(prompt.match(/cm tall/g)).toHaveLength(1)
+    })
+
+    it('leaves non-Seedance models alone', () => {
+      expect(run([lock, chart], 'video-kling-3-0-omni')).toBe('He turns to the camera.')
+    })
+  })
+
   describe('reference clip limits per model (ENG-1193)', () => {
     it('refuses another clip once Seedance is at its clip count', () => {
       expect(referenceVideoLimitMessage('seedance-2-5', 9)).toBeNull()
@@ -329,43 +377,6 @@ describe('resolveVideoRunRequest', () => {
       expect(canvasCanEditClip('kling-3-0', 'video-seedance-2-5', {}, true)).toBe(false)
       expect(canvasCanEditClip('seedance-2-0', 'video-seedance-2-5', {}, true)).toBe(false)
     })
-  })
-
-  it('tells Seedance the product’s real size, numbered in the order the images are sent (ENG-1194)', () => {
-    const entry = findCatalogEntry('video-seedance-2-5')!
-    const data = createDataFromCatalogEntry(entry)
-    data.text = 'She holds up the bottle.'
-    const nodes = [
-      node('v', data),
-      node('person', { kind: 'uploadImage', previewUrl: 'https://cdn/person.jpg', status: 'done' }),
-      node('product', {
-        kind: 'uploadImage',
-        previewUrl: 'https://cdn/bottle.jpg',
-        status: 'done',
-        options: { heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, sizeSource: 'photo' },
-      }),
-    ]
-    const edges = [
-      { id: 'e1', source: 'person', target: 'v', targetHandle: 'ref-1' },
-      { id: 'e2', source: 'product', target: 'v', targetHandle: 'ref-2' },
-    ]
-    const resolved = resolveVideoRunRequest('v', nodes, edges)
-    expect(resolved.ok).toBe(true)
-    if (!resolved.ok) return
-    expect(resolved.request.prompt).toBe(
-      'She holds up the bottle. @Image 2 (the product) is 7.3 cm tall, 4.4 cm wide and 4.5 cm deep in real life. Keep it exactly that size next to the person; do not enlarge or shrink it.',
-    )
-  })
-
-  it('adds no size line when no image has a size', () => {
-    const entry = findCatalogEntry('video-seedance-2-5')!
-    const data = createDataFromCatalogEntry(entry)
-    data.text = 'She holds up the bottle.'
-    const nodes = [node('v', data), node('product', { kind: 'uploadImage', previewUrl: 'https://cdn/bottle.jpg', status: 'done' })]
-    const resolved = resolveVideoRunRequest('v', nodes, [{ id: 'e1', source: 'product', target: 'v', targetHandle: 'ref-1' }])
-    expect(resolved.ok).toBe(true)
-    if (!resolved.ok) return
-    expect(resolved.request.prompt).toBe('She holds up the bottle.')
   })
 
   it('rejects Seedance reference video without a measured duration', () => {
@@ -962,5 +973,17 @@ describe('MiniMax H3 blocks', () => {
       { type: 'image', url: 'https://cdn/ref.png', role: 'reference_image', fileName: 'ref_1.jpg' },
       { type: 'video', url: 'https://cdn/clip.mp4', role: 'reference_video', fileName: 'ref_video_1.mp4', durationSec: 6 },
     ])
+  })
+})
+
+describe('requestedClipDurationSec (ENG-1166)', () => {
+  it('uses the length a board-made clip asked for', () => {
+    const casting = createDataFromCatalogEntry(findCatalogEntry('tool-cyber-casting')!)
+    expect(requestedClipDurationSec(casting)).toBe(6)
+  })
+
+  it('has no fallback for an upload', () => {
+    const upload = createDataFromCatalogEntry(findCatalogEntry('tool-upload-video')!)
+    expect(requestedClipDurationSec(upload)).toBeNull()
   })
 })

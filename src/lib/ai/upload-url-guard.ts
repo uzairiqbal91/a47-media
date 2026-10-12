@@ -92,6 +92,19 @@ export function isOwnSupabaseUpload(url: string, userId: string): boolean {
   return ownAiVideoStoragePath(url, userId) !== null
 }
 
+const VIDEO_BUCKET_IMAGE_EXT = /\.(?:jpe?g|png|webp)$/i
+
+/**
+ * An image reference the caller owns. AI Images live in the image bucket. A UGC product photo
+ * saved from a page link lives in that person's video uploads (ENG-1194), and the Scale chart
+ * has to send it as an image reference (ENG-1191). Clips in the same folder stay out.
+ */
+export function isOwnStudioImageReferenceUrl(url: string, userId: string): boolean {
+  if (isOwnAiImageReferenceUrl(url, userId)) return true
+  const path = ownAiVideoStoragePath(url, userId)
+  return path !== null && VIDEO_BUCKET_IMAGE_EXT.test(path)
+}
+
 /** Resolve only an exact object in the authenticated user's AI-video upload directory. */
 export function ownAiVideoStoragePath(url: string, userId: string): string | null {
   if (!userId || userId.includes('/') || userId.includes('\\') || userId.includes('..')) return null

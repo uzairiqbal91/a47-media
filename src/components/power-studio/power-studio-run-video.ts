@@ -15,7 +15,7 @@ import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
 import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { readsAsSeedanceEdit, SEEDANCE_EDIT_REFUSAL_MESSAGE, seedanceEditPrompt, seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
-import { productSizeFromOptions, productSizeLine } from '@/lib/studio/product-size'
+import { consistencyReferenceLine } from '@/lib/studio/scale-chart'
 import type { Edge } from '@xyflow/react'
 import { seedanceCanvasPorts, videoCanvasPorts } from './power-studio-catalog'
 import {
@@ -24,6 +24,7 @@ import {
   isReferenceHandle,
   LAST_FRAME_HANDLE,
   NODE_OUTPUT_KIND,
+  type PowerNodeData,
   type PowerNodeKind,
 } from './power-studio-graph'
 import { resolvePromptForNode, type PowerStudioImageNode } from './power-studio-run-image'
@@ -461,6 +462,16 @@ export function readVideoDurationSecFromUrl(url: string): Promise<number | null>
   })
 }
 
+/**
+ * A clip made on the board (e.g. a Cyber casting clip, ENG-1166) has no measured length.
+ * When reading it from the file fails, use the length its block asked for.
+ */
+export function requestedClipDurationSec(data: Pick<PowerNodeData, 'kind' | 'options'>): number | null {
+  if (data.kind !== 'videoGen') return null
+  const requested = data.options.duration
+  return typeof requested === 'number' && Number.isFinite(requested) && requested > 0 ? requested : null
+}
+
 /** Browser helper: read duration from a local File before upload. */
 export function readVideoDurationSecFromFile(file: File): Promise<number | null> {
   if (typeof document === 'undefined') return Promise.resolve(null)
@@ -545,15 +556,14 @@ export function resolveVideoRunRequest(
   const cameraLine = cameraLineForOptions(node.data.options)
   if (cameraLine === 'missing') return { ok: false, error: { code: 'no_camera_move' } }
   const withCamera = cameraLine ? applyCameraPhrase(prompt, cameraLine) : prompt
-  // ENG-1194 — a product image with a known size says so, so Seedance keeps it true to life.
-  const sizeLines = isSeedance2(modelId) && canvasPorts !== 'frames'
+  // ENG-1191 — each Scale chart / Character lock says what it is for, numbered in send order.
+  const referenceLines = isSeedance2(modelId) && canvasPorts !== 'frames'
     ? imageSources.flatMap((item, index) => {
-        const size = productSizeFromOptions(nodes.find(n => n.id === item.sourceId)?.data.options)
-        const line = size ? productSizeLine(index + 1, size) : null
+        const line = consistencyReferenceLine(index + 1, nodes.find(n => n.id === item.sourceId)?.data)
         return line ? [line] : []
       })
     : []
-  const runPrompt = [withCamera, ...sizeLines].filter(Boolean).join(' ')
+  const runPrompt = [withCamera, ...referenceLines].filter(Boolean).join(' ')
 
   if (canvasPorts === 'frames' && lastFrame && !firstFrame) {
     return { ok: false, error: { code: 'missing_first_frame' } }

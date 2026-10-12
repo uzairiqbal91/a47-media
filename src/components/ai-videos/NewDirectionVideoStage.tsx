@@ -23,6 +23,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { StudioIntro } from '@/components/creation/studio-intro'
 import { TemplateCard } from '@/components/creation/template-card'
 import { CreationCard } from '@/components/creation/creation-card'
+import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
 import { a47Button } from '@/components/creation/button-types'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
@@ -71,6 +72,9 @@ export function NewDirectionVideoStage({
   onLoadMore,
   onOpen,
   onPreviewTemplate,
+  onRecreateTemplate,
+  onRecreate,
+  paused = false,
 }: {
   videos: AiVideoGeneration[]
   /** Creations badge: today's total from the server, as the old toolbar showed. */
@@ -85,6 +89,9 @@ export function NewDirectionVideoStage({
   onLoadMore: () => void
   onOpen: (video: AiVideoGeneration) => void
   onPreviewTemplate: (template: VideoInspirationItem) => void
+  onRecreateTemplate?: (template: VideoInspirationItem) => void
+  onRecreate?: (video: AiVideoGeneration) => void
+  paused?: boolean
 }) {
   const [tab, setTab] = useState<StageTab>('creations')
   const [query, setQuery] = useState('')
@@ -116,7 +123,7 @@ export function NewDirectionVideoStage({
               subtitle="Start with an idea, or make one your own."
               illustrationSrc="/studio/video-studio-illustration.png"
             />
-            <StageGrid label="Starter templates" className="w-full">
+            <TemplateMasonry label="Starter templates" ratios={VIDEO_TEMPLATES.slice(0, 3).map(item => item.width / item.height)} className="w-full">
               {VIDEO_TEMPLATES.slice(0, 3).map((item) => (
                 <TemplateCard
                   key={item.id}
@@ -125,17 +132,21 @@ export function NewDirectionVideoStage({
                   title={item.title}
                   detail={item.alt}
                   coverSrc={item.posterSrc}
+                  videoSrc={item.previewSrc}
+                  aspectRatio={item.width / item.height}
+                  paused={paused}
+                  onRecreate={onRecreateTemplate ? () => onRecreateTemplate(item) : undefined}
                   onOpen={() => onPreviewTemplate(item)}
                 />
               ))}
-            </StageGrid>
+            </TemplateMasonry>
             <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setTab('templates')}>
               Browse all templates
             </Button>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-6">
-            <StageGrid label="Creations" className={view === 'list' ? 'w-full grid-cols-1' : 'w-full'}>
+            <StageGrid label="Creations" compact={view === 'grid'} className={view === 'list' ? 'w-full grid-cols-1' : 'w-full'}>
               {creations.map((video) => (
                 <CreationCard
                   key={video.id}
@@ -147,6 +158,9 @@ export function NewDirectionVideoStage({
                   videoSrc={video.video_url}
                   progress={IN_PROGRESS.has(video.status) ? 0.35 : null}
                   onOpen={() => onOpen(video)}
+                  onRecreate={onRecreate ? () => onRecreate(video) : undefined}
+                  paused={paused}
+                  variant={view}
                 />
               ))}
             </StageGrid>
@@ -178,7 +192,7 @@ export function NewDirectionVideoStage({
           {templates.length === 0 ? (
             <p role="status" className="type-body-md text-stage-muted">No templates match “{query.trim()}”.</p>
           ) : (
-            <StageGrid label="Template library">
+            <TemplateMasonry label="Template library" ratios={templates.map(item => item.width / item.height)}>
               {templates.map((item) => (
                 <TemplateCard
                   key={item.id}
@@ -186,10 +200,14 @@ export function NewDirectionVideoStage({
                   templateId={item.id}
                   title={item.title}
                   coverSrc={item.posterSrc}
+                  videoSrc={item.previewSrc}
+                  aspectRatio={item.width / item.height}
+                  paused={paused}
+                  onRecreate={onRecreateTemplate ? () => onRecreateTemplate(item) : undefined}
                   onOpen={() => onPreviewTemplate(item)}
                 />
               ))}
-            </StageGrid>
+            </TemplateMasonry>
           )}
         </div>
       </StagePanel>

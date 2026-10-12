@@ -34,6 +34,7 @@ import {
 } from '@/lib/social/post-helpers'
 import { reconcileLostSubmissions } from '@/lib/social/reconcile-lost-submissions'
 import { hasPostformePollWork } from '@/lib/social/postforme-poll-idle'
+import { reconcileCreatorVideoSocialPosts } from '@/lib/social/creator-video-social-settlement'
 
 export const maxDuration = 60
 
@@ -99,6 +100,10 @@ export async function GET(request: NextRequest) {
 
   const serviceClient = await createServiceClient()
   const startedAt = Date.now()
+
+  // Creator videos have their own rows and never enter newsroom compliance. Observe them even
+  // when the existing newsroom idle gate has no work. Reserve the rest of this function for it.
+  await reconcileCreatorVideoSocialPosts(serviceClient, { deadlineMs: startedAt + 8_000 })
 
   if (!(await hasPostformePollWork(serviceClient, PFM_PLATFORMS, startedAt))) {
     console.log('[poll-postforme] skipped_idle')

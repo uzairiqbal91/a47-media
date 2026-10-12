@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation'
+import { loadSavedRecreation } from '@/lib/dashboard/saved-recreation-server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
@@ -39,10 +40,12 @@ async function loadImageGallery(
   return mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[])
 }
 
-export default async function AiImagesPage() {
+export default async function AiImagesPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> } = {}) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')
+
+  const { recreation, error: recreationError } = await loadSavedRecreation(supabase, user, 'image', (await searchParams)?.recreate)
 
   const galleryPromise = loadImageGallery(supabase, user)
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES ?? '4', 10) || 4
@@ -57,8 +60,10 @@ export default async function AiImagesPage() {
       ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
       : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
+      {recreationError && <p role="alert" className="p-4 text-sm text-destructive">{recreationError}</p>}
       <AiImageStudio
         galleryPromise={galleryPromise}
+        initialRecreation={recreation?.kind === 'image' ? recreation : undefined}
         maxConcurrent={maxConcurrent}
         newDirection={newDirection}
       />

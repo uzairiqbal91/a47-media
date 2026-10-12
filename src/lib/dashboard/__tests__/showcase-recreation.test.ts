@@ -346,11 +346,20 @@ describe('showcase recreation', () => {
     expect(submitSeedance2Job).toHaveBeenCalled()
   })
 
-  it('marks a missing still or a thrown submit as failed', async () => {
-    const missing = row({ reference_image_url: null, settings: { aspectRatio: '9:16', prefillDuration: 9, generateAudio: true } })
-    await advanceShowcaseRecreations(client([missing]) as never)
-    expect(missing.status).toBe('failed')
+  it('runs a post with no reference image as text-to-video', async () => {
+    const textOnly = row({ reference_image_url: null, settings: { aspectRatio: '9:16', prefillDuration: 9, generateAudio: true } })
+    await advanceShowcaseRecreations(client([textOnly]) as never)
+    expect(generateGptImage).not.toHaveBeenCalled()
+    expect(submitSeedance2Job).toHaveBeenCalledWith(
+      expect.any(String),
+      textOnly.prompt,
+      expect.objectContaining({ references: [], draft: true }),
+    )
+    expect(textOnly.status).toBe('generating')
+    expect(textOnly.byteplus_task_id).toBeTruthy()
+  })
 
+  it('marks a thrown submit as failed', async () => {
     submitSeedance2Job.mockRejectedValueOnce(new Error('Seedance timed out'))
     const thrown = row({ id: 'row-2', owned_poster_path: 'https://cdn.example/our-still.png' })
     await advanceShowcaseRecreations(client([thrown]) as never)

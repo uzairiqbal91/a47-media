@@ -1,31 +1,11 @@
 'use client'
 
-/**
- * A47 New Direction · Creation card (Figma 26:421: State = Default / Selected / Generating / Failed)
- * + the polite live region for generating / ready (README › A11y).
- * Goes to: src/components/creation/creation-card.tsx
- * Replaces: src/components/ai-images/ImageCard.tsx in grid view (desktop). ImageCard's hover toolbar
- *           (download / retry / delete on the card) has no place in the new design: those actions live in
- *           the preview panel. TBC (Fish): confirm the card loses them.
- *
- * Card: flex column, gap 8: square media (radius/card) · title (title/md, 1 line …) · meta (body/sm, muted).
- *   default    the media; the whole card is a button that opens the preview; focus moves into the dialog.
- *   selected   the item open in the preview: 2 px accent/on-stage ring on the media (inside the edge, so
- *              the image doesn't shift). Not the newest item (critique 25 Sep: ring only while open).
- *   generating the pending card, first in the grid, replaced IN PLACE when done (keep the same React key).
- *              surface/stage-raised + 1 px border/on-stage; "Generating…" + a 120 × 4 bar that fills,
- *              linear. Nothing pulses, no shimmer. Meta: "1 of 4 · about 20 s".
- *   failed     "Didn't work" + "Try again" (re-runs the same prompt and settings). Meta: credits returned
- *              (refund policy is open question 5: Build note).
- * Missing thumbnail / slow image: surface/stage-raised at the same ratio, media-type icon centred in
- *   text/on-stage-muted (Icon/image, video, wave). No shimmer.
- * States: press .97. Focus: 2 px accent/on-stage ring, 2 px gap (drawn around the whole card).
- * TBC: hover (none drawn). List view (not drawn).
- */
+/** Saved square grid cards share media, hover actions and visible playback; list cards retain their existing presentation. */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AudioWaveform, ImageIcon, Video } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { MediaCard } from './media-card'
 
 export type CreationCardState = 'default' | 'selected' | 'generating' | 'failed'
 export type CreationKind = 'image' | 'video' | 'audio'
@@ -42,12 +22,9 @@ export interface CreationCardProps {
   /** "Seedream 5.0 · 2K" · "1 of 4 · about 20 s" · "4 credits returned" (TBC copy + policy) */
   meta: string
   kind?: CreationKind
-  /** Image, or a video's poster frame. Clips never autoplay here. */
+  /** Image or poster, kept behind a video until its first playable frame. */
   src?: string | null
-  /**
-   * Video with no poster image (AI videos store none): the clip's first frame, drawn by a paused
-   * <video preload="metadata">. Never plays on the card. Ignored when `src` is set.
-   */
+  /** Grid clips loop while visible; list thumbnails retain a paused first frame. */
   videoSrc?: string | null
   /**
    * Generating only, 0–1. TBC (jobs API): no real progress yet. Until there is, pass
@@ -56,6 +33,9 @@ export interface CreationCardProps {
   progress?: number | null
   onOpen?: () => void
   onRetry?: () => void
+  onRecreate?: () => void
+  paused?: boolean
+  variant?: 'grid' | 'list'
   className?: string
 }
 
@@ -64,7 +44,7 @@ const stageFocus =
 
 const KIND_ICON = { image: ImageIcon, video: Video, audio: AudioWaveform } as const
 
-export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, onOpen, onRetry, className }: CreationCardProps) {
+export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, onOpen, onRetry, onRecreate, paused, variant = 'grid', className }: CreationCardProps) {
   const text = (
     <>
       <span className="type-title-md block truncate text-stage-foreground">{title}</span>
@@ -114,6 +94,9 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, vide
       </div>
     )
   }
+
+  if (variant === 'grid') return <MediaCard title={title} detail={meta} kind={kind} posterSrc={src} videoSrc={videoSrc}
+    mediaKey={id} selected={state === 'selected'} aspectRatio={1} onOpen={onOpen} onRecreate={onRecreate} paused={paused} className={className} />
 
   const Icon = KIND_ICON[kind]
   return (

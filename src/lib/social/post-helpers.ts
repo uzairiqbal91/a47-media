@@ -179,9 +179,10 @@ export async function notifyPublisher(
     title: string
     message: string
     previewData?: Record<string, unknown> | null
+    signal?: AbortSignal
   }
 ): Promise<void> {
-  await serviceClient.from("notifications").insert({
+  const query = serviceClient.from("notifications").insert({
     publisher_id: opts.publisherId,
     type: "system",
     title: opts.title,
@@ -189,6 +190,8 @@ export async function notifyPublisher(
     preview_data: opts.previewData ?? null,
     is_read: false,
   })
+  if (opts.signal) query.abortSignal(opts.signal)
+  await query
 }
 
 /**

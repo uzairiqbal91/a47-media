@@ -116,6 +116,7 @@ export function UgcAdIntake({
         durationSec: brief.durationSec,
         productPreviewUrl: productPhotoUrl,
         productSize,
+        productName: brief.productName,
       })
       const response = await fetch('/api/power-studio/projects', {
         method: 'POST',

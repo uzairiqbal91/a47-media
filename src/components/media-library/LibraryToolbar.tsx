@@ -2,13 +2,14 @@
 
 import { Grid2X2, Heart, LayoutList, Search } from 'lucide-react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { MediaSort, MediaType } from '@/lib/media-library/types'
+import type { MediaSort, MediaType, SocialLibraryFilter } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 
 export interface LibraryFilters {
   type: MediaType | 'all'
   favorite: boolean
   query: string
+  social?: SocialLibraryFilter
   sort: MediaSort
 }
 

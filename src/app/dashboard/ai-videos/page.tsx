@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation'
+import { loadSavedRecreation } from '@/lib/dashboard/saved-recreation-server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AiVideoStudio, type VideoGalleryPayload } from '@/components/ai-videos/AiVideoStudio'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
@@ -46,10 +47,12 @@ async function loadVideoGallery(
   }
 }
 
-export default async function AiVideosPage() {
+export default async function AiVideosPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> } = {}) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')
+
+  const { recreation, error: recreationError } = await loadSavedRecreation(supabase, user, 'video', (await searchParams)?.recreate)
 
   const galleryPromise = loadVideoGallery(supabase, user)
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
@@ -61,9 +64,11 @@ export default async function AiVideosPage() {
       ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
       : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
+      {recreationError && <p role="alert" className="p-4 text-sm text-destructive">{recreationError}</p>}
       <AiVideoStudio
         autoRouterEnabled={process.env.AI_VIDEO_AUTO_ROUTER_ENABLED === 'true'}
         galleryPromise={galleryPromise}
+        initialRecreation={recreation?.kind === 'video' ? recreation : undefined}
         maxConcurrent={maxConcurrent}
         {...(newDirection ? { newDirection } : {})}
       />

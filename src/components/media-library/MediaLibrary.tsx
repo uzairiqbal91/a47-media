@@ -1,11 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isCreatorSocialPostingEnabled, type CreatorVideoSocialResponse } from '@/lib/social/creator-video-contract'
+import { normalizeVideo } from '@/lib/media-library/normalize'
 import { useRouter } from 'next/navigation'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { LibraryGrid } from './LibraryGrid'
 import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
 import { MediaDetailDialog } from './MediaDetailDialog'
+import { savedRecreationUrl } from '@/lib/dashboard/saved-recreation'
 import { animateImageToVideoPrefill, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
@@ -17,6 +20,7 @@ type LibraryResponse = { items: MediaLibraryItem[]; nextCursor: string | null }
 
 function requestUrl(filters: LibraryFilters, cursor?: string | null) {
   const params = new URLSearchParams({ type: filters.type, favorite: String(filters.favorite), query: filters.query, sort: filters.sort })
+  if (filters.social && filters.social !== 'all') params.set('social', filters.social)
   if (cursor) params.set('cursor', cursor)
   return `/api/media-library?${params.toString()}`
 }
@@ -42,6 +46,8 @@ export function MediaLibrary({
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [items, setItems] = useState<MediaLibraryItem[]>(initialItems ?? [])
+  const itemsRef = useRef(items)
+  itemsRef.current = items
   const [nextCursor, setNextCursor] = useState<string | null>(hasInitialPage ? initialNextCursor : null)
   const [state, setState] = useState<'loading' | 'ready' | 'error'>(hasInitialPage ? 'ready' : 'loading')
   const skipInitialLoadRef = useRef(hasInitialPage)
@@ -51,7 +57,7 @@ export function MediaLibrary({
   const [openKey, setOpenKey] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const sequenceRef = useRef(0)
-  const requestFilters = useMemo(() => ({ type: filters.type, favorite: filters.favorite, query: debouncedQuery, sort: filters.sort }), [filters.type, filters.favorite, filters.sort, debouncedQuery])
+  const requestFilters = useMemo(() => ({ type: filters.type, favorite: filters.favorite, query: debouncedQuery, sort: filters.sort, social: filters.social }), [filters.type, filters.favorite, filters.sort, filters.social, debouncedQuery])
 
   useEffect(() => { const timer = window.setTimeout(() => setDebouncedQuery(filters.query), 250); return () => window.clearTimeout(timer) }, [filters.query])
   const load = useCallback(async (activeFilters: LibraryFilters, cursor: string | null = null) => {
@@ -91,6 +97,7 @@ export function MediaLibrary({
       && requestFilters.favorite === initialFilters.favorite
       && requestFilters.query === initialFilters.query
       && requestFilters.sort === initialFilters.sort
+      && (!requestFilters.social || requestFilters.social === 'all')
     if (skipInitialLoadRef.current && isDefaultQuery) return () => controllerRef.current?.abort()
     skipInitialLoadRef.current = false
     void load(requestFilters)
@@ -98,11 +105,51 @@ export function MediaLibrary({
   }, [load, requestFilters])
   useEffect(() => {
     if (state !== 'ready') return
-    const itemId = new URLSearchParams(window.location.search).get('item')
+    const params = new URLSearchParams(window.location.search)
+    const itemId = params.get('item') ?? (isCreatorSocialPostingEnabled() ? params.get('postVideo') : null)
     if (!itemId) return
     const match = items.find((item) => item.id === itemId)
     if (match) setOpenKey(match.key)
+    else if (isCreatorSocialPostingEnabled() && params.get('postVideo') === itemId) {
+      const controller = new AbortController()
+      void fetch(`/api/ai-videos/${encodeURIComponent(itemId)}`, { signal: controller.signal })
+        .then(async response => { if (!response.ok) throw new Error('This video is unavailable.'); return response.json() })
+        .then(row => { const item = normalizeVideo(row, null); if (!item.socialEligible) throw new Error('This video cannot be posted.'); setItems(current => current.some(entry => entry.id === item.id) ? current : [item, ...current]); setOpenKey(item.key) })
+        .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Could not restore post.') })
+      return () => controller.abort()
+    }
   }, [items, state])
+  useEffect(() => {
+    if (!isCreatorSocialPostingEnabled()) return
+    const controller = new AbortController()
+    const pending = new Set<string>()
+    const refresh = async (generationId: string) => {
+      if (pending.has(generationId)) return
+      pending.add(generationId)
+      try {
+        const response = await fetch(`/api/ai-videos/${encodeURIComponent(generationId)}/social`, { signal: controller.signal })
+        if (!response.ok) return
+        const result = await response.json() as CreatorVideoSocialResponse
+        if (controller.signal.aborted) return
+        setItems(current => current.map(item => item.socialEligible && item.id === generationId
+          ? { ...item, social: { hasDraft: Boolean(result.draft), posts: result.posts } } : item).filter(item => {
+          if (item.id !== generationId || !requestFilters.social || requestFilters.social === 'all') return true
+          const posted = item.social?.posts.some(post => post.status === 'completed')
+          return requestFilters.social === 'drafts' ? item.social?.hasDraft : requestFilters.social === 'posted' ? posted : !posted
+        }))
+      } catch { /* A failed observation keeps the last known posting status. */ }
+      finally { pending.delete(generationId) }
+    }
+    const onUpdate = (event: Event) => {
+      const id = (event as CustomEvent<{ generationId?: string }>).detail?.generationId
+      if (id && itemsRef.current.some(item => item.socialEligible && item.id === id)) void refresh(id)
+    }
+    window.addEventListener('creator-video-social-updated', onUpdate)
+    const timer = window.setInterval(() => {
+      for (const item of itemsRef.current) if (item.social?.posts.some(post => post.status === 'uploading')) void refresh(item.id)
+    }, 8000)
+    return () => { controller.abort(); window.removeEventListener('creator-video-social-updated', onUpdate); window.clearInterval(timer) }
+  }, [requestFilters.social])
   const changeFilters = (next: LibraryFilters) => { setFilters(next); if (next.query === filters.query) setDebouncedQuery(next.query) }
   const retry = () => void load(requestFilters)
   const toggleFavorite = async (item: MediaLibraryItem) => {
@@ -155,8 +202,24 @@ export function MediaLibrary({
       router.push('/dashboard/ai-videos')
     } else { saveCreationPrefill({ mode, prompt: item.prompt ?? '', sourceImageId: item.id }); router.push('/dashboard/ai-images') }
   }
+  const recreate = (item: MediaLibraryItem) => {
+    if (item.type === 'voice' && item.audioSourceKind && !['music', 'sound-scene', 'voiceover'].includes(item.audioSourceKind)) {
+      setError('Original settings are unavailable for this archived audio. You can still open or download it.')
+      return
+    }
+    const kind = item.type === 'voice' ? item.audioSourceKind === 'music' ? 'music' : item.audioSourceKind === 'sound-scene' ? 'sound-scene' : 'voiceover' : item.type
+    router.push(savedRecreationUrl(kind, item.id))
+  }
   const openItem = items.find(item => item.key === openKey) ?? null
-  const filtered = Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all')
+  const closeDetail = (open: boolean) => {
+    if (open) return
+    setOpenKey(null)
+    const url = new URL(window.location.href)
+    url.searchParams.delete('item')
+    url.searchParams.delete('postVideo')
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+  }
+  const filtered = Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all' || (requestFilters.social && requestFilters.social !== 'all'))
 
   if (newDirection) {
     return <NewDirectionLibraryView
@@ -165,8 +228,9 @@ export function MediaLibrary({
       items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
       onRetry={retry} onLoadMore={() => void load(requestFilters, nextCursor)} onClearFilters={clearFilters}
       onStartCreating={() => router.push('/dashboard/create')}
+      onRecreate={recreate} previewOpen={Boolean(openItem)}
       onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
-      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />}
+      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />}
     />
   }
 
@@ -181,7 +245,7 @@ export function MediaLibrary({
       {state === 'ready' && items.length === 0 && !nextCursor && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
       {state === 'ready' && (items.length > 0 || nextCursor) && <>{items.length > 0 && <LibraryGrid items={items} view={view} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />}{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
-    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />
   </div>
 }
 

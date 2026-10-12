@@ -19,6 +19,7 @@ import {
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { genjutsuBillableSeconds, genjutsuCreditCost, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { seedanceExtendCredits } from '@/lib/power-studio/video-extend'
+import { SCALE_CHART_CATALOG_ID, SCALE_CHART_MODEL, SCALE_CHART_QUALITY, SCALE_CHART_TAKES } from '@/lib/studio/scale-chart'
 import type { PowerNodeData } from './power-studio-graph'
 import { isSeedance25DraftResolution } from './power-studio-run-video'
 
@@ -40,10 +41,27 @@ const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
   .join(', ')
 
 /** Image Run = AI Images: one output on canvas, priced by its GPT quality (ENG-1140). */
-export function estimateImageRunCredits(data?: Pick<PowerNodeData, 'modelId' | 'options'>): RunCreditEstimate {
+export function estimateImageRunCredits(
+  data?: Pick<PowerNodeData, 'modelId' | 'options'> & Partial<Pick<PowerNodeData, 'catalogId'>>,
+): RunCreditEstimate {
+  // ENG-1191 — a Scale chart is 2 standard images per Run, priced on the model its run uses (a block
+  // saved before the Sunburst switch still stores Seedream Pro). No new price.
+  if (data?.catalogId === SCALE_CHART_CATALOG_ID) {
+    const model = SCALE_CHART_MODEL
+    const perImage = imageCreditsPerImage(model, SCALE_CHART_QUALITY)
+    const credits = perImage * SCALE_CHART_TAKES
+    return {
+      credits,
+      label: creditLabel(credits),
+      detail: isExactCostImageModel(model)
+        ? `${SCALE_CHART_TAKES} takes, up to ${creditLabel(perImage)} held each. You pay the exact cost and the rest comes back. You keep one take.`
+        : `${SCALE_CHART_TAKES} takes at ${creditLabel(perImage)} each. You keep one. Charged when you press Run.`,
+    }
+  }
   const model = data?.modelId ?? DEFAULT_GPT_IMAGE_MODEL
   const quality = isGptImageModelId(model) ? data?.options.quality : null
-  const credits = imageCreditsPerImage(model, typeof quality === 'string' ? quality : null)
+  const perImage = imageCreditsPerImage(model, typeof quality === 'string' ? quality : null)
+  const credits = perImage
   return {
     credits,
     label: creditLabel(credits),

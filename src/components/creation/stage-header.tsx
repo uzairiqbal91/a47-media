@@ -166,15 +166,12 @@ export function StagePanel({ className, ...props }: ComponentPropsWithoutRef<typ
   )
 }
 
-/**
- * The stage grid (06 templates, 07 creations): cards min 240, then they wrap (README › Layout).
- * 1440 → 3-up, 1024–1279 → 2-up, from the widths alone. Gap 24.
- * TBC: above 1440 this keeps adding columns (4-up at ~1600, 5-up at 1920). Cap at 3 if Fish wants
- * bigger cards on big screens (`xl:grid-cols-3` instead of auto-fill).
- */
-export function StageGrid({ children, className, label }: { children: ReactNode; className?: string; label?: string }) {
+/** Compact saved grids cap squares at 248px; other grids retain their existing fluid 240px minimum. */
+export const SAVED_GRID_CLASS = 'grid grid-cols-2 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(230px,248px))]'
+
+export function StageGrid({ children, className, label, compact = false }: { children: ReactNode; className?: string; label?: string; compact?: boolean }) {
   return (
-    <ul role="list" aria-label={label} className={cn('grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-6', className)}>
+    <ul role="list" aria-label={label} className={cn(compact ? SAVED_GRID_CLASS : 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-6', className)}>
       {/* Keys come from the children (Children.toArray keeps them), so a pending card that becomes its
           result keeps its <li> when the job reuses the id. */}
       {Children.toArray(children).map((child, index) => (

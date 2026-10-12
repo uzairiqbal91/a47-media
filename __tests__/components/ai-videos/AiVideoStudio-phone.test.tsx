@@ -1,3 +1,4 @@
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 /**
  * ENG-303 U7 — AI Videos results-first (R7, R9, R10, R12, R25).
  *
@@ -268,4 +269,17 @@ describe('the empty state no longer points at a panel this conversion removed', 
     expect(within(empty).queryByText(/panel on the left/i)).not.toBeInTheDocument()
     expect(empty.textContent).not.toMatch(/panel on the left/i)
   })
+})
+
+
+it('reopens the phone form for each new saved Recreate after dismissing it', async () => {
+  setViewport(true)
+  const { rerender } = render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} initialRecreation={{ kind: 'video', id: 'first-video', ownerId: 'owner', draft: { mode: 'video', prompt: 'First saved choice', model: 'seedance-2-0' } }} />)
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  rerender(<AiVideoStudio initialVideos={[]} maxConcurrent={2} initialRecreation={{ kind: 'video', id: 'second-video', ownerId: 'owner', draft: { mode: 'video', prompt: 'Second saved choice', model: 'seedance-2-0' } }} />)
+  expect(await screen.findByRole('dialog')).toBeVisible()
+  expect(screen.getByTestId('manual-prefill')).toHaveTextContent('Second saved choice')
+  expect(fetch).not.toHaveBeenCalled()
 })

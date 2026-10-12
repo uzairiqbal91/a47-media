@@ -18,11 +18,11 @@ import type { MusicStudioSlotProps } from './AudioStudio'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { Tabs } from '@/components/ui/tabs'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageHeader, StagePanel } from '@/components/creation/stage-header'
+import { StageHeader, StagePanel, SAVED_GRID_CLASS } from '@/components/creation/stage-header'
 import { StudioIntro } from '@/components/creation/studio-intro'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { Segmented } from '@/components/creation/segmented'
-import { AudioRow } from '@/components/creation/audio-row'
+import { SavedAudioCard } from '@/components/creation/saved-audio-card'
 import { useBlobDownload } from '@/components/creation/use-blob-download'
 import { AudioModeSegmented } from './AudioModeSegmented'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
@@ -31,7 +31,7 @@ const pending = (generation: PublicMusicGeneration) => ['queued', 'generating', 
 const shouldPoll = (generation: PublicMusicGeneration) => pending(generation)
   || (generation.status === 'failed' && !generation.creditsRefunded)
 
-export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations, galleryPromise, newDirection = false }: MusicStudioSlotProps) {
+export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations, galleryPromise, initialRecreation, onRecreate, newDirection = false }: MusicStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [trackType, setTrackType] = useState<MusicTrackType>('song')
   const [length, setLength] = useState<MusicLength>('clip')
@@ -69,14 +69,14 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     (resultSort === 'newest' ? -1 : 1) * (Date.parse(a.createdAt) - Date.parse(b.createdAt)))
 
   useEffect(() => {
-    const prefill = consumeCreationPrefill('music')
+    const prefill = initialRecreation ?? consumeCreationPrefill('music')
     if (!prefill) return
     setBrief(prefill.brief)
     setTrackType(prefill.trackType)
     setLength(prefill.length)
     setLyricMode(prefill.lyricMode ?? 'generated')
     setProvidedLyrics(prefill.providedLyrics ?? '')
-  }, [])
+  }, [initialRecreation])
 
   useEffect(() => {
     if (!active || !pendingIds) return
@@ -251,13 +251,14 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       <StagePanel value="creations">
         {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center py-6">
           <StudioIntro as="h1" title="Audio Studio" subtitle="Make a song or a background track, then download its MP3." />
-        </div> : <ul role="list" aria-label="Music creations" className="flex flex-col gap-3">
+        </div> : <ul role="list" aria-label="Music creations" className={SAVED_GRID_CLASS}>
           {generations.map(generation => {
             const working = pending(generation)
             const deletable = generation.status === 'completed' || (generation.status === 'failed' && generation.creditsRefunded)
             const title = musicMetadata[generation.id]?.title
             const key = `voice:music:${generation.id}`
-            return <li key={generation.id}><AudioRow
+            return <li key={generation.id}><SavedAudioCard
+              onRecreate={onRecreate ? () => onRecreate(generation.id) : undefined}
               mediaKey={key}
               title={title ?? generation.brief}
               description={title ? generation.brief : null}
