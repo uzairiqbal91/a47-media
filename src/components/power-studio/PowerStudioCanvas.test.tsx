@@ -255,7 +255,8 @@ describe('power studio catalog', () => {
       'uploadVideo',
       'videoGen',
     ])
-    expect(catalogByCategory('image')).toHaveLength(6)
+    // Six image models plus the Scale chart (ENG-1191).
+    expect(catalogByCategory('image')).toHaveLength(7)
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2.5-flare')).toBe(true)
     // ENG-1138 — GPT Image 2 is retired and is not offered as a new box.
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(false)
@@ -353,6 +354,31 @@ describe('Power Studio canvas', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read' }))
     expect(await screen.findByText('This page has no product photo we can save. Upload a product photo instead.')).toBeInTheDocument()
     expect(productPhoto()).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps the product name from the page on the Scale chart so a backpack is worn (ENG-1191)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        brief: { prompt: 'A short clip', productName: ' UA Triumph Campus Backpack ' },
+        productPhotoUrl: 'https://signed.test/pack.jpg',
+        productPhotoError: null,
+        productSize: { heightCm: 46.5, widthCm: 29, depthCm: 17.5, source: 'text' },
+      }),
+    }))
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    const { container } = render(
+      <PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />,
+    )
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/pack' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText('Read from the page. Check it.')).toBeInTheDocument()
+
+    fireEvent.click(container.querySelector('[data-node-id="imageGen-scale-chart"]')!)
+    const inspector = screen.getByRole('complementary', { name: 'Node inspector' })
+    expect(within(inspector).getByLabelText('Product name')).toHaveValue('UA Triumph Campus Backpack')
+    expect(within(inspector).getByRole('option', { name: /Auto \(Worn/ })).toBeTruthy()
     vi.unstubAllGlobals()
   })
 

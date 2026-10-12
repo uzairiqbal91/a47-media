@@ -218,7 +218,9 @@ function normalizeNodeData(kind: PowerNodeKind, raw: Partial<PowerNodeData> | un
     return 0
   })()
   const runState = normalizeOutputRuns(raw)
-  const activeFirst = runState.outputVersions[0]
+  // The take in use: the one the person picked in the active Run (ENG-1191 Runs hold 2 takes), else its first.
+  const activeFirst =
+    runState.outputVersions.find(version => version.generationId === raw?.generationId) ?? runState.outputVersions[0]
   return {
     kind,
     label: typeof raw?.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 200) : base.label,

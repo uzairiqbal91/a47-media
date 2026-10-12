@@ -21,6 +21,23 @@ describe('estimateImageRunCredits', () => {
   })
 })
 
+describe('Scale chart price (ENG-1191)', () => {
+  it('holds 2 × the standard Sunburst medium image hold, and says the exact cost is charged', () => {
+    const data = createDataFromCatalogEntry(findCatalogEntry('image-scale-chart')!)
+    const estimate = estimateRunCredits(data)
+    expect(imageCreditsPerImage('gpt-image-2.5-sunburst', 'medium')).toBe(27)
+    expect(estimate?.credits).toBe(2 * imageCreditsPerImage('gpt-image-2.5-sunburst', 'medium'))
+    expect(estimate?.label).toBe('$0.54')
+    expect(estimate?.detail).toMatch(/2 takes/)
+    expect(estimate?.detail).toMatch(/exact cost/)
+  })
+
+  it('prices a chart saved on Seedream Pro the same, since its run now uses Sunburst', () => {
+    const data = createDataFromCatalogEntry(findCatalogEntry('image-scale-chart')!)
+    expect(estimateRunCredits({ ...data, modelId: 'seedream-pro' })?.credits).toBe(54)
+  })
+})
+
 describe('estimateVideoRunCredits', () => {
   it('prices MiniMax H3 at the fal list of $0.05 a second × 2.25', () => {
     const entry = findCatalogEntry('video-minimax-h3-max')!
