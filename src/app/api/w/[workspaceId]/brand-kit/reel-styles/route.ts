@@ -61,6 +61,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
       .update({ status: 'failed', error: 'Learning this style took too long. Delete it and try again, perhaps with fewer or shorter examples.', updated_at: new Date().toISOString() })
       .eq('client_workspace_id', workspaceId)
       .eq('status', 'learning')
+      .is('kit', null)
       .lt('updated_at', new Date(Date.now() - STALE_LEARNING_MS).toISOString())
     const { data: workspace } = await actor.client.from('client_workspaces').select('brand_kit_id').eq('id', workspaceId).maybeSingle()
     const [styles, template] = await Promise.all([
@@ -129,7 +130,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   if (examples.length < STYLE_EXAMPLES_MIN) return NextResponse.json({ error: `Add at least ${STYLE_EXAMPLES_MIN} DIFFERENT example reels.` }, { status: 400 })
-  const { count } = await actor.client.from('brand_reel_styles').select('id', { count: 'exact', head: true }).eq('client_workspace_id', workspaceId)
+  const { count } = await actor.client.from('brand_reel_styles').select('id', { count: 'exact', head: true }).eq('client_workspace_id', workspaceId).is('kit', null)
   if ((count ?? 0) >= REEL_STYLES_MAX) return NextResponse.json({ error: `A brand can keep ${REEL_STYLES_MAX} reel styles. Delete one first.` }, { status: 400 })
   const limit = checkRateLimit(`reel-style-learn:${user.id}`, LEARN_PER_HOUR, 3_600_000)
   if (!limit.allowed) return NextResponse.json({ error: 'That is a lot of styles in one hour. Try again later.' }, { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec) } })

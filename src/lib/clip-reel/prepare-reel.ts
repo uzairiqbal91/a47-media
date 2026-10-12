@@ -1219,7 +1219,7 @@ async function buildMontage(
 async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string): Promise<string | null> {
   const wanted = name.trim().toLowerCase().replace(/\s+style$/, '')
   if (!wanted) return null
-  const { data } = await service.from('brand_reel_styles').select('id, name').eq('client_workspace_id', workspaceId).eq('status', 'confirmed')
+  const { data } = await service.from('brand_reel_styles').select('id, name').eq('client_workspace_id', workspaceId).eq('status', 'confirmed').is('kit', null)
   const learned = ((data ?? []) as Array<{ id: string; name: string }>).find((s) => s.name.trim().toLowerCase().includes(wanted) || wanted.includes(s.name.trim().toLowerCase()))
   if (learned) return learned.id
   const builtIn = Object.entries(BUILT_IN_NAMES).find(([, label]) => label.toLowerCase().includes(wanted) || wanted.includes(label.toLowerCase()))

@@ -1,0 +1,188 @@
+/**
+ * ENG-1265 (V1) — a video STYLE KIT: the page templates a style-matched reel or video carousel is
+ * drawn with (ENG-1264). Unlike the reel recipe (`reel-style-recipe.ts`, a fixed vocabulary mapped
+ * onto three layouts), a kit says where every box sits, so a learned or preset look can be copied
+ * closely (Andre, 12–13 Oct: "the user's video reel should look like the reference").
+ *
+ * A page is a canvas with a background, a media box (the clip or photo goes UNDER the page, through
+ * a transparent hole), an optional still box (the A47 News reel's top photo), scrims, thin rules,
+ * a logo slot and text slots. Text slots say WHAT they hold (`content`), never the words: the words
+ * come from the writer per video. Boxes are fractions of the canvas (`carouselNormalizedBoxSchema`,
+ * shared with carousel reference layouts).
+ *
+ * Colours are a brand ROLE (accent / ground / ink) or a fixed hex: the paper of the cream editorial
+ * look or the grey of a caption is part of the layout, while the accent is always the client's own.
+ * Fonts are a family class, resolved to the brand's own face when it has one, else a look-alike.
+ *
+ * Pure: no I/O, safe for client components (no sharp, no vision client).
+ */
+import { z } from 'zod'
+
+import { carouselNormalizedBoxSchema } from '@/lib/content/carousel-normalized-box'
+
+export const VIDEO_KIT_VERSION = 1 as const
+
+export const VIDEO_FORMATS = ['reel', 'carousel'] as const
+export type VideoFormat = (typeof VIDEO_FORMATS)[number]
+
+/** Canvas sizes Instagram takes: reels 9:16, carousel pages 4:5 (every item is cut to the first). */
+export const VIDEO_CANVAS: Record<VideoFormat, { width: number; height: number }> = {
+  reel: { width: 1080, height: 1920 },
+  carousel: { width: 1080, height: 1350 },
+}
+
+const hexSchema = z.string().regex(/^#[0-9a-f]{6}$/i)
+export const KIT_COLOUR_ROLES = ['accent', 'ground', 'ink'] as const
+export const kitColourSchema = z.union([z.enum(KIT_COLOUR_ROLES), hexSchema])
+export type KitColour = z.infer<typeof kitColourSchema>
+
+export const KIT_FONT_FAMILIES = ['sans', 'condensed_sans', 'serif', 'monospace'] as const
+export type KitFontFamily = (typeof KIT_FONT_FAMILIES)[number]
+
+/** What a text slot holds. The words always come from the video's writer or the brand. */
+export const KIT_TEXT_CONTENT = [
+  'headline', // the page's headline
+  'body', // the page's two sentences
+  'dek', // the cover's line under the headline
+  'kicker', // the small line by the logo: the desk ("Tech desk") or the page's stat in lower case
+  'stat', // the page's short fact line ("20 YEARS · 890 MW")
+  'number', // the page's number: 01, 02…
+  'page_count', // "02 / 07"
+  'brand_name', // the client's name
+  'cta_title', // the end card's title
+  'cta_body', // the end card's line
+  'static', // fixed words from the reference ("SWIPE FOR MORE"), in `text`
+] as const
+export type KitTextContent = (typeof KIT_TEXT_CONTENT)[number]
+
+export const kitTextSlotSchema = z.object({
+  content: z.enum(KIT_TEXT_CONTENT),
+  /** Only for `static`. */
+  text: z.string().max(60).optional(),
+  box: carouselNormalizedBoxSchema,
+  align: z.enum(['left', 'center', 'right']).default('left'),
+  verticalAlign: z.enum(['top', 'center', 'bottom']).default('top'),
+  family: z.enum(KIT_FONT_FAMILIES).default('sans'),
+  weight: z.number().int().min(300).max(900).default(700),
+  /** At the canvas size; the renderer shrinks to fit, never cuts a word. */
+  sizePx: z.number().min(10).max(180),
+  lineHeight: z.number().min(0.8).max(2).default(1.15),
+  letterSpacingEm: z.number().min(-0.12).max(0.3).default(0),
+  case: z.enum(['as_written', 'upper', 'lower']).default('as_written'),
+  italic: z.boolean().default(false),
+  /** Slanted caps (the @technology / AI-updater look). */
+  skewDeg: z.number().min(-15).max(15).default(0),
+  colour: kitColourSchema,
+  /** Words the writer marks as the key phrase take this colour (the cream cover's yellow "this week."). */
+  highlight: z.object({
+    colour: kitColourSchema,
+    /** text = coloured words; block = a filled box behind them (the Evolving AI brand label). */
+    style: z.enum(['text', 'block']).default('text'),
+  }).optional(),
+  /** Put before the headline: "01. " (Evolving AI numbered) or "– " (Evolving AI weekly). */
+  prefix: z.enum(['none', 'number_dot', 'dash']).default('none'),
+  maxLines: z.number().int().min(1).max(12).default(4),
+  /** A soft shadow under the words, for text over footage. */
+  shadow: z.boolean().default(false),
+})
+export type KitTextSlot = z.infer<typeof kitTextSlotSchema>
+
+export const kitMediaBoxSchema = z.object({
+  box: carouselNormalizedBoxSchema,
+  radiusPx: z.number().min(0).max(80).default(0),
+  border: kitColourSchema.optional(),
+})
+
+export const kitBackgroundSchema = z.object({
+  kind: z.enum(['solid', 'vertical_gradient', 'streaks']),
+  /** solid: [colour]; vertical_gradient: top → bottom stops; streaks: [ground] with soft diagonal light bands. */
+  colours: z.array(kitColourSchema).min(1).max(3),
+})
+
+export const kitScrimSchema = z.object({
+  box: carouselNormalizedBoxSchema,
+  /** The dark (or paper) side of the fade. */
+  toward: z.enum(['top', 'bottom']),
+  colour: kitColourSchema,
+  opacity: z.number().min(0).max(1),
+})
+
+export const kitLogoSlotSchema = z.object({
+  box: carouselNormalizedBoxSchema,
+  /** circle = an avatar (Evolving AI); tile = a rounded square (A47 News); none = the bare mark. */
+  shape: z.enum(['circle', 'tile', 'none']).default('none'),
+  backing: kitColourSchema.optional(),
+})
+
+export const kitPageSchema = z.object({
+  background: kitBackgroundSchema,
+  /** Where the clip or photo shows. Absent = a text-only page. */
+  media: kitMediaBoxSchema.optional(),
+  /** A second, still picture (the A47 News reel's top photo). */
+  still: kitMediaBoxSchema.optional(),
+  scrims: z.array(kitScrimSchema).max(4).default([]),
+  rules: z.array(z.object({ box: carouselNormalizedBoxSchema, colour: kitColourSchema })).max(6).default([]),
+  logo: kitLogoSlotSchema.optional(),
+  texts: z.array(kitTextSlotSchema).max(12).default([]),
+})
+export type KitPage = z.infer<typeof kitPageSchema>
+
+export const KIT_PAGE_ROLES = ['cover', 'inside', 'photo', 'end', 'reel'] as const
+export type KitPageRole = (typeof KIT_PAGE_ROLES)[number]
+
+export const kitSubtitlesSchema = z.object({
+  /** On by default when anyone speaks (Andre, 13 Oct); a person can switch it off per style or per video. */
+  show: z.boolean().default(true),
+  style: z.enum(['lines', 'word_highlight']).default('lines'),
+  box: z.enum(['none', 'box']).default('none'),
+  colour: kitColourSchema.default('#ffffff'),
+  highlight: kitColourSchema.default('accent'),
+  case: z.enum(['as_written', 'upper']).default('as_written'),
+  wordsPerCue: z.number().int().min(1).max(6).default(3),
+  sizePx: z.number().min(24).max(90).default(46),
+})
+
+export const videoKitSchema = z.object({
+  version: z.literal(VIDEO_KIT_VERSION),
+  format: z.enum(VIDEO_FORMATS),
+  /** carousel: cover + inside (+ photo, end); reel: reel. */
+  pages: z.object({
+    cover: kitPageSchema.optional(),
+    inside: kitPageSchema.optional(),
+    photo: kitPageSchema.optional(),
+    end: kitPageSchema.optional(),
+    reel: kitPageSchema.optional(),
+  }),
+  subtitles: kitSubtitlesSchema.default(kitSubtitlesSchema.parse({})),
+  pacing: z.object({
+    /** Seconds a video page (or the reel) runs: copied from the reference, inside Instagram's limits. */
+    minSeconds: z.number().min(3).max(60).default(5),
+    maxSeconds: z.number().min(5).max(90).default(60),
+  }).default({ minSeconds: 5, maxSeconds: 60 }),
+}).superRefine((kit, ctx) => {
+  if (kit.format === 'carousel' && !kit.pages.inside) ctx.addIssue({ code: 'custom', message: 'a carousel kit needs an inside page' })
+  if (kit.format === 'reel' && !kit.pages.reel) ctx.addIssue({ code: 'custom', message: 'a reel kit needs a reel page' })
+  // A page measured on the other format's canvas would be drawn squashed.
+  if (kit.format === 'carousel' && kit.pages.reel) ctx.addIssue({ code: 'custom', message: 'a carousel kit has no reel page' })
+  if (kit.format === 'reel' && (kit.pages.cover || kit.pages.inside || kit.pages.photo || kit.pages.end)) ctx.addIssue({ code: 'custom', message: 'a reel kit has only a reel page' })
+  if (kit.pacing.minSeconds > kit.pacing.maxSeconds) ctx.addIssue({ code: 'custom', message: 'minSeconds must not exceed maxSeconds' })
+})
+export type VideoKit = z.infer<typeof videoKitSchema>
+
+/** The page a carousel page of this kind is drawn with: photo and end fall back to inside, cover to inside. PURE. */
+export function kitPageFor(kit: VideoKit, role: KitPageRole): KitPage {
+  if (kit.format === 'reel') return kit.pages.reel as KitPage
+  return kit.pages[role] ?? kit.pages.inside as KitPage
+}
+
+export interface KitBrandColours {
+  accent: string
+  ground: string
+  ink: string
+}
+
+/** A kit colour as a hex, in this brand's colours. PURE. */
+export function resolveKitColour(colour: KitColour, brand: KitBrandColours): string {
+  if (colour === 'accent' || colour === 'ground' || colour === 'ink') return brand[colour]
+  return colour
+}
