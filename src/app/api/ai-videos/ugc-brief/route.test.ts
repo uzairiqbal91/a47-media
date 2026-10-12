@@ -178,7 +178,6 @@ describe('POST /api/ai-videos/ugc-brief', () => {
     )
     expect(mocks.read).toHaveBeenCalledWith('https://shop.example/soap', {
       trust: 'search',
-      productPage: true,
       blockedPageReader: expect.objectContaining({ read: expect.any(Function) }),
     })
   })

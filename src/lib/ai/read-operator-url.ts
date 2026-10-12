@@ -300,13 +300,6 @@ export interface ReadOperatorUrlOptions {
    */
   blockedPageReader?: OperatorBlockedPageReader
   /**
-   * ENG-1261 — the link is a shop's product page the person pasted (the UGC ad brief). Also spends
-   * `blockedPageReader` when the page answered 200 with no text at all: a shop drawn by JavaScript
-   * (Shopee) sends a server an empty shell, and the residential reader gets the product. A followed
-   * destination (`noFollow`) never spends it.
-   */
-  productPage?: boolean
-  /**
    * ENG-998 fix-up — refuse a page that answered with a paywall, a cookie wall or a headline over
    * nothing ({@link barrierPageKind}) instead of making it a source. Set by the research path, the
    * one caller whose reads become a piece's evidence; a followed destination inherits it. Absent for
@@ -790,16 +783,6 @@ export async function readOperatorUrl(
     && BOT_WALL_STATUSES.has(fetched.rejected.httpStatus)
   ) {
     return readThroughSecondReader(url, fetched.rejected.finalUrl, fetched.rejected.httpStatus, opts.blockedPageReader, opts)
-  }
-
-  if (
-    !fetched.ok
-    && opts.productPage
-    && !opts.noFollow
-    && opts.blockedPageReader
-    && fetched.rejected.reason === 'empty_body'
-  ) {
-    return readThroughSecondReader(url, fetched.rejected.finalUrl, fetched.rejected.httpStatus ?? 200, opts.blockedPageReader, opts)
   }
 
   if (!fetched.ok) {
