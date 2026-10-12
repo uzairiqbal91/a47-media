@@ -439,7 +439,24 @@ export async function DELETE(
     return NextResponse.json({ success: true })
   }
 
-  // Delete video file from correct storage backend (non-fatal)
+  // Delete the row before its file. The creator-social DB guard refuses an uploading video and
+  // serializes with the posting claim's generation lock. A preflight before deleting the file
+  // alone would race: a post could claim the row while we were removing its media.
+  const { data: deleted, error: deleteError } = await serviceClient
+    .from('ai_video_generations')
+    .delete()
+    .eq('id', row.id)
+    .eq('publisher_id', user.id)
+    .select('id')
+    .maybeSingle()
+  if (deleteError) {
+    return NextResponse.json({ error: deleteError.code === '55000'
+      ? 'This video is being posted. Wait for posting to finish before deleting it.'
+      : 'Unable to delete this video. Its files were kept.' }, { status: deleteError.code === '55000' ? 409 : 500 })
+  }
+  if (!deleted) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // Delete video file from correct storage backend (non-fatal after the DB change succeeded)
   if (row.storage_path) {
     try {
       const provider: StorageProvider = isStorageProvider(row.storage_provider)
@@ -449,6 +466,9 @@ export async function DELETE(
       console.error('[ai-videos] Storage delete failed (non-fatal):', err instanceof Error ? err.message : err)
     }
   }
+
+  // The crop is a generation-owned private derivative, never another generation's reference.
+  await serviceClient.storage.from('ai_videos').remove([`${user.id}/${row.id}-social-vertical.mp4`])
 
   // Clean up frame upload images if they exist in options (always on Supabase)
   if (row.options && typeof row.options === 'object') {
@@ -483,13 +503,6 @@ export async function DELETE(
       await serviceClient.storage.from('ai_videos').remove(framePaths)
     }
   }
-
-  // Delete DB row (second ownership guard in .eq)
-  await serviceClient
-    .from('ai_video_generations')
-    .delete()
-    .eq('id', row.id)
-    .eq('publisher_id', user.id)
 
   return NextResponse.json({ success: true })
 }

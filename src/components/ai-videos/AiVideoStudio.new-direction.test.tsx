@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('sonner', () => ({ toast: { info: vi.fn(), error: vi.fn(), success: vi.fn() } }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 100 }) }))
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
@@ -49,8 +50,11 @@ describe('AiVideoStudio · Creator New Direction', () => {
     expect(screen.queryByText(/product link/i)).not.toBeInTheDocument()
   })
 
-  beforeEach(() => { vi.stubGlobal('fetch', vi.fn()) })
-  afterEach(() => { vi.unstubAllGlobals() })
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
   it('opens the camera picker on the stage and writes the picked move into the prompt', async () => {
     const user = userEvent.setup()
@@ -117,7 +121,7 @@ describe('AiVideoStudio · Creator New Direction', () => {
     await user.type(prompt(), 'My own idea')
 
     const template = VIDEO_TEMPLATES[0]
-    await user.click(within(stage).getByRole('button', { name: new RegExp(template.title) }))
+    await user.click(within(stage).getByRole('button', { name: `Open template: ${template.title}` }))
     const preview = screen.getByRole('dialog', { name: template.title })
     expect(within(preview).getByText(template.prompt)).toBeInTheDocument()
 
@@ -131,12 +135,27 @@ describe('AiVideoStudio · Creator New Direction', () => {
     expect(screen.queryByText(`Template applied: ${template.title}`)).not.toBeInTheDocument()
   })
 
+  it('recreates a template directly and preserves Undo without generating', async () => {
+    const user = userEvent.setup()
+    renderStudio()
+    await user.type(prompt(), 'My original idea')
+    const template = VIDEO_TEMPLATES[0]
+
+    await user.click(screen.getByRole('button', { name: `Recreate ${template.title}` }))
+
+    expect(screen.queryByRole('dialog', { name: template.title })).not.toBeInTheDocument()
+    expect(prompt()).toHaveValue(template.prompt)
+    expect(fetch).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(prompt()).toHaveValue('My original idea')
+  })
+
   it('undo drops a camera pick made after the template, so Generate does not send it', async () => {
     const user = userEvent.setup()
     renderStudio()
     await user.type(prompt(), 'My own idea')
     const template = VIDEO_TEMPLATES[0]
-    await user.click(screen.getByRole('button', { name: new RegExp(template.title) }))
+    await user.click(screen.getByRole('button', { name: `Open template: ${template.title}` }))
     await user.click(screen.getByRole('button', { name: 'Use template' }))
 
     await user.click(within(cameraGroup()).getByRole('radio', { name: 'Move' }))
@@ -158,15 +177,15 @@ describe('AiVideoStudio · Creator New Direction', () => {
     await user.type(screen.getByRole('searchbox', { name: 'Search video templates' }), 'café')
     const filtered = screen.getByRole('list', { name: 'Template library' })
     expect(within(filtered).getAllByRole('listitem')).toHaveLength(1)
-    expect(within(filtered).getByRole('button', { name: /Lifestyle/ })).toBeInTheDocument()
+    expect(within(filtered).getByRole('button', { name: 'Open template: Lifestyle' })).toBeInTheDocument()
   })
 
   it('lists creations as cards that open the video preview', async () => {
     const user = userEvent.setup()
     renderStudio([completed])
-    const card = screen.getByRole('button', { name: /A lighthouse at dawn/ })
+    const card = screen.getByRole('button', { name: 'Preview A lighthouse at dawn' })
     expect(card).toHaveAttribute('data-media-key', 'video:video-1')
-    expect(card).toHaveTextContent('Seedance 2.0 · 5 s · 1080p')
+    expect(card.closest('article')).toHaveTextContent('Seedance 2.0 · 5 s · 1080p')
 
     await user.click(card)
     expect(screen.getByRole('dialog', { name: 'Video preview' })).toHaveTextContent('A lighthouse at dawn')

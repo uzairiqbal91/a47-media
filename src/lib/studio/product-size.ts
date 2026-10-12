@@ -143,22 +143,6 @@ export function productSizeFromOptions(options: NodeOptions | undefined): Produc
   return size.heightCm === null && size.widthCm === null && size.depthCm === null ? null : size
 }
 
-/**
- * ENG-1194 — the line a Seedance run adds for a product reference image with a known size, so the
- * model does not guess the scale from the photo. Only the numbers known are written. The Scale chart
- * block (ENG-1191) will replace this with a full reference line.
- */
-export function productSizeLine(imageNumber: number, size: ProductSize): string | null {
-  const parts = [
-    size.heightCm !== null ? `${size.heightCm} cm tall` : null,
-    size.widthCm !== null ? `${size.widthCm} cm wide` : null,
-    size.depthCm !== null ? `${size.depthCm} cm deep` : null,
-  ].filter((part): part is string => part !== null)
-  if (!parts.length) return null
-  const dims = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
-  return `@Image ${imageNumber} (the product) is ${dims} in real life. Keep it exactly that size next to the person; do not enlarge or shrink it.`
-}
-
 /** A size read by a model or a request body, checked into range. Anything else is null. */
 export function coerceProductSize(raw: unknown, source: ProductSizeSource): ProductSize | null {
   if (!raw || typeof raw !== 'object') return null

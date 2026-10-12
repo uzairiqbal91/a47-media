@@ -15,7 +15,7 @@ const OWN = (name: string) =>
   `https://projectref.supabase.co/storage/v1/object/public/ai_videos/${USER_ID}/uploads/${name}`
 
 const { state, mockCreateServiceClient } = vi.hoisted(() => ({
-  state: { row: {} as Record<string, unknown>, removed: [] as string[] },
+  state: { row: {} as Record<string, unknown>, removed: [] as string[], deleteError: null as { code: string } | null, events: [] as string[] },
   mockCreateServiceClient: vi.fn(),
 }))
 
@@ -39,11 +39,15 @@ import { DELETE } from './route'
 function serviceClient() {
   return {
     from() {
+      let deleting = false
       const chain = {
         select: () => chain,
         eq: () => chain,
-        maybeSingle: () => Promise.resolve({ data: state.row, error: null }),
-        delete: () => chain,
+        maybeSingle: () => {
+          if (deleting) state.events.push('delete-row')
+          return Promise.resolve({ data: deleting && state.deleteError ? null : state.row, error: deleting ? state.deleteError : null })
+        },
+        delete: () => { deleting = true; return chain },
         update: () => chain,
         then: (resolve: (v: { error: null }) => unknown) => resolve({ error: null }),
       }
@@ -51,7 +55,7 @@ function serviceClient() {
     },
     storage: {
       from: () => ({
-        remove: async (paths: string[]) => { state.removed.push(...paths); return { error: null } },
+        remove: async (paths: string[]) => { state.events.push('remove-files'); state.removed.push(...paths); return { error: null } },
       }),
     },
   }
@@ -60,6 +64,8 @@ function serviceClient() {
 describe('DELETE /api/ai-videos/[id] upload cleanup', () => {
   beforeEach(() => {
     state.removed.length = 0
+    state.events.length = 0
+    state.deleteError = null
     mockCreateServiceClient.mockReset()
     mockCreateServiceClient.mockImplementation(async () => serviceClient())
   })
@@ -91,7 +97,9 @@ describe('DELETE /api/ai-videos/[id] upload cleanup', () => {
     )
 
     expect(response.status).toBe(200)
+    expect(state.events[0]).toBe('delete-row')
     expect(state.removed.sort()).toEqual([
+      `${USER_ID}/row-1-social-vertical.mp4`,
       `${USER_ID}/uploads/first.png`,
       `${USER_ID}/uploads/gemini-ref.png`,
       `${USER_ID}/uploads/kling-a.png`,
@@ -103,4 +111,20 @@ describe('DELETE /api/ai-videos/[id] upload cleanup', () => {
       `${USER_ID}/uploads/style.png`,
     ].sort())
   })
+  it('keeps all files when an uploading video is refused by the atomic database guard', async () => {
+    state.row = { id: 'row-1', publisher_id: USER_ID, status: 'completed', storage_path: null, options: { firstFrameUrl: OWN('first.png') } }
+    state.deleteError = { code: '55000' }
+    const response = await DELETE(new NextRequest('http://localhost/api/ai-videos/row-1', { method: 'DELETE' }), { params: Promise.resolve({ id: 'row-1' }) })
+    expect(response.status).toBe(409)
+    expect(state.removed).toEqual([])
+    expect(state.events).toEqual(['delete-row'])
+  })
+  it('keeps all files when deleting the database record fails', async () => {
+    state.row = { id: 'row-1', publisher_id: USER_ID, status: 'completed', storage_path: null, options: { firstFrameUrl: OWN('first.png') } }
+    state.deleteError = { code: '08006' }
+    const response = await DELETE(new NextRequest('http://localhost/api/ai-videos/row-1', { method: 'DELETE' }), { params: Promise.resolve({ id: 'row-1' }) })
+    expect(response.status).toBe(500)
+    expect(state.removed).toEqual([])
+  })
+
 })

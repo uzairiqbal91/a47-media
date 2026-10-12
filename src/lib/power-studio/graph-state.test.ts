@@ -147,6 +147,42 @@ describe('power-studio graph_state helpers', () => {
     expect(video?.activeOutputRunId).toBe(video?.outputRuns?.[0]?.id)
   })
 
+  // ENG-1191 — a Scale chart Run holds 2 takes; the one the person picks must survive a save and reload.
+  it('keeps the picked take of a multi-take Run, and falls back to its first take otherwise', () => {
+    const { nodes, edges } = deserializeGraphState(DEFAULT_GRAPH_STATE)
+    const run = {
+      id: 'run-1',
+      at: '2026-10-11T00:00:00.000Z',
+      versions: [
+        { generationId: 'take-1', url: 'https://cdn.example/1.png' },
+        { generationId: 'take-2', url: 'https://cdn.example/2.png' },
+      ],
+    }
+    const picked = (generationId: string) =>
+      nodes.map(node =>
+        node.id === 'imageGen-1'
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                status: 'done' as const,
+                previewUrl: `https://cdn.example/${generationId}.png`,
+                generationId,
+                outputVersions: run.versions,
+                outputRuns: [run],
+                activeOutputRunId: 'run-1',
+              },
+            }
+          : node,
+      )
+    const image = (generationId: string) => {
+      const reloaded = deserializeGraphState(serializeGraphState(picked(generationId), edges))
+      return reloaded.nodes.find(n => n.id === 'imageGen-1')?.data
+    }
+    expect(image('take-2')).toMatchObject({ generationId: 'take-2', previewUrl: 'https://cdn.example/2.png' })
+    expect(image('not-in-run')).toMatchObject({ generationId: 'take-1', previewUrl: 'https://cdn.example/1.png' })
+  })
+
   it('drops blob preview URLs and durable-ifies signed Studio URLs on serialize', () => {
     const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'

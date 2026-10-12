@@ -13,6 +13,16 @@ describe('media-library query helpers', () => {
     expect(decodeCursor(encodeCursor({ v: 1, positions: { image: { createdAt: '2026-08-01T00:00:00Z', id: 'not-a-uuid' } }, fingerprint: filters.fingerprint }), filters.fingerprint)).toBeNull()
   })
 
+  it('binds posting filters to cursors without changing existing all-media cursors', () => {
+    const all = parseMediaLibraryFilters(new URLSearchParams())
+    const drafts = parseMediaLibraryFilters(new URLSearchParams('social=drafts'))
+    const posted = parseMediaLibraryFilters(new URLSearchParams('social=posted'))
+    const cursor = encodeCursor({ v: 1, positions: {}, fingerprint: drafts.fingerprint })
+    expect(decodeCursor(cursor, posted.fingerprint)).toBeNull()
+    expect(decodeCursor(cursor, all.fingerprint)).toBeNull()
+    expect(parseMediaLibraryFilters(new URLSearchParams('social=unexpected')).fingerprint).toBe(all.fingerprint)
+  })
+
   it('canonicalizes PostgREST timestamptz offsets and rejects garbage', () => {
     const filters = parseMediaLibraryFilters(new URLSearchParams('type=image'))
     const id = '11111111-1111-4111-8111-111111111111'

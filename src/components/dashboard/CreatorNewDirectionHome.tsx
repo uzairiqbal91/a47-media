@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { HeroPrompt, HomeHero, type HeroType } from '@/components/home/hero-prompt'
@@ -9,8 +9,9 @@ import { UseCaseCard } from '@/components/home/use-case-card'
 import { GallerySkeleton, StreamedGallery } from '@/components/creation/streamed-gallery'
 import { a47Button } from '@/components/creation/button-types'
 import type { InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
-import { HomeRecipeDialog } from '@/components/home/home-recipe-dialog'
+import { HomeRecipeDialog, variationFor } from '@/components/home/home-recipe-dialog'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
 import {
   HOME_VIDEO_MODEL,
   HomeGenerateError,
@@ -21,7 +22,6 @@ import {
 import { getDefaultOptions } from '@/lib/ai/ai-video-models'
 import { EXAMPLE_MEDIA, EXAMPLES } from '@/components/landing/landing-data'
 import {
-  inspirationCatalog,
   type InspirationItem,
   type VideoInspirationItem,
 } from '@/lib/dashboard/inspiration-catalog'
@@ -131,76 +131,83 @@ export function groupCardsByModel(cards: readonly InspirationItem[]): ModelGroup
   }))
 }
 
-function HomeSections({
-  starters,
-  ugc,
-  publishedCards,
-  onSelectItem,
-}: {
-  starters: readonly InspirationItem[]
-  ugc: readonly InspirationItem[]
-  publishedCards: readonly InspirationItem[]
+const STARTER_IDS = ['video-studio-ugc-ad', 'video-studio-product-hero', 'video-studio-fashion', 'video-studio-cinematic']
+const STARTER_CLIPS = STARTER_IDS.flatMap((id) => {
+  const item = VIDEO_STUDIO_TEMPLATES.find((template) => template.id === id)
+  return item ? [item] : []
+})
+
+function HomeBento({ items, onSelectItem, onRecreateItem, paused }: {
+  items: readonly InspirationItem[]
   onSelectItem: (item: InspirationItem) => void
+  onRecreateItem: (item: InspirationItem) => void
+  paused: boolean
 }) {
-  const modelGroups = groupCardsByModel(publishedCards)
+  const rows: InspirationItem[][] = []
+  for (let index = 0; index < items.length; index += 8) {
+    const group = items.slice(index, index + 8)
+    if (group.length === 8) rows.push([...group])
+    else {
+      rows.push([...group.slice(0, 4)])
+      if (group.length > 4) rows.push([...group.slice(4)])
+    }
+  }
   return (
-    <>
-      {starters.length > 0 && (
-        <section aria-labelledby="home-start-heading">
-          <SectionHeader id="home-start-heading" title="A good place to start" />
-          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {starters.map((item) => (
-              <UseCaseCard
-                key={item.id}
-                title={item.title}
-                line={item.prompt}
-                coverSrc={coverFor(item)}
-                coverLoading="eager"
-                onOpen={() => onSelectItem(item)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {ugc.length > 0 && (
-        <section aria-labelledby="home-ugc-heading">
-          <SectionHeader id="home-ugc-heading" title="UGC" />
-          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {ugc.map((item) => (
-              <UseCaseCard
-                key={item.id}
-                title={item.title}
-                line={item.prompt}
-                coverSrc={coverFor(item)}
-                coverLoading="eager"
-                onOpen={() => onSelectItem(item)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {modelGroups.map((group) => (
-        <section key={group.key} aria-labelledby={`home-${group.key}-heading`}>
-          <SectionHeader id={`home-${group.key}-heading`} title={group.title} />
-          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {group.items.map((item) => (
+    <div className="mt-4 flex flex-col gap-3">
+      {rows.map((row) => (
+        <div
+          key={row[0].id}
+          className={row.length === 8
+            ? 'grid grid-flow-row-dense grid-cols-2 gap-3 lg:grid-cols-8'
+            : `grid grid-flow-row-dense gap-3 ${row.length === 1 ? 'grid-cols-1' : row.length === 2 ? 'grid-cols-2' : row.length === 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2 lg:grid-cols-4'}`}
+        >
+          {row.map((item, index) => {
+            const narrow = row.length === 8 && index >= 6
+            return (
               <UseCaseCard
                 key={item.id}
                 title={item.title}
                 line={item.prompt}
                 coverSrc={coverFor(item)}
                 videoSrc={item.type === 'video' ? item.previewSrc : undefined}
+                kind={item.type}
+                aspectRatio={narrow ? 3 / 4 : 16 / 9}
                 coverLoading="eager"
+                paused={paused}
                 onOpen={() => onSelectItem(item)}
+                onRecreate={() => onRecreateItem(item)}
+                className={row.length === 8
+                  ? index < 4 ? 'h-full lg:col-span-2' : index < 6 ? 'h-full lg:col-span-3' : 'h-full lg:col-span-1 lg:!aspect-auto'
+                  : undefined}
               />
-            ))}
-          </div>
-        </section>
+            )
+          })}
+        </div>
       ))}
-    </>
+    </div>
   )
+}
+
+function HomeSections({ starters, ugc, publishedCards, onSelectItem, onRecreateItem, paused }: {
+  starters: readonly InspirationItem[]
+  ugc: readonly InspirationItem[]
+  publishedCards: readonly InspirationItem[]
+  onSelectItem: (item: InspirationItem) => void
+  onRecreateItem: (item: InspirationItem) => void
+  paused: boolean
+}) {
+  const groups = [
+    ...(starters.length ? [{ key: 'start', title: 'A good place to start', detail: 'Explore UGC ads, product showcases, fashion and cinematic scenes.', items: starters }] : []),
+    ...(ugc.length ? [{ key: 'ugc', title: 'UGC', detail: 'Find a starting point for your next video.', items: ugc }] : []),
+    ...groupCardsByModel(publishedCards).map((group) => ({ ...group, detail: 'Explore videos made with A47.' })),
+  ]
+  return groups.map((group) => (
+    <section key={group.key} aria-labelledby={`home-${group.key}-heading`} className="rounded-card border border-stage-border bg-stage-card p-3 sm:p-5">
+      <SectionHeader id={`home-${group.key}-heading`} title={group.title} />
+      <p className="type-body-sm mt-1 text-stage-muted">{group.detail}</p>
+      <HomeBento items={group.items} onSelectItem={onSelectItem} onRecreateItem={onRecreateItem} paused={paused} />
+    </section>
+  ))
 }
 
 export function CreatorNewDirectionHome({
@@ -219,11 +226,7 @@ export function CreatorNewDirectionHome({
   const [error, setError] = useState('')
   const [result, setResult] = useState<HomeGenerateSuccess | null>(null)
   const submittingRef = useRef(false)
-  const images = useMemo(
-    () => inspirationCatalog.filter((item) => item.type === 'image'),
-    [],
-  )
-  const starters = images.slice(0, 4)
+  const starters = STARTER_CLIPS
   const ugc = UGC_CLIPS
 
   const createFromHero = ({ type, prompt }: { type: HeroType; prompt: string }) => {
@@ -313,6 +316,8 @@ export function CreatorNewDirectionHome({
           ugc={ugc}
           publishedCards={publishedCardsPromise ? [] : publishedCards}
           onSelectItem={setSelectedItem}
+          onRecreateItem={(item) => createVariation(variationFor(item))}
+          paused={selectedItem !== null}
         />
         {publishedCardsPromise ? (
           <StreamedGallery promise={publishedCardsPromise} fallback={<GallerySkeleton label="Loading Seedance 2.5" />}>
@@ -322,6 +327,8 @@ export function CreatorNewDirectionHome({
                 ugc={[]}
                 publishedCards={Array.isArray(cards) ? cards : []}
                 onSelectItem={setSelectedItem}
+                onRecreateItem={(item) => createVariation(variationFor(item))}
+                paused={selectedItem !== null}
               />
             )}
           </StreamedGallery>

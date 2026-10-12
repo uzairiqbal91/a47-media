@@ -17,10 +17,13 @@
  * Not drawn, so left out: the "15 creations" count (the API returns no total; Build note).
  */
 
+import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contract'
 import { type ReactNode } from 'react'
 import { AudioWaveform, ChevronRight, Heart, ImageIcon, Search, Video } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { a47Button } from '@/components/creation/button-types'
+import { MediaCard } from '@/components/creation/media-card'
+import { StageGrid } from '@/components/creation/stage-header'
 import { StageSortSelect, StageViewToggle } from '@/components/creation/stage-header'
 import { formatAudioTime } from '@/components/creation/audio-player'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
@@ -59,6 +62,16 @@ function itemSpec(item: MediaLibraryItem) {
   return item.durationSeconds ? formatAudioTime(item.durationSeconds) : ''
 }
 
+function socialLabel(item: MediaLibraryItem) {
+  if (!isCreatorSocialPostingEnabled() || !item.socialEligible || !item.social) return null
+  const posts = item.social.posts
+  if (posts.some(post => post.status === 'uploading')) return 'Posting…'
+  const completed = posts.filter(post => post.status === 'completed').length
+  if (posts.some(post => post.status === 'failed')) return completed ? 'Partly posted' : 'Post failed'
+  if (completed) return 'Posted'
+  return item.social.hasDraft ? 'Draft' : null
+}
+
 function Thumb({ item, className }: { item: MediaLibraryItem; className?: string }) {
   const Icon = item.type === 'video' ? Video : item.type === 'voice' ? AudioWaveform : ImageIcon
   const showVideo = item.type === 'video' && Boolean(item.mediaUrl) && item.status === 'completed' && !item.posterUrl
@@ -84,6 +97,7 @@ function Thumb({ item, className }: { item: MediaLibraryItem; className?: string
           <Icon aria-hidden="true" className="size-6" strokeWidth={1.75} />
         </span>
       )}
+      {socialLabel(item) && <span className="type-label-sm absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate rounded-pill bg-stage/90 px-2.5 py-1 text-stage-foreground">{socialLabel(item)}</span>}
     </span>
   )
 }
@@ -105,7 +119,7 @@ export function LibraryRow({ item, onOpen, onFavorite }: { item: MediaLibraryIte
           <span className="type-title-md block truncate text-stage-foreground">{item.title}</span>
           <span className="type-body-sm block truncate text-stage-muted">{itemMeta(item)}</span>
         </span>
-        {spec && <span className="type-body-sm w-32 shrink-0 text-stage-muted">{spec}</span>}
+        {spec && <span className="type-body-sm hidden w-32 shrink-0 sm:inline text-stage-muted">{spec}</span>}
         <ChevronRight aria-hidden="true" className="size-5 shrink-0 text-stage-muted" strokeWidth={1.75} />
       </button>
       <button
@@ -126,20 +140,21 @@ export function LibraryRow({ item, onOpen, onFavorite }: { item: MediaLibraryIte
 }
 
 /** Grid tile (L12b): square media, title, meta. The heart lives in the preview here. */
-function LibraryTile({ item, onOpen }: { item: MediaLibraryItem; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      data-media-key={item.key}
-      aria-label={`Open ${item.type}: ${item.title}`}
-      onClick={onOpen}
-      className={cn('a47-press flex w-full flex-col gap-2 rounded-card text-left', stageFocus)}
-    >
-      <Thumb item={item} className="aspect-square w-full rounded-card" />
-      <span className="type-title-md block truncate text-stage-foreground">{item.title}</span>
-      <span className="type-body-sm block truncate text-stage-muted">{[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}</span>
-    </button>
-  )
+function LibraryTile({ item, onOpen, onRecreate, onFavorite, paused }: { item: MediaLibraryItem; onOpen: () => void; onRecreate?: () => void; onFavorite: () => void; paused: boolean }) {
+  return <MediaCard
+    title={item.title}
+    detail={[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}
+    posterSrc={item.type === 'image' ? item.mediaUrl : item.type === 'voice' ? '/studio/voice-cover.jpg' : item.posterUrl}
+    videoSrc={item.type === 'video' && item.status === 'completed' ? item.mediaUrl : null}
+    kind={item.type === 'voice' ? 'audio' : item.type}
+    aspectRatio={1}
+    mediaKey={item.key}
+    openLabel={`Open ${item.type}: ${item.title}`}
+    onOpen={onOpen}
+    onRecreate={onRecreate}
+    paused={paused}
+    actions={<button type="button" aria-label={`Favourite ${item.title}`} aria-pressed={item.isFavorite} onClick={onFavorite} className={cn('flex size-9 items-center justify-center rounded-full bg-black/30 text-white', stageFocus)}><Heart aria-hidden="true" className={cn('size-4', item.isFavorite && 'fill-current')} /></button>}
+  />
 }
 
 function Toolbar({ filters, onChange, view, onViewChange }: {
@@ -155,8 +170,8 @@ function Toolbar({ filters, onChange, view, onViewChange }: {
   )
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-4">
-        <label className="relative block min-w-0 max-w-[720px] flex-1">
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="relative block min-w-0 basis-full max-w-[720px] flex-1 sm:basis-0">
           <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" strokeWidth={1.75} />
           <span className="sr-only">Search creations</span>
           <input
@@ -186,6 +201,11 @@ function Toolbar({ filters, onChange, view, onViewChange }: {
           <Heart aria-hidden="true" className="size-4" strokeWidth={1.75} /> Favourites
         </button>
       </div>
+      {isCreatorSocialPostingEnabled() && <div aria-label="Posting status" className="flex flex-wrap gap-2">
+        {([['all', 'All posts'], ['posted', 'Posted'], ['not-posted', 'Not posted'], ['drafts', 'Drafts']] as const).map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={(filters.social ?? 'all') === value} onClick={() => onChange({ ...filters, social: value })} className={chip((filters.social ?? 'all') === value)}>{label}</button>
+        ))}
+      </div>}
     </div>
   )
 }
@@ -208,6 +228,8 @@ export interface NewDirectionLibraryViewProps {
   onStartCreating: () => void
   onFavorite: (item: MediaLibraryItem) => void
   onOpen: (item: MediaLibraryItem) => void
+  onRecreate?: (item: MediaLibraryItem) => void
+  previewOpen?: boolean
   /** The preview (MediaDetailDialog with appearance="new-direction"). */
   dialog: ReactNode
 }
@@ -270,13 +292,9 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
                     ))}
                   </ul>
                 ) : (
-                  <ul role="list" aria-label="Library grid" className="grid grid-cols-2 gap-6 md:grid-cols-3 xl:grid-cols-4">
-                    {group.map((item) => (
-                      <li key={item.key} className="min-w-0">
-                        <LibraryTile item={item} onOpen={() => props.onOpen(item)} />
-                      </li>
-                    ))}
-                  </ul>
+                  <StageGrid compact label="Library grid">
+                    {group.map((item) => <LibraryTile key={item.key} item={item} onOpen={() => props.onOpen(item)} onRecreate={props.onRecreate ? () => props.onRecreate?.(item) : undefined} onFavorite={() => props.onFavorite(item)} paused={props.previewOpen === true} />)}
+                  </StageGrid>
                 )}
               </section>
             ))}

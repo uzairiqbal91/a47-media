@@ -15,7 +15,7 @@ import {
   seedanceReferenceLimits,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
-import { videoCanvasPorts } from './power-studio-catalog'
+import { isScaleChartData, videoCanvasPorts } from './power-studio-catalog'
 import {
   DEFAULT_REFERENCE_SLOT_COUNT,
   FIRST_FRAME_HANDLE,
@@ -165,6 +165,21 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
 }
 
 function imageGenRequirements(data: PowerNodeData): RunRequirements {
+  if (isScaleChartData(data)) {
+    return {
+      inputs: [
+        { id: referenceHandleId(1), kind: 'image', accept: ['image'], need: 'required', label: 'Person' },
+        { id: referenceHandleId(2), kind: 'image', accept: ['image'], need: 'required', label: 'Product' },
+      ],
+      output: 'image',
+      summary: [
+        'Scale chart: wire the person (or a Character lock) into Person and the product photo into Product.',
+        'It writes its own prompt from the product’s real size and the pose.',
+        'Each Run makes 2 takes. Pick one; only that take goes on to the video.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
   const modelId = data.modelId
   const label =
     modelId && modelId in AI_IMAGE_MODELS

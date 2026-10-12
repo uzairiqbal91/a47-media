@@ -11,6 +11,7 @@ import {
   type VideoGenerationMode,
 } from '@/lib/ai/ai-video-models'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import { SCALE_CHART_CATALOG_ID, SCALE_CHART_MODEL } from '@/lib/studio/scale-chart'
 import {
   POWER_NODE_KIND_LABEL,
   NODE_INPUT_KINDS,
@@ -34,6 +35,8 @@ export type CatalogEntry = {
   modelId?: string
   videoProductKey?: string
   videoModes?: { mode: VideoGenerationMode; modelId: ModelId; label: string }[]
+  /** Image tab section. Blocks that keep people and products the same across a video. */
+  group?: 'consistent'
   /** The hover card (ENG-1147), from `power-studio-catalog-copy.ts`. */
   card?: CatalogCardCopy
   /** Adds the `from` block with this prompt and these settings already set (Cyber casting, ENG-1166). */
@@ -128,6 +131,24 @@ const TOOL_ENTRIES: CatalogEntry[] = [
   },
 ]
 
+/** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
+const CONSISTENT_ENTRIES: CatalogEntry[] = [
+  {
+    id: SCALE_CHART_CATALOG_ID,
+    category: 'image',
+    boxKind: 'imageGen',
+    title: 'Scale chart',
+    subtitle: 'Person and product at their real sizes',
+    provider: AI_IMAGE_MODELS[SCALE_CHART_MODEL].provider,
+    modelId: SCALE_CHART_MODEL,
+    group: 'consistent',
+  },
+]
+
+export function isScaleChartData(data: Pick<PowerNodeData, 'catalogId'> | null | undefined): boolean {
+  return data?.catalogId === SCALE_CHART_CATALOG_ID
+}
+
 /**
  * ENG-1166 — use when the same person appears in more than one shot or video. Adds a Seedance 2.5
  * Reference block with the casting script. Wire the character picture into it, approve the clip
@@ -213,7 +234,7 @@ export function getPowerStudioCatalog(): CatalogEntry[] {
     const videos = videoEntries()
     const seedanceReference = videos.find(entry => entry.id === SEEDANCE_25_REFERENCE_CATALOG_ID)
     const tools = seedanceReference ? [...TOOL_ENTRIES, cyberCastingEntry(seedanceReference)] : TOOL_ENTRIES
-    cachedCatalog = [...tools, ...imageEntries(), ...videos].map(entry => ({
+    cachedCatalog = [...tools, ...CONSISTENT_ENTRIES, ...imageEntries(), ...videos].map(entry => ({
       ...entry,
       card: CATALOG_CARD_COPY[entry.id],
     }))
@@ -298,9 +319,11 @@ export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
     referenceSlotCount:
       videoCanvasPorts(entry.id) === 'frames'
         ? 0
-        : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
-          ? 1
-          : 0,
+        : entry.id === SCALE_CHART_CATALOG_ID
+          ? 2
+          : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
+            ? 1
+            : 0,
     durationSec: null,
   }
 }

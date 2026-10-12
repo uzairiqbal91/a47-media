@@ -1,5 +1,6 @@
 'use client'
 
+import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contract'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, Download, Heart, Pencil, Trash2, X } from 'lucide-react'
@@ -35,6 +36,7 @@ export function MediaDetailDialog(props: Props) {
     const next = index >= 0 && index < props.items.length - 1 ? props.items[index + 1] : null
     return <VideoPreviewDialog
       open={props.open}
+      initialPostOpen={isCreatorSocialPostingEnabled() && typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('postVideo') === item.id}
       appearance={props.appearance}
       item={videoItem}
       onOpenChange={props.onOpenChange}

@@ -1,4 +1,4 @@
-import { mediaTypes, type MediaLibraryCursor, type MediaLibraryFilters, type MediaType } from './types'
+import { mediaTypes, type MediaLibraryCursor, type MediaLibraryFilters, type MediaType, type SocialLibraryFilter } from './types'
 
 const MAX_CURSOR_BYTES = 4096
 const LIBRARY_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(Z|[+-]\d{2}:\d{2})$/
@@ -22,8 +22,10 @@ export function parseMediaLibraryFilters(params: URLSearchParams): MediaLibraryF
   const sort = params.get('sort') === 'oldest' ? 'oldest' : 'newest'; const favorite = params.get('favorite') === 'true'
   const query = (params.get('query') ?? '').trim().slice(0, 120); const requested = Number(params.get('limit') ?? 30)
   const limit = Number.isFinite(requested) ? Math.min(60, Math.max(1, Math.floor(requested))) : 30
-  const fingerprint = JSON.stringify({ type, favorite, query: query.toLowerCase(), sort })
-  return { type, favorite, query, sort, limit, fingerprint }
+  const rawSocial = params.get('social')
+  const social: SocialLibraryFilter = rawSocial === 'posted' || rawSocial === 'not-posted' || rawSocial === 'drafts' ? rawSocial : 'all'
+  const fingerprint = JSON.stringify({ type, favorite, query: query.toLowerCase(), sort, ...(social !== 'all' ? { social } : {}) })
+  return { type, favorite, query, sort, social, limit, fingerprint }
 }
 export const encodeCursor = (cursor: MediaLibraryCursor) => Buffer.from(JSON.stringify(cursor)).toString('base64url')
 export const hasLibraryContinuation = ({ sourceHasMore, emitted, unEmittedMatches }: { sourceHasMore: boolean; emitted: number; unEmittedMatches: number }) => sourceHasMore || unEmittedMatches > emitted

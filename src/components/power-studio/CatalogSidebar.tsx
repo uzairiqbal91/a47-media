@@ -165,7 +165,10 @@ export function CatalogSidebar({
   const [openFamilies, setOpenFamilies] = useState<Set<string>>(() => new Set())
   const idBase = useId()
   const q = query.trim().toLowerCase()
-  const groups = catalogGroups(category, catalogByCategory(category))
+  const categoryEntries = catalogByCategory(category)
+  // ENG-1191 — "Keep it consistent" blocks sit in their own section above the model families.
+  const consistent = categoryEntries.filter(entry => entry.group === 'consistent' && entryMatches(entry, q))
+  const groups = catalogGroups(category, categoryEntries.filter(entry => entry.group !== 'consistent'))
     .map(group => ({
       ...group,
       entries: group.entries.filter(entry => entryMatches(entry, q, group.family?.name)),
@@ -217,15 +220,26 @@ export function CatalogSidebar({
           value={query}
           onChange={event => setQuery(event.target.value)}
         />
-        <div>
-          <h2 className="text-sm font-semibold text-foreground">
-            {category === 'tools' ? 'Tools' : category === 'image' ? 'Image models' : 'Video models'}
-          </h2>
-          <p className="text-xs text-muted-foreground">{CATALOG_CATEGORY_SUBTITLE[category]}</p>
-        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
         <TooltipPrimitive.Provider delayDuration={300} skipDelayDuration={400}>
+          {consistent.length ? (
+            <section className="mb-4" aria-label="Keep it consistent">
+              <h2 className="text-sm font-semibold text-foreground">Keep it consistent</h2>
+              <p className="mb-2 text-xs text-muted-foreground">Keep people and products the same in the video</p>
+              <ul className="grid grid-cols-[minmax(0,1fr)] gap-2">
+                {consistent.map(entry => (
+                  <li key={entry.id}>
+                    <ModelButton entry={entry} onAdd={onAdd} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          <h2 className="text-sm font-semibold text-foreground">
+            {category === 'tools' ? 'Tools' : category === 'image' ? 'Image models' : 'Video models'}
+          </h2>
+          <p className="mb-2 text-xs text-muted-foreground">{CATALOG_CATEGORY_SUBTITLE[category]}</p>
           <ul className="grid grid-cols-[minmax(0,1fr)] gap-2">
             {groups.map(group => {
               if (!group.family) {

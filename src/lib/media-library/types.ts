@@ -1,6 +1,8 @@
 export const mediaTypes = ['image', 'video', 'voice'] as const
 export type MediaType = (typeof mediaTypes)[number]
 export type AudioSourceKind = 'voiceover' | 'sound-scene' | 'music' | 'story-voice' | 'reel-voice'
+export type SocialLibraryFilter = 'all' | 'posted' | 'not-posted' | 'drafts'
+export type MediaSocialState = { hasDraft: boolean; posts: Array<{ platform: string; status: string; url: string | null }> }
 export type MediaSort = 'newest' | 'oldest'
 export interface MediaMetadata { display_name: string | null; is_favorite: boolean }
 export interface MediaLibraryItem {
@@ -23,7 +25,10 @@ export interface MediaLibraryItem {
   negativePrompt?: string | null; videoOptions?: Record<string, unknown> | null
   /** Publisher who owns this video's uploads. Used only while preparing Refine. */
   ownerId?: string
+  /** Explicit creator-source capability; avatars and workspace videos are excluded. */
+  socialEligible?: boolean
+  social?: MediaSocialState
   seedanceDraftRole?: 'preview' | 'final' | null
 }
 export interface MediaLibraryCursor { v: 1; positions: Partial<Record<MediaType, { createdAt: string; id: string }>>; fingerprint: string }
-export interface MediaLibraryFilters { type: MediaType | 'all'; favorite: boolean; query: string; sort: MediaSort; limit: number; fingerprint: string }
+export interface MediaLibraryFilters { type: MediaType | 'all'; favorite: boolean; query: string; sort: MediaSort; social?: SocialLibraryFilter; limit: number; fingerprint: string }

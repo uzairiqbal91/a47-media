@@ -3,7 +3,6 @@ import {
   coerceProductSize,
   parseProductSizeText,
   productSizeFromOptions,
-  productSizeLine,
   withProductSizeOptions,
 } from '@/lib/studio/product-size'
 
@@ -84,21 +83,6 @@ describe('product size on the block options', () => {
   it('clears the size when there is none', () => {
     expect(withProductSizeOptions({ heightCm: 5, sizeSource: 'user', aspect: '1:1' }, null)).toEqual({ aspect: '1:1' })
     expect(productSizeFromOptions({ aspect: '1:1' })).toBeNull()
-  })
-})
-
-describe('productSizeLine (ENG-1194)', () => {
-  it('names the reference image and its real size', () => {
-    expect(productSizeLine(2, { heightCm: 7.3, widthCm: 4.4, depthCm: 4.5, source: 'photo' })).toBe(
-      '@Image 2 (the product) is 7.3 cm tall, 4.4 cm wide and 4.5 cm deep in real life. Keep it exactly that size next to the person; do not enlarge or shrink it.',
-    )
-  })
-
-  it('writes only the numbers it has', () => {
-    expect(productSizeLine(1, { heightCm: 46.5, widthCm: null, depthCm: null, source: 'user' })).toBe(
-      '@Image 1 (the product) is 46.5 cm tall in real life. Keep it exactly that size next to the person; do not enlarge or shrink it.',
-    )
-    expect(productSizeLine(1, { heightCm: null, widthCm: null, depthCm: null, source: 'user' })).toBeNull()
   })
 })
 

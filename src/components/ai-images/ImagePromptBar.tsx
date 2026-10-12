@@ -28,6 +28,7 @@ import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
 
 interface Props {
   initialPrompt?: string
+  initialSettings?: { id: string; prompt: string; model: ImageModelId; negativePrompt: string; size: ImageSize; count: number }
   /**
    * Returns the submit-result contract (KTD12) so the caller can decide where a refusal
    * is shown — a toast on desktop, inside the creation sheet on a phone. The bar itself
@@ -76,7 +77,7 @@ const GPT_IMAGE_25_VARIANTS = [
 ] as const
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, autoPlanCredits, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
+  function ImagePromptBar({ initialPrompt, initialSettings, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, autoPlanCredits, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = isAuto ? MAX_REFERENCE_IMAGES : maxReferenceImagesFor(model)
     // Auto configuration is deliberately one image per request: users supply only
@@ -85,11 +86,19 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     // Switching to a lower-cap model with too many refs attached blocks generation —
     // the user picks which to remove; references are never silently dropped (R7)
     const overCapBy = referenceImages.length - maxRefs
-    const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
     const quantityCap = Math.min(maxBatch, availableSlots)
     const effectiveCount = Math.min(count, Math.max(quantityCap, 1))
     const [negativePrompt, setNegativePrompt] = useState('')
+    const restoredSettings = useRef<typeof initialSettings>(undefined)
+    useEffect(() => {
+      if (!initialSettings || restoredSettings.current === initialSettings || isAuto || model !== initialSettings.model) return
+      restoredSettings.current = initialSettings
+      setPrompt(initialSettings.prompt)
+      setNegativePrompt(initialSettings.negativePrompt)
+      setCount(initialSettings.count)
+    }, [initialSettings, isAuto, model])
+
     const [isEnhancing, setIsEnhancing] = useState(false)
     const [pendingEnhancement, setPendingEnhancement] = useState<string | null>(null)
     const [isUploading, setIsUploading] = useState(false)
@@ -100,6 +109,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const isGptImage25Model = model === 'gpt-image-2.5-flare' || model === 'gpt-image-2.5-sunburst'
     const usesAspectRatioControls = isGptImageModel || model === 'nano-banana-pro' || model === 'nano-banana-flash'
     const showsAdvancedSettings = isGptImageModel || model === 'seedream'
+    // Seedream and Seedream Pro accept only 2K. A legacy pixel size on an old row must not be submitted.
+    const size: ImageSize = usesAspectRatioControls && initialSettings?.model === model
+      ? initialSettings.size
+      : '2K'
 
     useEffect(() => {
       if (initialPrompt !== undefined) setPrompt(initialPrompt)

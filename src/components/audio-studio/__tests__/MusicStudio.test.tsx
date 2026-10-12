@@ -185,3 +185,13 @@ it('makes another track with the old brief and a fresh generation ID', async () 
   expect(body.brief).toBe('Warm indie pop')
   expect(body.generationId).not.toBe(ready.id)
 })
+
+
+it('restores supplied lyrics and full-track choices without generating', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  render(<MusicStudio {...props} initialRecreation={{ kind: 'music', id, brief: 'Original song', trackType: 'song', length: 'full', lyricMode: 'provided', providedLyrics: 'Original lyrics' }} />)
+  expect(screen.getByPlaceholderText('Mood, genre, instruments, and musical direction')).toHaveValue('Original song')
+  expect(screen.getByRole('textbox', { name: /lyrics/i })).toHaveValue('Original lyrics')
+  expect(fetcher).not.toHaveBeenCalled()
+})

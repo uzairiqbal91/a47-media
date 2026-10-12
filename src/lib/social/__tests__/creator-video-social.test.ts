@@ -1,0 +1,131 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+const { prepare, create } = vi.hoisted(() => ({ prepare: vi.fn(), create: vi.fn() }))
+vi.mock('../prepare-media', () => ({ prepareMediaForPostForMe: prepare }))
+vi.mock('../postforme-client', async original => ({ ...await original<typeof import('../postforme-client')>(), createPost: create }))
+import {
+  loadCreatorVideoSource, validatedCreatorVideoSocialDraft, parseCreatorVideoSocialDraft,
+  claimCreatorVideoSocialPosts, creatorVideoPlatformConfiguration, submitCreatorVideoSocialPosts,
+  settleCreatorVideoSocialPost, type CreatorVideoSource, type ClaimedCreatorVideoPost,
+} from '../creator-video-social'
+import { defaultCreatorVideoSocialDraft } from '../creator-video-contract'
+
+const owner = '03404dfe-8092-4620-9c09-e025a3d00892'
+const id = 'c390cf29-fb2d-4f20-b7a3-e7db79dd1de4'
+const source = (): CreatorVideoSource => ({ id, publisher_id: owner, status: 'completed', client_workspace_id: null,
+  video_url: `https://project.test/storage/v1/object/public/ai_videos/${owner}/video.mp4`, storage_path: `${owner}/video.mp4`,
+  storage_provider: 'supabase', options: { duration: 8 }, seedance_draft_role: null })
+function mockService(results: Record<string, unknown> = {}) {
+  const queries: { table: string; filters: unknown[][]; update?: unknown; columns?: string }[] = []
+  const rpc = vi.fn().mockResolvedValue({ data: [], error: null })
+  const info = vi.fn(async (path: string) => ({ data: { name: path, bucketId: 'ai_videos', contentType: path.endsWith('.png') ? 'image/png' : 'video/mp4', size: 1024 }, error: null }))
+  const client = { rpc, storage: { from: () => ({ info }) }, from(table: string) {
+    const query: typeof queries[number] = { table, filters: [] }; queries.push(query)
+    const result = { data: results[table] ?? [], error: null }
+    const chain = { select: (columns: string) => { query.columns = columns; return chain }, update: (value: unknown) => { query.update = value; return chain },
+      eq: (...args: unknown[]) => { query.filters.push(args); return chain }, is: (...args: unknown[]) => { query.filters.push(args); return chain },
+      in: (...args: unknown[]) => { query.filters.push(args); return chain }, maybeSingle: async () => result,
+      then: (resolve: (value: unknown) => unknown) => resolve(result),
+    }; return chain
+  } } as unknown as SupabaseClient
+  return { client, queries, rpc, info }
+}
+function draft() { const value = defaultCreatorVideoSocialDraft('Title'); value.platforms = ['instagram']; return value }
+function claimed(): ClaimedCreatorVideoPost {
+  return { id: 'row', generation_id: id, publisher_id: owner, platform: 'instagram', attempt_id: 'attempt', provider_post_id: null,
+    status: 'uploading', url: null, error_message: null, submitted_at: '', updated_at: '', payload: { caption: 'Caption', accountId: 'account', mediaUrl: source().video_url!, coverSeconds: 2, coverUrl: null, settings: draft().settings } }
+}
+beforeEach(() => { vi.resetAllMocks(); vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://project.test'); vi.stubEnv('POSTFORME_API_KEY', 'test'); prepare.mockResolvedValue('https://signed.test/video'); create.mockResolvedValue({ id: 'pfm-post', status: 'processed' }) })
+describe('creator video source and draft boundary', () => {
+  it('scopes persisted source lookup to owner and personal workspace', async () => {
+    const { client, queries } = mockService({ ai_video_generations: source() })
+    expect(await loadCreatorVideoSource(client, id, owner)).toEqual(source())
+    expect(queries[0].filters).toEqual([['id', id], ['publisher_id', owner], ['client_workspace_id', null]])
+    expect(queries[0].columns).not.toContain('display_name')
+  })
+  it('refuses unavailable, incomplete and preview sources', async () => {
+    await expect(loadCreatorVideoSource(mockService({ ai_video_generations: null }).client, 'invalid', owner)).rejects.toMatchObject({ status: 404 })
+    for (const fields of [{ status: 'processing' }, { seedance_draft_role: 'preview' }, { video_url: null }]) {
+      await expect(loadCreatorVideoSource(mockService({ ai_video_generations: { ...source(), ...fields } }).client, id, owner)).rejects.toMatchObject({ status: 409 })
+    }
+  })
+  it('rejects forged fields, duplicate destinations and disabling AI disclosure', () => {
+    for (const value of [{ ...draft(), publisher_id: 'other' }, { ...draft(), platforms: ['tiktok', 'tiktok'] }, { ...draft(), settings: { ...draft().settings, tiktok: { ...draft().settings.tiktok, is_ai_generated: false } } }]) {
+      expect(() => parseCreatorVideoSocialDraft(value)).toThrow()
+    }
+  })
+  it('pins cover uploads to owner, bucket and bounded stored image', async () => {
+    const { client, info } = mockService()
+    const own = `${owner}/uploads/cover.png`
+    expect((await validatedCreatorVideoSocialDraft(client, source(), { ...draft(), cover_path: `https://project.test/storage/v1/object/public/ai_videos/${own}` })).cover_path).toBe(own)
+    expect((await validatedCreatorVideoSocialDraft(client, source(), { ...draft(), cover_path: `https://project.test/storage/v1/object/sign/ai_videos/${own}?token=temporary-upload-preview` })).cover_path).toBe(own)
+    for (const path of ['other/uploads/cover.png', `${owner}/uploads/../other.png`, `${owner}/uploads/%252e%252e/cover.png`, `https://foreign.test/storage/v1/object/public/ai_videos/${own}`]) {
+      await expect(validatedCreatorVideoSocialDraft(client, source(), { ...draft(), cover_path: path })).rejects.toMatchObject({ status: 422 })
+    }
+    info.mockResolvedValueOnce({ data: { name: own, bucketId: 'ai_videos', contentType: 'video/mp4', size: 1024 }, error: null })
+    await expect(validatedCreatorVideoSocialDraft(client, source(), { ...draft(), cover_path: own })).rejects.toMatchObject({ status: 422 })
+  })
+  it('requires cover timestamp inside video and a server-created vertical derivative', async () => {
+    const { client } = mockService()
+    await expect(validatedCreatorVideoSocialDraft(client, source(), { ...draft(), cover_seconds: 8 })).rejects.toMatchObject({ status: 422 })
+    await expect(validatedCreatorVideoSocialDraft(client, source(), { ...draft(), vertical_path: `${owner}/${id}-social-vertical.mp4` })).rejects.toMatchObject({ status: 422 })
+  })
+})
+describe('claim and provider submission', () => {
+  it('validates requested destinations, caption limits, YouTube title and configuration before claiming', async () => {
+    const { client, rpc } = mockService()
+    await expect(claimCreatorVideoSocialPosts(client, source(), draft(), ['youtube'])).rejects.toThrow()
+    await expect(claimCreatorVideoSocialPosts(client, source(), { ...draft(), caption: 'a'.repeat(2300) })).rejects.toMatchObject({ status: 422 })
+    await expect(claimCreatorVideoSocialPosts(client, source(), { ...draft(), platforms: ['youtube'], settings: { ...draft().settings, youtube: { title: '', privacy: 'public' } } })).rejects.toMatchObject({ status: 422 })
+    vi.stubEnv('POSTFORME_API_KEY', '')
+    await expect(claimCreatorVideoSocialPosts(client, source(), draft())).rejects.toMatchObject({ status: 503 })
+    expect(rpc).not.toHaveBeenCalled()
+  })
+  it('captures exactly one connected personal account and server-owned immutable media in the RPC', async () => {
+    const { client, queries, rpc } = mockService({ social_connections: [{ platform: 'instagram', postforme_account_id: 'account' }] })
+    await claimCreatorVideoSocialPosts(client, source(), { ...draft(), caption: 'Caption' })
+    expect(queries[0].filters).toEqual(expect.arrayContaining([['publisher_id', owner], ['client_workspace_id', null], ['connected', true]]))
+    expect(rpc).toHaveBeenCalledWith('claim_creator_video_social_posts', expect.objectContaining({ p_generation_id: id, p_publisher_id: owner, p_posts: [expect.objectContaining({ platform: 'instagram', payload: expect.objectContaining({ accountId: 'account', caption: 'Caption', mediaUrl: source().video_url }) })] }))
+    await expect(claimCreatorVideoSocialPosts(mockService({ social_connections: [{ platform: 'instagram', postforme_account_id: 'a' }, { platform: 'instagram', postforme_account_id: 'b' }] }).client, source(), draft())).rejects.toMatchObject({ status: 422 })
+  })
+  it('maps TikTok privacy to provider values and retains mandatory AI disclosure', () => {
+    for (const [privacy, expected] of [['PUBLIC_TO_EVERYONE', 'public'], ['MUTUAL_FOLLOW_FRIENDS', 'friends'], ['SELF_ONLY', 'private']] as const) {
+      const value = draft(); value.settings.tiktok.privacy = privacy
+      expect(creatorVideoPlatformConfiguration('tiktok', value)).toEqual({ tiktok: expect.objectContaining({ privacy_status: expected, is_ai_generated: true }) })
+    }
+  })
+  it('submits once with signed private media and never marks provider aggregate processed status live', async () => {
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [claimed()])
+    expect(create).toHaveBeenCalledOnce()
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ social_accounts: ['account'], media: [{ url: 'https://signed.test/video', thumbnail_timestamp_ms: 2000 }], external_id: 'creator-video:attempt' }), { retry: false })
+    expect(queries.map(q => q.update)).toEqual([expect.objectContaining({ provider_post_id: 'pfm-post' })])
+    expect(queries[0].filters).toEqual(expect.arrayContaining([['attempt_id', 'attempt'], ['status', 'uploading'], ['provider_post_id', null]]))
+  })
+  it.each([undefined, 408, 409, 500, 503])('keeps ambiguous response %s uploading without resubmitting', async status => {
+    const error = Object.assign(new Error('Response lost'), status ? { pfmError: { status, message: 'Response lost', isAuthError: false } } : {})
+    create.mockRejectedValue(error)
+    const { client, queries } = mockService()
+    await submitCreatorVideoSocialPosts(client, [claimed()])
+    expect(create).toHaveBeenCalledOnce(); expect(queries).toHaveLength(0)
+  })
+  it('fails definite account rejection and disconnects only the captured personal account', async () => {
+    create.mockRejectedValue(Object.assign(new Error('Expired OAuth'), { pfmError: { status: 401, message: 'Expired OAuth', isAuthError: true } }))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [claimed()])
+    expect(queries[0].update).toMatchObject({ status: 'failed' })
+    expect(queries[1].filters).toEqual([['publisher_id', owner], ['client_workspace_id', null], ['platform', 'instagram'], ['postforme_account_id', 'account']])
+  })
+  it('makes pre-provider preparation errors retryable without a provider call', async () => {
+    prepare.mockRejectedValue(new Error('Unable to sign private media'))
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await submitCreatorVideoSocialPosts(client, [claimed()])
+    expect(create).not.toHaveBeenCalled(); expect(queries[0].update).toMatchObject({ status: 'failed' })
+  })
+  it('settles only the current uploading attempt and rejects external permalink hosts', async () => {
+    const { client, queries } = mockService({ creator_video_social_posts: [{ id: 'row' }] })
+    await settleCreatorVideoSocialPost(client, { attemptId: 'old-attempt', platform: 'instagram', status: 'completed', url: 'https://instagram.com.evil.test/video' })
+    expect(queries[0].update).toMatchObject({ status: 'completed', url: null })
+    expect(queries[0].filters).toEqual([['attempt_id', 'old-attempt'], ['status', 'uploading']])
+  })
+})

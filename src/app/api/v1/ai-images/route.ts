@@ -54,7 +54,7 @@ import {
   type AutoImageInputs,
   type ImageModelAvailability,
 } from '@/lib/ai/ai-image-auto-plan'
-import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { isOwnStudioImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { previewPngBuffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
@@ -326,7 +326,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
 
     // Validate reference image URLs (SSRF guard + cross-user scoping) — applies to both providers
     for (const refUrl of refUrls) {
-      if (typeof refUrl !== 'string' || !isOwnAiImageReferenceUrl(refUrl, publisherId)) {
+      if (typeof refUrl !== 'string' || !isOwnStudioImageReferenceUrl(refUrl, publisherId)) {
         if (autoPlan) logAutoGenerationRejection('validation_rejected')
         return NextResponse.json({ error: 'All reference images must be from your own storage' }, { status: 400 })
       }

@@ -22,7 +22,8 @@ describe('Power Studio catalog cards (ENG-1147)', () => {
       for (const id of family.members) counts.set(id, (counts.get(id) ?? 0) + 1)
     }
     for (const category of ['image', 'video'] as const) {
-      for (const entry of catalogByCategory(category)) {
+      // "Keep it consistent" blocks (ENG-1191) have their own section above the families.
+      for (const entry of catalogByCategory(category).filter(entry => entry.group !== 'consistent')) {
         expect(counts.get(entry.id), entry.id).toBe(1)
       }
     }

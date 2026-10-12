@@ -28,6 +28,11 @@ export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMeta
   videoOptions: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : null,
   ...(typeof row.publisher_id === 'string' && row.publisher_id ? { ownerId: row.publisher_id } : {}),
   seedanceDraftRole: seedanceDraftRole(row.seedance_draft_role),
+  socialEligible: row.client_workspace_id === null && row.status === 'completed' && typeof row.publisher_id === 'string' && seedanceDraftRole(row.seedance_draft_role) !== 'preview',
+  ...(Array.isArray(row.creator_video_social_posts) ? { social: {
+    hasDraft: Array.isArray(row.creator_video_social_drafts) ? row.creator_video_social_drafts.length > 0 : Boolean(row.creator_video_social_drafts),
+    posts: row.creator_video_social_posts as Array<{ platform: string; status: string; url: string | null }>,
+  } } : {}),
 })
 export const normalizeVoice = (row: Record<string, unknown>, metadata: MediaMetadata | null, signedUrl: string | null) => {
   const item = base('voice', row, metadata, String(row.input_text ?? 'Untitled voiceover'), signedUrl)

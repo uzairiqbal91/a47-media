@@ -63,6 +63,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'Quick images from a prompt and up to 14 reference pictures.',
     limits: `Always 2K, one shape. ${IMAGE_LIMITS}`,
   },
+  'image-scale-chart': {
+    hint: 'Person and product at their real sizes',
+    sentence: 'Draws the person and the product at their real sizes, 2 takes to pick from, so the video keeps the product the right size.',
+    limits: 'Needs a person, a product photo and the product’s size in cm. Square image.',
+  },
   'image-seedream-pro': {
     hint: 'Edits close to your references',
     sentence: 'Edits that keep your product or face close to up to 10 references.',
