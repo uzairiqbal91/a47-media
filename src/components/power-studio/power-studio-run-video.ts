@@ -24,6 +24,7 @@ import {
   isReferenceHandle,
   LAST_FRAME_HANDLE,
   NODE_OUTPUT_KIND,
+  type PowerNodeData,
   type PowerNodeKind,
 } from './power-studio-graph'
 import { resolvePromptForNode, type PowerStudioImageNode } from './power-studio-run-image'
@@ -459,6 +460,16 @@ export function readVideoDurationSecFromUrl(url: string): Promise<number | null>
     }
     video.src = url
   })
+}
+
+/**
+ * A clip made on the board (e.g. a Cyber casting clip, ENG-1166) has no measured length.
+ * When reading it from the file fails, use the length its block asked for.
+ */
+export function requestedClipDurationSec(data: Pick<PowerNodeData, 'kind' | 'options'>): number | null {
+  if (data.kind !== 'videoGen') return null
+  const requested = data.options.duration
+  return typeof requested === 'number' && Number.isFinite(requested) && requested > 0 ? requested : null
 }
 
 /** Browser helper: read duration from a local File before upload. */

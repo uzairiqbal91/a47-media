@@ -105,6 +105,7 @@ import {
   hideCanvasVideoSetting,
   readVideoDurationSecFromFile,
   readVideoDurationSecFromUrl,
+  requestedClipDurationSec,
   SEEDANCE_25_CANVAS_RESOLUTIONS,
   videoBlockShowsCamera,
   videoRunErrorMessage,
@@ -2881,7 +2882,9 @@ export function PowerStudioCanvas({
       for (const source of wiredMediaSources(nodeId, workingNodes, edges, 'video')) {
         if (source.durationSec != null) continue
         if (source.url.startsWith('blob:')) continue
-        const measured = await readVideoDurationSecFromUrl(source.url)
+        const sourceNode = workingNodes.find(node => node.id === source.sourceId)
+        const measured =
+          (await readVideoDurationSecFromUrl(source.url)) ?? (sourceNode ? requestedClipDurationSec(sourceNode.data) : null)
         if (measured == null) continue
         durationPatches.set(source.sourceId, measured)
         patchNode(source.sourceId, { durationSec: measured })

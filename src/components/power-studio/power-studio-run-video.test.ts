@@ -10,6 +10,7 @@ import {
   hideCanvasVideoSetting,
   looksLikeAiVideoUploadUrl,
   referenceVideoLimitMessage,
+  requestedClipDurationSec,
   resolveVideoRunRequest,
   runVideoGeneration,
   videoBlockShowsCamera,
@@ -962,5 +963,17 @@ describe('MiniMax H3 blocks', () => {
       { type: 'image', url: 'https://cdn/ref.png', role: 'reference_image', fileName: 'ref_1.jpg' },
       { type: 'video', url: 'https://cdn/clip.mp4', role: 'reference_video', fileName: 'ref_video_1.mp4', durationSec: 6 },
     ])
+  })
+})
+
+describe('requestedClipDurationSec (ENG-1166)', () => {
+  it('uses the length a board-made clip asked for', () => {
+    const casting = createDataFromCatalogEntry(findCatalogEntry('tool-cyber-casting')!)
+    expect(requestedClipDurationSec(casting)).toBe(6)
+  })
+
+  it('has no fallback for an upload', () => {
+    const upload = createDataFromCatalogEntry(findCatalogEntry('tool-upload-video')!)
+    expect(requestedClipDurationSec(upload)).toBeNull()
   })
 })
