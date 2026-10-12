@@ -110,8 +110,8 @@ export async function middleware(request: NextRequest) {
   }
 
   // A signed-in visitor typing the bare domain wants the product, not the pitch.
-  // Only the exact marketing homepage bounces — `/how-it-works`, `/company`, and the
-  // rest stay reachable while signed in so the marketing site can be reviewed without
+  // Only the exact marketing homepage bounces — `/about-us`, `/contact` and the legal
+  // pages stay reachable while signed in so the marketing site can be reviewed without
   // logging out. Everyone lands on `/dashboard`; staff reach Mission Control from its
   // sidebar. No DB read here: `user` is already resolved above.
   if (request.nextUrl.pathname === '/' && user) {

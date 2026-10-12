@@ -1,0 +1,166 @@
+/* Content pages in the landing's look (ENG-1186): Contact, Privacy, Terms. The tokens, type,
+   buttons, header and footer are copied from src/components/landing/landing.css so these pages
+   match the signed-out homepage exactly. Keep the two in step until the landing reads its tokens
+   from here. Decisions: ~/A47/04_Design/Landing-Design-Decisions.md.
+   Unlike .landing-r5 there is no content-box reset: these pages are drawn on Tailwind's border-box. */
+.site-r5 {
+  --bg: #F7F8F9;
+  --ink: #242424;
+  --accent: #973126;
+  --surface: #FFFFFF;
+  --fill: #EEF0F2;
+  --muted: #5F6368;
+  --soft: #8A8F96;
+  --rule: #E2E5E9;
+  --rule-strong: #CDD1D6;
+  --accent-wash: rgba(151, 49, 38, .08);
+  --ink-deep: #1C1C1C;
+  --accent-hi: #D9735F;
+  --serif: var(--font-fraunces), Georgia, serif;
+  --sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  color-scheme: light;
+  display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh;
+  margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.55 var(--sans);
+  -webkit-font-smoothing: antialiased; overflow-x: clip;
+}
+.site-r5 main { flex: 1; }
+.site-r5 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.site-r5 .wrap { width: 100%; max-width: 1200px; margin-inline: auto; padding-inline: clamp(16px, 3.6vw, 48px); }
+.site-r5 h1 { font: 600 clamp(44px, 5vw, 72px)/1.02 var(--serif); letter-spacing: -0.02em; text-wrap: balance; }
+.site-r5 h2 { font: 500 clamp(30px, 3.2vw, 44px)/1.08 var(--serif); letter-spacing: -0.015em; text-wrap: balance; }
+.site-r5 h3 { font: 500 clamp(21px, 1.9vw, 24px)/1.2 var(--serif); letter-spacing: -0.01em; }
+
+/* ── Buttons: white on rust, 6px corners ─────────────────────────── */
+.site-r5 .pill {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 6px;
+  border: 1px solid var(--accent); background: var(--accent); color: #fff; font: 500 14.5px/1 var(--sans);
+  text-decoration: none; cursor: pointer; white-space: nowrap;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .16s var(--ease-out);
+}
+.site-r5 .pill:active { transform: scale(.97); }
+.site-r5 .pill.ghost { background: transparent; color: var(--ink); border-color: var(--rule-strong); }
+.site-r5 .pill.sm { height: 36px; padding: 0 16px; font-size: 14px; }
+.site-r5 .textlink { font: 500 14px/1 var(--sans); color: var(--ink); text-decoration: none; padding: 6px 0; }
+@media (hover: hover) and (pointer: fine) {
+  .site-r5 .pill:hover { background: var(--ink); border-color: var(--ink); }
+  .site-r5 .pill.ghost:hover { background: var(--surface); border-color: var(--ink); color: var(--ink); }
+  .site-r5 .textlink:hover { color: var(--accent); }
+}
+
+/* ── Header: logo, Sign in, Start free. No section links. ────────── */
+.site-r5 .nav { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 16px; }
+.site-r5 .wordmark { display: block; color: var(--ink); text-decoration: none; }
+.site-r5 .wordmark svg { display: block; height: 22px; width: auto; }
+.site-r5 .actions { display: flex; align-items: center; gap: 20px; }
+
+/* ── Page head + body ────────────────────────────────────────────── */
+.site-r5 .page { padding-block: clamp(40px, 5vw, 64px) 0; }
+.site-r5 .page-head { display: grid; gap: 16px; padding-bottom: clamp(32px, 4vw, 48px); }
+.site-r5 .page-head h1 { max-width: 760px; }
+.site-r5 .page-head .lede { color: var(--muted); font-size: 18px; line-height: 1.55; max-width: 52ch; }
+.site-r5 .page-head .meta { color: var(--muted); font-size: 14px; }
+
+/* Legal text: one readable column, a hairline over each section (the first one closes the page head). */
+.site-r5 .legal { max-width: 68ch; padding-top: 8px; }
+.site-r5 .legal section { padding-top: 28px; margin-top: 28px; border-top: 1px solid var(--rule); }
+.site-r5 .legal section:first-child { margin-top: 0; }
+.site-r5 .legal h2 { font: 500 24px/1.25 var(--serif); letter-spacing: -0.01em; margin-bottom: 12px; }
+.site-r5 .legal p, .site-r5 .legal li { font-size: 16px; line-height: 1.65; color: var(--ink); }
+.site-r5 .legal p + p, .site-r5 .legal p + ul { margin-top: 12px; }
+.site-r5 .legal ul { list-style: square; padding-left: 1.25em; display: grid; gap: 6px; }
+.site-r5 .legal li::marker { color: var(--accent); }
+
+/* Inline links in running text: ink, underlined, rust on hover. */
+.site-r5 .inline { color: var(--ink); text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; transition: color .15s ease, text-decoration-color .15s ease; }
+@media (hover: hover) and (pointer: fine) {
+  .site-r5 .inline:hover { color: var(--accent); text-decoration-color: currentColor; }
+}
+
+/* ── Contact: the mail window (ENG-1186, Fish's pick E, 11 Oct) ──────── */
+/* A centred head, then one white window to Ali: To fixed, From / About / message, Send.
+   It is this page's one raised object, like the landing's prompt box. Fields draw no ring:
+   the window's border turns ink while you type (design system: Focus and states). */
+.site-r5 .page-head.centered { justify-items: center; text-align: center; max-width: 760px; margin-inline: auto; padding-bottom: 40px; }
+.site-r5 .page-head.centered .lede { max-width: 46ch; }
+.site-r5 .composer {
+  max-width: 760px; margin-inline: auto; background: var(--surface); border: 1px solid var(--rule-strong);
+  box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.site-r5 .composer:focus-within { border-color: var(--ink); }
+.site-r5 .composer .row { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--rule); }
+.site-r5 .composer .row.invalid .label { color: var(--accent); }
+.site-r5 .composer .label { width: 64px; flex-shrink: 0; font-size: 14px; color: var(--muted); }
+.site-r5 .composer .to { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 10px; background: var(--fill); font-size: 14px; font-weight: 500; }
+.site-r5 .composer .to span { font-weight: 400; color: var(--muted); }
+.site-r5 .composer .field { width: 100%; border: 0; outline: 0; background: transparent; padding: 0; font: 400 15px/1.4 var(--sans); color: var(--ink); }
+.site-r5 .composer .field::placeholder { color: var(--soft); }
+.site-r5 .composer .body { display: block; padding: 20px 24px 8px; }
+.site-r5 .composer textarea.field { display: block; min-height: 220px; resize: vertical; font-size: 16px; line-height: 1.6; }
+.site-r5 .composer .bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 16px; padding: 14px 24px; border-top: 1px solid var(--rule); background: var(--bg); }
+.site-r5 .composer .note { font-size: 13px; color: var(--muted); }
+.site-r5 .composer .error { color: var(--accent); font-weight: 500; }
+.site-r5 .composer .pill:disabled { opacity: .7; cursor: progress; }
+.site-r5 .composer .hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+.site-r5 .composer.sent { display: grid; justify-items: center; gap: 10px; padding: 64px 24px; text-align: center; }
+.site-r5 .composer.sent h2 { font: 500 30px/1.12 var(--serif); letter-spacing: -0.015em; }
+.site-r5 .composer.sent p { color: var(--muted); }
+
+/* Mission Control and the two offices, one quiet row under a hairline. */
+.site-r5 .contact-more { margin-top: clamp(64px, 7.5vw, 104px); padding-top: 32px; border-top: 1px solid var(--rule); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 48px; }
+.site-r5 .contact-more .more { display: grid; gap: 8px; align-content: start; justify-items: start; }
+.site-r5 .contact-more h2, .site-r5 .contact-more h3 { font: 500 24px/1.2 var(--serif); letter-spacing: -0.01em; }
+.site-r5 .contact-more p { font-size: 15px; color: var(--muted); }
+.site-r5 .contact-more .meta { font-size: 13px; font-weight: 500; }
+.site-r5 .contact-more .local-time { font-variant-numeric: tabular-nums; }
+.site-r5 .contact-more address { display: grid; font-style: normal; font-size: 15px; line-height: 1.55; margin-top: 4px; }
+
+/* One entrance on load: head, window, then the row. Opacity only under reduced motion. */
+@keyframes site-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.site-r5 .contact :is(.page-head, .composer, .contact-more) { animation: site-rise .5s var(--ease-out) both; }
+.site-r5 .contact .composer { animation-delay: .06s; }
+.site-r5 .contact .contact-more { animation-delay: .14s; }
+
+/* ── Footer: the landing's dark masthead, on its still frame ─────── */
+.site-r5 .foot { position: relative; margin-top: clamp(56px, 7vw, 96px); padding-top: clamp(48px, 5.6vw, 76px); padding-bottom: clamp(120px, 14vw, 200px); background: var(--ink-deep); color: var(--bg); overflow: hidden; }
+.site-r5 .foot .wrap { position: relative; z-index: 1; }
+.site-r5 .foot-media { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.site-r5 .foot-media img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; opacity: .5; filter: brightness(.45) saturate(.85); }
+.site-r5 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
+.site-r5 .foot-ghost svg { display: block; width: 100%; height: auto; }
+.site-r5 .foot-ghost svg path { fill: currentColor; }
+.site-r5 .foot-grid { display: grid; grid-template-columns: minmax(0, 2.2fr) repeat(2, minmax(0, .62fr)); gap: 44px 24px; }
+.site-r5 .masthead { display: grid; gap: 22px; align-content: start; justify-items: start; }
+.site-r5 .masthead .wordmark { color: var(--bg); }
+.site-r5 .masthead .wordmark svg { height: 25px; }
+.site-r5 .masthead .wordmark svg path { fill: currentColor; }
+.site-r5 .cright { font-size: 14px; line-height: 1.55; color: rgba(247, 248, 249, .72); }
+.site-r5 .col h2 { margin: 0 0 14px; font: 600 14px/1 var(--sans); letter-spacing: normal; color: var(--bg); }
+.site-r5 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.site-r5 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
+.site-r5 .foot :focus-visible { outline-color: var(--bg); }
+@media (hover: hover) and (pointer: fine) {
+  .site-r5 .col a:hover { color: var(--bg); }
+}
+
+@media (max-width: 999px) {
+  .site-r5 .foot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .site-r5 .masthead { grid-column: 1 / -1; }
+  .site-r5 .contact-more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .site-r5 .contact-more .more:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  .site-r5 .signin { display: none; }
+  .site-r5 .wordmark svg { height: 19px; }
+  .site-r5 .contact-more { grid-template-columns: 1fr; }
+  .site-r5 .composer .row, .site-r5 .composer .body, .site-r5 .composer .bar { padding-inline: 16px; }
+  .site-r5 .composer .label { width: 52px; }
+  .site-r5 .composer .bar .pill { width: 100%; }
+  .site-r5 .foot-grid { grid-template-columns: 1fr 1fr; gap: 34px 24px; }
+  .site-r5 .foot-ghost { left: -10%; right: -10%; transform: translateY(18%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-r5 .pill { transition-property: background-color, border-color, color; }
+  @keyframes site-rise { from { opacity: 0; } to { opacity: 1; } }
+}

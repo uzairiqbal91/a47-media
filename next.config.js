@@ -188,26 +188,19 @@ const nextConfig = {
     // Marketing site IA migration (May 2026). All old URLs 301 to their new
     // equivalents per the deployed security-header contract
     return [
-      { source: '/about', destination: '/company', permanent: true },
-      // Old /platform/* tree → consolidated /how-it-works tree. (Point straight at
-      // the hub for the consolidated agents to avoid redirect chains.)
-      { source: '/platform/content-video', destination: '/how-it-works', permanent: true },
-      { source: '/platform/content-video/corecast', destination: '/how-it-works', permanent: true },
-      { source: '/platform/content-video/canvas', destination: '/how-it-works', permanent: true },
-      { source: '/platform/social-branding', destination: '/how-it-works', permanent: true },
-      { source: '/platform/social-branding/imprint', destination: '/how-it-works/editorial', permanent: true },
-      { source: '/platform/social-branding/resonance', destination: '/how-it-works', permanent: true },
-      // Consolidated agents (May 2026): Pulse, Canvas, Studio, and Press now live
-      // as sections of the hub's scroll pipeline; only Verify and Editorial keep
-      // standalone pages. Old per-agent URLs 301 to the hub.
-      { source: '/how-it-works/pulse', destination: '/how-it-works', permanent: true },
-      { source: '/how-it-works/canvas', destination: '/how-it-works', permanent: true },
-      { source: '/how-it-works/studio', destination: '/how-it-works', permanent: true },
-      { source: '/how-it-works/press', destination: '/how-it-works', permanent: true },
-      // Old solutions tree → publisher-focused solutions tree.
-      { source: '/solutions/corporate-enterprise', destination: '/solutions/news-publishing', permanent: true },
-      { source: '/solutions/ecommerce-retail', destination: '/solutions/news-publishing', permanent: true },
-      { source: '/solutions/media-publishing', destination: '/solutions/news-publishing', permanent: true },
+      // About us lives at /about-us (Fish, 9 Oct). Both older URLs go straight there.
+      { source: '/about', destination: '/about-us', permanent: true },
+      { source: '/company', destination: '/about-us', permanent: true },
+      // ENG-1186 (Oct 2026): a47media.com keeps only the landing, About us (/about-us), Contact,
+      // Privacy and Terms. The old B2B pages stay in the repo but redirect home. Every older
+      // source below points straight at / too, so nothing chains through a hidden page.
+      { source: '/for-business', destination: '/', permanent: true },
+      { source: '/how-it-works', destination: '/', permanent: true },
+      { source: '/how-it-works/:slug', destination: '/', permanent: true },
+      { source: '/solutions/:slug', destination: '/', permanent: true },
+      { source: '/customers', destination: '/', permanent: true },
+      { source: '/investors', destination: '/', permanent: true },
+      { source: '/platform/:path*', destination: '/', permanent: true },
       // Mission Control client preview moved under /mission-control (Oct 2026). Exact path only:
       // the preview's images now live in /mission-control-demo.
       { source: '/for-business/mission-control', destination: '/mission-control/demo', permanent: true },

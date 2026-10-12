@@ -535,7 +535,7 @@
 .landing-r5 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
 .landing-r5 .foot-ghost svg { display: block; width: 100%; height: auto; }
 .landing-r5 .foot-ghost svg path { fill: currentColor; }
-.landing-r5 .foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, .62fr)); gap: 44px 24px; }
+.landing-r5 .foot-grid { display: grid; grid-template-columns: minmax(0, 2.2fr) repeat(2, minmax(0, .62fr)); gap: 44px 24px; } /* two link columns: Fish dropped Use cases and Product (9 Oct) */
 .landing-r5 .masthead { display: grid; gap: 22px; align-content: start; justify-items: start; }
 .landing-r5 .masthead .wordmark { color: var(--bg); }
 .landing-r5 .masthead .wordmark svg { height: 25px; }
@@ -634,7 +634,7 @@
 /* ── Tablet / phone ──────────────────────────────────────────────── */
 @media (max-width: 999px) {
   .landing-r5 .faq-grid, .landing-r5 .mc { grid-template-columns: 1fr; }
-  .landing-r5 .foot-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .landing-r5 .foot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .landing-r5 .masthead { grid-column: 1 / -1; }
   .landing-r5 .recipe { grid-template-columns: 1fr; grid-template-rows: none; overflow: auto; overscroll-behavior: contain; }
   .landing-r5 .r-body { overflow: visible; }
