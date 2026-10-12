@@ -169,3 +169,42 @@ describe('GET /api/media-library', () => {
     expect(body.nextCursor).toEqual(expect.any(String))
   })
 })
+
+describe('creator social library query boundaries', () => {
+  it.each(['drafts', 'posted', 'not-posted'])('applies the %s filter to owner-scoped completed personal generations before pagination', async filter => {
+    vi.stubEnv('NEXT_PUBLIC_CREATOR_SOCIAL_POSTING', 'true')
+    const video = chain([])
+    from.mockImplementation((table: string) => table === 'ai_video_generations' ? video : chain([]))
+    expect((await GET(request(`?social=${filter}`))).status).toBe(200)
+    expect(video.eq).toHaveBeenCalledWith('publisher_id', 'publisher-1')
+    expect(video.eq).toHaveBeenCalledWith('status', 'completed')
+    expect(video.is).toHaveBeenCalledWith('client_workspace_id', null)
+    expect(video.or).toHaveBeenCalledWith('seedance_draft_role.is.null,seedance_draft_role.neq.preview')
+    expect(from).not.toHaveBeenCalledWith('ai_avatar_generations')
+    expect(from).not.toHaveBeenCalledWith('ai_image_generations')
+    const selection = video.select.mock.calls[0][0] as string
+    expect(selection).toContain('creator_video_social_posts(platform,status,url)')
+    expect(selection).not.toContain('payload')
+    if (filter === 'drafts') expect(video.not).toHaveBeenCalledWith('creator_video_social_drafts', 'is', null)
+    else {
+      expect(video.eq).toHaveBeenCalledWith('social_match.status', 'completed')
+      expect(selection).toContain(filter === 'posted' ? 'social_match:creator_video_social_posts!inner(generation_id)' : 'social_match:creator_video_social_posts(generation_id)')
+      if (filter === 'not-posted') expect(video.is).toHaveBeenCalledWith('social_match', null)
+    }
+  })
+  it('never touches new social relations when the feature is off', async () => {
+    vi.stubEnv('NEXT_PUBLIC_CREATOR_SOCIAL_POSTING', 'false')
+    const video = chain([])
+    from.mockImplementation((table: string) => table === 'ai_video_generations' ? video : chain([]))
+    expect((await GET(request('?type=video&social=posted'))).status).toBe(200)
+    expect(video.select.mock.calls[0][0]).not.toContain('creator_video_social')
+    expect(video.eq).not.toHaveBeenCalledWith('status', 'completed')
+    expect(from).toHaveBeenCalledWith('ai_avatar_generations')
+  })
+  it('a social filter combined with images does not leak unrelated media', async () => {
+    vi.stubEnv('NEXT_PUBLIC_CREATOR_SOCIAL_POSTING', 'true')
+    from.mockImplementation(() => chain([]))
+    const body = await (await GET(request('?type=image&social=drafts'))).json()
+    expect(body.items).toEqual([]); expect(from).not.toHaveBeenCalled()
+  })
+})

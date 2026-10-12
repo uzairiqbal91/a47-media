@@ -50,9 +50,10 @@ async function request<T>(
   method: string,
   path: string,
   body?: object,
-  timeoutMs: number = 30_000
+  timeoutMs: number = 30_000,
+  retry = true,
 ): Promise<T> {
-  const maxRetries = 3
+  const maxRetries = retry ? 3 : 1
   let lastError: Error | null = null
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -253,8 +254,8 @@ export interface SocialPost {
 }
 
 /** Create a social post via Post for Me. */
-export async function createPost(params: CreatePostParams): Promise<SocialPost> {
-  return request<SocialPost>('POST', '/social-posts', params, 60_000)
+export async function createPost(params: CreatePostParams, options?: { retry?: boolean }): Promise<SocialPost> {
+  return request<SocialPost>('POST', '/social-posts', params, 60_000, options?.retry ?? true)
 }
 
 /** Get the status of a post by ID. */

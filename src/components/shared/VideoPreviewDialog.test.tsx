@@ -15,6 +15,9 @@ const videoUtils = vi.hoisted(() => ({
 }));
 
 vi.mock("@/components/ai-videos/utils", () => videoUtils);
+vi.mock("@/components/shared/CreatorVideoPostDialog", () => ({
+  CreatorVideoPostDialog: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => <div role="dialog" aria-label="Post video"><button onClick={() => onOpenChange(false)}>Close post journey</button></div>,
+}));
 
 const completedVideo: VideoPreviewItem = {
   key: "video:22222222-2222-4222-8222-222222222222",
@@ -101,6 +104,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -516,6 +520,27 @@ describe("VideoPreviewDialog interactions", () => {
 });
 
 describe("VideoPreviewDialog · New Direction (ENG-1046)", () => {
+  it("offers Post for an eligible creator video and closes the whole journey", async () => {
+    vi.stubEnv("NEXT_PUBLIC_CREATOR_SOCIAL_POSTING", "true");
+    const user = userEvent.setup();
+    const { props } = renderDialog({ appearance: "new-direction", item: { ...completedVideo, socialEligible: true } });
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    expect(screen.getByRole("dialog", { name: "Post video" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close post journey" }));
+    expect(props.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("keeps Post hidden unless both rollout and source capability are enabled", () => {
+    vi.stubEnv("NEXT_PUBLIC_CREATOR_SOCIAL_POSTING", "false");
+    const view = renderDialog({ appearance: "new-direction", item: { ...completedVideo, socialEligible: true } });
+    expect(screen.queryByRole("button", { name: "Post" })).not.toBeInTheDocument();
+    view.unmount();
+    vi.stubEnv("NEXT_PUBLIC_CREATOR_SOCIAL_POSTING", "true");
+    renderDialog({ appearance: "new-direction", item: { ...completedVideo, socialEligible: false } });
+    expect(screen.queryByRole("button", { name: "Post" })).not.toBeInTheDocument();
+  });
+
   it("opens in the dark recipe frame: Download first, the recipe prompt box, negative prompt and references", async () => {
     const user = userEvent.setup();
     const { props } = renderDialog({ appearance: "new-direction" });

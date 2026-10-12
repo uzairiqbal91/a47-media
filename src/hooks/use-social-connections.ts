@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
 
 /**
@@ -16,14 +16,22 @@ interface SocialConnection {
 export function useSocialConnections() {
   const [connections, setConnections] = useState<Record<string, SocialConnection>>({})
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const requestRef = useRef(0)
 
-  useEffect(() => {
-    const fetchConnections = async () => {
+  const refresh = useCallback(async () => {
+    const request = ++requestRef.current
+    setLoading(true)
+    setError(null)
+    try {
       const supabase = createClient()
       const {
         data: { user },
       } = await supabase.auth.getUser()
-      if (!user) return
+      if (!user) {
+        if (request === requestRef.current) setConnections({})
+        return
+      }
 
       // Personal scope ONLY. `client_workspace_id` is non-NULL for per-client
       // Mission Control bindings (ENG-89); without the IS NULL half of the
@@ -37,7 +45,8 @@ export function useSocialConnections() {
         .eq("publisher_id", user.id)
         .is("client_workspace_id", null)
 
-      if (!error && data) {
+      if (error) throw error
+      if (data && request === requestRef.current) {
         const map = data.reduce(
           (acc, row) => {
             acc[row.platform] = row
@@ -48,13 +57,22 @@ export function useSocialConnections() {
         setConnections(map)
       }
 
-      setLoading(false)
+    } catch {
+      if (request === requestRef.current) {
+        setConnections({})
+        setError('Could not load connected accounts. Try again.')
+      }
+    } finally {
+      if (request === requestRef.current) setLoading(false)
     }
-
-    fetchConnections()
   }, [])
+
+  useEffect(() => {
+    void refresh()
+    return () => { requestRef.current++ }
+  }, [refresh])
 
   const isConnected = (platform: string) => connections[platform]?.connected ?? false
 
-  return { connections, isConnected, loading }
+  return { connections, isConnected, loading, error, refresh }
 }

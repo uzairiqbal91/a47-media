@@ -9,6 +9,7 @@ import {
   Heart,
   Pencil,
   RotateCcw,
+  Send,
   Sparkles,
   Video,
   WandSparkles,
@@ -41,6 +42,8 @@ import { createClient } from "@/lib/supabase/client";
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl";
 import { canOpenShowcaseReview, canReviewShowcase } from "@/lib/dashboard/showcase-reviewers";
 import { promoteToShowcaseAction } from "@/app/dashboard/showcase-review/actions";
+import { CreatorVideoPostDialog } from "@/components/shared/CreatorVideoPostDialog";
+import { isCreatorSocialPostingEnabled } from "@/lib/social/creator-video-contract";
 
 export type VideoPreviewItem = Omit<MediaLibraryItem, "type"> & {
   type: "video";
@@ -65,6 +68,8 @@ export type VideoPreviewDialogProps = {
   onPromoteToShowcase?: (item: VideoPreviewItem) => Promise<void>;
   /** New Direction: the prompt sits in the shared recipe box (copy in its corner) and settings read as chips (ENG-1064). */
   appearance?: "live" | "new-direction";
+  /** Restore an explicitly requested OAuth draft; this never submits a post. */
+  initialPostOpen?: boolean;
 };
 
 type ReferenceKind = "image" | "video" | "audio";
@@ -343,8 +348,20 @@ export function VideoPreviewDialog({
   canShowcase: canShowcaseProp,
   onPromoteToShowcase,
   appearance = "live",
+  initialPostOpen = false,
 }: VideoPreviewDialogProps) {
   const newDirection = appearance === "new-direction";
+  const socialEligible = item.socialEligible === true && isCreatorSocialPostingEnabled();
+  const [postOpen, setPostOpen] = useState(initialPostOpen);
+  const postItemKey = useRef(item.key);
+  useEffect(() => {
+    if (postItemKey.current !== item.key) {
+      postItemKey.current = item.key;
+      setPostOpen(initialPostOpen);
+    } else if (initialPostOpen) {
+      setPostOpen(true);
+    }
+  }, [item.key, initialPostOpen]);
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(item.title);
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -719,6 +736,8 @@ export function VideoPreviewDialog({
       className="mt-6 border-t border-border/70 pt-5"
     >
       {completed && item.mediaUrl && (
+        <>
+        {socialEligible && <PreviewActionButton action={{ label: "Post", icon: Send, onSelect: () => setPostOpen(true) }} variant="default" />}
         <PreviewActionButton
           action={{
             label: "Download",
@@ -729,8 +748,9 @@ export function VideoPreviewDialog({
                 `ai-video-${item.id.slice(0, 8)}.mp4`,
               ),
           }}
-          variant="default"
+          variant={socialEligible ? "outline" : "default"}
         />
+        </>
       )}
       {canShowcaseUser && completed && item.mediaUrl && (
         <div className="mt-2">
@@ -961,6 +981,10 @@ export function VideoPreviewDialog({
     </>
   );
 
+  if (postOpen && socialEligible && completed && item.mediaUrl) {
+    return <CreatorVideoPostDialog open={open} item={item} onCloseAutoFocus={onCloseAutoFocus} onOpenChange={(next) => { if (!next) setPostOpen(false); onOpenChange(next) }} />;
+  }
+
   if (newDirection) {
     // ENG-1046: the dark recipe frame (creation/preview-dialog), same as Image and Audio previews.
     const ndSettings = [
@@ -1006,10 +1030,10 @@ export function VideoPreviewDialog({
     const ndPrimary =
       completed && item.mediaUrl
         ? {
-            label: "Download",
-            icon: Download,
+            label: socialEligible ? "Post" : "Download",
+            icon: socialEligible ? Send : Download,
             onSelect: () =>
-              void downloadFile(item.mediaUrl!, `ai-video-${item.id.slice(0, 8)}.mp4`),
+              socialEligible ? setPostOpen(true) : void downloadFile(item.mediaUrl!, `ai-video-${item.id.slice(0, 8)}.mp4`),
           }
         : failed || cancelled
           ? {
@@ -1020,6 +1044,9 @@ export function VideoPreviewDialog({
             }
           : null;
     const ndSecondary = [
+      ...(socialEligible && completed && item.mediaUrl
+        ? [{ label: "Download", icon: Download, onSelect: () => void downloadFile(item.mediaUrl!, `ai-video-${item.id.slice(0, 8)}.mp4`) }]
+        : []),
       ...(canPromote
         ? [{
             label: promoting ? "Starting 1080p…" : `Make this 1080p · ${formatUsageDollars(promoteCredits)}`,

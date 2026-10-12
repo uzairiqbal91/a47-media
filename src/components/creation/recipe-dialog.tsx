@@ -51,13 +51,18 @@ export interface RecipeDialogFrameProps {
   onCloseAutoFocus?: ComponentPropsWithoutRef<typeof DialogPrimitive.Content>['onCloseAutoFocus']
   /** "Close", or "Close video preview". */
   closeLabel?: string
+  /**
+   * Phone: keep the panel's footer on screen and scroll the panel body.
+   * Desktop already does this. Other dialogs keep the full-page scroll.
+   */
+  pinPanelActions?: boolean
   /** The panel. It renders DialogTitle and DialogDescription. */
   children: ReactNode
 }
 
 export function RecipeDialogFrame({
   open, onOpenChange, media, backdropSrc, mediaLabel = 'Example', mediaFooter, onPrevious, onNext,
-  previousLabel = 'Previous', nextLabel = 'Next', returnFocus, onEscapeKeyDown, onCloseAutoFocus, closeLabel = 'Close', children,
+  previousLabel = 'Previous', nextLabel = 'Next', returnFocus, onEscapeKeyDown, onCloseAutoFocus, closeLabel = 'Close', pinPanelActions = false, children,
 }: RecipeDialogFrameProps) {
   // ← → between items. Ignored while typing (rename field) or using a player.
   useEffect(() => {
@@ -104,7 +109,8 @@ export function RecipeDialogFrame({
             }
           }}
           className={cn(
-            'theme-creator theme-a47 fixed inset-0 z-50 flex flex-col overflow-y-auto bg-stage-deep text-stage-foreground outline-none lg:grid lg:grid-cols-[minmax(0,1fr)_400px] lg:overflow-hidden',
+            'theme-creator theme-a47 fixed inset-0 z-50 flex flex-col bg-stage-deep text-stage-foreground outline-none lg:grid lg:grid-cols-[minmax(0,1fr)_400px] lg:overflow-hidden',
+            pinPanelActions ? 'h-dvh overflow-hidden' : 'overflow-y-auto',
             'data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:[animation-duration:220ms] data-[state=open]:ease-out',
             'data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-200',
           )}
@@ -119,7 +125,7 @@ export function RecipeDialogFrame({
             <div className="absolute inset-0 bg-[rgba(10,10,10,0.55)]" />
           </div>
 
-          <div role="group" aria-label={mediaLabel} className="relative flex min-h-[40dvh] min-w-0 flex-col items-center justify-center gap-4 px-4 pb-6 pt-16 lg:h-dvh lg:px-[72px] lg:py-8">
+          <div role="group" aria-label={mediaLabel} className={cn('relative flex min-w-0 flex-col items-center justify-center gap-4 px-4 pb-6 pt-16 lg:h-dvh lg:max-h-none lg:overflow-visible lg:px-[72px] lg:py-8', pinPanelActions ? 'max-h-[42dvh] min-h-0 shrink-0 overflow-hidden' : 'min-h-[40dvh]')}>
             <div className="flex min-h-0 w-full flex-1 items-center justify-center max-lg:max-h-[55dvh] [&>*]:max-h-full [&>*]:max-w-full">
               {media}
             </div>
@@ -161,7 +167,7 @@ export function RecipeDialogFrame({
             </DialogPrimitive.Close>
           </div>
 
-          <aside className="relative flex shrink-0 flex-col bg-stage-card shadow-[0_-16px_40px_-8px_rgba(0,0,0,0.55)] lg:h-dvh lg:min-h-0 lg:shrink lg:shadow-[-24px_0_56px_-8px_rgba(0,0,0,0.6)]">
+          <aside className={cn('relative flex flex-col bg-stage-card shadow-[0_-16px_40px_-8px_rgba(0,0,0,0.55)] lg:h-dvh lg:min-h-0 lg:shrink lg:shadow-[-24px_0_56px_-8px_rgba(0,0,0,0.6)]', pinPanelActions ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0')}>
             {children}
           </aside>
         </DialogPrimitive.Content>
