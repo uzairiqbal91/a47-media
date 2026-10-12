@@ -45,7 +45,9 @@ export interface NewChatReel {
   /** ENG-1182 — what was asked, the usage charge (for the refund), and the first step. */
   chatRequest?: Record<string, unknown> | null
   chatCharge?: unknown
-  chatStage?: 'finding' | 'making' | null
+  chatStage?: 'finding' | 'making' | 'planning' | null
+  /** ENG-1269 — a style-matched video's request and plan (`styled-request.ts`). */
+  styled?: Record<string, unknown> | null
 }
 
 export async function insertChatReel(service: SupabaseClient, reel: NewChatReel): Promise<ChatReelRow> {
@@ -56,6 +58,7 @@ export async function insertChatReel(service: SupabaseClient, reel: NewChatReel)
       ...(reel.chatRequest ? { chat_request: reel.chatRequest } : {}),
       ...(reel.chatCharge ? { chat_charge: reel.chatCharge } : {}),
       ...(reel.chatStage ? { chat_stage: reel.chatStage } : {}),
+      ...(reel.styled ? { styled: reel.styled } : {}),
       origin: 'chat',
       client_workspace_id: reel.workspaceId,
       requested_by: reel.requestedBy,

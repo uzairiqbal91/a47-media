@@ -83,7 +83,7 @@ export interface EditorialReelRow {
   /** ENG-1182 — a chat reel's request, its usage charge (for the refund) and its step. */
   chat_request: Record<string, unknown> | null
   chat_charge: Record<string, unknown> | null
-  chat_stage: 'finding' | 'making' | null
+  chat_stage: 'finding' | 'making' | 'planning' | 'plan_ready' | null
   /** ENG-1176 — the other watched clips cut in after the lead (`candidate_id`), in order. */
   montage_candidate_ids: string[] | null
   /** ENG-1176 — what the finished montage used, per clip (every creator is credited in the caption). */

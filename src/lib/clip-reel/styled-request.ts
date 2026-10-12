@@ -1,0 +1,138 @@
+/**
+ * ENG-1269 (V5) — a style-matched video asked for in chat (ENG-1264), as it lives in the chat reel
+ * row's `styled` column (migration 20261013_02): what was asked, the hold on the client's usage, and
+ * the PLAN a person approves before anything is made — one entry per page: its words, its story's
+ * own sources, and the clip chosen for it with two alternates. Pure and client-safe (the review card
+ * reads it).
+ */
+import { z } from 'zod'
+
+import { STYLED_VIDEO_MAX_VIDEO_PAGES } from '@/lib/usage/prices'
+
+export const STYLED_FORMATS = ['reel', 'carousel'] as const
+/** A carousel's story pages (the cover and an end card come on top; Instagram holds 10 items). */
+export const STYLED_MAX_STORIES = 8
+/** How long a plan waits for a person before it expires (and is refunded). */
+export const STYLED_PLAN_TTL_MS = 24 * 60 * 60 * 1000
+
+const sourceSchema = z.object({
+  url: z.string(),
+  title: z.string().default(''),
+  source_name: z.string().default(''),
+  published_date: z.string().optional(),
+})
+export type StyledSource = z.infer<typeof sourceSchema>
+
+const fraction = z.number().min(0).max(1)
+/** As fractions of the frame: a kept copy may be shrunk (ENG-1230), so pixels would not survive it. */
+const rectSchema = z.object({ x: fraction, y: fraction, width: fraction, height: fraction })
+
+/** A clip chosen for a page: where it is kept, the part used, the clean area to crop from, and who made it. */
+export const styledClipSchema = z.object({
+  postUrl: z.string(),
+  platform: z.string(),
+  /** The creator as the caption credits them ("FORMULA 1", "@evolving.ai"). */
+  account: z.string(),
+  caption: z.string().default(''),
+  storagePath: z.string(),
+  storageProvider: z.string(),
+  width: z.number(),
+  height: z.number(),
+  hasAudio: z.boolean().default(true),
+  window: z.object({ startSeconds: z.number(), endSeconds: z.number() }),
+  /** The part of the frame with no burned-in captions, logos, score bugs or timing towers (fractions). */
+  clean: rectSchema,
+  /** Where the subject is (fractions): the crop centres on it. */
+  focus: z.object({ x: fraction, y: fraction }),
+  /** What was cropped around ("timing tower, left"), for the plan card. */
+  croppedAround: z.array(z.string()).default([]),
+  /** What the clip shows, in one line, for the plan card. */
+  shows: z.string().default(''),
+  fitScore: z.number().default(0),
+  /** official: the subject's own account; news: a news outlet; fan: anyone else (a person decides). */
+  sourceKind: z.enum(['official', 'news', 'fan']).default('news'),
+  sensitive: z.boolean().default(false),
+  /** Seconds since the clip was posted, when known — a "this week" story needs a recent clip. */
+  postedAt: z.string().optional(),
+})
+export type StyledClip = z.infer<typeof styledClipSchema>
+
+/** A clip found but not yet watched: swapped in on the plan card, it is watched then (V7). */
+export const styledAlternateSchema = z.object({ postUrl: z.string(), platform: z.string(), account: z.string(), caption: z.string().default('') })
+export type StyledAlternate = z.infer<typeof styledAlternateSchema>
+
+export const styledPageSchema = z.object({
+  role: z.enum(['cover', 'inside', 'end', 'reel']),
+  /** The story this page tells (none for an end card). */
+  story: z.string().optional(),
+  /** The `news` row its research made: its sources and excerpts are what the claim check reads (V6). */
+  newsId: z.string().optional(),
+  sources: z.array(sourceSchema).default([]),
+  headline: z.string().default(''),
+  body: z.string().default(''),
+  dek: z.string().optional(),
+  stat: z.string().optional(),
+  kicker: z.string().optional(),
+  /** A phrase of the headline to draw in the highlight colour. */
+  highlight: z.string().optional(),
+  /** What the page's clip must show ("Verstappen crossing the line"). */
+  clipMoment: z.string().default(''),
+  kind: z.enum(['video', 'photo', 'text']).default('video'),
+  clip: styledClipSchema.optional(),
+  /** A reel may join several clips: the first is `clip`, these follow it. */
+  moreClips: z.array(styledClipSchema).max(3).default([]),
+  /** The cover shows this page's clip (1-based) rather than a clip of its own. */
+  useClipOfPage: z.number().int().min(1).optional(),
+  alternates: z.array(styledAlternateSchema).max(4).default([]),
+  /** Why the page has no clip yet (shown on the plan card). */
+  clipNote: z.string().optional(),
+  /** A person may have to tick these before approving (V7). */
+  flags: z.object({ sensitive: z.boolean().default(false), fanUpload: z.boolean().default(false) }).default({ sensitive: false, fanUpload: false }),
+})
+export type StyledPage = z.infer<typeof styledPageSchema>
+
+export const styledRequestSchema = z.object({
+  version: z.literal(1),
+  format: z.enum(STYLED_FORMATS),
+  /** The stories, one sentence each; a reel has one. Empty when the request is a brief to pick stories for. */
+  stories: z.array(z.string()).max(STYLED_MAX_STORIES).default([]),
+  /** A vague ask ("the top 5 tech stories this week"): the planner picks `storyCount` dated stories for it. */
+  brief: z.string().optional(),
+  storyCount: z.number().int().min(1).max(STYLED_MAX_STORIES).optional(),
+  /** Video links the operator pasted in their own message: their clips, never searched for. */
+  pastedUrls: z.array(z.string()).default([]),
+  subtitles: z.boolean().default(true),
+  /** A style the operator named ("my Evolving style"), resolved by the planner; null = the brand default. */
+  styleName: z.string().nullable().default(null),
+  /** The kit the plan is drawn in, once resolved: `preset:<id>` or a saved style's id. */
+  styleRef: z.string().optional(),
+  /** What was held on the client's usage when the tool started; settled down once at the end. */
+  hold: z.object({ videoPages: z.number().int(), cents: z.number().int() }),
+  plan: z.object({
+    status: z.enum(['researching', 'hunting', 'ready', 'approved', 'expired', 'rejected']),
+    pages: z.array(styledPageSchema).default([]),
+    /** Stories left out, and why (no dated source, nothing fit the brand…). */
+    dropped: z.array(z.object({ story: z.string(), reason: z.string() })).default([]),
+    readyAt: z.string().optional(),
+  }).default({ status: 'researching', pages: [], dropped: [] }),
+  /** The draft styled_video piece showing the plan in the conversation (not the finished video). */
+  draftPieceId: z.string().optional(),
+})
+export type StyledRequest = z.infer<typeof styledRequestSchema>
+
+/** The most video pages a request could end with: the hold. A reel is one; a carousel its stories plus a cover. PURE. */
+export function heldVideoPages(format: (typeof STYLED_FORMATS)[number], stories: number): number {
+  if (format === 'reel') return 1
+  return Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, Math.max(1, stories) + 1)
+}
+
+/** The video pages a plan ends with (what is finally charged). PURE. */
+export function videoPagesOf(pages: readonly Pick<StyledPage, 'kind'>[], format: (typeof STYLED_FORMATS)[number]): number {
+  if (format === 'reel') return 1
+  return pages.filter((p) => p.kind === 'video').length
+}
+
+export function readStyledRequest(value: unknown): StyledRequest | null {
+  const parsed = styledRequestSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}

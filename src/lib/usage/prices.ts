@@ -407,6 +407,19 @@ export function chatReelCents(stories: number): number {
 
 /** The most one make_reel call can charge: a roundup of 4 stories (`ROUNDUP_MAX_STORIES`). */
 export const CHAT_REEL_MAX_CENTS = chatReelCents(4)
+/**
+ * ENG-1269 (V5) — a style-matched video (ENG-1264) is charged per VIDEO page: a reel is one, a carousel
+ * one per page that shows a clip (its cover included); photo and text pages are free. Andre's written
+ * OK, 13 Oct. Held for the most video pages it could have when the tool starts, settled down once to
+ * the pages it ends with.
+ */
+export const STYLED_VIDEO_PAGE_CENTS = PIECE_CENTS.video
+/** The most video pages one styled video can have: an Instagram carousel holds 10 items. */
+export const STYLED_VIDEO_MAX_VIDEO_PAGES = 10
+export function styledVideoCents(videoPages: number): number {
+  return STYLED_VIDEO_PAGE_CENTS * Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, Math.max(1, Math.floor(videoPages)))
+}
+export const STYLED_VIDEO_MAX_CENTS = styledVideoCents(STYLED_VIDEO_MAX_VIDEO_PAGES)
 /** A chat message or scheduled agent run: exact cost × 2.25, about this much typically. */
 export const CHAT_MESSAGE_TYPICAL_CENTS = 22
 /** Morning editorial run including its two trend scans (estimate). */

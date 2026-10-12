@@ -2,7 +2,8 @@ import { NextResponse, after } from 'next/server'
 import { z } from 'zod'
 
 import { PREPARE_BUDGET_MS, freeMontageClips, prepareReel } from '@/lib/clip-reel/prepare-reel'
-import { dispatchCandidateVets, dispatchChatReel } from '@/lib/clip-reel/reel-dispatch'
+import { dispatchCandidateVets, dispatchChatReel, dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
+import { STYLED_PLAN_TTL_MS, readStyledRequest } from '@/lib/clip-reel/styled-request'
 import { findChatReelClip } from '@/lib/clip-reel/chat-reel'
 import { freeRoundupClips, makeChatRoundup } from '@/lib/clip-reel/roundup'
 import { makeSlideshowFromCarousel } from '@/lib/clip-reel/slideshow'
@@ -54,6 +55,7 @@ const bodySchema = z.union([
   z.object({ candidateId: z.string().uuid() }),
   z.object({ huntPlanId: z.string().uuid() }),
   z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
+  z.object({ styledReelId: z.string().uuid(), step: z.enum(['plan', 'hunt']) }),
   z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), conversationId: z.string().uuid().optional(), planItemId: z.string().uuid().optional() }),
   z.object({ videoCarouselOf: z.string().uuid(), reelPieceId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
   z.object({ videoCarouselFromCandidate: z.string().uuid(), candidateId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), planItemId: z.string().uuid() }),
@@ -98,6 +100,20 @@ export async function POST(request: Request) {
         console.warn('[editorial-reels] slideshow not made', { carouselId: slideshowCarouselId, reason: outcome.reason })
         // ENG-1197 — a morning slideshow's card says why, rather than "being made" for ever.
         if (planItemId) await noteMorningExtraFailed(service, planItemId, 'slideshow', outcome.reason)
+      }
+    })
+    return NextResponse.json({ started: true }, { status: 202 })
+  }
+  if ('styledReelId' in parsed.data) {
+    // ENG-1269 — a style-matched video's plan: research and page words, then the clip hunt (a few pages per slot).
+    const { styledReelId, step } = parsed.data
+    after(async () => {
+      const { planStyledVideo, huntStyledClips } = await import('@/lib/clip-reel/styled-video-planner')
+      try {
+        if (step === 'plan') await planStyledVideo(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt') })
+        else await huntStyledClips(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt') })
+      } catch (error) {
+        console.error('[editorial-reels] styled video threw', { styledReelId, step, error: (error as Error).message })
       }
     })
     return NextResponse.json({ started: true }, { status: 202 })
@@ -287,12 +303,28 @@ export async function GET(request: Request) {
   // is handed on again (the step is in its row).
   const { data: chatRows } = await service
     .from('editorial_reels')
-    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs, source_storage_path, source_storage_provider, content_output_id, chat_request')
+    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs, source_storage_path, source_storage_provider, content_output_id, chat_request, styled')
     .eq('origin', 'chat')
     .in('status', ['queued', 'making'])
+    // ENG-1269 — plans waiting for a person are checked apart (below), so they never fill this batch.
+    .or('chat_stage.is.null,chat_stage.neq.plan_ready')
     .order('created_at', { ascending: true })
     .limit(20)
-  for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown; source_storage_path: string | null; source_storage_provider: string | null; content_output_id: string | null }>) {
+  const { data: expiredPlans } = await service
+    .from('editorial_reels')
+    .select('id')
+    .eq('origin', 'chat')
+    .eq('status', 'queued')
+    .eq('chat_stage', 'plan_ready')
+    .lt('updated_at', new Date(now.getTime() - STYLED_PLAN_TTL_MS).toISOString())
+    .limit(20)
+  if (expiredPlans?.length) {
+    const { expireStyledPlan } = await import('@/lib/clip-reel/styled-video-planner')
+    for (const plan of expiredPlans as Array<{ id: string }>) {
+      await expireStyledPlan(service, plan.id).catch((error: unknown) => console.error('[editorial-reels] plan expiry failed', { id: plan.id, error: (error as Error).message }))
+    }
+  }
+  for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | 'planning' | 'plan_ready' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown; source_storage_path: string | null; source_storage_provider: string | null; content_output_id: string | null; styled?: unknown }>) {
     const stale = row.status === 'making' && row.claimed_at && now.getTime() - new Date(row.claimed_at).getTime() > REEL_STALE_AFTER_MS
     // A reel whose hand-off never took in this long is not waited for any more (and is refunded).
     const neverStarted = row.status === 'queued' && now.getTime() - new Date(row.updated_at).getTime() > CHAT_REEL_GIVE_UP_MS
@@ -317,9 +349,16 @@ export async function GET(request: Request) {
         // ENG-1183 — a roundup's story clips too.
         const roundupClips = (row as { chat_request?: { roundup_clips?: unknown } }).chat_request?.roundup_clips
         if (!row.content_output_id && Array.isArray(roundupClips)) await freeRoundupClips(service, roundupClips as never).catch(() => undefined)
+        // ENG-1269 — a style-matched video's kept clips too.
+        const styled = !row.content_output_id && row.styled ? readStyledRequest(row.styled) : null
+        if (styled) {
+          const { freePlanClips } = await import('@/lib/clip-reel/styled-video-planner')
+          await freePlanClips(service, styled).catch(() => undefined)
+        }
       }
     } else if (row.status === 'queued' && row.chat_stage && now.getTime() - new Date(row.updated_at).getTime() > QUEUED_GRACE_MS) {
-      await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
+      if (row.chat_stage === 'planning') await dispatchStyledVideo(row.id, 'hunt').catch(() => undefined)
+      else await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
     }
   }
   for (const planId of touchedPlans) {

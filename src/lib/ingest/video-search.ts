@@ -30,7 +30,7 @@ import { TIKTOK_ACTOR, TIKTOK_RUN_MAX_CHARGE_USD, isTikTokPostUrl } from './soci
 
 export const X_SEARCH_ACTOR = 'apidojo/tweet-scraper'
 /** `reel_search` counts toward the $2 morning video cap; chat reels are charged to the client instead. */
-export type VideoSearchOperation = 'reel_search' | 'chat_reel_search'
+export type VideoSearchOperation = 'reel_search' | 'chat_reel_search' | 'styled_video_search'
 export const SEARCH_PLATFORMS = ['x', 'tiktok'] as const
 export type SearchPlatform = (typeof SEARCH_PLATFORMS)[number]
 

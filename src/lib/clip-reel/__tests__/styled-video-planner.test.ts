@@ -1,0 +1,75 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+
+import { cleanAreaFromReply, wholeFrame } from '../styled-clean-area'
+import { heldVideoPages, readStyledRequest, videoPagesOf } from '../styled-request'
+import { planPages, sourceKindOf, unsupportedNumbers } from '../styled-video-planner'
+
+const story = (n: number) => ({ story: `Story ${n}`, newsId: `news-${n}`, title: `Title ${n}`, summary: `Summary ${n}`, article: 'It ships on 16 October from $2,599.', sources: [{ url: `https://s${n}.com`, title: 't', source_name: `s${n}.com` }] })
+const words = (n: number) => ({ headline: `Headline ${n}`, body: `Body ${n}.`, stat: '16 OCT', clip_moment: `Moment ${n}` })
+
+describe('planPages', () => {
+  it('builds cover, a page per story and an end card for a carousel; the cover shows page 2\'s clip', () => {
+    const pages = planPages('carousel', [story(1), story(2)], { cover: { headline: 'Cover', highlight: 'this week', dek: 'Dek' }, pages: [words(1), words(2)], end: { cta_title: 'That\'s the week.', cta_body: 'Follow us.' } }, 'Torchlight 10')
+    expect(pages.map((p) => p.role)).toEqual(['cover', 'inside', 'inside', 'end'])
+    expect(pages[0]).toMatchObject({ headline: 'Cover', highlight: 'this week', useClipOfPage: 2, kind: 'video' })
+    expect(pages[1]).toMatchObject({ story: 'Story 1', newsId: 'news-1', headline: 'Headline 1', clipMoment: 'Moment 1', kind: 'video' })
+    expect(pages[3]).toMatchObject({ role: 'end', kind: 'text' })
+  })
+
+  it('builds one page for a reel', () => {
+    const pages = planPages('reel', [story(1)], { pages: [words(1)] }, 'T10')
+    expect(pages).toHaveLength(1)
+    expect(pages[0].role).toBe('reel')
+  })
+})
+
+describe('checks', () => {
+  it('names numbers a page states that its research never mentions', () => {
+    expect(unsupportedNumbers('Ships 16 Oct from $2,599', 'It ships on 16 October from $2,599.')).toEqual([])
+    expect(unsupportedNumbers('Sold 3 million units', 'It ships on 16 October.')).toEqual(['3'])
+  })
+
+  it('calls a clip official when the account is the story\'s subject', () => {
+    expect(sourceKindOf('@Microsoft', 'Microsoft and Nvidia unveil the Surface Laptop Ultra')).toBe('official')
+    expect(sourceKindOf('@CNBCTV18', 'Microsoft and Nvidia unveil the Surface Laptop Ultra')).toBe('news')
+    expect(sourceKindOf('@openai', 'Open AI ships a new model')).toBe('official')
+  })
+
+  it('flags anyone else as a fan upload, and never calls a fan account official for sharing a word', () => {
+    expect(sourceKindOf('@nvidiafanclub', 'Nvidia unveils a new chip')).toBe('fan')
+    expect(sourceKindOf('@appleinsider', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@techguy_99', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@swiftie', 'Taylor Swift tour')).toBe('fan')
+    expect(sourceKindOf('@edwardclips', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@FT', 'Apple unveils the iPhone 18')).toBe('news')
+    expect(sourceKindOf('@foxnews', 'Apple unveils the iPhone 18')).toBe('news')
+  })
+
+  it('reads a clean area as source pixels and refuses nonsense', () => {
+    const area = cleanAreaFromReply({ clean: { left: 0.17, top: 0.05, right: 1, bottom: 0.86 }, subject: { x: 0.05, y: 0.5 }, clutter: ['timing tower, left'] }, 1920, 1080)!
+    expect(area.clean.x).toBe(326)
+    expect(area.focus.x).toBeGreaterThanOrEqual(area.clean.x) // subject pulled inside the clean part
+    expect(cleanAreaFromReply({ clean: { left: 0.6, top: 0, right: 0.5, bottom: 1 }, subject: { x: 0.5, y: 0.5 } }, 1920, 1080)).toBeNull()
+    expect(cleanAreaFromReply({ clean: { left: 0, top: 0, right: 0.3, bottom: 0.3 }, subject: { x: 0.1, y: 0.1 } }, 1920, 1080)).toBeNull()
+    expect(wholeFrame(1080, 1920).checked).toBe(false)
+  })
+})
+
+describe('the styled request', () => {
+  it('holds the most video pages: a reel 1, a carousel its stories plus the cover (at most 10)', () => {
+    expect(heldVideoPages('reel', 3)).toBe(1)
+    expect(heldVideoPages('carousel', 5)).toBe(6)
+    expect(heldVideoPages('carousel', 20)).toBe(10)
+  })
+
+  it('charges only pages that show a clip', () => {
+    expect(videoPagesOf([{ kind: 'video' }, { kind: 'photo' }, { kind: 'video' }, { kind: 'text' }], 'carousel')).toBe(2)
+  })
+
+  it('reads a stored request, keeping the draft piece id', () => {
+    const r = readStyledRequest({ version: 1, format: 'reel', stories: ['x'], hold: { videoPages: 1, cents: 55 }, draftPieceId: 'p1' })
+    expect(r?.draftPieceId).toBe('p1')
+    expect(r?.plan.status).toBe('researching')
+  })
+})

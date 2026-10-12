@@ -1,0 +1,150 @@
+/**
+ * ENG-1269 (V5) — `make_reel` when style-matched videos are switched on (ENG-1264): a reel or a video
+ * carousel drawn in the brand's video style kit. Like the plain chat reel, this only charges, records
+ * the request and hands it on; the PLAN (research, page words, a clip per page) is made in the
+ * background and shown in this chat for a person to approve before anything is rendered.
+ *
+ * Money (Andre, 13 Oct: 55¢ per video page): the most video pages it could have is held now, inside
+ * this tool's effect; the make step settles it down once to the pages it ends with, and a plan that
+ * is rejected, expires or fails is refunded whole (once, `refundChatReel`). Light imports only: this
+ * runs in the agent's executor.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
+import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
+import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
+import { STYLED_MAX_STORIES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { styledVideoCents } from '@/lib/usage/prices'
+import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
+
+import { chooseTurnLink, pastedVideoLinks, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+
+export const STYLED_PLANNING_NOTE = 'The video is being planned: researching each story with dated sources, writing every page and finding a clip for each, '
+  + 'in the brand\'s video style. In a few minutes the PLAN appears in this chat for the operator to check — they can swap a clip or change '
+  + 'a page, then approve it; only then is the video made (another few minutes). Only a person can approve the plan or the finished video. '
+  + 'Call reel_status if the operator asks how it is going.'
+
+export async function executeMakeStyledVideo(
+  args: Record<string, unknown>,
+  scope: { workspaceId: string; actorUserId: string },
+  service: SupabaseClient,
+  providerIdempotencyKey: string,
+  conversationId: string | null,
+  taskId?: string | null,
+  deps: { dispatch?: typeof dispatchStyledVideo } = {},
+): Promise<ToolResult> {
+  const format = args.format === 'carousel' ? 'carousel' : 'reel'
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+  const listed = Array.isArray(args.stories) ? (args.stories as unknown[]).map(text).filter(Boolean) : []
+  const story = text(args.story)
+  const brief = text(args.brief)
+  const count = typeof args.story_count === 'number' && Number.isFinite(args.story_count) ? Math.floor(args.story_count) : undefined
+  const stories = listed.length ? listed : story ? [story] : []
+  if (format === 'reel' && stories.length > 1) {
+    return { success: false, error: 'A reel tells one story. For several stories make a video carousel (format "carousel"), or one reel per story.' }
+  }
+  if (stories.length > STYLED_MAX_STORIES || (count ?? 0) > STYLED_MAX_STORIES) {
+    return { success: false, error: `A video carousel fits at most ${STYLED_MAX_STORIES} stories (Instagram holds 10 pages with the cover and the end card). Pick the ${STYLED_MAX_STORIES} that matter most.` }
+  }
+
+  // One row per tool call: a replayed call finds its own request (and its one charge),
+  // before the links are read: its own row has taken them by then.
+  const reelId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
+  const { data: existing } = await service.from('editorial_reels').select('id, status').eq('id', reelId).maybeSingle()
+  if (existing) return { success: true, data: { reelId, status: (existing as { status: string }).status, note: STYLED_PLANNING_NOTE } }
+
+  // ENG-1236 — the operator's OWN message is read here: a video link in it is a clip to use, never searched for.
+  const turn = taskId ? await readTurnMessage(service, taskId, scope.workspaceId) : null
+  if (turn?.readFailed) {
+    return { success: false, error: 'The operator\'s message could not be read, so nothing was started or charged. Try make_reel again.' }
+  }
+  // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
+  // takes the one the model named or the next unused one; a carousel every unused one, a page each),
+  // an earlier link only once the operator answered our question about it, never a link nobody pasted.
+  const turnLinks = turn ? pastedVideoLinks(turn.message) : []
+  let pastedUrls: string[]
+  if (format === 'reel') {
+    const choice = await chooseTurnLink(service, { offeredUrl: text(args.post_url) || null, turn, turnLinks, conversationId, taskId })
+    if ('refusal' in choice) return choice.refusal
+    pastedUrls = choice.postUrl ? [choice.postUrl] : []
+  } else {
+    pastedUrls = turn && turnLinks.length ? await unusedTurnLinks(service, conversationId, turn.createdAt, turnLinks) : []
+  }
+  if (!stories.length && !brief && !pastedUrls.length) {
+    return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
+  }
+  // A reel tells one story, also when it is picked from a brief (no research is paid for stories it drops).
+  const storyCount = format === 'reel' ? 1 : stories.length || Math.max(1, Math.min(STYLED_MAX_STORIES, count ?? 5))
+  const videoPages = heldVideoPages(format, storyCount)
+  const cents = styledVideoCents(videoPages)
+
+  // Held BEFORE any vendor spend; settled down or refunded later, once.
+  const metered = await chargeAgentTool(service, {
+    workspaceId: scope.workspaceId,
+    actorUserId: scope.actorUserId,
+    taskId: taskId ?? undefined,
+    kind: 'reel',
+    cents,
+    dedupeId: reelId,
+    description: `Style-matched ${format} (make_reel), up to ${videoPages} video page${videoPages === 1 ? '' : 's'}`,
+  })
+  if (!metered.ok) return { success: false, error: metered.error }
+
+  const request: StyledRequest = {
+    version: 1,
+    format,
+    stories,
+    ...(brief && !stories.length ? { brief, storyCount } : {}),
+    pastedUrls,
+    subtitles: args.subtitles !== false,
+    styleName: text(args.style) || null,
+    hold: { videoPages, cents },
+    plan: { status: 'researching', pages: [], dropped: [] },
+  }
+  try {
+    await insertChatReel(service, {
+      id: reelId,
+      workspaceId: scope.workspaceId,
+      requestedBy: scope.actorUserId,
+      conversationId,
+      sourcePostUrl: pastedUrls[0] ?? '',
+      platform: 'x',
+      account: '',
+      // The link it took is recorded, so another video of this turn takes the next one.
+      chatRequest: { story: stories[0] ?? brief ?? null, postUrl: pastedUrls[0] ?? null, style: request.styleName },
+      chatCharge: metered.charge,
+      chatStage: 'planning',
+      styled: request as unknown as Record<string, unknown>,
+    })
+  } catch (error) {
+    console.error('[make_reel:styled] the request could not be recorded', { reelId, error: (error as Error).message })
+    // An error can come back from an insert that went through: the row decides (its own life refunds it).
+    const { data: landed } = await service.from('editorial_reels').select('id').eq('id', reelId).maybeSingle()
+    if (!landed) {
+      const refunded = metered.charge.alreadyCharged ? false : await refundWorkspaceCharge(service, metered.charge, 'Style-matched video refund — not recorded').catch(() => false)
+      if (!refunded) {
+        await reportOpsAlert(service, {
+          kind: 'refund_failure',
+          dedupeKey: `styled-video:${reelId}`,
+          message: 'A style-matched video could not be recorded and its charge may not have been given back. Check the client\'s usage.',
+          context: { reelId, chargedTo: metered.charge.chargedTo, cents: metered.charge.cents, usageRef: metered.charge.usageRef },
+        }).catch(() => undefined)
+      }
+      return { success: false, error: refunded ? 'The video could not be started, and its charge was given back. Try again.' : 'The video could not be started. The team has been told to check its charge.' }
+    }
+  }
+  const handed = await (deps.dispatch ?? dispatchStyledVideo)(reelId, 'plan').catch(() => ({ started: [], failed: [reelId] }))
+  const from = pastedUrls.length ? ` It uses the ${pastedUrls.length === 1 ? 'video link' : `${pastedUrls.length} video links`} in the operator's message.` : ''
+  return {
+    success: true,
+    data: {
+      reelId,
+      status: 'started',
+      format,
+      heldCents: cents,
+      note: `${STYLED_PLANNING_NOTE}${from}${handed.started.length > 0 ? '' : ' (It starts within a couple of minutes.)'}`,
+    },
+  }
+}
