@@ -20,12 +20,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
+import { StageGrid, StageHeader, StagePanel, SAVED_GRID_CLASS, type StageTab } from '@/components/creation/stage-header'
 import { StudioIntro } from '@/components/creation/studio-intro'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { SliderRow } from '@/components/creation/slider-row'
 import { Segmented } from '@/components/creation/segmented'
-import { AudioRow } from '@/components/creation/audio-row'
+import { SavedAudioCard } from '@/components/creation/saved-audio-card'
 import { SoundCard } from '@/components/creation/audio-cards'
 import { a47Button } from '@/components/creation/button-types'
 import { useBlobDownload } from '@/components/creation/use-blob-download'
@@ -46,7 +46,7 @@ function draftFromPrompt(prompt: string): SoundScenePromptInitialDraft {
   return { parts, references: [], text: prompt, referenceLabels: {} }
 }
 
-export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations, galleryPromise, availableModes, newDirection = false }: SoundSceneStudioSlotProps) {
+export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations, galleryPromise, availableModes, initialRecreation, onRecreate, newDirection = false }: SoundSceneStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
   const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '', hasInvalidTiming: false })
@@ -118,6 +118,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   useEffect(() => {
     if (!active || prefillConsumed.current) return
     prefillConsumed.current = true
+    if (initialRecreation) return
     const prefill = consumeCreationPrefill('sound-scene')
     const prompt = prefill?.prompt ?? ''
     const parts = prefill?.promptParts ?? (prompt ? [{ type: 'text' as const, text: prompt }] : [])
@@ -125,7 +126,29 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     setInitialDraft({ parts, references, text: prompt, referenceLabels: prefill?.referenceLabels ?? {} })
     setDraft({ parts, references, text: prompt })
     if (prefill?.durationSeconds) setDuration(prefill.durationSeconds)
-  }, [active])
+  }, [active, initialRecreation])
+
+  const restoredScene = useRef<typeof initialRecreation>(undefined)
+  useEffect(() => {
+    if (!active || !initialRecreation || restoredScene.current === initialRecreation) return
+    restoredScene.current = initialRecreation
+    const item = initialRecreation
+    if ((item.sourceMode === 'image' && !feature.imageMode) || (item.promptParts.some(part => part.type === 'timing') && !feature.timing)) {
+      setError('The original image or timing settings are unavailable in this studio.')
+      return
+    }
+    const next = { parts: item.promptParts, references: item.references, text: item.prompt, referenceLabels: item.referenceLabels }
+    setSourceMode(item.sourceMode)
+    setInitialDraft(next)
+    setDraft(next)
+    setEditorKey(key => key + 1)
+    setImagePrompt(item.sourceMode === 'image' ? item.prompt : '')
+    setImageAsset(item.imageAsset)
+    setDuration(item.durationSeconds)
+    setConfig(item.config)
+    setOpenSceneId(null)
+    setError('')
+  }, [active, initialRecreation, feature.imageMode, feature.timing])
 
   useEffect(() => {
     const update = () => setVisible(document.visibilityState !== 'hidden')
@@ -399,14 +422,15 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           <StudioIntro as="h1" title="Audio Studio" subtitle="Start with a sound. Pick a scene, or describe your own." />
           <StageGrid label="Starter sounds">{soundCards(starterSounds)}</StageGrid>
           <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>
-        </div> : <ul role="list" aria-label="Sound scene library" className="flex flex-col gap-3">
+        </div> : <ul role="list" aria-label="Sound scene library" className={SAVED_GRID_CLASS}>
           {generations.map(scene => {
             const working = ['queued', 'generating', 'indeterminate'].includes(scene.status)
             const deletable = scene.status === 'completed' || (scene.status === 'failed' && scene.creditsRefunded)
             const title = sceneMetadata[scene.id]?.title
             const expired = scene.status === 'completed' && (!scene.outputUrl || expiredScenes[scene.id])
             const key = `voice:sound-scene:${scene.id}`
-            return <li key={scene.id}><AudioRow
+            return <li key={scene.id}><SavedAudioCard
+              onRecreate={onRecreate ? () => onRecreate(scene.id) : undefined}
               mediaKey={key}
               title={title ?? scene.prompt}
               description={title ? scene.prompt : null}

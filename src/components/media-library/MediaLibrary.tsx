@@ -8,6 +8,7 @@ import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { LibraryGrid } from './LibraryGrid'
 import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
 import { MediaDetailDialog } from './MediaDetailDialog'
+import { savedRecreationUrl } from '@/lib/dashboard/saved-recreation'
 import { animateImageToVideoPrefill, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
@@ -201,6 +202,14 @@ export function MediaLibrary({
       router.push('/dashboard/ai-videos')
     } else { saveCreationPrefill({ mode, prompt: item.prompt ?? '', sourceImageId: item.id }); router.push('/dashboard/ai-images') }
   }
+  const recreate = (item: MediaLibraryItem) => {
+    if (item.type === 'voice' && item.audioSourceKind && !['music', 'sound-scene', 'voiceover'].includes(item.audioSourceKind)) {
+      setError('Original settings are unavailable for this archived audio. You can still open or download it.')
+      return
+    }
+    const kind = item.type === 'voice' ? item.audioSourceKind === 'music' ? 'music' : item.audioSourceKind === 'sound-scene' ? 'sound-scene' : 'voiceover' : item.type
+    router.push(savedRecreationUrl(kind, item.id))
+  }
   const openItem = items.find(item => item.key === openKey) ?? null
   const closeDetail = (open: boolean) => {
     if (open) return
@@ -219,6 +228,7 @@ export function MediaLibrary({
       items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
       onRetry={retry} onLoadMore={() => void load(requestFilters, nextCursor)} onClearFilters={clearFilters}
       onStartCreating={() => router.push('/dashboard/create')}
+      onRecreate={recreate} previewOpen={Boolean(openItem)}
       onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
       dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />}
     />

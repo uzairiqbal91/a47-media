@@ -438,3 +438,19 @@ describe('SoundSceneStudio', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent(range)
   })
 })
+
+
+it('restores persisted sound-scene references, timing, duration and tuning without generating', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const referenceKey = 'stock-voice:ilmu-male-1'
+  render(<SoundSceneStudio {...props} feature={{ ...props.feature, timing: true }} initialRecreation={{ kind: 'sound-scene', id: scene.id, sourceMode: 'text', prompt: 'Original rain with a narrator', durationSeconds: 45, promptParts: [{ type: 'text', text: 'Original ' }, { type: 'reference', referenceKey }, { type: 'timing', startMilliseconds: 2000, endMilliseconds: 12000 }], references: [{ referenceKey, clipStartSeconds: 1, clipDurationSeconds: 3 }], referenceLabels: { [referenceKey]: 'Narrator' }, config: { speechRate: 15, loudness: -5, pitch: 2, format: 'mp3', sampleRate: 44100 }, imageAsset: null }} />)
+  expect(await screen.findByText('@Narrator')).toBeVisible()
+  expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(45)
+  expect(screen.getByRole('textbox', { name: 'Start time in seconds' })).toHaveValue('2')
+  fireEvent.click(screen.getByText('Advanced settings'))
+  expect(screen.getByLabelText('Speech rate (%)')).toHaveValue(15)
+  expect(screen.getByLabelText('Loudness (%)')).toHaveValue(-5)
+  expect(screen.getByLabelText('Pitch (semitones)')).toHaveValue(2)
+  expect(fetcher.mock.calls.filter(call => call[1]?.method === 'POST')).toHaveLength(0)
+})

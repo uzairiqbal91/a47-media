@@ -18,6 +18,9 @@ import { UGC_AD_TEMPLATE_ID } from '@/lib/power-studio/templates/ugc-ad'
 import { TemplatePage } from '@/components/power-studio/TemplatePage'
 import { cn } from '@/lib/utils'
 import { StageMesh } from '@/components/shell/stage-mesh'
+import { TemplateCard } from '@/components/creation/template-card'
+import { TemplateMasonry } from '@/components/creation/template-masonry'
+import { VisibleCardVideo } from '@/components/creation/visible-card-video'
 
 const MODES = [
   { label: 'Video', href: '/dashboard/ai-videos' },
@@ -33,6 +36,7 @@ const TEMPLATES = [
     line: 'A person holds your product and talks to camera.',
     src: '/power-studio/ugc/dry-hair-girl.mp4',
     poster: '/power-studio/ugc/dry-hair-girl.jpg',
+    ratio: 720 / 1280,
     video: true,
   },
   {
@@ -41,6 +45,7 @@ const TEMPLATES = [
     line: 'Your product only, in soft light. A slow push-in.',
     src: '/power-studio/showreel/product-hero-tommy.mp4',
     poster: '/power-studio/showreel/product-hero-tommy.jpg',
+    ratio: 480 / 854,
     video: true,
   },
   {
@@ -48,7 +53,8 @@ const TEMPLATES = [
     title: 'Extend a clip',
     line: 'Keep a finished clip going: your original plus 5 or 10 new seconds.',
     src: '/power-studio/showreel/extend-f1.mp4',
-    poster: undefined,
+    poster: '/power-studio/showreel/extend-f1.jpg',
+    ratio: 854 / 480,
     video: true,
   },
 ] as const
@@ -194,16 +200,11 @@ function CanvasMiniature({
 function Cover({ src, video, poster, className }: { src: string; video?: boolean; poster?: string; className: string }) {
   if (video || src.endsWith('.mp4')) {
     return (
-      <video
-        src={src}
-        poster={poster}
-        muted
-        loop
-        autoPlay
-        playsInline
-        preload="metadata"
-        className={cn(className, 'motion-reduce:hidden')}
-      />
+      <span className={className}>
+        {/* eslint-disable-next-line @next/next/no-img-element -- static template still */}
+        {poster && <img src={poster} alt="" className="absolute inset-0 size-full object-cover" />}
+        <VisibleCardVideo src={src} poster={poster} />
+      </span>
     )
   }
   // eslint-disable-next-line @next/next/no-img-element -- static template stills
@@ -504,34 +505,23 @@ export function PowerStudioLanding({
                 <span className="text-stage-foreground">Templates</span>
                 {' '}· Image and video. More are coming.
               </p>
-              <ul className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <TemplateMasonry label="Power Studio templates" ratios={TEMPLATES.map(template => template.ratio)} className="mt-4">
                 {TEMPLATES.map(template => (
-                  <li key={template.id}>
-                    <article className="flex h-full flex-col overflow-hidden rounded-card bg-stage-card">
-                      <div className="relative aspect-[4/3]">
-                        <Cover src={template.src} video={template.video} poster={template.poster} className="absolute inset-0 h-full w-full object-cover" />
-                        {template.poster ? (
-                          // eslint-disable-next-line @next/next/no-img-element -- reduced-motion still
-                          <img src={template.poster} alt="" className="absolute inset-0 hidden h-full w-full object-cover motion-reduce:block" />
-                        ) : null}
-                      </div>
-                      <div className="flex flex-1 flex-col gap-2 p-4">
-                        <h2 className="type-title-lg text-stage-foreground">{template.title}</h2>
-                        <p className="type-body-sm text-stage-muted">
-                          {template.line}
-                        </p>
-                        <button
-                          type="button"
-                          className="type-label-md mt-auto pt-3 text-left text-stage-accent hover:underline"
-                          onClick={() => setPreview(template.id)}
-                        >
-                          Create this style
-                        </button>
-                      </div>
-                    </article>
-                  </li>
+                  <TemplateCard
+                    key={template.id}
+                    kind="library"
+                    title={template.title}
+                    detail={template.line}
+                    templateId={`power-${template.id}`}
+                    coverSrc={template.poster}
+                    videoSrc={template.src}
+                    aspectRatio={template.ratio}
+                    paused={heroIntakeOpen}
+                    onOpen={() => setPreview(template.id)}
+                    onRecreate={creating || atProjectLimit ? undefined : () => startTemplate(template.id)}
+                  />
                 ))}
-              </ul>
+              </TemplateMasonry>
             </div>
 
             <div>

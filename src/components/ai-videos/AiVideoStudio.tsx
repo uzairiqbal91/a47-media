@@ -2,6 +2,8 @@
 
 import { useState, useRef, useEffect, useCallback, type ReactNode } from 'react'
 import { toast } from 'sonner'
+import { useRouter } from 'next/navigation'
+import { savedRecreationUrl, type VideoRecreation } from '@/lib/dashboard/saved-recreation'
 
 import { VideoGeneratorForm, type VideoFormSnapshot, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
@@ -73,13 +75,19 @@ interface AiVideoStudioProps {
   maxConcurrent: number
   autoRouterEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
+  initialRecreation?: VideoRecreation
   /** Creator New Direction (Video V01–V05, ENG-871/874). Server-only flag, read by the page. Default false. */
   newDirection?: boolean
 }
 
-export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, autoRouterEnabled = false, newDirection = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, initialRecreation, autoRouterEnabled = false, newDirection = false }: AiVideoStudioProps) {
+  const router = useRouter()
+  const handleRecreate = (id: string) => {
+    if (initialRecreation?.id === id) router.refresh()
+    else router.push(savedRecreationUrl('video', id))
+  }
   const isPhone = useIsPhoneViewport()
-  const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
+  const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft && !initialRecreation ? 'auto' : 'manual')
   const [autoPrompt, setAutoPrompt] = useState('')
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
@@ -131,7 +139,9 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
   const [appliedTemplate, setAppliedTemplate] = useState<{ title: string; snapshot: VideoFormSnapshot } | null>(null)
 
   useEffect(() => {
-    const draft = initialDraft
+    const draft = initialRecreation
+      ? sanitizeVideoCreationPrefill(initialRecreation.draft, initialRecreation.ownerId)
+      : initialDraft
       ? sanitizeVideoCreationPrefill(initialDraft)
       : consumeCreationPrefill('video')
     if (!draft) return
@@ -142,12 +152,15 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       negativePrompt: draft.negativePrompt,
       options: draft.options ?? {},
     }
+    setRetryData(null)
+    setAppliedTemplate(null)
     setCreationPrefill(prefill)
     setHasInitialCreationPrefill(true)
+    if (initialRecreation && isPhone) setIsCreateOpen(true)
     const needsReference = Boolean(draft.referenceUrl || draft.sourceImageId)
     setIsImportingReference(needsReference)
     setReferenceImport(needsReference ? { draft, prefill } : null)
-  }, [initialDraft])
+  }, [initialDraft, initialRecreation])
 
   // Commit the switch to Manual before starting an imported reference request.
   useEffect(() => {
@@ -675,6 +688,18 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     )
   }
 
+  const applyTemplate = (template: VideoInspirationItem) => {
+    setTemplatePreview(null)
+    const form = formRef.current
+    if (form) {
+      setAppliedTemplate({ title: template.title, snapshot: form.applyTemplate({ prompt: template.prompt }) })
+      return
+    }
+    setCreationMode('manual')
+    setRetryData(null)
+    setCreationPrefill({ prompt: template.prompt })
+  }
+
   // ── NEW DIRECTION (V01–V05): the Studio shell, white create panel + charcoal stage ──
   // Before the phone branch, as AiImageStudio: StudioShell `responsive` stacks the two on small screens.
   if (newDirection) {
@@ -702,6 +727,9 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               onLoadMore={handleLoadMore}
               onOpen={video => setPreviewId(video.id)}
               onPreviewTemplate={setTemplatePreview}
+              onRecreate={video => handleRecreate(video.id)}
+              paused={Boolean(previewVideo || templatePreview)}
+              onRecreateTemplate={applyTemplate}
             />,
           )}
         />
@@ -741,18 +769,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
         <VideoTemplatePreview
           template={templatePreview}
           onClose={() => setTemplatePreview(null)}
-          onUse={(template) => {
-            setTemplatePreview(null)
-            const form = formRef.current
-            if (form) {
-              setAppliedTemplate({ title: template.title, snapshot: form.applyTemplate({ prompt: template.prompt }) })
-              return
-            }
-            // Auto mode shows its own form: switch to Manual and let the prefill fill the new one (no Undo).
-            setCreationMode('manual')
-            setRetryData(null)
-            setCreationPrefill({ prompt: template.prompt })
-          }}
+          onUse={applyTemplate}
         />
       </>
     )

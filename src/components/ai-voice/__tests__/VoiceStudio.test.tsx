@@ -2,7 +2,7 @@ import { VOICE_CLONE_COST } from '@/lib/ai/voice-clones'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { VoiceStudio } from '../VoiceStudio'
+import { VoiceStudio, type VoiceStudioGallery } from '../VoiceStudio'
 import {
   calculateVoiceCreditCost,
   countWords,
@@ -1174,4 +1174,34 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
     expect(`${select.className} ${preview.className}`).not.toMatch(/lg:(?:min-h-0|h-auto|w-auto)/)
     expect(select.closest('section')?.innerHTML).not.toContain('border-editorial-rule')
   })
+})
+
+
+it('restores the original stock voice and script without generating', async () => {
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ voices: [] }) })
+  vi.stubGlobal('fetch', fetcher)
+  render(<VoiceStudio stockVoices={[...VOICES, DASH_VOICE]} initialClones={[]} initialGenerations={[]} initialRecreation={{ kind: 'voiceover', id: 'saved-voice', script: 'Original narration', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: DASH_VOICE.id }} />)
+  expect(scriptBox()).toHaveValue('Original narration')
+  expect(screen.getByRole('button', { name: /choose voice.*Neil selected/i })).toBeVisible()
+  expect(fetcher.mock.calls.filter(call => call[1]?.method === 'POST')).toHaveLength(0)
+})
+
+it('requires reselection when the original cloned voice was deleted', async () => {
+  render(<VoiceStudio stockVoices={VOICES} initialClones={[]} initialGenerations={[]} initialRecreation={{ kind: 'voiceover', id: 'deleted-clone', script: 'Original narration', model: 'qwen3-tts-vc-2026-01-22', voiceId: 'missing-clone' }} />)
+  expect(screen.getByRole('alert')).toHaveTextContent('original voice is unavailable')
+  expect(generateButton()).toBeDisabled()
+})
+
+
+it('blocks the default stock voice while the original clone is still loading', async () => {
+  viewportState.isPhone = false
+  let finishGallery: (gallery: VoiceStudioGallery) => void = () => {}
+  const galleryPromise = new Promise<VoiceStudioGallery>(resolve => { finishGallery = resolve })
+  render(<VoiceStudio stockVoices={VOICES} initialClones={[]} initialGenerations={[]} galleryPromise={galleryPromise} initialRecreation={{ kind: 'voiceover', id: 'loading-clone', script: 'Original narration', model: 'qwen3-tts-vc-2026-01-22', voiceId: READY_CLONE.id }} />)
+  expect(scriptBox()).toHaveValue('Original narration')
+  expect(generateButton()).toBeDisabled()
+  expect(screen.getByText('Loading the original voice…')).toBeVisible()
+  await act(async () => finishGallery({ stockVoices: VOICES, initialClones: [READY_CLONE], initialGenerations: [] }))
+  await waitFor(() => expect(screen.getByRole('button', { name: /choose voice.*Maya selected/i })).toBeVisible())
+  expect(generateButton()).toBeEnabled()
 })

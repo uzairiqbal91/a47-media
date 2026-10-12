@@ -842,3 +842,38 @@
 /* Power Studio · template wall: on hover / focus, a rust glow on the tile's edge (Fish, 6 Oct: glow only, no trail). */
 .ugc-tile { transition: box-shadow 0.25s ease-out; }
 .ugc-tile:hover, .ugc-tile:focus-visible { box-shadow: 0 0 0 1px rgb(201 82 64 / 0.9), 0 0 26px 3px rgb(201 82 64 / 0.45); }
+
+@layer utilities {
+  .media-card-overlay { opacity: 0; transition: opacity 180ms ease-out; }
+  .media-card-actions { visibility: hidden; opacity: 0; pointer-events: none; transition: opacity 180ms ease-out; }
+  .media-card-surface:is(:focus-within, [data-revealed="true"]) { box-shadow: 0 0 0 1px hsl(var(--stage-accent) / .9), 0 0 26px 3px hsl(var(--stage-accent) / .35); }
+  .media-card-surface:is(:focus-within, [data-revealed="true"]) .media-card-overlay { opacity: 1; }
+  .media-card-surface:is(:focus-within, [data-revealed="true"]) .media-card-actions { visibility: visible; opacity: 1; pointer-events: auto; }
+  @media (hover: hover) and (pointer: fine) {
+    .media-card-surface:hover { box-shadow: 0 0 0 1px hsl(var(--stage-accent) / .9), 0 0 26px 3px hsl(var(--stage-accent) / .35); }
+    .media-card-surface:hover .media-card-overlay { opacity: 1; }
+    .media-card-surface:hover .media-card-actions { visibility: visible; opacity: 1; pointer-events: auto; }
+  }
+  @media (hover: none), (pointer: coarse), (max-width: 700px) {
+    .media-card-actions button { min-height: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .media-card-overlay, .media-card-actions { transition: none; }
+  }
+}
+
+@layer utilities {
+  .media-card-surface { container-type: inline-size; }
+  .saved-card-more { display: none; }
+  @container (max-width: 220px) {
+    .media-card-actions [data-card-recreate] { width: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+    .media-card-actions [data-card-recreate] > span { display: none; }
+    /* Small audio tiles open the existing preview for playback and secondary actions. */
+    .saved-card-audio-player, .saved-audio-card [data-card-secondary] { display: none; }
+    .saved-card-more { display: flex; min-width: 44px; }
+    .saved-audio-card .media-card-overlay > span:last-child:not(:first-child) { display: none; }
+  }
+  @media (hover: none), (pointer: coarse), (max-width: 700px) {
+    .media-card-actions > button { min-width: 44px; }
+  }
+}

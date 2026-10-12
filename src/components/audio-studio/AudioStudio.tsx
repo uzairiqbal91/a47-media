@@ -2,6 +2,8 @@
 
 import { useMemo, type ComponentProps, type ComponentType } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { savedRecreationUrl } from '@/lib/dashboard/saved-recreation'
+import type { SavedRecreation, SoundSceneRecreation, MusicRecreation } from '@/lib/dashboard/saved-recreation'
 import { VoiceStudio, type VoiceStudioGallery } from '@/components/ai-voice/VoiceStudio'
 import type { AudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { parseAudioStudioMode, type AudioStudioMode, type PublicAudioScene } from '@/lib/ai/audio-scene-model'
@@ -12,6 +14,8 @@ import { MusicStudio } from './MusicStudio'
 import type { PublicMusicGeneration } from '@/lib/ai/music-model'
 
 export interface SoundSceneStudioSlotProps {
+  initialRecreation?: SoundSceneRecreation
+  onRecreate?: (id: string) => void
   active: boolean
   mode: AudioStudioMode
   onModeChange(mode: AudioStudioMode): void
@@ -25,6 +29,8 @@ export interface SoundSceneStudioSlotProps {
 }
 
 export interface MusicStudioSlotProps {
+  initialRecreation?: MusicRecreation
+  onRecreate?: (id: string) => void
   active: boolean
   mode: AudioStudioMode
   onModeChange(mode: AudioStudioMode): void
@@ -42,6 +48,7 @@ export interface AudioStudioGallery {
 }
 
 export interface AudioStudioProps {
+  initialRecreation?: SavedRecreation
   feature: AudioSceneFeature
   voiceover: Omit<ComponentProps<typeof VoiceStudio>, 'active' | 'modeSwitcher'>
   soundScene: Pick<SoundSceneStudioSlotProps, 'initialGenerations'>
@@ -68,7 +75,7 @@ function sliceGallery<T>(
 }
 
 export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponent = SoundSceneStudio,
-  music, MusicComponent = MusicStudio, galleryPromise, newDirection = false }: AudioStudioProps) {
+  music, MusicComponent = MusicStudio, galleryPromise, initialRecreation, newDirection = false }: AudioStudioProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const musicEnabled = music?.enabled ?? false
@@ -89,6 +96,10 @@ export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponen
     ...(feature.soundScene ? ['sound-scene' as const] : []), 'voiceover',
     ...(musicEnabled ? ['music' as const] : []),
   ]
+  const recreate = (kind: SavedRecreation['kind'], id: string) => {
+    if (initialRecreation?.kind === kind && initialRecreation.id === id) router.refresh()
+    else router.push(savedRecreationUrl(kind, id))
+  }
   const selectMode = (next: AudioStudioMode) => {
     router.replace(`/dashboard/ai-audio?mode=${next}`, { scroll: false })
   }
@@ -97,12 +108,12 @@ export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponen
       {feature.soundScene && (
         <section hidden={mode !== 'sound-scene'} aria-hidden={mode !== 'sound-scene'}
           className={mode === 'sound-scene' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-          <SoundSceneComponent {...soundScene} feature={feature} active={mode === 'sound-scene'} mode={mode} onModeChange={selectMode} availableModes={availableModes} {...(sceneGalleryPromise ? { galleryPromise: sceneGalleryPromise } : {})} {...(newDirection ? { newDirection } : {})} />
+          <SoundSceneComponent onRecreate={id => recreate('sound-scene', id)} initialRecreation={initialRecreation?.kind === 'sound-scene' ? initialRecreation : undefined} {...soundScene} feature={feature} active={mode === 'sound-scene'} mode={mode} onModeChange={selectMode} availableModes={availableModes} {...(sceneGalleryPromise ? { galleryPromise: sceneGalleryPromise } : {})} {...(newDirection ? { newDirection } : {})} />
         </section>
       )}
       <section hidden={mode !== 'voiceover'} aria-hidden={mode !== 'voiceover'}
         className={mode === 'voiceover' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-        <VoiceStudio {...voiceover} active={mode === 'voiceover'} {...(voiceGalleryPromise ? { galleryPromise: voiceGalleryPromise } : {})} {...(newDirection ? { newDirection } : {})}
+        <VoiceStudio onRecreate={id => recreate('voiceover', id)} initialRecreation={initialRecreation?.kind === 'voiceover' ? initialRecreation : undefined} {...voiceover} active={mode === 'voiceover'} {...(voiceGalleryPromise ? { galleryPromise: voiceGalleryPromise } : {})} {...(newDirection ? { newDirection } : {})}
           modeSwitcher={availableModes.length > 1
             ? newDirection
               ? <AudioModeSegmented mode={mode} onChange={selectMode} availableModes={availableModes} />
@@ -111,7 +122,7 @@ export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponen
       </section>
       {musicEnabled && <section hidden={mode !== 'music'} aria-hidden={mode !== 'music'}
         className={mode === 'music' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-        <MusicComponent active={mode === 'music'} mode={mode} onModeChange={selectMode}
+        <MusicComponent onRecreate={id => recreate('music', id)} initialRecreation={initialRecreation?.kind === 'music' ? initialRecreation : undefined} active={mode === 'music'} mode={mode} onModeChange={selectMode}
           availableModes={availableModes} initialGenerations={music?.initialGenerations ?? []} {...(musicGalleryPromise ? { galleryPromise: musicGalleryPromise } : {})} {...(newDirection ? { newDirection } : {})} />
       </section>}
     </>

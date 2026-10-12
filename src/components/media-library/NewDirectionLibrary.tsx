@@ -22,6 +22,8 @@ import { type ReactNode } from 'react'
 import { AudioWaveform, ChevronRight, Heart, ImageIcon, Search, Video } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { a47Button } from '@/components/creation/button-types'
+import { MediaCard } from '@/components/creation/media-card'
+import { StageGrid } from '@/components/creation/stage-header'
 import { StageSortSelect, StageViewToggle } from '@/components/creation/stage-header'
 import { formatAudioTime } from '@/components/creation/audio-player'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
@@ -138,20 +140,21 @@ export function LibraryRow({ item, onOpen, onFavorite }: { item: MediaLibraryIte
 }
 
 /** Grid tile (L12b): square media, title, meta. The heart lives in the preview here. */
-function LibraryTile({ item, onOpen }: { item: MediaLibraryItem; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      data-media-key={item.key}
-      aria-label={`Open ${item.type}: ${item.title}`}
-      onClick={onOpen}
-      className={cn('a47-press flex w-full flex-col gap-2 rounded-card text-left', stageFocus)}
-    >
-      <Thumb item={item} className="aspect-square w-full rounded-card" />
-      <span className="type-title-md block truncate text-stage-foreground">{item.title}</span>
-      <span className="type-body-sm block truncate text-stage-muted">{[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}</span>
-    </button>
-  )
+function LibraryTile({ item, onOpen, onRecreate, onFavorite, paused }: { item: MediaLibraryItem; onOpen: () => void; onRecreate?: () => void; onFavorite: () => void; paused: boolean }) {
+  return <MediaCard
+    title={item.title}
+    detail={[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}
+    posterSrc={item.type === 'image' ? item.mediaUrl : item.type === 'voice' ? '/studio/voice-cover.jpg' : item.posterUrl}
+    videoSrc={item.type === 'video' && item.status === 'completed' ? item.mediaUrl : null}
+    kind={item.type === 'voice' ? 'audio' : item.type}
+    aspectRatio={1}
+    mediaKey={item.key}
+    openLabel={`Open ${item.type}: ${item.title}`}
+    onOpen={onOpen}
+    onRecreate={onRecreate}
+    paused={paused}
+    actions={<button type="button" aria-label={`Favourite ${item.title}`} aria-pressed={item.isFavorite} onClick={onFavorite} className={cn('flex size-9 items-center justify-center rounded-full bg-black/30 text-white', stageFocus)}><Heart aria-hidden="true" className={cn('size-4', item.isFavorite && 'fill-current')} /></button>}
+  />
 }
 
 function Toolbar({ filters, onChange, view, onViewChange }: {
@@ -225,6 +228,8 @@ export interface NewDirectionLibraryViewProps {
   onStartCreating: () => void
   onFavorite: (item: MediaLibraryItem) => void
   onOpen: (item: MediaLibraryItem) => void
+  onRecreate?: (item: MediaLibraryItem) => void
+  previewOpen?: boolean
   /** The preview (MediaDetailDialog with appearance="new-direction"). */
   dialog: ReactNode
 }
@@ -287,13 +292,9 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
                     ))}
                   </ul>
                 ) : (
-                  <ul role="list" aria-label="Library grid" className="grid grid-cols-2 gap-6 md:grid-cols-3 xl:grid-cols-4">
-                    {group.map((item) => (
-                      <li key={item.key} className="min-w-0">
-                        <LibraryTile item={item} onOpen={() => props.onOpen(item)} />
-                      </li>
-                    ))}
-                  </ul>
+                  <StageGrid compact label="Library grid">
+                    {group.map((item) => <LibraryTile key={item.key} item={item} onOpen={() => props.onOpen(item)} onRecreate={props.onRecreate ? () => props.onRecreate?.(item) : undefined} onFavorite={() => props.onFavorite(item)} paused={props.previewOpen === true} />)}
+                  </StageGrid>
                 )}
               </section>
             ))}

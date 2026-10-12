@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
+import { savedRecreationUrl, type ImageRecreation } from '@/lib/dashboard/saved-recreation'
 import {
   MAX_REFERENCE_IMAGES,
   parseReferenceImageUrls,
@@ -42,6 +43,7 @@ interface Props {
   /** Unawaited gallery load. The history grid is the only caller of `use()`. */
   galleryPromise?: Promise<AiImageGeneration[]>
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
+  initialRecreation?: ImageRecreation
   maxConcurrent?: number
   /** Fish Creator New Direction chrome. Generate still posts to /api/v1/ai-images. */
   newDirection?: boolean
@@ -88,7 +90,7 @@ function countActiveImages(images: AiImageGeneration[]) {
   return images.filter(image => image.status === 'pending' || image.status === 'processing').length
 }
 
-export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft, maxConcurrent = 4, newDirection = false }: Props) {
+export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft, initialRecreation, maxConcurrent = 4, newDirection = false }: Props) {
   const router = useRouter()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
@@ -107,8 +109,8 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
-  const [modelSelection, setModelSelection] = useState<ImageModelSelection>('auto')
-  const [manualModel, setManualModel] = useState<ImageModelId>('seedream')
+  const [modelSelection, setModelSelection] = useState<ImageModelSelection>(initialRecreation?.model ?? 'auto')
+  const [manualModel, setManualModel] = useState<ImageModelId>(initialRecreation?.model ?? 'seedream')
   const [autoPlan, setAutoPlan] = useState<AutoImagePlan | null>(null)
   const [isConfiguring, setIsConfiguring] = useState(false)
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
@@ -124,6 +126,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   const phoneInFlightRef = useRef(0)
 
   useEffect(() => {
+    if (initialRecreation) return
     const draft = initialDraft ?? consumeCreationPrefill('image')
     if (!draft) return
     setCreationPrompt(draft.prompt)
@@ -149,7 +152,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       })
 
     return () => { cancelled = true }
-  }, [initialDraft])
+  }, [initialDraft, initialRecreation])
 
   useEffect(() => {
     if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
@@ -404,6 +407,29 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
   }, [isPhone, newDirection])
 
+  const restoredImage = useRef<ImageRecreation | null>(null)
+  useEffect(() => {
+    if (!initialRecreation || restoredImage.current === initialRecreation) return
+    restoredImage.current = initialRecreation
+    const item = initialRecreation
+    setCreationPrompt(item.prompt)
+    setReferenceImages(item.references.map(url => ({ url })))
+    setManualModel(item.model)
+    setModelSelection(item.model)
+    setAutoPlan(null)
+    if (item.quality) setGptQuality(item.quality)
+    const ratio = item.size === '1024x1024' ? '1:1' : item.size === '1024x1536' || item.size === '720x1440' ? '9:16' : item.size === '1536x1024' || item.size === '1440x720' ? '16:9' : item.size
+    if (ratio === '1:1' || ratio === '9:16' || ratio === '16:9') setGptSize(ratio)
+    setHasInitialCreationPrefill(true)
+    if (isPhone) setIsCreateOpen(true)
+    setLightboxIndex(null)
+  }, [initialRecreation, isPhone])
+
+  const handleRecreate = (id: string) => {
+    if (initialRecreation?.id === id) router.refresh()
+    else router.push(savedRecreationUrl('image', id))
+  }
+
   const handleCreateVariation = useCallback((image: AiImageGeneration) => {
     setReferenceImages(image.image_url ? [{ url: image.image_url }] : [])
     const variationModel = manualModelFor(image)
@@ -502,6 +528,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     <ImagePromptBar
       ref={promptBarRef}
       initialPrompt={creationPrompt}
+      initialSettings={initialRecreation}
       onGenerate={onGenerate}
       isGenerating={false}
       availableSlots={availableSlots}
@@ -619,6 +646,8 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
                 setLightboxIndex(images.findIndex((candidate) => candidate.id === image.id))
               }}
               onRetry={handleRetry}
+              onRecreate={image => handleRecreate(image.id)}
+              paused={selectedId !== null}
               onUseTemplate={(prompt) => promptBarRef.current?.setPrompt(prompt)}
             />,
           )}

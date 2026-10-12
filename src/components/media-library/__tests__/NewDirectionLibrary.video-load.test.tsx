@@ -95,6 +95,7 @@ function renderLibrary(items: MediaLibraryItem[], view: 'grid' | 'list', onOpen 
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('New Direction Library video tiles', () => {
@@ -108,7 +109,7 @@ describe('New Direction Library video tiles', () => {
     for (const tile of tiles) expect(tile).toHaveAttribute('preload', 'none')
   })
 
-  it.each(['grid', 'list'] as const)('loads metadata for the two tiles marked on screen in %s view', (view) => {
+  it.each(['list'] as const)('loads metadata for the two tiles marked on screen in %s view', (view) => {
     const observers = installObserver()
     const { container } = renderLibrary(Array.from({ length: 8 }, (_, index) => video(index + 1)), view)
 
@@ -126,7 +127,7 @@ describe('New Direction Library video tiles', () => {
     expect(container.querySelectorAll('video:not([src])')).toHaveLength(6)
   })
 
-  it.each(['grid', 'list'] as const)('drops the file address once the first frame is painted in %s view', (view) => {
+  it.each(['list'] as const)('drops the file address once the first frame is painted in %s view', (view) => {
     const observers = installObserver()
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({ drawImage() {} }) as unknown as CanvasRenderingContext2D)
     const toDataURL = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,frame')
@@ -152,8 +153,23 @@ describe('New Direction Library video tiles', () => {
     const { container } = renderLibrary([video(1, 'https://media.example/poster.jpg')], 'grid')
 
     expect(container.querySelector('img[src="https://media.example/poster.jpg"]')).toBeInTheDocument()
-    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('video')).toBeInTheDocument()
     expect(container.querySelectorAll('video[src]')).toHaveLength(0)
+  })
+
+  it('loops a grid video on screen and pauses it off screen, including cards with a poster', async () => {
+    const observers = installObserver()
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const { container } = renderLibrary([video(1, 'https://media.example/poster.jpg')], 'grid')
+    const tile = container.querySelector('video')!
+    expect(tile.muted).toBe(true)
+    expect(tile).toHaveAttribute('loop')
+    act(() => observers[0].callback([{ isIntersecting: true, intersectionRatio: 1, target: tile } as never]))
+    expect(tile).toHaveAttribute('src', 'https://media.example/clip-1.mp4')
+    expect(play).toHaveBeenCalled()
+    act(() => observers[0].callback([{ isIntersecting: false, intersectionRatio: 0, target: tile } as never]))
+    expect(pause).toHaveBeenCalled()
   })
 
   it('leaves an image tile as an image', () => {

@@ -7,8 +7,8 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { toast } from 'sonner'
 import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 
-const { push } = vi.hoisted(() => ({ push: vi.fn() }))
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+const { push, refresh } = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push, refresh }) }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 const failedImage: AiImageGeneration = {
@@ -589,4 +589,30 @@ describe('AiImageStudio desktop generation', () => {
     resolvePost?.({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
     await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
   })
+})
+
+
+it('restores saved original image choices and leaves generation to the user', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  render(<AiImageStudio initialRecreation={{ kind: 'image', id: 'saved-original', prompt: 'Original prompt', negativePrompt: 'No logos', model: 'seedream', size: '2K', quality: null, references: ['https://example.test/original-reference.png'], count: 3 }} />)
+  expect(await screen.findByPlaceholderText(/describe the image/i)).toHaveValue('Original prompt')
+  await userEvent.click(screen.getByRole('button', { name: 'Advanced settings' }))
+  expect(screen.getByRole('textbox', { name: /negative prompt/i })).toHaveValue('No logos')
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
+
+it('restores the same saved prompt again after edits without starting a generation', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const recreation = { kind: 'image' as const, id: 'same-saved-image', prompt: 'Original saved prompt', negativePrompt: '', model: 'seedream' as const, size: '2K' as const, quality: null, references: [], count: 1 }
+  const { rerender } = render(<AiImageStudio initialRecreation={recreation} />)
+  const input = await screen.findByPlaceholderText(/describe the image/i)
+  await userEvent.clear(input)
+  await userEvent.type(input, 'Edited draft')
+  expect(input).toHaveValue('Edited draft')
+  rerender(<AiImageStudio initialRecreation={{ ...recreation }} />)
+  expect(input).toHaveValue('Original saved prompt')
+  expect(fetcher).not.toHaveBeenCalled()
 })
