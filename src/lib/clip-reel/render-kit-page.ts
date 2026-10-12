@@ -57,6 +57,8 @@ export interface RenderKitPageResult {
   /** Pixel boxes the footage goes into, for the compositor. */
   mediaBox: PixelBox | null
   stillBox: PixelBox | null
+  /** Where the page's words are, so subtitles never cover them (V3). */
+  textBoxes: PixelBox[]
   /** Honest notes: a slot drawn smaller than asked, one that overflows, a style the renderer cannot draw. */
   warnings: string[]
 }
@@ -381,6 +383,7 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     height: H,
     mediaBox: page.media ? pixelBox(page.media.box, W, H) : null,
     stillBox: page.still ? pixelBox(page.still.box, W, H) : null,
+    textBoxes: page.texts.filter((slot) => slotWords(slot, text)).map((slot) => pixelBox(slot.box, W, H)),
     warnings: [...new Set(warnings)],
   }
 }
