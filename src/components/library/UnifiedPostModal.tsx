@@ -140,9 +140,24 @@ export function UnifiedPostModal({
     return { body, held, limit: Math.max(0, effectiveLimit - heldCost) }
   }
   const withCredits = (text: string, held: string) => (held ? `${text.trimEnd()}\n\n${held}` : text)
+  // ENG-1223 — credit lines that alone fill the limit (several creators on X) leave no room for words.
+  // Neither button can fit the caption then, so it stays as it is, credits whole, and we say so.
+  // Blamed on the credits only when they alone fill the limit; otherwise the sources line or the
+  // photo credit reservation is what took the room, and unticking sources may free it.
+  const creditsLeaveNoRoom = (held: string, limit: number) => {
+    if (!held || limit >= 1) return false
+    const creditsCost = captionLength(held, platform)
+    setRewriteNote(
+      creditsCost >= captionLimit
+        ? `The credit lines alone use ${creditsCost} of ${platformName}'s ${captionLimit} characters, so no words fit. Keep the credits and post this somewhere with a longer limit.`
+        : `The credit lines, with the sources and photo credit, fill ${platformName}'s ${captionLimit} characters, so no words fit. Leave the sources out to make room.`,
+    )
+    return true
+  }
 
   const rewriteToFit = async () => {
     const { body: source, held, limit } = heldCredits()
+    if (creditsLeaveNoRoom(held, limit)) return
     setIsRewriting(true)
     setRewriteNote(null)
     try {
@@ -424,6 +439,7 @@ export function UnifiedPostModal({
                     type="button"
                     onClick={() => {
                       const { body, held, limit } = heldCredits()
+                      if (creditsLeaveNoRoom(held, limit)) return
                       const fit = fitCaption(body, platform, limit)
                       setCaption(withCredits(fit.text, held))
                       setSeedWasShortened(fit.trimmed)

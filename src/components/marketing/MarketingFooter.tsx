@@ -3,11 +3,11 @@ import {
   ALI_EMAIL,
   A47_LINKEDIN_URL,
   A47_NEWS_URL,
-  AGENTS,
   CAL_BOOKING_URL,
-  SOLUTIONS,
-  DEEP_AGENT_SLUGS,
 } from './editorial/constants'
+
+// Since ENG-1186 this footer serves /about-us only. Solutions, How it works, Customers and
+// Investors redirect to /, so their links are gone.
 
 // Footer hiring nudge — flip to false when not actively hiring.
 const IS_HIRING = true
@@ -16,9 +16,9 @@ export function MarketingFooter() {
   return (
     <footer className="border-t border-editorial-rule bg-editorial-bg">
       <div className="mx-auto max-w-6xl px-6 py-16 sm:px-8 lg:px-10 lg:py-20">
-        <div className="grid grid-cols-2 gap-10 md:grid-cols-4 md:gap-12">
+        <div className="grid grid-cols-2 gap-10 md:grid-cols-2 md:gap-12">
           <FooterCol heading="About">
-            <FooterLink href="/company">A47 Media</FooterLink>
+            <FooterLink href="/about-us">About us</FooterLink>
             <li>
               <a
                 href={A47_NEWS_URL}
@@ -35,42 +35,16 @@ export function MarketingFooter() {
                 <span className="sr-only">(live)</span>
               </a>
             </li>
-            <FooterLink href="/customers">Customers</FooterLink>
-            <FooterLink href="/investors">For investors</FooterLink>
             {IS_HIRING && (
               <li>
                 <Link
-                  href="/company"
+                  href="/about-us"
                   className="font-editorial-sans text-[14px] font-medium text-editorial-rust transition-colors hover:text-editorial-rust-hover"
                 >
                   We&apos;re hiring &rarr;
                 </Link>
               </li>
             )}
-          </FooterCol>
-
-          <FooterCol heading="Solutions">
-            {SOLUTIONS.map((sol) => (
-              <FooterLink key={sol.slug} href={`/solutions/${sol.slug}`}>
-                {sol.name}
-              </FooterLink>
-            ))}
-          </FooterCol>
-
-          <FooterCol heading="How A47 works">
-            <FooterLink href="/how-it-works">Overview</FooterLink>
-            {AGENTS.map((a) => (
-              <FooterLink
-                key={a.slug}
-                href={
-                  DEEP_AGENT_SLUGS.has(a.slug)
-                    ? `/how-it-works/${a.slug}`
-                    : '/how-it-works'
-                }
-              >
-                {a.name}
-              </FooterLink>
-            ))}
           </FooterCol>
 
           <FooterCol heading="Connect">

@@ -52,6 +52,7 @@ export interface OpsAlertReport {
   message: string
   /** Structured context: whatever helps the operator act. */
   context?: Record<string, unknown>
+  signal?: AbortSignal
 }
 
 const DROPPED: OpsAlertResult = { outcome: 'dropped', alertId: null, context: {} }
@@ -69,6 +70,10 @@ export async function reportOpsAlert(
 ): Promise<OpsAlertResult> {
   try {
     const nowIso = new Date().toISOString()
+    const bounded = <T extends { abortSignal(signal: AbortSignal): unknown }>(query: T): T => {
+      if (report.signal) query.abortSignal(report.signal)
+      return query
+    }
 
     const reopenPatch = (status?: string | null) =>
       status === 'resolved' ? { status: 'open', resolved_by: null, resolved_at: null } : {}
@@ -82,7 +87,7 @@ export async function reportOpsAlert(
       // Replacing here would make the reconciler file a fresh ticket every single day.
       const mergedContext = { ...storedContext(existing.context), ...(report.context ?? {}) }
       const reopened = (existing.status ?? 'open') === 'resolved'
-      const { data: updated, error: updateError } = await serviceClient
+      const { data: updated, error: updateError } = await bounded(serviceClient
         .from('ops_alerts')
         .update({
           occurrence_count: (existing.occurrence_count ?? 1) + 1,
@@ -93,7 +98,7 @@ export async function reportOpsAlert(
         })
         .eq('id', existing.id)
         .eq('status', existing.status ?? 'open')
-        .select('id')
+        .select('id'))
       if (updateError) {
         console.error('[reportOpsAlert] alert update failed:', updateError.message)
         return DROPPED
@@ -107,7 +112,7 @@ export async function reportOpsAlert(
           if (fresh) return await bumpExisting(fresh, depth + 1)
           return DROPPED
         }
-        const { error: forceError } = await serviceClient
+        const { error: forceError } = await bounded(serviceClient
           .from('ops_alerts')
           .update({
             occurrence_count: (existing.occurrence_count ?? 1) + 1,
@@ -116,7 +121,7 @@ export async function reportOpsAlert(
             context: mergedContext,
             ...reopenPatch(existing.status),
           })
-          .eq('id', existing.id)
+          .eq('id', existing.id))
         if (forceError) {
           console.error('[reportOpsAlert] alert force-reopen failed:', forceError.message)
           return DROPPED
@@ -130,12 +135,11 @@ export async function reportOpsAlert(
     }
 
     const readExisting = () =>
-      serviceClient
+      bounded(serviceClient
         .from('ops_alerts')
         .select('id, occurrence_count, status, context')
         .eq('kind', report.kind)
-        .eq('dedupe_key', report.dedupeKey)
-        .maybeSingle()
+        .eq('dedupe_key', report.dedupeKey)).maybeSingle()
 
     const { data: existing, error: readError } = await readExisting()
     if (readError) {
@@ -149,12 +153,12 @@ export async function reportOpsAlert(
     }
 
     const insertContext = report.context ?? {}
-    const { data: insertedRows, error: insertError } = await serviceClient.from('ops_alerts').insert({
+    const { data: insertedRows, error: insertError } = await bounded(serviceClient.from('ops_alerts').insert({
       kind: report.kind,
       dedupe_key: report.dedupeKey,
       message: report.message,
       context: insertContext,
-    }).select('id')
+    }).select('id'))
     if (insertError) {
       // Unique-violation = a concurrent reporter won the insert — re-read and fold into its row
       // (through the same bump, so even a just-resolved row reopens correctly).

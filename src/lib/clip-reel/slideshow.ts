@@ -31,7 +31,7 @@ import { plannerPrefsFor, plannerTemplateFor, type ReelStyleRecipe } from './ree
 import { resolveReelStyle } from './reel-style-store'
 import { storeClipReel } from './store-reel'
 import { withRenderSlot } from './render-gate'
-import { formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { slideshowCaption } from './slideshow-caption'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { recordComposeCost } from './prepare-reel'
 
@@ -51,7 +51,7 @@ const PHOTO_FETCH_BUDGET_MS = 25_000
 const RENDER_TIMEOUT_MS = 150_000
 const FPS = 30
 
-import { SLIDESHOW_MAX_SLIDES, slidesFromCarousel, type SlideshowSlide } from './slideshow-slides'
+import { MORNING_SLIDESHOW_MIN_PHOTOS, SLIDESHOW_MAX_SLIDES, slidesFromCarousel, tooFewPhotosReason, type SlideshowSlide } from './slideshow-slides'
 import { MORNING_SLIDESHOW_OPERATION } from './video-budget'
 export { slidesFromCarousel, type SlideshowSlide }
 
@@ -236,6 +236,8 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
   if (!approved && !fromThisChat) return { ok: false, reason: 'Only an approved carousel can become a slideshow. Approve it first.' }
   const slides = slidesFromCarousel(row.carousel_copy, await selectedVariantMetadata(service, params.carouselId))
   if (slides.length === 0) return { ok: false, reason: 'This carousel has no photos to make a slideshow from.' }
+  // ENG-1233 — a morning slideshow of one or two photos is not made (nothing is spent on it).
+  if (params.planItemId && slides.length < MORNING_SLIDESHOW_MIN_PHOTOS) return { ok: false, reason: tooFewPhotosReason(slides.length) }
 
   const workDir = await mkdtemp(join(tmpdir(), `slideshow-${params.carouselId.slice(0, 8)}-`))
   try {
@@ -245,6 +247,7 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
     const captions: string[] = []
     fetched.forEach((path, i) => { if (path) { photos.push(path); captions.push(slides[i].caption) } })
     if (photos.length === 0) return { ok: false, reason: 'None of the carousel\'s photos could be read.' }
+    if (params.planItemId && photos.length < MORNING_SLIDESHOW_MIN_PHOTOS) return { ok: false, reason: tooFewPhotosReason(photos.length) }
     const [branding, { data: ws }] = await Promise.all([
       loadReelBranding(service, params.workspaceId),
       service.from('client_workspaces').select('brand_kit_id').eq('id', params.workspaceId).maybeSingle(),
@@ -259,17 +262,16 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
     const cover = await pickCoverFrame(rendered.path, Math.min(rendered.durationSeconds, SLIDE_SECONDS), workDir)
     const stored = await storeClipReel({ serviceClient: service, ownerUserId: params.ownerUserId, reelId: randomUUID(), videoPath: rendered.path, stillBytes: cover?.png ?? null })
     const headline = captions[0]
-    const carouselCaption = typeof (row.content as { caption?: unknown } | null)?.caption === 'string' ? (row.content as { caption: string }).caption : headline
-    // The web photos' credits travel with them (ENG-845): a slideshow has no carousel copy to read
-    // them from at publish time, so they are written into its caption here.
-    const credits = formatPhotoCreditBlock(webPhotoCreditLines(row.carousel_copy))
     const created = await createClipReelContentOutput(service, {
       kind: SLIDESHOW_REEL_KIND,
       workspaceId: params.workspaceId,
       ownerUserId: params.ownerUserId,
       headline,
-      caption: credits && !carouselCaption.includes(credits) ? `${carouselCaption.trimEnd()}\n\n${credits}` : carouselCaption,
+      // ENG-1225 — the caption its carousel posts with (and its web photos' credits), never the headline.
+      caption: slideshowCaption(row, headline),
       slideshowOf: params.carouselId,
+      // ENG-1224 — a morning slideshow: once a person approves it, it posts by itself in a video slot.
+      morningPlanItemId: params.planItemId ?? null,
       // The carousel's own sources and class: a slideshow is not a source-free repost.
       sources: row.sources ?? [],
       contentClass: row.content_class,

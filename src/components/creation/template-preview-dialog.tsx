@@ -34,17 +34,18 @@ export interface TemplatePreviewDialogProps {
   backdropSrc?: string | null
   /** The clip, or any media node. */
   media: ReactNode
+  mediaLabel?: string
   onUse: () => void
 }
 
 /** V03 on the shared recipe dialog (ENG-1064): same look as Home recipes and Power Studio templates. */
-export function TemplatePreviewDialog({ open, onOpenChange, templateId, eyebrow, title, meta, prompt, settings = [], backdropSrc, media, onUse }: TemplatePreviewDialogProps) {
+export function TemplatePreviewDialog({ open, onOpenChange, templateId, eyebrow, title, meta, prompt, settings = [], backdropSrc, media, mediaLabel = 'Video viewer', onUse }: TemplatePreviewDialogProps) {
   return (
     <RecipeDialog
       open={open}
       onOpenChange={onOpenChange}
       returnFocus={() => document.querySelector<HTMLElement>(`[data-template-id="${CSS.escape(templateId)}"]`)}
-      mediaLabel="Video viewer"
+      mediaLabel={mediaLabel}
       media={media}
       backdropSrc={backdropSrc}
       tags={[eyebrow]}

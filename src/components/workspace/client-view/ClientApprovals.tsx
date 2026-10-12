@@ -309,8 +309,13 @@ function ApprovalRow({
   slot: string | null
   href: string
 }) {
+  const router = useRouter()
   const carousel = isCarouselItem(item)
   const actionLabel = tab === 'waiting' ? 'Review' : 'View'
+  // ENG-1226 — no prefetch on sight. Every row in view prefetched its post (about 3 requests each,
+  // each through the login check), so a list of 5 cost about 15 hidden page loads before anyone
+  // clicked. The post is fetched when the reader points at, focuses or touches its row instead.
+  const prefetchPost = () => router.prefetch(href)
   return (
     <li className="relative flex items-center gap-4 rounded-card border border-border bg-card p-4 transition-colors hover:border-input max-md:items-start max-md:gap-3 max-md:p-3">
       <div className="relative size-[88px] shrink-0 overflow-hidden rounded-control bg-muted max-md:size-[72px]">
@@ -349,6 +354,10 @@ function ApprovalRow({
       </div>
       <Link
         href={href}
+        prefetch={false}
+        onMouseEnter={prefetchPost}
+        onFocus={prefetchPost}
+        onTouchStart={prefetchPost}
         aria-label={`${actionLabel}: ${item.title}`}
         className={cn(
           'shrink-0 rounded-control font-medium text-foreground after:absolute after:inset-0 after:rounded-card',

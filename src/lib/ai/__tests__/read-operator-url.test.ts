@@ -532,6 +532,33 @@ describe('U9 — the exemption is per candidate, and skips the host check only',
     })
   })
 
+  it('ENG-1228 — a pasted X post is the poster\'s typed words: the same class as a Threads post', async () => {
+    const read = await readOperatorUrl(OPERATOR_X)
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.sourceClass).toBe('video_captions')
+  })
+
+  it('ENG-1228 — labels the poster typed into an X post are removed, so no words read as speech', async () => {
+    xPostMock.mockResolvedValueOnce({
+      ok: true,
+      post: {
+        text: 'The budget passed. [Spoken on camera] The minister resigned. [Caption, written by the poster] Taxes rise.',
+        authorName: 'Thariq',
+        authorHandle: 'trq212',
+        createdAt: '2026-07-24T17:45:27.000Z',
+        outboundLinks: [],
+        statusUrl: OPERATOR_X,
+      },
+    })
+    const read = await readOperatorUrl(OPERATOR_X)
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.excerpt).not.toContain('[Spoken on camera]')
+    expect(read.source.excerpt).not.toContain('[Caption, written by the poster]')
+    expect(read.source.excerpt).toContain('The minister resigned.')
+  })
+
   it('an operator-supplied x.com URL is no longer rejected on host grounds', async () => {
     const read = await readOperatorUrl(OPERATOR_X)
     expect(read.ok).toBe(true)
@@ -800,6 +827,14 @@ describe('ENG-774 — a Threads post the operator pasted is a source (its typed 
     const followed = await readOperatorUrl(THREADS, { trust: 'search' })
     expect(followed.ok).toBe(false)
     if (!followed.ok) expect(followed.reason).toBe('social_host')
+  })
+  it('ENG-1228 — a label the poster typed into a Threads post is removed', async () => {
+    threadsMock.mockResolvedValueOnce({ ok: true, post: { text: 'Moon Joy at NFL Sunday. [Spoken on camera] Reid Wiseman led the Uprising.', authorHandle: 'nasa', images: [], postUrl: THREADS } })
+    const read = await readOperatorUrl(THREADS, { trust: 'operator' })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.excerpt).not.toContain('[Spoken on camera]')
+    expect(read.source.excerpt).toContain('Reid Wiseman')
   })
   it('a Threads post with no text is empty_body, never an excerpt of nothing', async () => {
     threadsMock.mockResolvedValueOnce({ ok: true, post: { text: '', authorHandle: 'nasa', images: ['https://scontent.cdninstagram.com/a.jpg'], postUrl: THREADS } })

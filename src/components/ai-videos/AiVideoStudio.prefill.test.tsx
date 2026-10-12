@@ -1,3 +1,4 @@
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -334,4 +335,17 @@ describe('AiVideoStudio creation prefill', () => {
     await waitFor(() => expect(screen.getByTestId('video-metadata')).toHaveTextContent('Renamed cut'))
     expect(screen.getByTestId('video-metadata')).toHaveTextContent('"favorite":true')
   })
+})
+
+
+it('replaces an earlier retry when a mounted studio receives another saved Recreate', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const video = { id: 'old-video', publisher_id: 'owner', prompt: 'Earlier retry', model: 'seedance-2-0', options: { ratio: '9:16', duration: 8 }, status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z', credit_cost: 10, credits_refunded: false, storage_provider: 'supabase' } as AiVideoGeneration
+  const { rerender } = render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Prefill selected video' }))
+  expect(screen.getByTestId('video-prefill')).toHaveTextContent('Earlier retry')
+  rerender(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} initialRecreation={{ kind: 'video', id: 'new-video', ownerId: 'owner', draft: { mode: 'video', prompt: 'New saved choice', model: 'seedance-2-0', negativePrompt: 'No logos', options: { ratio: '16:9', duration: 10 } } }} />)
+  expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toMatchObject({ prompt: 'New saved choice', negativePrompt: 'No logos', options: { ratio: '16:9', duration: 10 } })
+  expect(fetcher).not.toHaveBeenCalled()
 })

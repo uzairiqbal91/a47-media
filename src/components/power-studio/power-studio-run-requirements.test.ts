@@ -77,6 +77,18 @@ describe('runRequirementsFor', () => {
     expect(req.inputs.filter(port => port.id.startsWith('ref-'))).toHaveLength(4)
   })
 
+  it('lets Seedance 2.5 add enough slots for 10 clips and 30 pictures', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.referenceSlotCount = 10
+    expect(runRequirementsFor(data).inputs.filter(port => port.id.startsWith('ref-'))).toHaveLength(10)
+    expect(runRequirementsFor(data).canAddReferenceSlot).toBe(true)
+    data.referenceSlotCount = 40
+    const full = runRequirementsFor(data)
+    expect(full.inputs.filter(port => port.id.startsWith('ref-'))).toHaveLength(40)
+    expect(full.canAddReferenceSlot).toBe(false)
+  })
+
   it('Seedance accepts image and video on Reference slots', () => {
     const entry = findCatalogEntry('video-seedance-2-5')!
     const req = runRequirementsFor(createDataFromCatalogEntry(entry))

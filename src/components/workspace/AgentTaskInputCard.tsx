@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Send } from 'lucide-react'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
+import { postAgentTaskInput } from '@/lib/agent/client/post-task-input'
 
 interface AgentTaskInputCardProps {
   workspaceId: string
@@ -49,16 +50,12 @@ export function AgentTaskInputCard({
     if (!trimmed || submitting) return
     setSubmitting(true)
     try {
-      const response = await fetch(`/api/agent/${workspaceId}/tasks/${taskId}/input`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientRequestId: crypto.randomUUID(),
-          waitSequence,
-          message: trimmed,
-        }),
+      await postAgentTaskInput({
+        workspaceId,
+        taskId,
+        waitSequence,
+        message: trimmed,
       })
-      if (!response.ok) throw new Error('Task input failed')
       setMessage('')
       onSubmitted?.()
     } finally {

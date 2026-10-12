@@ -86,6 +86,12 @@ export interface CreateReelOutputParams {
   contentClass?: string | null
   /** ENG-1178 — the carousel a slideshow was made from (one slideshow per carousel at a time). */
   slideshowOf?: string | null
+  /**
+   * ENG-1224 — a MORNING slideshow (ENG-1197): the carousel story's plan item whose slideshow offer a
+   * person accepted. Once a person approves the slideshow it takes the next free video slot and
+   * posts by itself (`morning-slideshow-slot.ts`). Never set on a slideshow made by hand.
+   */
+  morningPlanItemId?: string | null
   /** ENG-1179 — a video carousel: the carousel and the reel it was made from, and the carousel's slide images. */
   videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
   imageUrls?: string[] | null
@@ -125,11 +131,13 @@ export function buildReelContent(params: {
   platform?: 'instagram' | 'tiktok' | 'x'
   kind?: MadeVideoKind
   slideshowOf?: string | null
+  morningPlanItemId?: string | null
   videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
 }): Record<string, unknown> {
   return {
     kind: params.kind ?? CLIP_REEL_KIND,
     ...(params.slideshowOf ? { slideshow_of: params.slideshowOf } : {}),
+    ...(params.slideshowOf && params.morningPlanItemId ? { morning_plan_item_id: params.morningPlanItemId } : {}),
     ...(params.videoCarouselOf ? { video_carousel_of: params.videoCarouselOf.carouselId, ...(params.videoCarouselOf.reelPieceId ? { reel_of: params.videoCarouselOf.reelPieceId } : {}) } : {}),
     // Inside the closed ContentModality union. The sub-kind above is what says "clip reel".
     modality: 'video',

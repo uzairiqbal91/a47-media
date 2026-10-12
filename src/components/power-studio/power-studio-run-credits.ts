@@ -12,13 +12,14 @@ import {
   getModelDurationBounds,
   isSeedance2,
   klingMotionCapSeconds,
-  SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS,
+  seedanceReferenceVideoHoldSeconds,
   WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { genjutsuBillableSeconds, genjutsuCreditCost, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { seedanceExtendCredits } from '@/lib/power-studio/video-extend'
+import { SCALE_CHART_CATALOG_ID, SCALE_CHART_MODEL, SCALE_CHART_QUALITY, SCALE_CHART_TAKES } from '@/lib/studio/scale-chart'
 import type { PowerNodeData } from './power-studio-graph'
 import { isSeedance25DraftResolution } from './power-studio-run-video'
 
@@ -40,10 +41,27 @@ const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
   .join(', ')
 
 /** Image Run = AI Images: one output on canvas, priced by its GPT quality (ENG-1140). */
-export function estimateImageRunCredits(data?: Pick<PowerNodeData, 'modelId' | 'options'>): RunCreditEstimate {
+export function estimateImageRunCredits(
+  data?: Pick<PowerNodeData, 'modelId' | 'options'> & Partial<Pick<PowerNodeData, 'catalogId'>>,
+): RunCreditEstimate {
+  // ENG-1191 — a Scale chart is 2 standard images per Run, priced on the model its run uses (a block
+  // saved before the Sunburst switch still stores Seedream Pro). No new price.
+  if (data?.catalogId === SCALE_CHART_CATALOG_ID) {
+    const model = SCALE_CHART_MODEL
+    const perImage = imageCreditsPerImage(model, SCALE_CHART_QUALITY)
+    const credits = perImage * SCALE_CHART_TAKES
+    return {
+      credits,
+      label: creditLabel(credits),
+      detail: isExactCostImageModel(model)
+        ? `${SCALE_CHART_TAKES} takes, up to ${creditLabel(perImage)} held each. You pay the exact cost and the rest comes back. You keep one take.`
+        : `${SCALE_CHART_TAKES} takes at ${creditLabel(perImage)} each. You keep one. Charged when you press Run.`,
+    }
+  }
   const model = data?.modelId ?? DEFAULT_GPT_IMAGE_MODEL
   const quality = isGptImageModelId(model) ? data?.options.quality : null
-  const credits = imageCreditsPerImage(model, typeof quality === 'string' ? quality : null)
+  const perImage = imageCreditsPerImage(model, typeof quality === 'string' ? quality : null)
+  const credits = perImage
   return {
     credits,
     label: creditLabel(credits),
@@ -70,7 +88,7 @@ function videoDurationSec(data: PowerNodeData, modelId: ModelId): number {
  */
 export function estimateVideoRunCredits(
   data: PowerNodeData,
-  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
+  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null; editing?: boolean },
 ): RunCreditEstimate | null {
   const modelId = data.modelId
   if (!modelId || !(modelId in AI_VIDEO_MODELS)) return null
@@ -92,19 +110,38 @@ export function estimateVideoRunCredits(
     const sourceSeconds = opts?.sourceSeconds
     if (typeof sourceSeconds !== 'number' || sourceSeconds <= 0) return null
     const resolution = seedance25BillableResolution(data.options.resolution)
-    const credits = seedanceExtendCredits(durationSec, sourceSeconds, resolution) * quantity
+    const holdSeconds = seedanceReferenceVideoHoldSeconds(modelId, true)
+    const credits = seedanceExtendCredits(durationSec, holdSeconds, resolution) * quantity
     const clip = Math.round(sourceSeconds)
     return {
       credits,
       label: creditLabel(credits),
-      detail: `About ${creditLabel(credits)} for ${durationSec} new seconds at ${resolution}, counting your ${clip} s clip. Held while it runs. Unused usage comes back when the job settles.`,
+      detail: `About ${creditLabel(credits)} held for ${durationSec} new seconds at ${resolution}, plus ${holdSeconds} s for your ${clip} s clip. Unused usage comes back when the job settles.`,
+    }
+  }
+
+  if (modelId === 'seedance-2-5' && opts?.editing === true) {
+    // An edit sends -1 (the clip's length): held at the 30 s maximum and the clip at its 30 s
+    // cap, the same hold the server takes (ENG-1193); both settle on real tokens.
+    const draft = isSeedance25DraftResolution(data.options.resolution)
+    const resolution = seedance25BillableResolution(draft ? '480p' : data.options.resolution)
+    const credits = calculateSeedance25ReservationCredits(
+      getModelDurationBounds(modelId).max,
+      'with-reference-video',
+      seedanceReferenceVideoHoldSeconds(modelId, true),
+      resolution,
+    ) * quantity
+    return {
+      credits,
+      label: creditLabel(credits),
+      detail: `Up to ${creditLabel(credits)} held for an edit at ${draft ? '480p draft' : resolution}. The edit is as long as your clip, and you pay for that length when the job settles.`,
     }
   }
 
   if (modelId === 'seedance-2-5') {
     const draft = isSeedance25DraftResolution(data.options.resolution)
     const tier = hasWiredVideo ? 'with-reference-video' : 'without-reference-video'
-    const referenceSeconds = hasWiredVideo ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0
+    const referenceSeconds = hasWiredVideo ? seedanceReferenceVideoHoldSeconds(modelId) : 0
     const billableResolution = seedance25BillableResolution(draft ? '480p' : data.options.resolution)
     const perVideo = calculateSeedance25ReservationCredits(
       durationSec,
@@ -143,7 +180,7 @@ export function estimateVideoRunCredits(
   const resolution = typeof data.options.resolution === 'string' ? data.options.resolution : '720p'
   let inputVideoHold = 0
   if (hasWiredVideo) {
-    if (isSeedance2(modelId)) inputVideoHold = SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS
+    if (isSeedance2(modelId)) inputVideoHold = seedanceReferenceVideoHoldSeconds(modelId)
     else if (modelId === 'wan3.0-r2v') inputVideoHold = WAN3_REFERENCE_VIDEO_HOLD_SECONDS
   }
 
@@ -171,7 +208,7 @@ export function estimateSeedance25DraftPreviewCredits(
 
 export function estimateRunCredits(
   data: PowerNodeData,
-  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
+  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null; editing?: boolean },
 ): RunCreditEstimate | null {
   if (data.kind === 'imageGen') return estimateImageRunCredits(data)
   if (data.kind === 'videoGen') return estimateVideoRunCredits(data, opts)

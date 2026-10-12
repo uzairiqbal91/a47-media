@@ -138,8 +138,9 @@ export type OperatorReadFailureReason =
 /**
  * ENG-998 — HTTP answers that mean "we are being kept out", not "the link is wrong". Only these
  * start the second reader; a 404 or a 500 says nothing a residential connection would change.
+ * ENG-1188 — 418 too: Under Armour's shop answers a server with "I'm a teapot".
  */
-export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429])
+export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 418, 429])
 
 /**
  * ENG-998 — the second reader, injected for the same reasons as {@link OperatorVideoReader}: it is a
@@ -469,8 +470,7 @@ export function labelledSpokenVideoText(
 ): string {
   // A poster who TYPES a label into the caption must not be able to move their words under the
   // other one, so neither label survives inside either part.
-  const unlabelled = (text: string) =>
-    text.split(VIDEO_CAPTION_LABEL).join(' ').split(VIDEO_SPOKEN_LABEL).join(' ').replace(/\s+/g, ' ').trim()
+  const unlabelled = (text: string) => withoutVideoLabels(text).replace(/\s+/g, ' ').trim()
   const cleanCaption = unlabelled(caption)
   const cleanTranscript = unlabelled(transcript)
   const spokenRoom = (captionPart: string) =>
@@ -482,6 +482,14 @@ export function labelledSpokenVideoText(
     captionPart ? `${VIDEO_CAPTION_LABEL} ${captionPart}` : '',
     `${VIDEO_SPOKEN_LABEL} ${spokenPart}`,
   ].filter(Boolean).join(' ')
+}
+
+/**
+ * The two ENG-1216 labels removed from text a poster typed. A typed "[Spoken on camera]" in a post
+ * must not make the writer or the claim judge read the words after it as speech (ENG-1228).
+ */
+function withoutVideoLabels(text: string): string {
+  return text.split(VIDEO_CAPTION_LABEL).join(' ').split(VIDEO_SPOKEN_LABEL).join(' ')
 }
 
 /**
@@ -684,7 +692,7 @@ export async function readOperatorUrl(
     const page: FetchedSourcePage = {
       finalUrl: post.post.postUrl,
       httpStatus: 200,
-      text: post.post.text,
+      text: withoutVideoLabels(post.post.text),
       headline: post.post.authorHandle ? `@${post.post.authorHandle} on Threads` : 'A post on Threads',
       docTitle: '',
     }
@@ -711,8 +719,10 @@ export async function readOperatorUrl(
       finalUrl: post.post.statusUrl,
       httpStatus: 200,
       // The post text IS the body — every tweet of the author's thread, numbered, head first.
-      // There is no article extraction to do and none to fake.
-      text: threadText(thread),
+      // There is no article extraction to do and none to fake. ENG-1221: a video post's speech is
+      // never read here (the watch path does not claim X), so the post's typed words cannot sit
+      // beside a transcript; one that ever adds speech must label both as ENG-1216 does.
+      text: withoutVideoLabels(threadText(thread)),
       // Our own label, in the shape {@link isPlatformLabelTitle} recognises, so ENG-781 takes the
       // post's opening words as the story's subject rather than the author's display name. It is
       // also what {@link pinnedSurvivorFromPage} scores the excerpt window against; a post is almost
@@ -726,6 +736,9 @@ export async function readOperatorUrl(
       outletLabel: post.post.authorHandle ? `@${post.post.authorHandle}` : post.post.authorName,
       trust,
     })
+    // ENG-1228 — the poster's typed words, the same class (and writing rule) as a Threads post. It
+    // changes no gate: x.com is a social host, so the post was already first-hand and uncorroborating.
+    source.sourceClass = 'video_captions'
     const read: OperatorReadSuccess = {
       ok: true,
       url,
@@ -761,7 +774,9 @@ export async function readOperatorUrl(
 
   if (
     !fetched.ok
-    && trust === 'operator'
+    // A followed destination never starts a paid read. A top-level search-class read may (ENG-1188:
+    // the UGC product link), but only when its caller passes a reader.
+    && (trust === 'operator' || !opts.noFollow)
     && opts.blockedPageReader
     && fetched.rejected.reason === 'fetch_failed'
     && fetched.rejected.httpStatus !== null

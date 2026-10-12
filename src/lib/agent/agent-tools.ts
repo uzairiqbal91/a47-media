@@ -102,6 +102,7 @@ import { recencyWindowFields, recordRecencyWidening } from './recency-window-fie
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from './widen-guard'
 import { runBackgroundGuard } from './background-guard'
+import { pastedLinksMissingRefusal, readPastedSourcesOnly } from './pasted-sources-only'
 import { backgroundNotResearchedFields, loadReplacedArticle, replacedResearchFields } from './research-result-notes'
 import {
   articleIdRescueFields,
@@ -221,6 +222,8 @@ import { serializeVideoStatus, deriveAssemblyState } from './video/scene-status'
 import type { AgentVideoMeta } from './video/stitch'
 import type { StoryboardSection } from './video/build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
+import { postCaption, type ContentOutputDetailsLike } from '@/lib/social/post-capabilities'
+import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 
 /**
  * The research outcome a turn establishes SERVER-SIDE (U10 / R21). It is recorded the moment
@@ -1450,6 +1453,19 @@ async function executeResearchTopic(
     return { success: false, error: "The operator's messages could not be read to check the background parts; try again." }
   }
   const backgroundTopics = guard.kept
+  // ENG-1218 — the durable twin's rule: their words ruled out a search, so only the pasted links count.
+  const operatorLinks = (context?.urls?.urls ?? []).map((entry) => entry.url)
+  const sourcesOnly = await readPastedSourcesOnly(serviceClient, {
+    sourceUrls,
+    operatorLinks,
+    taskId: context?.agentTaskId,
+    workspaceId,
+    conversationId,
+  })
+  if (sourcesOnly.readFailed) {
+    return { success: false, error: "The operator's messages could not be read to check whether they ruled out a web search; try again." }
+  }
+  if (sourcesOnly.pastedOnly && sourceUrls.length === 0) return { success: false, error: pastedLinksMissingRefusal(operatorLinks) }
   // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
   const earlierArticleId = context?.research?.articleId ?? null
   const now = new Date()
@@ -1460,6 +1476,8 @@ async function executeResearchTopic(
     // ENG-890 follow-up — the background parts, researched into this same article (durable twin:
     // `effects/handlers/content.ts`). The engine drops blanks and placeholders.
     ...(backgroundTopics.length > 0 ? { backgroundTopics } : {}),
+    // ENG-1218 — only the pasted links are read and cited: no corroboration search, no reuse.
+    ...(sourcesOnly.pastedOnly ? { pastedSourcesOnly: true } : {}),
     userId,
     // ENG-442 — the server-resolved workspace this tool is already scoped by, never a model argument.
     workspaceId,
@@ -2872,6 +2890,23 @@ async function executeReviewContent(
  * false whenever the row's run belongs to another conversation, and false — never absent — when the
  * caller has no conversation to compare against, because "cannot tell" must not read as "mine".
  */
+/**
+ * ENG-1223 — a feed row's caption, read the way the Post dialog reads it (`postCaption`): a made
+ * video's stored caption first, a slideshow saved with only its headline rebuilt from its carousel
+ * (ENG-1225), else the authored carousel caption.
+ */
+async function feedPostCaption(
+  scoped: WorkspaceActorSession,
+  item: { caption?: unknown; content_kind?: unknown; content_text?: unknown; content_headline?: unknown; slideshow_of?: unknown },
+): Promise<string> {
+  const content = { kind: item.content_kind, text: item.content_text, headline: item.content_headline, slideshow_of: item.slideshow_of }
+  const read = await withSlideshowCarouselCaption(scoped.client, { content, client_workspace_id: scoped.workspaceId })
+  return postCaption({
+    content: read.content as ContentOutputDetailsLike['content'],
+    carousel_copy: { caption: item.caption } as ContentOutputDetailsLike['carousel_copy'],
+  })
+}
+
 async function executeListContentFeed(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
@@ -2885,7 +2920,9 @@ async function executeListContentFeed(
     .from('content_outputs')
     // ENG-1003 — the caption is projected out of `carousel_copy` in the query: the column also holds
     // every slide, and ten of those would be read for one string each.
-    .select('id, review_status, created_at, sources, caption:carousel_copy->>caption, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
+    // ENG-1223 — and a made video's caption fields out of `content`, so the caption shown is the one
+    // the Post dialog opens with (a video carousel's carries its "🎥 @creator" credit).
+    .select('id, review_status, created_at, sources, caption:carousel_copy->>caption, content_kind:content->>kind, content_text:content->>text, content_headline:content->>headline, slideshow_of:content->>slideshow_of, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -2902,8 +2939,9 @@ async function executeListContentFeed(
 
   const creators = await resolveRunCreators(scoped, items ?? [])
   const withinBudget = feedCaptionSourcesBudget()
+  const captions = await Promise.all((items ?? []).map((item) => feedPostCaption(scoped, item)))
 
-  const formatted = (items ?? []).map((item) => {
+  const formatted = (items ?? []).map((item, index) => {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
     const formatSpec = run ? (Array.isArray(run.format_specs) ? run.format_specs[0] : run.format_specs) : null
     const news = run ? (Array.isArray(run.news) ? run.news[0] : run.news) : null
@@ -2933,7 +2971,7 @@ async function executeListContentFeed(
       // ENG-1003 — chat history carries only TEXT between turns, so this is how a later "what does
       // the caption say / which sources did you use?" reaches a piece made earlier.
       // Bounded across the listing: a result over the 32 KB safe cap is refused whole.
-      ...withinBudget(pieceCaptionSourcesFields({ caption: item.caption, sources: item.sources })),
+      ...withinBudget(pieceCaptionSourcesFields({ caption: captions[index], sources: item.sources })),
     }
   }).filter(Boolean)
 

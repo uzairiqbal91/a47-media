@@ -78,8 +78,10 @@ describe('pure parts', () => {
   it('a video we made is never a source carousel', () => {
     expect(videoCarouselRefusal({ review_status: 'approved', generated_image_urls: ['a'], content: { kind: 'video_carousel' } })).toMatch(/Only a carousel/)
   })
-  it('only an approved carousel with 1 to 9 finished slides', () => {
-    expect(videoCarouselRefusal({ review_status: 'pending_review', generated_image_urls: ['a'] })).toMatch(/Approve it first/)
+  it('a carousel approved or still waiting for review (ENG-1215), never a rejected one, with 1 to 9 finished slides', () => {
+    expect(videoCarouselRefusal({ review_status: 'pending_review', generated_image_urls: ['a'] })).toBeNull()
+    expect(videoCarouselRefusal({ review_status: 'draft', generated_image_urls: ['a'] })).toBeNull()
+    expect(videoCarouselRefusal({ review_status: 'rejected', generated_image_urls: ['a'] })).toMatch(/rejected/)
     expect(videoCarouselRefusal({ review_status: 'approved', generated_image_urls: [] })).toMatch(/no finished slides/)
     expect(videoCarouselRefusal({ review_status: 'approved', generated_image_urls: Array(10).fill('a') })).toMatch(/10 items/)
     expect(videoCarouselRefusal({ review_status: 'published', generated_image_urls: ['a'] })).toBeNull()
@@ -115,10 +117,10 @@ describe('makeVideoCarousel', () => {
     expect(m.delStored).toHaveBeenCalledTimes(1)
   })
 
-  it('an unapproved carousel or an unfinished reel: refused before any work', async () => {
-    m.rows['car-1'] = { ...CAROUSEL, review_status: 'pending_review' }
+  it('a rejected carousel or an unfinished reel: refused before any work', async () => {
+    m.rows['car-1'] = { ...CAROUSEL, review_status: 'rejected' }
     const run = vi.fn()
-    expect(await makeVideoCarousel(service(), params, { run })).toMatchObject({ ok: false, reason: expect.stringMatching(/Approve it first/) })
+    expect(await makeVideoCarousel(service(), params, { run })).toMatchObject({ ok: false, reason: expect.stringMatching(/rejected/) })
     m.rows['car-1'] = { ...CAROUSEL }
     m.rows['reel-1'] = { ...REEL, video_status: 'processing' }
     expect(await makeVideoCarousel(service(), params, { run })).toMatchObject({ ok: false, reason: expect.stringMatching(/not a finished video/) })
@@ -166,12 +168,12 @@ describe('ENG-1198 — from the morning\'s paired clip', () => {
     expect(render).not.toHaveBeenCalled()
   })
 
-  it('refused for an unapproved carousel, another workspace\'s clip, or one already made', async () => {
+  it('refused for a rejected carousel, another workspace\'s clip, or one already made', async () => {
     cand.value = { id: 'cand-9', client_workspace_id: 'ws-OTHER', window_start: 0, window_end: 10 }
     expect(await makeVideoCarouselFromCandidate(service(), params)).toMatchObject({ ok: false, reason: expect.stringMatching(/could not be read/) })
     cand.value = { id: 'cand-9', client_workspace_id: 'ws-1', window_start: 0, window_end: 10 }
-    m.rows['car-1'] = { ...CAROUSEL, review_status: 'pending_review' }
-    expect(await makeVideoCarouselFromCandidate(service(), params)).toMatchObject({ ok: false, reason: expect.stringMatching(/Approve it first/) })
+    m.rows['car-1'] = { ...CAROUSEL, review_status: 'rejected' }
+    expect(await makeVideoCarouselFromCandidate(service(), params)).toMatchObject({ ok: false, reason: expect.stringMatching(/rejected/) })
     m.rows['car-1'] = { ...CAROUSEL }
     m.existing = true
     expect(await makeVideoCarouselFromCandidate(service(), params)).toMatchObject({ ok: false, reason: expect.stringMatching(/already has/) })

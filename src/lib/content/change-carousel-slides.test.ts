@@ -501,15 +501,16 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     expect(outcome.note).toContain('A new search found a real photo that passed the checks for slide 2 (from commons.wikimedia.org).')
   })
 
-  it('a search again that still finds nothing changes nothing, and says why in plain words', async () => {
+  it('a search again that still finds nothing on a REAL-PHOTOS deck changes nothing, says why, and asks before artwork', async () => {
     const { client, tables } = world()
     const target = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true }))
-    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'no_photo_passed', considered: 5, rejected: [
+    // The slide came out text-only: this deck asks for no illustrations (ENG-1237: ask before painting).
+    mocks.render.mockResolvedValue(rendered([{ position: 2, reason_codes: ['no_real_photo_text_only'], photo_desk: { outcome: 'no_photo_passed', considered: 5, rejected: [
       { candidate_id: 'a', failed: ['size'] }, { candidate_id: 'b', failed: ['size', 'sharpness'] }, { candidate_id: 'c', failed: ['relevance'] },
     ] } }]))
     const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
     expect(outcome.status).toBe('no_photo_found')
-    expect(outcome.note).toBe('Slide 2: still no real photo passed the checks (of the 5 photos checked, 2 were too small for the slide; 1 was too blurry at slide size; 1 did not match what the slide says). Nothing was changed: the carousel the operator had is still selected.')
+    expect(outcome.note).toBe('Slide 2: still no real photo passed the checks (of the 5 photos checked, 2 were too small for the slide; 1 was too blurry at slide size; 1 did not match what the slide says). Nothing was changed: the carousel the operator had is still selected. This deck uses real photos only, so ask the operator whether to paint slide 2 as artwork in the deck\'s own style instead. Only if they agree, call change_carousel_slides again (action "redo", the same slides) with paint_artwork true.')
     expect(mocks.select).not.toHaveBeenCalled()
     expect(tables.content_render_variants[0].is_selected).toBe(true)
     // Both output-contract layers carry the new status (and the note) to the model.
@@ -518,5 +519,35 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     const contract = TOOL_SAFE_OUTPUT_CONTRACTS.change_carousel_slides
     expect((contract.projectionSchema.parse(payload) as { data: Record<string, unknown> }).data).toMatchObject({ status: 'no_photo_found', note: outcome.note })
     expect(contract.safeOutputSchema.safeParse(contract.projectionSchema.parse(payload)).success).toBe(true)
+  })
+
+  it('ENG-1237 (production, 11 Oct) — on a deck that allows pictures, a search that finds nothing still offers the repainted slide', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true }))
+    mocks.render.mockResolvedValue(rendered([{ position: 2, status: 'needs_review', photo_desk: { outcome: 'no_photo_passed', considered: 0, rejected: [] } }]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('rendered')
+    expect(outcome.variantId).toBe(NEW_VARIANT)
+    expect(mocks.select).toHaveBeenCalled()
+    expect(outcome.note).toContain('Slide 2: still no real photo passed the checks (the search found no new photo to check).')
+    expect(outcome.note).toContain('So slide 2 was repainted in the deck\'s own style instead, with no real photo.')
+    expect(outcome.note).toContain('selected and waiting for review')
+    void tables
+  })
+
+  it('ENG-1237 — paint_artwork (after the operator agreed) repaints those slides as artwork on a real-photos deck, with no photo search', async () => {
+    const { client, tables } = world()
+    expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [2], paint_artwork: true }, WORKSPACE, OWNER)).toMatchObject({ paintArtwork: true })
+    // Review of #1594 — a deck that allows pictures: refused (a plain redo already paints one there).
+    await expect(prepareCarouselSlideChange(client, redo({ slides: [2], paint_artwork: true }))).rejects.toThrow(/only for a deck of real photos only/)
+    const variant = tables.content_render_variants[0] as { render_metadata: Record<string, unknown> }
+    variant.render_metadata = { ...variant.render_metadata, no_illustrations: true }
+    await expect(prepareCarouselSlideChange(client, redo({ slides: [2], paint_artwork: true, search_again: true }))).rejects.toThrow(/without own_photo_path, search_again or photo_subject/)
+    // A slide that already shows a real photo is not turned into artwork.
+    variant.render_metadata = { ...variant.render_metadata, slides: [{ position: 3, photo_desk: { outcome: 'placed' } }] }
+    await expect(prepareCarouselSlideChange(client, redo({ slides: [3], paint_artwork: true }))).rejects.toThrow(/shows a real photo or has no picture area/)
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], paint_artwork: true }))
+    expect(target.artworkPositions).toEqual([2])
+    expect(target.photo).toBeUndefined()
   })
 })

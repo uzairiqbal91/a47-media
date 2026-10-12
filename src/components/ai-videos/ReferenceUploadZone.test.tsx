@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
 import type { VideoReferenceMetadata } from './VideoReferenceUploader'
+import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 
 let lastValidate: ((meta: VideoReferenceMetadata) => string | undefined) | undefined
+let lastLimits: SeedanceReferenceLimits | undefined
+let lastHint: string | undefined
 
 vi.mock('./VideoReferenceUploader', () => ({
-  VideoReferenceUploader: (props: { validateVideoMetadata?: (meta: VideoReferenceMetadata) => string | undefined }) => {
+  VideoReferenceUploader: (props: { validateVideoMetadata?: (meta: VideoReferenceMetadata) => string | undefined; limits?: SeedanceReferenceLimits; formatHint?: string }) => {
     lastValidate = props.validateVideoMetadata
+    lastLimits = props.limits
+    lastHint = props.formatHint
     return <div data-testid="uploader" />
   },
   uploadVideoReferenceFile: vi.fn(),
@@ -35,6 +40,30 @@ describe('ReferenceUploadZone reference video limits', () => {
     expect(lastValidate?.(clip480p)).toBeUndefined()
     expect(lastValidate?.({ ...clip480p, duration: 1.5 })).toMatch(/too short/i)
     expect(lastValidate?.({ ...clip480p, duration: 16 })).toMatch(/too long/i)
+  })
+
+  describe('per model (ENG-1193)', () => {
+    const clip720p = { width: 1280, height: 720, duration: 20 } as VideoReferenceMetadata
+
+    it('accepts a 20 s clip on Seedance 2.5 and caps it at 30 s', () => {
+      renderZone({ referenceLimits: seedanceReferenceLimits('seedance-2-5') })
+      expect(lastValidate?.(clip720p)).toBeUndefined()
+      expect(lastValidate?.({ ...clip720p, duration: 31 })).toBe('Video too long (31.0s). Maximum 30 seconds per reference video.')
+      expect(lastLimits).toMatchObject({ maxVideos: 10, maxImages: 30, maxAudio: 10 })
+    })
+
+    it('still refuses a 20 s clip on Seedance 2.0, naming 15 s', () => {
+      renderZone({ referenceLimits: seedanceReferenceLimits('seedance-2-0') })
+      expect(lastValidate?.(clip720p)).toBe('Video too long (20.0s). Maximum 15 seconds per reference video.')
+      expect(lastLimits).toMatchObject({ maxVideos: 3, maxTotal: 12 })
+    })
+
+    it('shows the model\'s own clip length in the hint', () => {
+      renderZone({ referenceLimits: seedanceReferenceLimits('seedance-2-5') })
+      expect(lastHint).toContain('2–30s')
+      renderZone({ tabs: true, referenceLimits: seedanceReferenceLimits('seedance-2-5') })
+      expect(lastHint).toBe('Pictures, video, or audio. Up to 30 pictures, 10 videos, and 10 audio.')
+    })
   })
 
   it('opens on the only allowed mode when the stored mode is not allowed', () => {

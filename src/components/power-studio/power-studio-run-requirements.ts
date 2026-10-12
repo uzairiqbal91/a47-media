@@ -12,9 +12,10 @@ import {
 import {
   AI_VIDEO_MODELS,
   HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES,
+  seedanceReferenceLimits,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
-import { videoCanvasPorts } from './power-studio-catalog'
+import { isScaleChartData, videoCanvasPorts } from './power-studio-catalog'
 import {
   DEFAULT_REFERENCE_SLOT_COUNT,
   FIRST_FRAME_HANDLE,
@@ -113,6 +114,11 @@ export function maxReferenceSlotsFor(data: PowerNodeData): number {
     if (data.modelId === 'kling-3-0-omni') return 7
     if (data.modelId === 'wan3.0-r2v') return 5
     if (data.modelId === 'happyhorse-1.1-r2v') return HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES
+    // Pictures and clips share these slots. Seedance 2.5 allows 30 pictures and 10 clips (ENG-1193).
+    if (data.modelId === 'seedance-2-5') {
+      const limits = seedanceReferenceLimits(data.modelId)
+      return limits.maxImages + limits.maxVideos
+    }
     if (
       data.modelId === 'kling-3-0' ||
       data.modelId === 'kling-3-0-turbo' ||
@@ -159,6 +165,21 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
 }
 
 function imageGenRequirements(data: PowerNodeData): RunRequirements {
+  if (isScaleChartData(data)) {
+    return {
+      inputs: [
+        { id: referenceHandleId(1), kind: 'image', accept: ['image'], need: 'required', label: 'Person' },
+        { id: referenceHandleId(2), kind: 'image', accept: ['image'], need: 'required', label: 'Product' },
+      ],
+      output: 'image',
+      summary: [
+        'Scale chart: wire the person (or a Character lock) into Person and the product photo into Product.',
+        'It writes its own prompt from the product’s real size and the pose.',
+        'Each Run makes 2 takes. Pick one; only that take goes on to the video.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
   const modelId = data.modelId
   const label =
     modelId && modelId in AI_IMAGE_MODELS
@@ -443,6 +464,16 @@ export const PORT_HEX: Record<PortKind, string> = {
   text: 'hsl(var(--port-text, 198.6 88.7% 48.4%))',
   image: 'hsl(var(--port-image, 160.1 84.1% 39.4%))',
   video: 'hsl(var(--port-video, 37.7 92.1% 50.2%))',
+}
+
+/**
+ * Port colours for port NAMES (text), where they must reach 4.5:1 on the canvas.
+ * Only video differs: A47's #D9735F is 4.85:1 at best, so names use the lighter `--port-video-text`.
+ */
+export const PORT_TEXT_HEX: Record<PortKind, string> = {
+  text: PORT_HEX.text,
+  image: PORT_HEX.image,
+  video: 'hsl(var(--port-video-text, var(--port-video, 37.7 92.1% 50.2%)))',
 }
 
 export const PORT_LEGEND: { kind: PortKind; label: string; hint: string }[] = [

@@ -43,6 +43,7 @@ import {
   type QueueGiveUpReason,
   type QueuedSend,
 } from '@/lib/agent/client/chat-send-queue'
+import { postAgentTaskInput } from '@/lib/agent/client/post-task-input'
 import {
   formatAnswersForModel,
   type ClarifyingAnswer,
@@ -675,20 +676,13 @@ export function ChatPanel() {
     setAnsweringQuestions(true)
     setQuestionError(null)
     try {
-      const response = await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/input`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientRequestId: crypto.randomUUID(),
-          waitSequence,
-          message: formatAnswersForModel(questions, answers),
-          answers,
-        }),
+      await postAgentTaskInput({
+        workspaceId: workspace.id,
+        taskId,
+        waitSequence,
+        message: formatAnswersForModel(questions, answers),
+        answers,
       })
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string }
-        throw new Error(body.error ?? 'Could not send your answers')
-      }
       setQuestionStep(null)
       setAnsweredInterviews((prev) => [...prev, { questions, answers }])
       // ENG-491 — record it BEFORE the state write: the poll now applies server snapshots, and one

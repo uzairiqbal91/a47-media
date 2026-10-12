@@ -316,23 +316,8 @@ export function Landing() {
             <p className="cright">Copyright © 2026 A47 Media<br />All rights reserved.</p>
             <SocialLinks />
           </div>
-          <div className="col"><h3>Product</h3><ul>
-            <li><a href="/auth/sign-up" data-soon="Explore">Explore</a></li>
-            <li><Link href="/auth/sign-up">Studio</Link></li>
-            <li><a href="#mission-control">Mission Control</a></li>
-            <li><a href="#" data-soon="Models">Models</a></li>
-            <li><a href="#faq-free" data-faq-open="">Pricing</a></li>
-          </ul></div>
-          <div className="col"><h3>Use cases</h3><ul>
-            <li><a href="#casesShow" data-rail="launch">Product launch</a></li>
-            <li><a href="#casesShow" data-rail="vlog">Cinematic vlogs</a></li>
-            <li><a href="#casesShow" data-rail="ugc">UGC videos</a></li>
-            <li><a href="#casesShow" data-rail="commentary">Commentaries</a></li>
-          </ul></div>
           <div className="col"><h3>Company</h3><ul>
-            <li><Link href="/company">About</Link></li>
-            <li><Link href="/for-business">For business</Link></li>
-            <li><a href="#" data-soon="Careers">Careers</a></li>
+            <li><Link href="/about-us">About us</Link></li>
             <li><Link href="/contact">Contact</Link></li>
           </ul></div>
           <div className="col"><h3>Legal</h3><ul>

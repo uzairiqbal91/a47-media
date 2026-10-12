@@ -14,7 +14,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
-import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
+import { byteplusFailureMessage, pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { parseSeedance25TotalTokens } from '@/lib/ai/seedance-2-5-pricing'
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
     // Extract error detail from BytePlus callback body
     const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
     const reason = errBody?.message || errBody?.code || body.message || body.reason
-    const errMsg = reason ? String(reason).slice(0, 200) : `Generation ${status}`
+    const errMsg = reason ? byteplusFailureMessage(reason) : `Generation ${status}`
     const { data: claimedFail } = await serviceClient
       .from('ai_video_generations')
       .update({ status: 'failed', error_message: errMsg })

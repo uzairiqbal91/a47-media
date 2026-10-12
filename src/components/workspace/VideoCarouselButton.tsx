@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * ENG-1179 — put one of the workspace's recent reels in front of an approved carousel as slide 1
+ * ENG-1179 — put one of the workspace's recent reels in front of a carousel as slide 1
  * (cut to 4:5). The video carousel appears in the feed as its own piece; a person watches and
  * approves it before it can post (Instagram only).
  */
@@ -10,6 +10,7 @@ import { Clapperboard, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { CAN_TAKE_VIDEO } from '@/lib/clip-reel/video-carousel-source'
 
 type ReelOption = { id: string; headline: string; thumbnailUrl: string | null; createdAt: string }
 
@@ -18,7 +19,8 @@ export function VideoCarouselButton({ contentId, reviewStatus }: { contentId: st
   const [reels, setReels] = useState<ReelOption[]>([])
   const [chosen, setChosen] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
-  if (reviewStatus !== 'approved' && reviewStatus !== 'published') return null
+  // ENG-1215 — a carousel waiting for review too: one approval of the video carousel covers both.
+  if (!CAN_TAKE_VIDEO.includes(reviewStatus)) return null
 
   async function open() {
     setState('loading')

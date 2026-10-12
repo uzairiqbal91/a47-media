@@ -53,6 +53,7 @@ import {
   createDataFromCatalogEntry,
   defaultOptionsForModel,
   findCatalogEntry,
+  isScaleChartData,
   type CatalogCategory,
   type CatalogEntry,
 } from './power-studio-catalog'
@@ -79,6 +80,7 @@ import {
 } from './power-studio-clipboard'
 import {
   PORT_HEX,
+  PORT_TEXT_HEX,
   runRequirementsFor,
   type PortSpec,
 } from './power-studio-run-requirements'
@@ -94,11 +96,17 @@ import {
   runVideoGeneration,
   pollVideoGenerationIds,
   bridgeSeedanceImageReferences,
+  canvasCanEditClip,
+  isSeedanceEditRefusal,
+  referenceVideoLimitMessage,
+  SEEDANCE_EDIT_REFUSAL_TOAST,
+  seedanceEditState,
   canvasRatioLockedAdaptive,
   canvasSettingChoiceLabel,
   hideCanvasVideoSetting,
   readVideoDurationSecFromFile,
   readVideoDurationSecFromUrl,
+  requestedClipDurationSec,
   SEEDANCE_25_CANVAS_RESOLUTIONS,
   videoBlockShowsCamera,
   videoRunErrorMessage,
@@ -120,6 +128,14 @@ import { ImprovePromptButton } from './ImprovePromptButton'
 import { RevertPromptButton } from './RevertPromptButton'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
+import { ScaleChartFields } from './ScaleChartFields'
+import {
+  findScaleChartHint,
+  SCALE_CHART_HINT_DISMISSED,
+  scaleChartProductOptions,
+  wireScaleChart,
+} from './power-studio-scale-chart'
+import { SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
 import {
   GRID_STEP,
   UNMEASURED_BLOCK,
@@ -128,10 +144,12 @@ import {
   settleNewBlocks,
 } from './power-studio-layout'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
+import { readsAsSeedanceEdit } from '@/lib/power-studio/video-extend'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { useCostPreview } from '@/components/usage/UsageCostHint'
-import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { seedanceReferenceVideoHoldSeconds } from '@/lib/ai/ai-video-models'
+import { seedanceChargedSeconds } from '@/lib/ai/seedance-draft'
 import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
@@ -140,6 +158,7 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
+import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
   UGC_AD_TEMPLATE_ID,
   UGC_SAMPLE_PERSON_URL,
@@ -176,6 +195,14 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
 const fieldClass =
   'nodrag nopan w-full rounded-control border border-input bg-background px-2.5 py-2 text-sm text-foreground accent-primary'
 
+/**
+ * Port dot + its name (ENG-1185, after Weavy).
+ * Rest: a hollow ring in the port colour; filled once connected. Names are hidden.
+ * Block hover or selected: every name shows at full colour, inputs left of the dot, the output right.
+ * Port hover / focus: the dot fills and grows, its name goes semibold + underlined. Cursor is a crosshair.
+ * A focused port (keyboard or tap) reveals every name, same as hover.
+ * All CSS (`group/node` on the block wrapper, `group/port` around each dot), so no per-port state.
+ */
 function PortHandle({
   kind,
   type,
@@ -185,6 +212,7 @@ function PortHandle({
   need = 'optional',
   label,
   empty,
+  connected = false,
   onEmptyClick,
 }: {
   kind: PortKind
@@ -195,81 +223,93 @@ function PortHandle({
   need?: 'required' | 'optional'
   label?: string
   empty?: boolean
+  connected?: boolean
   onEmptyClick?: (event: ReactMouseEvent) => void
 }) {
-  const [nameShown, setNameShown] = useState(false)
-  const showName = (event: { currentTarget: EventTarget }) => {
-    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
-    if (node && node.dataset.portLabelZ === undefined) {
-      node.dataset.portLabelZ = node.style.zIndex
-      node.style.zIndex = '1000'
-    }
-    setNameShown(true)
-  }
-  const hideName = (event: { currentTarget: EventTarget }) => {
-    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
-    if (node && node.dataset.portLabelZ !== undefined) {
-      node.style.zIndex = node.dataset.portLabelZ
-      delete node.dataset.portLabelZ
-    }
-    setNameShown(false)
-  }
   const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
   const color = PORT_HEX[kind]
-  const style: CSSProperties =
-    type === 'source'
-      ? { right: -6, top, backgroundColor: color, borderColor: 'hsl(var(--stage-card))' }
-      : { left: -6, top, backgroundColor: color, borderColor: need === 'required' ? color : 'hsl(var(--stage-card))' }
+  const style: CSSProperties = {
+    ...(type === 'source' ? { right: -5 } : { left: -5 }),
+    top,
+    borderColor: color,
+    ['--port-color' as string]: color,
+  }
   const visibleName = label ? `${label}${need === 'required' ? '*' : ''}` : ''
   return (
-    <>
+    // `contents` keeps the dot positioned against the block; the span only scopes hover to this port.
+    <span className="group/port contents">
       <Handle
         id={id}
         type={type}
         position={type === 'source' ? Position.Right : Position.Left}
+        data-connected={connected || undefined}
         className={cn(
-          '!h-3 !w-3 !rounded-full !border-2',
-          need === 'required' && type === 'target' && '!ring-2 !ring-offset-1',
-          empty && type === 'target' && 'cursor-pointer',
+          '!h-2.5 !w-2.5 !cursor-crosshair !rounded-full !border-2 !bg-stage-card',
+          'transition-[scale,background-color] [transition-duration:120ms] ease-out motion-reduce:transition-none',
+          'hover:!bg-[var(--port-color)] hover:[scale:1.2] focus-visible:!bg-[var(--port-color)] focus-visible:[scale:1.2]',
+          'data-[connected]:!bg-[var(--port-color)]',
+          // 24 × 24 hit area around the 10 px dot. `scale`, not `transform`: React Flow positions the dot with transform.
+          "after:absolute after:-inset-[7px] after:content-['']",
         )}
-        style={{
-          ...style,
-          ...(need === 'required' && type === 'target' ? { ['--tw-ring-color' as string]: color } : {}),
-        }}
+        style={style}
         aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
-        onMouseEnter={showName}
-        onMouseLeave={hideName}
-        onFocus={showName}
-        onBlur={hideName}
+        tabIndex={0}
         onClick={event => {
           if (type !== 'target' || !empty || !onEmptyClick) return
           event.stopPropagation()
           onEmptyClick(event)
         }}
       />
-      {visibleName && type === 'target' && nameShown ? (
+      {visibleName ? (
         <span
           aria-hidden
           data-port-label={visibleName}
-          className="pointer-events-none absolute whitespace-nowrap text-xs font-medium leading-none"
+          className={cn(
+            // Canvas-coloured backing so an edge running under the name never crosses the text.
+            'pointer-events-none absolute whitespace-nowrap rounded-sm bg-[hsl(var(--stage))] px-1 py-0.5 text-xs font-medium leading-none opacity-0',
+            'transition-opacity [transition-duration:120ms] ease-out motion-reduce:transition-none',
+            'group-hover/node:opacity-100 group-focus-within/node:opacity-100 group-data-[selected]/node:opacity-100',
+          )}
           style={{
-            left: 0,
+            ...(type === 'source' ? { right: 0 } : { left: 0 }),
             top,
-            color,
+            color: PORT_TEXT_HEX[kind],
             zIndex: 2,
-            transform: 'translate(-100%, calc(-100% - 14px))',
+            transform: type === 'source' ? 'translate(calc(100% + 14px), -50%)' : 'translate(calc(-100% - 14px), -50%)',
           }}
         >
-          {visibleName}
+          {/* Full colour (≥ 4.5:1). Weight + underline mark the active port. `:has` because `display: contents` does not match :hover. */}
+          <span className="decoration-current underline-offset-2 group-has-[:hover]/port:font-semibold group-has-[:hover]/port:underline group-has-[:focus-visible]/port:font-semibold group-has-[:focus-visible]/port:underline">
+            {visibleName}
+          </span>
         </span>
       ) : null}
-    </>
+    </span>
   )
 }
 
-function optionChips(data: PowerNodeData): string | null {
+/**
+ * Open (and re-fit) at 90–100% zoom: below that, 12 px block text renders under 11 px on screen
+ * (66% on a 1440 screen made it 8 px). Bigger canvases open partly off screen; people pan or zoom out.
+ */
+const FIT_VIEW_OPTIONS = { padding: 0.2, minZoom: 0.9, maxZoom: 1 }
+
+/** Output port name: what the block makes. */
+const OUTPUT_PORT_NAME: Record<PortKind, string> = { text: 'Text', image: 'Image', video: 'Video' }
+
+/** A clip on a Reference port, which a Seedance block can edit (ENG-1155). */
+function referenceVideoWired(nodeId: string, nodes: PowerStudioNode[], edges: Edge[]): boolean {
+  return edges.some(edge => {
+    if (edge.target !== nodeId || !isReferenceHandle(edge.targetHandle)) return false
+    const source = nodes.find(node => node.id === edge.source)
+    return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
+  })
+}
+
+function optionChips(data: PowerNodeData, editing: boolean): string | null {
   const parts: string[] = []
-  if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
+  if (editing) parts.push('Edit · clip length')
+  else if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
   if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
   if (typeof data.options.quality === 'string') parts.push(String(data.options.quality))
   if (typeof data.options.size === 'string') parts.push(String(data.options.size))
@@ -985,7 +1025,6 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     patchNode(id, { status: 'idle' })
   }
 
-  const chips = optionChips(data)
   const promptTarget = data.kind === 'prompt' ? resolvePromptChatTarget(id, flowNodes, edges) : null
   const promptDirectionChip = promptTarget
     ? promptTarget.modelId !== 'auto'
@@ -1008,10 +1047,16 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     const source = flowNodes.find(node => node.id === edge.source)
     return source ? NODE_OUTPUT_KIND[(source.data as PowerNodeData).kind] === 'video' : false
   })
-  const sourceSeconds = data.options.extendTask === true || (data.modelId != null && isGenjutsuModel(data.modelId))
+  const editing = seedanceEditState(
+    data.options,
+    effectivePrompt,
+    canvasCanEditClip(data.modelId, data.catalogId, data.options, hasWiredVideo),
+  ).on
+  const sourceSeconds = editing || data.options.extendTask === true || (data.modelId != null && isGenjutsuModel(data.modelId))
     ? wiredVideoDurationSec(id, flowNodes, edges)
     : null
-  const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds })
+  const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds, editing })
+  const chips = optionChips(data, editing)
   // ENG-1142 (b): "about X% of your week" for a Run above 2% of it.
   const weekPreview = useCostPreview(creditEstimate?.credits)
   const canRunImage = data.kind === 'imageGen'
@@ -1060,7 +1105,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const faceTitle = faceTitleFor(data)
 
   return (
-    <div className={cn('relative', NODE_WIDTH[data.kind])}>
+    <div className={cn('group/node relative', NODE_WIDTH[data.kind])} data-selected={selected || undefined}>
       {inputs.map((port: PortSpec, index: number) => {
         const empty = !edges.some(edge => edge.target === id && edge.targetHandle === port.id)
         return (
@@ -1074,6 +1119,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             need={port.need}
             label={port.label}
             empty={empty}
+            connected={!empty}
             onEmptyClick={event =>
               openPortMenu({
                 nodeId: id,
@@ -1107,7 +1153,10 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       <div
         className={cn(
           'overflow-hidden rounded-card border bg-stage-card px-3 py-2.5 text-stage-foreground shadow-none',
-          selected ? 'border-stage-accent ring-1 ring-stage-accent/40' : 'border-stage-border',
+          'transition-colors [transition-duration:120ms] ease-out motion-reduce:transition-none',
+          selected
+            ? 'border-stage-accent ring-1 ring-stage-accent/40'
+            : 'border-[hsl(var(--stage-border)/var(--node-border-alpha,var(--stage-border-alpha,1)))] group-hover/node:border-[hsl(var(--stage-muted)/0.45)]',
         )}
       >
         <div className="flex items-center justify-between gap-2">
@@ -1199,7 +1248,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 ? 'We lost track of this run. Check Library before you run it again.'
                 : showPromptPlaceholder
                   ? 'Connect a Prompt, or type one in the Inspector.'
-                  : "Didn't work. Try again."}
+                  : editing && data.options.editTaskSource === 'seedance'
+                    ? 'Seedance read this as an edit. Edit the clip is now on. Try again.'
+                    : "Didn't work. Try again."}
             </p>
           </div>
         ) : showRunModel && runBusy && mediaKind ? (
@@ -1306,7 +1357,13 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           </>
         ) : null}
       </div>
-      <PortHandle kind={output} type="source" id={output} label={undefined} />
+      <PortHandle
+        kind={output}
+        type="source"
+        id={output}
+        label={OUTPUT_PORT_NAME[output]}
+        connected={edges.some(edge => edge.source === id)}
+      />
     </div>
   )
 }
@@ -1362,6 +1419,7 @@ function VideoOptionFields({
   promote1080,
   hasStartFrame,
   lockRatio,
+  editing = false,
 }: {
   modelId: string
   options: Record<string, PowerNodeOptionValue>
@@ -1369,6 +1427,8 @@ function VideoOptionFields({
   promote1080?: { label: string; busy: boolean; onClick: () => void } | null
   hasStartFrame: boolean
   lockRatio: boolean
+  /** An edit takes the clip's own length and shape (ENG-1155). */
+  editing?: boolean
 }) {
   if (!(modelId in AI_VIDEO_MODELS)) return null
   const specs = AI_VIDEO_MODELS[modelId as ModelId].options as Record<
@@ -1390,6 +1450,7 @@ function VideoOptionFields({
     <div className="grid gap-3">
       {Object.entries(specs).map(([key, spec]) => {
         if (key === 'duration' && isGenjutsuModel(modelId)) return null
+        if (editing && (key === 'duration' || key === 'ratio')) return null
         if (hideCanvasVideoSetting(modelId, key, spec, hasStartFrame)) return null
         const value = lockRatio && key === 'ratio' ? 'adaptive' : (options[key] ?? spec.default)
         if (spec.type === 'boolean') {
@@ -1602,6 +1663,67 @@ function ImageOptionFields({
   )
 }
 
+const PRODUCT_SIZE_FIELDS = [
+  { key: 'heightCm', label: 'Height' },
+  { key: 'widthCm', label: 'Width' },
+  { key: 'depthCm', label: 'Depth' },
+] as const
+
+/** ENG-1188 — the product's real size for the Scale chart: read from the page, always editable. */
+function ProductSizeFields({
+  size,
+  missing,
+  onChange,
+}: {
+  size: ProductSize | null
+  missing: boolean
+  onChange: (size: ProductSize | null) => void
+}) {
+  const note = missing
+    ? 'We could not find the size on that page. Type it in cm.'
+    : size?.source === 'text'
+      ? 'Read from the page. Check it.'
+      : size?.source === 'photo'
+        ? 'Read from a size photo on the page. Check it.'
+        : size
+          ? 'Typed by you.'
+          : 'Paste the product page, or type the size in cm.'
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="type-label-sm mb-1.5 text-muted-foreground">Product size (cm)</legend>
+      <div className="grid grid-cols-3 gap-2">
+        {PRODUCT_SIZE_FIELDS.map(field => (
+          <label key={field.key} className="flex min-w-0 flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{field.label}</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              min={0.5}
+              max={500}
+              step={0.1}
+              aria-label={`Product ${field.label.toLowerCase()} in cm`}
+              value={size?.[field.key] ?? ''}
+              onChange={event => {
+                const value = event.target.valueAsNumber
+                const next: ProductSize = {
+                  heightCm: size?.heightCm ?? null,
+                  widthCm: size?.widthCm ?? null,
+                  depthCm: size?.depthCm ?? null,
+                  source: 'user',
+                  [field.key]: Number.isFinite(value) && value > 0 ? value : null,
+                }
+                onChange(next.heightCm === null && next.widthCm === null && next.depthCm === null ? null : next)
+              }}
+              className="w-full min-w-0 rounded-control border border-input bg-background px-2.5 py-2 text-sm"
+            />
+          </label>
+        ))}
+      </div>
+      <p className={missing ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{note}</p>
+    </fieldset>
+  )
+}
+
 function UgcFillPanel({
   nodes,
   onPatch,
@@ -1622,6 +1744,7 @@ function UgcFillPanel({
   const [pageUrl, setPageUrl] = useState('')
   const [reading, setReading] = useState(false)
   const [pageError, setPageError] = useState<string | null>(null)
+  const [sizeMissing, setSizeMissing] = useState(false)
 
   async function addImage(target: PowerStudioNode | undefined, slot: 'person' | 'product', file: File) {
     if (!target) return
@@ -1673,15 +1796,32 @@ function UgcFillPanel({
         brief?: UgcAdBrief
         productPhotoUrl?: string | null
         productPhotoError?: string | null
+        productSize?: ProductSize | null
       } | null
       if (!response.ok || !body?.brief) {
         setPageError(body?.error || 'That page could not be read.')
         return
       }
-      if (productNode && body.productPhotoUrl) {
-        onPatch(productNode.id, { previewUrl: body.productPhotoUrl, status: 'done' })
-      } else if (body.productPhotoError) {
-        setPageError(body.productPhotoError)
+      const productSize = body.productSize ?? null
+      const productName = typeof body.brief.productName === 'string'
+        ? body.brief.productName.replace(/\s+/g, ' ').trim().slice(0, 120)
+        : ''
+      if (productNode) {
+        const options = withProductSizeOptions(productNode.data.options, productSize)
+        // The Scale chart picks worn vs floor from the name. A backpack with no name stands on the floor.
+        if (productName) options.productName = productName
+        // ENG-1194 — a link with no photo clears the last product's, so the ad is never made with the wrong item.
+        onPatch(productNode.id, body.productPhotoUrl
+          ? { previewUrl: body.productPhotoUrl, status: 'done', options }
+          : { previewUrl: null, status: 'idle', options })
+        setSizeMissing(!productSize)
+      }
+      if (productName) {
+        const chart = nodes.find(node => node.data.catalogId === SCALE_CHART_CATALOG_ID)
+        if (chart) onPatch(chart.id, { options: { ...chart.data.options, productName } })
+      }
+      if (!body.productPhotoUrl) {
+        setPageError(body.productPhotoError || 'This page has no product photo we can save. Upload a product photo instead.')
       }
       if (prompt && body.brief.prompt) onPatch(prompt.id, { text: body.brief.prompt })
     } catch {
@@ -1767,6 +1907,17 @@ function UgcFillPanel({
         </div>
         {pageError ? <p className="text-xs text-destructive">{pageError}</p> : null}
       </div>
+
+      {productNode ? (
+        <ProductSizeFields
+          size={productSizeFromOptions(productNode.data.options)}
+          missing={sizeMissing}
+          onChange={size => {
+            setSizeMissing(false)
+            onPatch(productNode.id, { options: withProductSizeOptions(productNode.data.options, size) })
+          }}
+        />
+      ) : null}
 
       <div className="flex flex-col gap-1.5">
         <label className="flex flex-col gap-1.5">
@@ -2149,7 +2300,7 @@ function TidyOverlapsOnce({
     const next = resolveBlockOverlaps(api.getNodes())
     if (!next) return
     onMove(next)
-    window.requestAnimationFrame(() => void api.fitView({ padding: 0.2 }))
+    window.requestAnimationFrame(() => void api.fitView(FIT_VIEW_OPTIONS))
   }, [api, initialized, onMove])
   return null
 }
@@ -2244,6 +2395,10 @@ export function PowerStudioCanvas({
   const ignoreNextPaneClickRef = useRef(false)
 
   const selected = useMemo(() => nodes.find(node => node.id === selectedId) ?? null, [nodes, selectedId])
+  const selectedCanEdit = selected?.data.kind === 'videoGen'
+    && canvasCanEditClip(selected.data.modelId, selected.data.catalogId, selected.data.options, referenceVideoWired(selected.id, nodes, edges))
+  const selectedEditing = selected != null && selectedCanEdit
+    && seedanceEditState(selected.data.options, resolvePromptForNode(selected.id, nodes, edges), true).on
   const railCollapsed = selectedId != null && !railPinnedOpen
   useEffect(() => {
     setRailPinnedOpen(false)
@@ -2347,9 +2502,35 @@ export function PowerStudioCanvas({
     [kindById, nodes],
   )
 
+  function wiredReferenceVideoCount(targetId: string, replacingHandle: string | null | undefined): number {
+    return edges.filter(edge => {
+      if (edge.target !== targetId || !isReferenceHandle(edge.targetHandle)) return false
+      if (replacingHandle && edge.targetHandle === replacingHandle) return false
+      const source = nodes.find(node => node.id === edge.source)
+      return Boolean(source && NODE_OUTPUT_KIND[source.data.kind] === 'video')
+    }).length
+  }
+
   const onConnect = useCallback(
     (connection: Connection) => {
       if (!isValidConnection(connection)) return
+      const target = nodes.find(node => node.id === connection.target)
+      const source = nodes.find(node => node.id === connection.source)
+      if (
+        target &&
+        source &&
+        NODE_OUTPUT_KIND[source.data.kind] === 'video' &&
+        isReferenceHandle(connection.targetHandle)
+      ) {
+        const message = referenceVideoLimitMessage(
+          target.data.modelId,
+          wiredReferenceVideoCount(connection.target ?? '', connection.targetHandle),
+        )
+        if (message) {
+          toast.error(message)
+          return
+        }
+      }
       setEdges(prev => {
         const withoutSameHandle = prev.filter(
           edge =>
@@ -2364,7 +2545,7 @@ export function PowerStudioCanvas({
         )
       })
     },
-    [isValidConnection],
+    [edges, isValidConnection, nodes],
   )
 
   const patchNode = useCallback((id: string, partial: Partial<PowerNodeData>) => {
@@ -2419,6 +2600,32 @@ export function PowerStudioCanvas({
     addCatalogEntry(catalogAdd.entry)
   }, [catalogAdd])
 
+  const scaleChartHint = findScaleChartHint(nodes, edges)
+
+  /** ENG-1191 — the hint's button: put a Scale chart between the product photo and the video. */
+  function addScaleChartFromHint() {
+    const entry = findCatalogEntry(SCALE_CHART_CATALOG_ID)
+    const hint = scaleChartHint
+    const product = hint ? nodes.find(node => node.id === hint.productId) : null
+    const video = hint ? nodes.find(node => node.id === hint.videoId) : null
+    if (!entry || !hint || !product || !video) return
+    const position = { x: (product.position.x + video.position.x) / 2, y: product.position.y }
+    const node = createNodeFromEntry(entry, position, nodes.map(n => n.id))
+    const productName = product.data.options.productName
+    if (typeof productName === 'string' && productName.trim()) node.data.options = { productName }
+    const wired = wireScaleChart(hint, node.id, [...nodes, node], edges)
+    placeNewNode(node)
+    setEdges(wired.edges)
+    patchNode(video.id, { referenceSlotCount: wired.videoSlotCount })
+    setSelectedId(node.id)
+  }
+
+  function dismissScaleChartHint() {
+    const product = scaleChartHint ? nodes.find(node => node.id === scaleChartHint.productId) : null
+    if (!product) return
+    patchNode(product.id, { options: { ...product.data.options, [SCALE_CHART_HINT_DISMISSED]: true } })
+  }
+
   function addPortSource(
     entry: CatalogEntry,
     targetId: string,
@@ -2453,6 +2660,16 @@ export function PowerStudioCanvas({
     if (port && !port.accept.includes(out)) {
       toast.error('That option cannot wire into this input')
       return
+    }
+    if (out === 'video' && isReferenceHandle(handleId)) {
+      const message = referenceVideoLimitMessage(
+        target.data.modelId,
+        wiredReferenceVideoCount(targetId, handleId),
+      )
+      if (message) {
+        toast.error(message)
+        return
+      }
     }
     placeNewNode(node)
     setEdges(prev => [
@@ -2663,8 +2880,9 @@ export function PowerStudioCanvas({
         toast.error(result.message)
         return
       }
-      const versions = [{ generationId: result.generationId, url: result.imageUrl }]
+      const versions = result.images.map(image => ({ generationId: image.generationId, url: image.url }))
       const { runs, activeRunId } = prependOutputRun(target.data.outputRuns ?? [], versions)
+      const drawn = resolved.request.scaleChart
       patchNode(nodeId, {
         status: 'done',
         previewUrl: result.imageUrl,
@@ -2673,6 +2891,10 @@ export function PowerStudioCanvas({
         outputRuns: runs,
         activeOutputRunId: activeRunId,
         runStartedAt: null,
+        // ENG-1191 — keep what the chart drew on the block, so the video's reference line matches it.
+        ...(drawn
+          ? { options: { ...withProductSizeOptions(target.data.options, drawn.size), productName: drawn.productName } }
+          : {}),
       })
       toast.success('Image ready', {
         description: 'This take is in Library too.',
@@ -2709,7 +2931,9 @@ export function PowerStudioCanvas({
       for (const source of wiredMediaSources(nodeId, workingNodes, edges, 'video')) {
         if (source.durationSec != null) continue
         if (source.url.startsWith('blob:')) continue
-        const measured = await readVideoDurationSecFromUrl(source.url)
+        const sourceNode = workingNodes.find(node => node.id === source.sourceId)
+        const measured =
+          (await readVideoDurationSecFromUrl(source.url)) ?? (sourceNode ? requestedClipDurationSec(sourceNode.data) : null)
         if (measured == null) continue
         durationPatches.set(source.sourceId, measured)
         patchNode(source.sourceId, { durationSec: measured })
@@ -2761,13 +2985,16 @@ export function PowerStudioCanvas({
           })
           return
         }
+        // Seedance read the prompt as an edit: turn Edit on so Try again sends the clip's length.
+        const refusedAsEdit = isSeedanceEditRefusal(result.message)
         patchNode(nodeId, {
           status: target.data.outputVersions.length > 0 ? 'done' : 'error',
           pendingGenerationIds: [],
           runStartedAt: null,
           runProblem: target.data.outputVersions.length > 0 ? null : 'failed',
+          ...(refusedAsEdit ? { options: { ...target.data.options, editTask: true, editTaskSource: 'seedance' } } : {}),
         })
-        toast.error(result.message)
+        toast.error(refusedAsEdit ? SEEDANCE_EDIT_REFUSAL_TOAST : result.message)
         return
       }
       const versions = result.versions
@@ -2828,13 +3055,15 @@ export function PowerStudioCanvas({
           if (!result.ok) {
             const keepDone =
               result.code !== 'lost' && (priorRuns.length > 0 || (node.data.outputVersions?.length ?? 0) > 0)
+            const refusedAsEdit = result.code !== 'lost' && isSeedanceEditRefusal(result.message)
             patchNode(nodeId, {
               status: keepDone ? 'done' : 'error',
               pendingGenerationIds: [],
               runStartedAt: null,
               runProblem: keepDone ? null : result.code === 'lost' ? 'lost' : 'failed',
+              ...(refusedAsEdit ? { options: { ...node.data.options, editTask: true, editTaskSource: 'seedance' } } : {}),
             })
-            if (result.code !== 'lost') toast.error(result.message)
+            if (result.code !== 'lost') toast.error(refusedAsEdit ? SEEDANCE_EDIT_REFUSAL_TOAST : result.message)
             return
           }
           const versions = result.versions
@@ -3040,6 +3269,34 @@ export function PowerStudioCanvas({
             </p>
           </div>
         ) : null}
+        {scaleChartHint && !onRequestRun ? (
+          <div
+            className="m-3 flex flex-wrap items-center gap-2 rounded-card border border-border bg-card px-3 py-2 text-sm text-foreground"
+            aria-label="Scale chart hint"
+          >
+            <p className="min-w-0 flex-1">
+              Keep the {(() => {
+                const name = nodes.find(node => node.id === scaleChartHint.productId)?.data.options.productName
+                return typeof name === 'string' && name.trim() ? name.trim() : 'product'
+              })()} its real size?{' '}
+              <span className="text-muted-foreground">A Scale chart shows the video how big it is next to the person.</span>
+            </p>
+            <button
+              type="button"
+              className="rounded-control bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+              onClick={addScaleChartFromHint}
+            >
+              Add Scale chart
+            </button>
+            <button
+              type="button"
+              className="rounded-control px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground"
+              onClick={dismissScaleChartHint}
+            >
+              Not now
+            </button>
+          </div>
+        ) : null}
         <div
           ref={paneRef}
           className="theme-creator theme-a47 isolate bg-stage text-stage-foreground relative min-h-[22rem] min-w-0 flex-1 overflow-hidden lg:min-h-0"
@@ -3090,7 +3347,7 @@ export function PowerStudioCanvas({
                       setMenu({ screen, flow })
                     }}
                     fitView
-                    fitViewOptions={{ padding: 0.2 }}
+                    fitViewOptions={FIT_VIEW_OPTIONS}
                     proOptions={{ hideAttribution: true }}
                     deleteKeyCode={['Backspace', 'Delete']}
                     multiSelectionKeyCode="Shift"
@@ -3098,6 +3355,8 @@ export function PowerStudioCanvas({
                     elementsSelectable
                     snapToGrid
                     snapGrid={SNAP_GRID}
+                    // A hovered or selected block sits above its neighbours so its port names are never covered.
+                    className="[&_.react-flow\_\_node:hover]:!z-[1000] [&_.react-flow\_\_node.selected]:!z-[999]"
                   >
                     <Controls
                       showInteractive={false}
@@ -3250,7 +3509,7 @@ export function PowerStudioCanvas({
               </div>
             ) : null}
             {(selected.data.kind === 'prompt' ||
-              selected.data.kind === 'imageGen' ||
+              (selected.data.kind === 'imageGen' && !isScaleChartData(selected.data)) ||
               selected.data.kind === 'videoGen') && (
               <div className="grid gap-1 text-sm">
                 {(() => {
@@ -3409,11 +3668,62 @@ export function PowerStudioCanvas({
                 }}
               />
             ) : null}
+            {(() => {
+              if (!selectedCanEdit) return null
+              const prompt = resolvePromptForNode(selected.id, nodes, edges)
+              const edit = seedanceEditState(selected.data.options, prompt, true)
+              const clipSeconds = wiredVideoDurationSec(selected.id, nodes, edges)
+              const follows = `Length and shape follow the clip${clipSeconds != null ? ` (${Math.round(clipSeconds * 10) / 10} s)` : ''}.`
+              const note = edit.on
+                ? edit.why === 'prompt'
+                  ? `On because your prompt starts with "Edit". ${follows}`
+                  : edit.why === 'seedance'
+                    ? `On because Seedance read your prompt as an edit. ${follows}`
+                    : `Changes the wired clip. ${follows}`
+                : readsAsSeedanceEdit(prompt)
+                  ? 'Off. Your prompt starts with "Edit", so Seedance will treat it as an edit. Turn this on, or reword the prompt.'
+                  : 'Off: the clip is a reference for a new video.'
+              const decided = edit.why === 'user' || edit.why === 'seedance'
+              return (
+                <div className="grid gap-1 text-sm">
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Edit the clip</span>
+                    <input
+                      type="checkbox"
+                      aria-label="Edit the clip"
+                      className="h-4 w-4 accent-primary"
+                      checked={edit.on}
+                      onChange={event =>
+                        patchNode(selected.id, {
+                          options: { ...selected.data.options, editTask: event.target.checked, editTaskSource: 'user' },
+                        })
+                      }
+                    />
+                  </label>
+                  <span className="text-xs text-muted-foreground">{note}</span>
+                  {decided ? (
+                    <button
+                      type="button"
+                      className="w-fit text-xs font-medium text-primary hover:underline"
+                      onClick={() => {
+                        const next = { ...selected.data.options }
+                        delete next.editTask
+                        delete next.editTaskSource
+                        patchNode(selected.id, { options: next })
+                      }}
+                    >
+                      Let the prompt decide
+                    </button>
+                  ) : null}
+                </div>
+              )
+            })()}
             {selected.data.kind === 'videoGen' && selected.data.modelId ? (
               <VideoOptionFields
                 modelId={selected.data.modelId}
                 options={selected.data.options}
                 onChange={patchSelectedOption}
+                editing={selectedEditing}
                 hasStartFrame={edges.some(
                   edge =>
                     edge.target === selected.id &&
@@ -3441,12 +3751,13 @@ export function PowerStudioCanvas({
                     const source = nodes.find(node => node.id === edge.source)
                     return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
                   })
-                  const duration =
-                    typeof selected.data.options.duration === 'number' ? selected.data.options.duration : 5
+                  const duration = selectedEditing
+                    ? seedanceChargedSeconds(undefined, { duration: -1 })
+                    : seedanceChargedSeconds(undefined, { duration: selected.data.options.duration })
                   const credits = calculateSeedance25ReservationCredits(
                     duration,
                     wired ? 'with-reference-video' : 'without-reference-video',
-                    wired ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+                    wired ? seedanceReferenceVideoHoldSeconds('seedance-2-5') : 0,
                     '1080p',
                   )
                   return {
@@ -3457,7 +3768,13 @@ export function PowerStudioCanvas({
                 })()}
               />
             ) : null}
-            {selected.data.kind === 'imageGen' && selected.data.modelId ? (
+            {isScaleChartData(selected.data) ? (
+              <ScaleChartFields
+                options={selected.data.options}
+                productOptions={scaleChartProductOptions(selected.id, nodes, edges)}
+                onChange={next => patchNode(selected.id, { options: next })}
+              />
+            ) : selected.data.kind === 'imageGen' && selected.data.modelId ? (
               <ImageOptionFields
                 modelId={selected.data.modelId}
                 options={selected.data.options}
@@ -3472,11 +3789,11 @@ export function PowerStudioCanvas({
                 const source = nodes.find(node => node.id === edge.source)
                 return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
               })
-              const sourceSeconds = selected.data.options.extendTask === true
+              const sourceSeconds = selectedEditing || selected.data.options.extendTask === true
                 || (selected.data.modelId != null && isGenjutsuModel(selected.data.modelId))
                 ? wiredVideoDurationSec(selected.id, nodes, edges)
                 : null
-              const credits = estimateRunCredits(selected.data, { hasWiredVideo, sourceSeconds })
+              const credits = estimateRunCredits(selected.data, { hasWiredVideo, sourceSeconds, editing: selectedEditing })
               if (!credits) return null
               const isImage = selected.data.kind === 'imageGen'
               const isVideo = selected.data.kind === 'videoGen'

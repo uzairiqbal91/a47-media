@@ -62,6 +62,9 @@ const READ_FAILURES: Record<string, string> = {
   unsupported_target: 'That link cannot be read as a product page.',
   empty_video: 'That link is a video with no words we can read.',
   safety_blocked: 'That page could not be read.',
+  blocked_both_readers: 'That shop blocks our reader, and the backup reader could not open it either. Upload a product photo instead.',
+  backup_read_unfinished: 'That shop blocks our reader, and the backup read did not finish in time. Try again in a minute.',
+  barrier_page: 'That page showed a sign-in or robot check instead of the product.',
 }
 
 export function ugcReadFailureMessage(reason: string): string {

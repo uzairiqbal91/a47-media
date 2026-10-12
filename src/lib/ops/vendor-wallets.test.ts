@@ -8,9 +8,11 @@ import {
   probeVendorAuth,
   readApifyWallet,
   readFalWallet,
+  readMonidWallet,
   readOpenRouterWallet,
   readVideoConcurrency,
   walletMentionLine,
+  walletRunbook,
   type VideoConcurrencySnapshot,
 } from './vendor-wallets'
 
@@ -126,6 +128,18 @@ describe('dailyBurnFromTopup', () => {
   it('divides spend since the top-up date by elapsed days', () => {
     const burn = dailyBurnFromTopup(195.04, 200, '2026-09-16T00:00:00.000Z', new Date('2026-09-21T00:00:00.000Z'))
     expect(burn).toBeCloseTo(0.992, 2)
+  })
+
+  it('does not extrapolate a same-day top-up into a daily burn', () => {
+    const now = new Date('2026-10-08T12:00:00.000Z')
+    expect(dailyBurnFromTopup(90, 100, '2026-10-08T10:00:00.000Z', now)).toBeNull()
+    expect(evaluatePrepaid({ remaining: 90, lastTopup: 100, dailyBurn: null }).level).toBe('ok')
+  })
+
+  it('starts the burn clock once a full day has passed', () => {
+    const burn = dailyBurnFromTopup(90, 100, '2026-10-07T12:00:00.000Z', new Date('2026-10-08T12:00:00.000Z'))
+    expect(burn).toBeCloseTo(10, 5)
+    expect(evaluatePrepaid({ remaining: 90, lastTopup: 100, dailyBurn: burn }).level).toBe('ok')
   })
 })
 
@@ -272,6 +286,17 @@ describe('walletMentionLine', () => {
 describe('alarmKey', () => {
   it('uses static keys so a daily cron cannot mint a new ticket every morning', () => {
     expect(alarmKey('fal', 'warn').dedupeKey).toBe('vendor_wallet:fal:warn')
+    expect(alarmKey('monid', 'warn').dedupeKey).toBe('vendor_wallet:monid:warn')
+  })
+})
+
+describe('walletRunbook', () => {
+  it('names who tops up Apify vs Monid', () => {
+    const runbook = walletRunbook()
+    expect(runbook).toContain('Apify')
+    expect(runbook).toContain('console.apify.com')
+    expect(runbook).toContain('Monid')
+    expect(runbook).toContain('app.monid.ai')
   })
 })
 
@@ -304,5 +329,86 @@ describe('readApifyWallet (ENG-1148)', () => {
     process.env.APIFY_TOKEN = 'bad'
     expect(await readApifyWallet(async () => ({ status: 401, json: {} }))).toMatchObject({ ok: false, reason: 'forbidden' })
     expect(await readApifyWallet(async () => ({ status: 200, json: { data: {} } }))).toMatchObject({ ok: false, reason: 'parse' })
+  })
+})
+
+describe('readMonidWallet (ENG-1159)', () => {
+  const originalKey = process.env.MONID_API_KEY
+  const originalBase = process.env.MONID_API_BASE_URL
+  const originalTopup = process.env.MONID_LAST_TOPUP_USD
+  const originalTopupAt = process.env.MONID_LAST_TOPUP_AT
+
+  afterEach(() => {
+    if (originalKey === undefined) delete process.env.MONID_API_KEY
+    else process.env.MONID_API_KEY = originalKey
+    if (originalBase === undefined) delete process.env.MONID_API_BASE_URL
+    else process.env.MONID_API_BASE_URL = originalBase
+    if (originalTopup === undefined) delete process.env.MONID_LAST_TOPUP_USD
+    else process.env.MONID_LAST_TOPUP_USD = originalTopup
+    if (originalTopupAt === undefined) delete process.env.MONID_LAST_TOPUP_AT
+    else process.env.MONID_LAST_TOPUP_AT = originalTopupAt
+  })
+
+  it('reads balance.value and scores remaining against the last Stripe top-up', async () => {
+    process.env.MONID_API_KEY = 'monid-key'
+    delete process.env.MONID_LAST_TOPUP_USD
+    delete process.env.MONID_LAST_TOPUP_AT
+    const read = await readMonidWallet(async (url, headers) => {
+      expect(headers.Authorization).toBe('Bearer monid-key')
+      expect(headers['X-Monid-Client']).toBe('a47-newsroom')
+      if (url.endsWith('/v1/wallet/balance')) {
+        expect(url).toBe('https://api.monid.ai/v1/wallet/balance')
+        return { status: 200, json: { balance: { value: 2, currency: 'USD' } } }
+      }
+      expect(url).toBe('https://api.monid.ai/v1/wallet/activities?limit=25')
+      return {
+        status: 200,
+        json: {
+          items: [{ id: 'act_1', type: 'Top-Up', amount: 10, currency: 'USD', createdAt: '2026-08-29T00:00:00.000Z' }],
+          cursor: null,
+        },
+      }
+    }, new Date('2026-10-08T00:00:00.000Z'))
+    expect(read).toMatchObject({ ok: true, provider: 'monid', remaining: 2, lastTopup: 10 })
+    expect((read as { dailyBurn: number }).dailyBurn).toBeCloseTo(0.2, 2)
+    const ok = read as { remaining: number; lastTopup: number; dailyBurn: number }
+    expect(evaluatePrepaid(ok).level).toBe('warn')
+  })
+
+  it('a same-day top-up with a small spend stays healthy on percent, not a false critical', async () => {
+    process.env.MONID_API_KEY = 'monid-key'
+    delete process.env.MONID_LAST_TOPUP_USD
+    delete process.env.MONID_LAST_TOPUP_AT
+    const read = await readMonidWallet(async (url) => {
+      if (url.includes('/balance')) return { status: 200, json: { balance: { value: 90, currency: 'USD' } } }
+      return {
+        status: 200,
+        json: { items: [{ type: 'Top-Up', amount: 100, currency: 'USD', createdAt: '2026-10-08T10:00:00.000Z' }] },
+      }
+    }, new Date('2026-10-08T12:00:00.000Z'))
+    expect(read).toMatchObject({ ok: true, remaining: 90, lastTopup: 100, dailyBurn: null })
+    if (!read.ok) return
+    expect(evaluatePrepaid({ remaining: read.remaining, lastTopup: read.lastTopup, dailyBurn: read.dailyBurn }).level).toBe('ok')
+  })
+
+  it('a 402 on balance is remaining 0 (critical), never a healthy skip', async () => {
+    process.env.MONID_API_KEY = 'monid-key'
+    const read = await readMonidWallet(async (url) => {
+      if (url.includes('/balance')) return { status: 402, json: { code: 402, message: 'Payment required' } }
+      return { status: 200, json: { items: [] } }
+    })
+    expect(read).toMatchObject({ ok: true, provider: 'monid', remaining: 0 })
+    expect(evaluatePrepaid({ remaining: 0, lastTopup: null, dailyBurn: null }).level).toBe('critical')
+  })
+
+  it('a missing or rejected key is reported, never read as plenty', async () => {
+    delete process.env.MONID_API_KEY
+    expect(await readMonidWallet(async () => ({ status: 200, json: {} }))).toMatchObject({ ok: false, reason: 'missing_key' })
+    process.env.MONID_API_KEY = 'bad'
+    expect(await readMonidWallet(async () => ({ status: 401, json: {} }))).toMatchObject({ ok: false, reason: 'forbidden' })
+    expect(await readMonidWallet(async (url) => {
+      if (url.includes('/balance')) return { status: 200, json: { balance: {} } }
+      return { status: 200, json: { items: [] } }
+    })).toMatchObject({ ok: false, reason: 'parse' })
   })
 })

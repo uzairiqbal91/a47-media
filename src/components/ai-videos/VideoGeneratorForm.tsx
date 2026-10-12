@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import { uploadVideoReferenceFile } from './VideoReferenceUploader'
@@ -1310,10 +1310,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const seedance25Tier = selectedModelId === 'seedance-2-5'
     ? classifySeedance25InputTier(seedance25References)
     : undefined
-  const seedance25ReferenceSeconds = seedance25References.reduce(
-    (sum, reference) => reference.role === 'reference_video' ? sum + (reference.durationSec ?? 0) : sum,
-    0,
-  )
+  // The server holds the model's clip cap, not the measured length (ENG-1193); show the same.
+  const seedance25ReferenceSeconds = seedance25Tier === 'with-reference-video'
+    ? seedanceReferenceVideoHoldSeconds(selectedModelId)
+    : 0
   const genjutsuBilled = isGenjutsu && genjutsuVideoDurationSec != null
     ? genjutsuBillableSeconds(genjutsuVideoDurationSec)
     : null
@@ -1331,7 +1331,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         estimateDurationSec,
         resolution,
         hasSeedanceVideoInput
-          ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS
+          ? seedanceReferenceVideoHoldSeconds(selectedModelId)
           : hasWan3VideoInput
             ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS
             : 0,
@@ -1457,6 +1457,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             onModeChange={setS2Mode}
             allowedModes={minimaxH3Modes}
             videoLimits={isMinimaxH3 ? 'duration' : 'seedance'}
+            referenceLimits={seedanceReferenceLimits(selectedModelId)}
             disabled={isSubmitting}
             tabs
           />
@@ -1736,6 +1737,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             onModeChange={setS2Mode}
             allowedModes={minimaxH3Modes}
             videoLimits={isMinimaxH3 ? 'duration' : 'seedance'}
+            referenceLimits={seedanceReferenceLimits(selectedModelId)}
             disabled={isSubmitting}
           />
         )}

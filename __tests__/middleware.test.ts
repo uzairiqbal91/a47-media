@@ -123,7 +123,7 @@ describe('middleware — signed-in visitors bounce off the marketing homepage', 
 
   it('leaves the other marketing pages alone for a signed-in visitor', async () => {
     signedIn()
-    for (const path of ['/how-it-works', '/company', '/customers', '/contact']) {
+    for (const path of ['/about-us', '/contact', '/terms-of-service']) {
       const res = await middleware(req(`https://a47media.com${path}`))
       expect(res.headers.get('location'), `${path} must not redirect`).toBeNull()
     }

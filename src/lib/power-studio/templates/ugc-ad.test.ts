@@ -16,11 +16,11 @@ describe('UGC Ad template seed', () => {
     const parsed = parseGraphStateInput(UGC_AD_GRAPH_STATE)
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
-    expect(parsed.state.nodes).toHaveLength(4)
-    expect(parsed.state.edges).toHaveLength(3)
+    expect(parsed.state.nodes).toHaveLength(5)
+    expect(parsed.state.edges).toHaveLength(6)
   })
 
-  it('wires person → ref-1, product → ref-2, prompt → text on Seedance', () => {
+  it('wires person → ref-1, Scale chart → ref-2, product → ref-3, prompt → text on Seedance', () => {
     const graph = buildUgcAdGraphState()
     const kinds = Object.fromEntries(graph.nodes.map(n => [n.id, n.data.kind]))
     expect(kinds).toMatchObject({
@@ -45,7 +45,7 @@ describe('UGC Ad template seed', () => {
 
     const video = graph.nodes.find(n => n.id === 'videoGen-ugc')!
     expect(video.data.modelId).toBe('seedance-2-5')
-    expect(video.data.referenceSlotCount).toBe(2)
+    expect(video.data.referenceSlotCount).toBe(3)
     expect(video.data.options).toMatchObject({
       ratio: '9:16',
       duration: 12,
@@ -67,13 +67,37 @@ describe('UGC Ad template seed', () => {
           targetHandle: 'ref-1',
         }),
         expect.objectContaining({
-          source: 'uploadImage-product',
+          source: 'imageGen-scale-chart',
           target: 'videoGen-ugc',
           sourceHandle: 'image',
           targetHandle: 'ref-2',
         }),
+        expect.objectContaining({
+          source: 'uploadImage-product',
+          target: 'videoGen-ugc',
+          sourceHandle: 'image',
+          targetHandle: 'ref-3',
+        }),
       ]),
     )
+  })
+
+  it('places the Scale chart with the person and product wired in (ENG-1191)', () => {
+    const graph = buildUgcAdGraphState()
+    const chart = graph.nodes.find(n => n.id === 'imageGen-scale-chart')!
+    expect(chart.data).toMatchObject({ kind: 'imageGen', catalogId: 'image-scale-chart', modelId: 'gpt-image-2.5-sunburst', referenceSlotCount: 2 })
+    expect(graph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ source: 'uploadImage-person', target: 'imageGen-scale-chart', targetHandle: 'ref-1' }),
+        expect.objectContaining({ source: 'uploadImage-product', target: 'imageGen-scale-chart', targetHandle: 'ref-2' }),
+      ]),
+    )
+    expect(graph.edges.some(e => e.source === 'uploadImage-product' && e.targetHandle === 'ref-2' && e.target === 'videoGen-ugc')).toBe(false)
+  })
+
+  it('gives the Scale chart the product name from the page', () => {
+    const graph = createProjectFromUgcSnapshot({ productName: ' UA Triumph Campus Backpack ' })
+    expect(graph.nodes.find(n => n.id === 'imageGen-scale-chart')!.data.options.productName).toBe('UA Triumph Campus Backpack')
   })
 
   it('seeds locked UGC prompt shape with @Image 1 / @Image 2', () => {
@@ -104,5 +128,15 @@ describe('UGC Ad template seed', () => {
     expect(product.data.previewUrl).toBe('https://cdn.example/product.png')
     expect(prompt.data.text).toBe('custom prompt')
     expect(video.data.options.duration).toBe(10)
+  })
+
+  it('createProjectFromUgcSnapshot keeps the product size on the product block (ENG-1188)', () => {
+    const graph = createProjectFromUgcSnapshot({
+      productPreviewUrl: 'https://cdn.example/product.png',
+      productSize: { heightCm: 46.5, widthCm: 29, depthCm: 17.5, source: 'text' },
+    })
+    const product = graph.nodes.find(n => n.id === 'uploadImage-product')!
+    expect(product.data.options).toMatchObject({ heightCm: 46.5, widthCm: 29, depthCm: 17.5, sizeSource: 'text' })
+    expect(createProjectFromUgcSnapshot({}).nodes.find(n => n.id === 'uploadImage-product')!.data.options).not.toHaveProperty('heightCm')
   })
 })

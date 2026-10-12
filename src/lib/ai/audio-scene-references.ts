@@ -133,6 +133,18 @@ export async function listAudioSceneReferences(userId: string, query: string): P
   return listAudioSceneReferencesForAuthenticatedActor(userId, query)
 }
 
+/** The caller has authenticated the actor; return only the requested, still available identities. */
+export async function availableAudioSceneReferenceKeys(service: Service, userId: string, keys: string[]): Promise<string[]> {
+  const available = await Promise.all(keys.map(async key => {
+    const match = /^(stock-voice|cloned-voice|upload|voiceover|sound-scene):([a-zA-Z0-9-]+)$/.exec(key)
+    if (!match) return null
+    const kind = match[1] as AudioSceneReferenceKind
+    const { data, error } = await sourceQuery(service, userId, kind).eq(kind === 'stock-voice' ? 'slug' : 'id', match[2]).maybeSingle()
+    return !error && data && resolveRow(data as unknown as Row, userId, kind) ? key : null
+  }))
+  return available.filter((key): key is string => key !== null)
+}
+
 /**
  * Call only from a request boundary that has already authenticated this human actor.
  * Row ownership and storage-path validation remain enforced below; the service client

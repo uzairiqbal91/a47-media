@@ -42,8 +42,10 @@ import {
   observeSoleCompletions,
   stepRepliedAndCompleted,
   holdPieceToolsUntilAsked,
+  carryOperatorAnswersIntoPipeline,
   QUESTIONS_FIRST_COMPLETION_HOLD,
   QUESTIONS_FIRST_HOLD,
+  FORMAT_MISSING_HOLD,
   TOOLS_ALLOWED_BEFORE_THE_ASK,
   type WorkflowAgentStep,
   type ProductionAgentRuntime,
@@ -2316,7 +2318,7 @@ describe('ENG-1004 questions first', () => {
   function toolSet() {
     const calls: string[] = []
     const tool = (name: string) => ({
-      execute: vi.fn(async (..._args: unknown[]) => {
+      execute: vi.fn(async (..._args: unknown[]): Promise<{ success: boolean; data: Record<string, unknown> }> => {
         calls.push(name)
         return { success: true, data: { tool: name } }
       }),
@@ -2401,6 +2403,34 @@ describe('ENG-1004 questions first', () => {
     await held.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
     await held.complete_task.execute({ summary: 'done' }, { toolCallId: 'c-1' })
     expect(calls).toEqual(['ask_operator', 'complete_task'])
+  })
+
+  it('ENG-1205: puts the pick on generate_full_pipeline even when the hold is not armed', async () => {
+    const { tools } = toolSet()
+    const pick = 'The operator answered your questions:\n- Who should this article speak to? — Writers using AI for drafts'
+    tools.ask_operator.execute.mockResolvedValueOnce({ success: true, data: { answers: pick, skipped: false } })
+    const wrapped = carryOperatorAnswersIntoPipeline(tools)
+
+    await wrapped.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
+    await wrapped.generate_full_pipeline.execute(
+      { modality: 'text', text_kind: 'article', format_description: 'a short article' },
+      { toolCallId: 'gen-1' },
+    )
+
+    expect(tools.generate_full_pipeline.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modality: 'text',
+        instructions: expect.stringContaining('Writers using AI for drafts'),
+      }),
+      { toolCallId: 'gen-1' },
+    )
+  })
+
+  it('uses the format-missing hold copy when that is the reason the turn is armed', async () => {
+    const { tools } = toolSet()
+    const held = holdPieceToolsUntilAsked(tools, true, { hold: FORMAT_MISSING_HOLD })
+    await expect(held.generate_full_pipeline.execute({ modality: 'text' }, { toolCallId: 'gen-1' }))
+      .resolves.toEqual({ success: false, error: FORMAT_MISSING_HOLD })
   })
 
   it('holds every registered tool outside the look-only allow list, including every generation tool', () => {

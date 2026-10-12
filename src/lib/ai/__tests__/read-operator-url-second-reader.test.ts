@@ -55,7 +55,7 @@ beforeEach(() => {
 })
 
 describe('ENG-998 — a bot-walled pasted page is read by the second reader', () => {
-  it.each([401, 403, 429])('a %i is read again through the second reader, and the source says so', async (status) => {
+  it.each([401, 403, 418, 429])('a %i is read again through the second reader, and the source says so', async (status) => {
     directAnswers(status)
     const second = reader({ kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ })
     const read = await readOperatorUrl(URL_, { blockedPageReader: second })
@@ -184,9 +184,17 @@ describe('ENG-998 — what does NOT start the second reader', () => {
   it('a FOLLOWED destination (search-class trust) never spends the second reader', async () => {
     directAnswers(403)
     const second = reader({ kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ })
-    const read = await readOperatorUrl(URL_, { blockedPageReader: second, trust: 'search' })
+    const read = await readOperatorUrl(URL_, { blockedPageReader: second, trust: 'search', noFollow: true })
     expect(second.read).not.toHaveBeenCalled()
     expect(read.ok).toBe(false)
+  })
+
+  it('a top-level search-class read whose caller passes a reader (the UGC product link) uses it', async () => {
+    directAnswers(418)
+    const second = reader({ kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ })
+    const read = await readOperatorUrl(URL_, { blockedPageReader: second, trust: 'search' })
+    expect(second.read).toHaveBeenCalledTimes(1)
+    expect(read.ok).toBe(true)
   })
 
   it('the batch reader passes the second reader through to each pasted URL', async () => {

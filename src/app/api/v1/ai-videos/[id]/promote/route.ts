@@ -7,7 +7,7 @@ import {
   SEEDANCE_25_1080P_POLICY_VERSION,
   type Seedance25InputTier,
 } from '@/lib/ai/seedance-2-5-pricing'
-import { referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from '@/lib/ai/seedance-draft'
+import { referenceVideoHoldSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from '@/lib/ai/seedance-draft'
 
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
 const LIVE_FINAL_STATUSES = ['pending', 'processing', 'downloading', 'completed']
@@ -76,7 +76,7 @@ export async function POST(
   const creditCost = calculateSeedance25ReservationCredits(
     duration,
     parent.billing_input_tier,
-    referenceVideoSeconds(options),
+    referenceVideoHoldSeconds(options),
     '1080p',
   )
   if (creditCost <= 0) {

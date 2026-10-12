@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Film, Loader2, Music, Upload, X as XIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 
 export interface ClientVideoReference {
   id: string
@@ -33,6 +34,8 @@ interface VideoReferenceUploaderProps {
   formatHint?: string
   /** `chips` is the current form. `grid` is the numbered New Direction tray. */
   presentation?: 'chips' | 'grid'
+  /** Count limits of the selected model (ENG-1193). Defaults to Seedance 2.0's, which Auto keeps. */
+  limits?: SeedanceReferenceLimits
 }
 
 export const REFERENCE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
@@ -40,9 +43,8 @@ export const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024
 const VIDEO_TYPES = ['video/mp4', 'video/quicktime']
 const AUDIO_TYPES = ['audio/mpeg', 'audio/wav', 'audio/x-wav']
 const ACCEPTED_TYPES = [...REFERENCE_IMAGE_TYPES, ...VIDEO_TYPES, ...AUDIO_TYPES].join(',')
-const MAX_COUNTS = { image: 9, video: 3, audio: 3 }
 const MAX_BYTES = { image: MAX_REFERENCE_IMAGE_BYTES, video: 50 * 1024 * 1024, audio: 15 * 1024 * 1024 }
-const MAX_TOTAL = 12
+const SEEDANCE_20_LIMITS = seedanceReferenceLimits('seedance-2-0')
 // Three video previews must fit the router's combined 512,000-character budget.
 const MAX_THUMBNAIL_CHARS = 160_000
 
@@ -191,7 +193,10 @@ export function VideoReferenceUploader({
   references, onChange, requireVisualCompanionForAudio, disabled, validateVideoMetadata, onUploadingChange,
   formatHint = 'IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
   presentation = 'chips',
+  limits = SEEDANCE_20_LIMITS,
 }: VideoReferenceUploaderProps) {
+  const maxTotal = limits.maxTotal
+  const maxCounts = { image: limits.maxImages, video: limits.maxVideos, audio: limits.maxAudio }
   const inputRef = useRef<HTMLInputElement>(null)
   const busy = useRef(false)
   const mounted = useRef(true)
@@ -207,10 +212,10 @@ export function VideoReferenceUploader({
   }, [])
 
   async function handleFiles(files: File[]) {
-    if (disabled || busy.current || references.length >= MAX_TOTAL || files.length === 0) return
+    if (disabled || busy.current || references.length >= maxTotal || files.length === 0) return
     busy.current = true
     onUploadingChange?.(true)
-    const toProcess = files.slice(0, MAX_TOTAL - references.length)
+    const toProcess = files.slice(0, maxTotal - references.length)
     setUploadingCount(toProcess.length)
     const newReferences: ClientVideoReference[] = []
     try {
@@ -221,8 +226,8 @@ export function VideoReferenceUploader({
           const type = fileCategory(file)
           if (!type) throw new Error(`Unsupported file type: ${file.name}`)
           const current = [...references, ...newReferences]
-          if (current.filter(ref => ref.type === type).length >= MAX_COUNTS[type]) {
-            throw new Error(`Maximum ${MAX_COUNTS[type]} ${type} files allowed`)
+          if (current.filter(ref => ref.type === type).length >= maxCounts[type]) {
+            throw new Error(`Maximum ${maxCounts[type]} ${type} files allowed`)
           }
           if (file.size > MAX_BYTES[type]) throw new Error(`${file.name} exceeds ${MAX_BYTES[type] / (1024 * 1024)}MB limit`)
           if (type === 'audio' && requireVisualCompanionForAudio && !current.some(ref => ref.type !== 'audio')) {
@@ -231,6 +236,14 @@ export function VideoReferenceUploader({
           const metadata = type === 'video' ? await inspectVideo(file) : undefined
           const validationError = metadata && validateVideoMetadata?.(metadata)
           if (validationError) throw new Error(validationError)
+          // Length rules belong to the caller. When they opted in, also stop a clip that
+          // pushes the combined length over the model's cap, including earlier files in this batch.
+          if (metadata && type === 'video' && validateVideoMetadata) {
+            const already = current.reduce((sum, ref) => ref.type === 'video' ? sum + (ref.durationSec ?? 0) : sum, 0)
+            if (already + metadata.duration > limits.maxTotalVideoSec) {
+              throw new Error(`Combined reference video duration must not exceed ${limits.maxTotalVideoSec} seconds`)
+            }
+          }
           if (!mounted.current) break
           const oversized = metadata != null && (metadata.width * metadata.height > 927_408 || Math.max(metadata.width, metadata.height) > 1280)
           if (mounted.current) setStatusLabel(oversized ? 'Resizing' : 'Uploading')
@@ -286,7 +299,7 @@ export function VideoReferenceUploader({
     return (
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-foreground">{references.length} of {MAX_TOTAL}</span>
+          <span className="text-xs font-medium text-foreground">{references.length} of {maxTotal}</span>
           {clearAll}
         </div>
         <div
@@ -336,7 +349,7 @@ export function VideoReferenceUploader({
               </div>
             )
           })}
-          {references.length < MAX_TOTAL && (
+          {references.length < maxTotal && (
             <button
               type="button"
               disabled={locked}
@@ -368,7 +381,7 @@ export function VideoReferenceUploader({
       {references.length > 0 && (
         <>
           <div className="flex items-center justify-between">
-            <span className="text-xs text-muted-foreground">Reference files ({references.length}/{MAX_TOTAL})</span>
+            <span className="text-xs text-muted-foreground">Reference files ({references.length}/{maxTotal})</span>
             {clearAll}
           </div>
           <div className="flex flex-wrap gap-2">
@@ -395,7 +408,7 @@ export function VideoReferenceUploader({
           </div>
         </>
       )}
-      {references.length < MAX_TOTAL && (
+      {references.length < maxTotal && (
         <div
           className={cn(
             'relative rounded-lg border-2 border-dashed transition-colors py-3 px-3 text-center cursor-pointer',

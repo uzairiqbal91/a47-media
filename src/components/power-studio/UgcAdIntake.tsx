@@ -12,6 +12,7 @@ import {
   UGC_AD_TEMPLATE_ID,
   createProjectFromUgcSnapshot,
 } from '@/lib/power-studio/templates'
+import type { ProductSize } from '@/lib/studio/product-size'
 import {
   Dialog,
   DialogContent,
@@ -41,6 +42,7 @@ export function UgcAdIntake({
   const [brief, setBrief] = useState<UgcAdBrief | null>(null)
   const [productPhotoUrl, setProductPhotoUrl] = useState<string | null>(null)
   const [productPhotoError, setProductPhotoError] = useState<string | null>(null)
+  const [productSize, setProductSize] = useState<ProductSize | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -75,6 +77,7 @@ export function UgcAdIntake({
     setBrief(null)
     setProductPhotoUrl(null)
     setProductPhotoError(null)
+    setProductSize(null)
     try {
       const response = await fetch('/api/ai-videos/ugc-brief', {
         method: 'POST',
@@ -86,8 +89,10 @@ export function UgcAdIntake({
         brief: UgcAdBrief
         productPhotoUrl: string | null
         productPhotoError: string | null
+        productSize?: ProductSize | null
       }
       setBrief(body.brief)
+      setProductSize(body.productSize ?? null)
       setProductPhotoUrl(body.productPhotoUrl)
       setProductPhotoError(body.productPhotoError)
     } catch (caught) {
@@ -110,6 +115,8 @@ export function UgcAdIntake({
         promptText: brief.prompt,
         durationSec: brief.durationSec,
         productPreviewUrl: productPhotoUrl,
+        productSize,
+        productName: brief.productName,
       })
       const response = await fetch('/api/power-studio/projects', {
         method: 'POST',

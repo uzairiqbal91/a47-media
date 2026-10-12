@@ -1692,7 +1692,41 @@ export function getModelProvider(modelId: string): Provider | undefined {
   return undefined
 }
 
-export const SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS = 15
+/** Reference limits for a Seedance job (ENG-1193). BytePlus: "Create a video generation task". */
+export interface SeedanceReferenceLimits {
+  minVideoSec: number
+  maxVideoSec: number
+  maxTotalVideoSec: number
+  maxImages: number
+  maxVideos: number
+  maxAudio: number
+  maxTotal: number
+}
+
+const SEEDANCE_20_REFERENCE_LIMITS: SeedanceReferenceLimits = {
+  minVideoSec: 2, maxVideoSec: 15, maxTotalVideoSec: 15, maxImages: 9, maxVideos: 3, maxAudio: 3, maxTotal: 12,
+}
+const SEEDANCE_25_REFERENCE_LIMITS: SeedanceReferenceLimits = {
+  minVideoSec: 2, maxVideoSec: 30, maxTotalVideoSec: 30, maxImages: 30, maxVideos: 10, maxAudio: 10, maxTotal: 50,
+}
+
+/** Seedance 2.5 has its own limits; every other model on this path keeps Seedance 2.0's. */
+export function seedanceReferenceLimits(modelId: string): SeedanceReferenceLimits {
+  return modelId === 'seedance-2-5' ? SEEDANCE_25_REFERENCE_LIMITS : SEEDANCE_20_REFERENCE_LIMITS
+}
+
+/** An extend clip may run 4–30 s on any Seedance model (ENG-1155). */
+export const SEEDANCE_EXTEND_MAX_CLIP_SECONDS = 30
+
+/**
+ * Reference-clip seconds held before a job runs: the most the model accepts, never the length the
+ * browser or API caller claims, so the hold always covers what BytePlus bills (ENG-1193). The
+ * reconcile settles down to the real tokens.
+ */
+export function seedanceReferenceVideoHoldSeconds(modelId: string, extend = false): number {
+  return Math.max(seedanceReferenceLimits(modelId).maxTotalVideoSec, extend ? SEEDANCE_EXTEND_MAX_CLIP_SECONDS : 0)
+}
+
 export const WAN3_REFERENCE_VIDEO_HOLD_SECONDS = 15
 
 /**

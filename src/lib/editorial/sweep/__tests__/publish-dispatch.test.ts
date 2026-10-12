@@ -295,3 +295,77 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
     expect(runs[0].summary).toMatchObject({ dispatched: 1 })
   })
 })
+
+/**
+ * ENG-1234 (Andre, 11 Oct) — an approved video carousel replaces its plain carousel at the slot: one
+ * post, never both. Not approved by the slot (or stale): the plain carousel posts on time.
+ */
+describe('ENG-1234 — the approved video carousel replaces its carousel at the slot', () => {
+  it('posts the video carousel instead, and records it as the piece posted', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const videoCarouselFor = vi.fn(async () => 'vc-1')
+    const summary = await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor })
+    expect(summary).toMatchObject({ dispatched: 1 })
+    expect(videoCarouselFor).toHaveBeenCalledWith(expect.anything(), WS, 'out-1')
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'vc-1', placement: 'timeline' })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing', content_output_id: 'out-1', material: expect.objectContaining({ posted_piece: 'vc-1' }) })
+  })
+
+  it('none approved by the slot: the plain carousel posts on time', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor: vi.fn(async () => null) })
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'out-1' })
+    expect((db.row('daily_plan_items', 'item-1') as { material?: Record<string, unknown> }).material?.posted_piece).toBeUndefined()
+  })
+
+  it('the video carousel refused before anything was sent: the plain carousel posts instead, once', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, input: PublishHeadlessInput) =>
+      input.contentOutputId === 'vc-1' ? refusal('not_postable', 'The carousel behind this video carousel is no longer approved.') : ok)
+    await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor: vi.fn(async () => 'vc-1') })
+    expect(publish.mock.calls.map((call) => call[1].contentOutputId)).toEqual(['vc-1', 'out-1'])
+    const item = db.row('daily_plan_items', 'item-1') as { execution_status: string; material?: Record<string, unknown> }
+    expect(item.execution_status).toBe('publishing')
+    expect(item.material?.posted_piece).toBeUndefined()
+  })
+
+  it('a reel story is never replaced', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made({ format: 'clip_reel', format_delivered: 'clip_reel' })] })
+    const videoCarouselFor = vi.fn(async () => 'vc-1')
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor })
+    expect(videoCarouselFor).not.toHaveBeenCalled()
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'out-1' })
+  })
+
+  it('review of #1597 — a provider error on the video carousel (it may exist) never falls back to the carousel', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, input: PublishHeadlessInput) =>
+      input.contentOutputId === 'vc-1' ? refusal('provider_error', 'Post for Me answered 504') : ok)
+    await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor: vi.fn(async () => 'vc-1') })
+    expect(publish.mock.calls.map((call) => call[1].contentOutputId)).toEqual(['vc-1'])
+  })
+
+  it('review of #1597 — the video carousel already going out (posted by hand): no carousel too; the item keeps it as the piece posted', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, input: PublishHeadlessInput) =>
+      input.contentOutputId === 'vc-1' ? refusal('already_in_flight', 'already posting') : ok)
+    const outcome = await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor: vi.fn(async () => 'vc-1') })
+    expect(publish.mock.calls.map((call) => call[1].contentOutputId)).toEqual(['vc-1'])
+    expect(outcome).toMatchObject({ observing: 1 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing', material: expect.objectContaining({ posted_piece: 'vc-1' }) })
+  })
+
+  it('review of #1597 — a stale record from an earlier claim is cleared when no video carousel replaces it now', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [made({ material: { posted_piece: 'vc-old', slideshow: { accepted_by: 'u' } } })] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor: vi.fn(async () => null) })
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'out-1' })
+    const material = (db.row('daily_plan_items', 'item-1') as { material: Record<string, unknown> }).material
+    expect(material.posted_piece).toBeUndefined()
+    expect(material.slideshow).toEqual({ accepted_by: 'u' })
+  })
+})

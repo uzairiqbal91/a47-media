@@ -86,6 +86,7 @@ describe('resolveImageRunRequest', () => {
         reference_image_urls: [
           'https://example.supabase.co/storage/v1/object/sign/ai-generated-images/u/ref.png',
         ],
+        count: 1,
       },
     })
   })
@@ -140,7 +141,103 @@ describe('resolveImageRunRequest', () => {
   })
 })
 
+describe('Scale chart run (ENG-1191)', () => {
+  const chart = (options = {}) =>
+    node('chart', { kind: 'imageGen', modelId: 'gpt-image-2.5-sunburst', catalogId: 'image-scale-chart', referenceSlotCount: 2, options })
+  const person = node('person', { kind: 'uploadImage', previewUrl: 'https://cdn/person.jpg', status: 'done' })
+  const product = node('product', {
+    kind: 'uploadImage',
+    previewUrl: 'https://cdn/backpack.jpg',
+    status: 'done',
+    options: { heightCm: 46.5, widthCm: 29, depthCm: 17.5, sizeSource: 'text' },
+  })
+  // Wired product first on purpose: the person must still be image 1.
+  const edges = [
+    { id: 'e2', source: 'product', target: 'chart', targetHandle: 'ref-2' },
+    { id: 'e1', source: 'person', target: 'chart', targetHandle: 'ref-1' },
+  ]
+
+  it('writes its own prompt and asks Sunburst for 2 square takes at medium quality, person first', () => {
+    const resolved = resolveImageRunRequest('chart', [chart({ productName: 'backpack' }), person, product], edges)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request).toMatchObject({
+      model: 'gpt-image-2.5-sunburst',
+      quality: 'medium',
+      gpt_size: '1:1',
+      count: 2,
+      reference_image_urls: ['https://cdn/person.jpg', 'https://cdn/backpack.jpg'],
+      scaleChart: { productName: 'backpack', pose: 'worn', personHeightCm: 175 },
+    })
+    expect(resolved.request.prompt).toContain('46.5 cm tall, 29 cm wide and 17.5 cm deep')
+  })
+
+  it('needs both a person and a product', () => {
+    const resolved = resolveImageRunRequest('chart', [chart(), person, product], [edges[1]])
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error.code).toBe('scale_chart_inputs')
+  })
+
+  it('needs a size, and says where to add it', () => {
+    const bare = node('product', { kind: 'uploadImage', previewUrl: 'https://cdn/backpack.jpg', status: 'done' })
+    const resolved = resolveImageRunRequest('chart', [chart(), person, bare], edges)
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(imageRunErrorMessage(resolved.error)).toMatch(/real size/)
+  })
+})
+
 describe('runImageGeneration', () => {
+  it('keeps every finished take of a batch', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        images: [
+          { id: 'gen-1', status: 'completed', image_url: 'https://cdn/1.png' },
+          { id: 'gen-2', status: 'failed', error_message: 'nope' },
+          { id: 'gen-3', status: 'completed', image_url: 'https://cdn/3.png' },
+        ],
+      }),
+    })
+    const result = await runImageGeneration(
+      { prompt: 'p', model: 'seedream-pro', quality: 'medium', gpt_size: '1:1', size: '2K', reference_image_urls: [], count: 2 },
+      fetchImpl as unknown as typeof fetch,
+    )
+    expect(result.ok && result.images.map(image => image.generationId)).toEqual(['gen-1', 'gen-3'])
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body).count).toBe(2)
+  })
+
+  // ENG-1191 — the route makes one GPT image per request, so 2 Sunburst takes are 2 requests.
+  const sunburst = { prompt: 'p', model: 'gpt-image-2.5-sunburst' as const, quality: 'medium' as const, gpt_size: '1:1' as const, size: '1:1', reference_image_urls: [], count: 2 }
+  const reply = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body })
+
+  it('sends 2 GPT takes as 2 requests of one image and keeps both', async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(reply({ images: [{ id: 'gen-1', status: 'completed', image_url: 'https://cdn/1.png' }] }))
+      .mockResolvedValueOnce(reply({ images: [{ id: 'gen-2', status: 'completed', image_url: 'https://cdn/2.png' }] }))
+    const result = await runImageGeneration(sunburst, fetchImpl as unknown as typeof fetch)
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(fetchImpl.mock.calls.map(call => JSON.parse(call[1].body).count)).toEqual([1, 1])
+    expect(result.ok && result.images.map(image => image.generationId)).toEqual(['gen-1', 'gen-2'])
+  })
+
+  it('keeps the take that worked when the other GPT request fails', async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(reply({ error: 'boom' }, 500))
+      .mockResolvedValueOnce(reply({ images: [{ id: 'gen-2', status: 'completed', image_url: 'https://cdn/2.png' }] }))
+    const result = await runImageGeneration(sunburst, fetchImpl as unknown as typeof fetch)
+    expect(result.ok && result.images.map(image => image.generationId)).toEqual(['gen-2'])
+  })
+
+  it('reports a credit shortfall when no GPT take could start', async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(reply({ error: 'boom' }, 500))
+      .mockResolvedValueOnce(reply({ error: 'Insufficient credits' }, 402))
+    const result = await runImageGeneration(sunburst, fetchImpl as unknown as typeof fetch)
+    expect(result).toMatchObject({ ok: false, code: 'insufficient_credits' })
+  })
+
   it('POSTs client_source power-studio and returns the image url', async () => {
     const fetchImpl = vi.fn().mockResolvedValue({
       ok: true,
@@ -156,10 +253,16 @@ describe('runImageGeneration', () => {
         gpt_size: '1:1',
         size: '1:1',
         reference_image_urls: [],
+        count: 1,
       },
       fetchImpl as unknown as typeof fetch,
     )
-    expect(result).toEqual({ ok: true, imageUrl: 'https://cdn/out.png', generationId: 'gen-1' })
+    expect(result).toEqual({
+      ok: true,
+      imageUrl: 'https://cdn/out.png',
+      generationId: 'gen-1',
+      images: [{ url: 'https://cdn/out.png', generationId: 'gen-1' }],
+    })
     expect(fetchImpl).toHaveBeenCalledWith(
       '/api/v1/ai-images',
       expect.objectContaining({

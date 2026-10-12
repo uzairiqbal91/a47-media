@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   carouselCoverHeadline,
   generatedContentTitles,
+  madeVideoTitle,
   resolveArticleTextTitle,
   resolveNonTextPieceTitle,
 } from './article-title'
@@ -79,6 +80,25 @@ describe('resolveNonTextPieceTitle', () => {
       protectedTopic: 'Abu Dhabi E311 speed limit reduction to 100km/h',
     })).toBe('Abu Dhabi E311 speed limit reduction to 100km/h')
     expect(resolveNonTextPieceTitle({ sourceTitle: null })).toBe('Untitled')
+  })
+})
+
+describe('madeVideoTitle (ENG-1222)', () => {
+  const HEADLINE = 'Video shows traditionally dressed robots presented with a stroller at an expo.'
+
+  it.each(['clip_reel', 'slideshow_reel', 'video_carousel'])('names a %s by its own title', (kind) => {
+    expect(madeVideoTitle({ kind, title: HEADLINE, headline: 'other' })).toBe(HEADLINE)
+  })
+
+  it('falls back to the headline when the title is blank', () => {
+    expect(madeVideoTitle({ kind: 'clip_reel', title: '  ', headline: HEADLINE })).toBe(HEADLINE)
+  })
+
+  it('ignores any piece that is not a video we made', () => {
+    expect(madeVideoTitle({ kind: 'agent_media', title: HEADLINE })).toBeNull()
+    expect(madeVideoTitle({ content: { title: HEADLINE } })).toBeNull()
+    expect(madeVideoTitle('CAROUSEL_FORMAT')).toBeNull()
+    expect(madeVideoTitle(null)).toBeNull()
   })
 })
 

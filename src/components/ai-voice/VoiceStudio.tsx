@@ -1,5 +1,7 @@
 'use client'
 
+import type { VoiceRecreation } from '@/lib/dashboard/saved-recreation'
+
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { AudioLines, ChevronDown, Loader2, Play, Plus, Square, X } from 'lucide-react'
@@ -33,11 +35,11 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import { normalizeVoice } from '@/lib/media-library/normalize'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageGrid, StageHeader, StagePanel } from '@/components/creation/stage-header'
+import { StageGrid, StageHeader, StagePanel, SAVED_GRID_CLASS } from '@/components/creation/stage-header'
 import { StudioIntro } from '@/components/creation/studio-intro'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
-import { AudioRow } from '@/components/creation/audio-row'
+import { SavedAudioCard } from '@/components/creation/saved-audio-card'
 import { VoiceCard } from '@/components/creation/audio-cards'
 import { useBlobDownload } from '@/components/creation/use-blob-download'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
@@ -79,6 +81,8 @@ interface VoiceStudioProps {
   /** Unawaited voiceover history. Only the library list calls `use()`. */
   galleryPromise?: Promise<VoiceStudioGallery>
   initialDraft?: Extract<OnboardingDraft, { mode: 'voice' }>
+  initialRecreation?: VoiceRecreation
+  onRecreate?: (id: string) => void
   /** Creator New Direction (flag on): the A47 studio layout (AU08 / AU10). */
   newDirection?: boolean
 }
@@ -115,7 +119,7 @@ function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
 
 type PendingClone = { id: string; name: string; seenOnServer: boolean }
 
-export function VoiceStudio({ stockVoices, initialClones, initialGenerations, galleryPromise, initialDraft, active = true, modeSwitcher, newDirection = false }: VoiceStudioProps) {
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations, galleryPromise, initialDraft, initialRecreation, onRecreate, active = true, modeSwitcher, newDirection = false }: VoiceStudioProps) {
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
   const [resolvedVoices, setResolvedVoices] = useState<VoiceWithSample[] | null>(null)
@@ -220,11 +224,12 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   }, [syncPendingClones])
 
   useEffect(() => {
+    if (initialRecreation) return
     const draft = initialDraft ?? consumeCreationPrefill('voice')
     if (!draft) return
     setText(draft.script)
     setHasInitialCreationPrefill(true)
-  }, [initialDraft])
+  }, [initialDraft, initialRecreation])
 
   useEffect(() => {
     if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
@@ -232,7 +237,30 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     setCreationOpen(true)
   }, [hasInitialCreationPrefill, isPhone])
 
+  const restoredVoice = useRef<VoiceRecreation | null>(null)
+  const scriptApplied = useRef<VoiceRecreation | null>(null)
+  const [recreationVoiceError, setRecreationVoiceError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!active || !initialRecreation || restoredVoice.current === initialRecreation) return
+    if (scriptApplied.current !== initialRecreation) {
+      scriptApplied.current = initialRecreation
+      setText(initialRecreation.script)
+      setHasInitialCreationPrefill(true)
+      setOpenVoiceoverId(null)
+      if (isPhone) setCreationOpen(true)
+    }
+    const stock = catalogVoices.find(voice => voice.id === initialRecreation.voiceId && stockVoiceModelId(voice) === initialRecreation.model)
+    const clone = clones.find(voice => voice.id === initialRecreation.voiceId && voice.status === 'ready')
+    if (!stock && !clone && !galleryReady) return
+    restoredVoice.current = initialRecreation
+    setRecreationVoiceError(null)
+    if (stock) setSelection({ type: 'stock', model: stockVoiceModelId(stock), voiceId: stock.id })
+    else if (clone) setSelection({ type: 'clone', cloneId: clone.id })
+    else setRecreationVoiceError('The original voice is unavailable. Choose an available voice before generating.')
+  }, [active, initialRecreation, catalogVoices, clones, galleryReady, isPhone])
+
   const selectedModel = getVoiceModel(selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model)
+  const recreationPending = Boolean(initialRecreation && restoredVoice.current !== initialRecreation)
   const maxChars = selection.type === 'clone'
     ? STUDIO_CLONE_LIMITS.maxInputChars
     : selectedModel ? maxCharsFor(selectedModel.id) : 0
@@ -258,7 +286,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   const payloadKey = JSON.stringify({ text: text.trim(), voice: selection })
   const activeVoiceovers = generations.filter(generation => generation.status === 'pending' || generation.status === 'processing').length
   const currentPayloadBusy = activePayloads.has(payloadKey)
-  const canSubmit = !currentPayloadBusy && (activeVoiceovers < MAX_ACTIVE_VOICEOVERS || generationAttemptsRef.current.has(payloadKey))
+  const canSubmit = !recreationPending && !recreationVoiceError && !currentPayloadBusy && (activeVoiceovers < MAX_ACTIVE_VOICEOVERS || generationAttemptsRef.current.has(payloadKey))
     && selectedModel !== null && characterCount > 0 && !overCap
   const pendingGenerationIds = generations.filter(generation => generation.status === 'pending' || generation.status === 'processing'
     || (generation.status === 'failed' && !generation.credits_refunded && generation.credits_charged > 0 && generation.error_code !== 'validation'))
@@ -449,6 +477,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   }, [clones, firstStock, selection])
 
   const selectStock = (voice: VoiceWithSample) => {
+    restoredVoice.current = initialRecreation ?? null
+    setRecreationVoiceError(null)
     selectionRevisionRef.current += 1
     autoSelectRef.current = null
     setAutoSelectCloneId(null)
@@ -456,6 +486,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   }
 
   const selectClone = (cloneId: string) => {
+    restoredVoice.current = initialRecreation ?? null
+    setRecreationVoiceError(null)
     selectionRevisionRef.current += 1
     autoSelectRef.current = null
     setAutoSelectCloneId(null)
@@ -935,6 +967,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
 
   const composerFields = (
     <>
+      {recreationPending && <p role="status" className="text-sm text-muted-foreground">Loading the original voice…</p>}
       <section>
         <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Voice</div>
         <Button
@@ -993,11 +1026,14 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   )
 
   const generateButton = (onGenerate: () => Promise<SubmitResult>) => (
+    <>
+    {recreationVoiceError && <p role="alert" className="text-sm text-destructive">{recreationVoiceError}</p>}
     <Button onClick={onGenerate} disabled={!canSubmit} aria-busy={currentPayloadBusy} className="h-auto min-h-[44px] w-full whitespace-normal rounded-xl py-2 lg:rounded-sm">
       {currentPayloadBusy
         ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
         : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${formatUsageDollars(creditCost)}` : ''}${activeVoiceovers > 0 ? ` · ${activeVoiceovers}/${MAX_ACTIVE_VOICEOVERS} active` : ''}`}
     </Button>
+    </>
   )
   // ENG-1142 (b): "about X% of your week" under the legacy button too.
   const generateButtonHint = <UsageCostHint cents={creditCost} className="mt-2 text-center" />
@@ -1036,6 +1072,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
       : creditCost > 0 ? formatUsageDollars(creditCost) : '—'
     const panel = <>
       {modeSwitcher}
+      {recreationPending && <p role="status" className="type-body-sm text-muted-foreground">Loading the original voice…</p>}
+      {recreationVoiceError && <p role="alert" className="type-body-sm text-destructive">{recreationVoiceError}</p>}
       <section className="flex flex-col gap-2">
         <button
           type="button"
@@ -1118,7 +1156,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
               </StageGrid>
             </div>
           ) : (
-            <ul role="list" aria-label="Voiceover library" className="flex flex-col gap-3">
+            <ul role="list" aria-label="Voiceover library" className={SAVED_GRID_CLASS}>
               {listed.map((generation) => {
                 const working = generation.status === 'pending' || generation.status === 'processing'
                 const format = generation.audio_format === 'wav' ? 'WAV' : 'MP3'
@@ -1128,8 +1166,9 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
                 const key = `voice:${generation.id}`
                 return (
                   <li key={generation.id}>
-                    <AudioRow
-                      mediaKey={key}
+                    <SavedAudioCard
+                      onRecreate={onRecreate ? () => onRecreate(generation.id) : undefined}
+              mediaKey={key}
                       title={title ?? generation.input_text}
                       description={title ? generation.input_text : null}
                       meta={[

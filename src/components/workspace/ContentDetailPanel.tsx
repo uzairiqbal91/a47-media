@@ -265,6 +265,8 @@ interface ContentDetail {
   videoCarousel?: boolean
   /** Why the video carousel's copied slides may no longer post (its carousel changed), or null. */
   videoCarouselStale?: string | null
+  /** ENG-1215 — its carousel is still waiting for review: approving this approves both. */
+  videoCarouselApprovesCarousel?: boolean
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
   /** ENG-859 — `body_images` is `pending` while the pictures inside the article are still landing. */
@@ -672,16 +674,19 @@ function DetailBody({
   const slides = detail.carouselCopy?.slides ?? []
 
   // ENG-1179 — a video carousel is reviewed as a video (a person watches it before Approve), then
-  // its slides, in posting order. Its slides were already approved on their own carousel.
+  // its slides, in posting order. Its slides come from its carousel (ENG-1215: approved with it when still waiting).
   if (detail.videoCarousel && detail.videoUrl) {
     return (
       <div className="space-y-3">
+        {detail.videoCarouselApprovesCarousel && !detail.videoCarouselStale && (
+          <p className="mx-auto max-w-[520px] rounded-xl border border-sky-200 bg-sky-50 p-3 text-[12px] font-medium text-sky-950">Approving this also approves the carousel it was made from. That carousel&apos;s own checks run first; if one fails, nothing is approved.</p>
+        )}
         {detail.videoCarouselStale && (
           <p className="mx-auto max-w-[520px] rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">{detail.videoCarouselStale}</p>
         )}
         <VideoDetail detail={detail} onApproveBlockedReasonChange={onApproveBlockedReasonChange} />
         <div className="mx-auto max-w-[520px]">
-          <p className="mb-2 text-[12px] text-muted-foreground">Then slides 2 to {detail.generatedImageUrls.length + 1}, from the approved carousel:</p>
+          <p className="mb-2 text-[12px] text-muted-foreground">Then slides 2 to {detail.generatedImageUrls.length + 1}, from the carousel:</p>
           <div className="grid grid-cols-3 gap-2">
             {detail.generatedImageUrls.map((url, i) => (
               // eslint-disable-next-line @next/next/no-img-element

@@ -7,6 +7,8 @@
 import { buildUgcAdPrompt } from '@/lib/ai/ugc-ad-prompt'
 import { GRAPH_STATE_VERSION, type PowerGraphState } from '@/lib/power-studio/graph-state'
 import { catalogNode } from '@/lib/power-studio/templates/catalog-node'
+import { withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
+import { SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
 
 export const UGC_AD_TEMPLATE_ID = 'ugc_ad' as const
 export const UGC_AD_TEMPLATE_NAME = 'UGC Ad'
@@ -67,7 +69,12 @@ export function ugcAdStarterPromptText(durationSec = UGC_AD_DEFAULT_DURATION_SEC
   })
 }
 
-/** Pre-wired empty UGC board: person photo + product photo + Prompt → Seedance 2.5. */
+export const UGC_SCALE_CHART_NODE_ID = 'imageGen-scale-chart'
+
+/**
+ * Pre-wired empty UGC board: person + product → Scale chart (ENG-1191), then person, chart and
+ * product photo + Prompt → Seedance 2.5. The chart's picked take keeps the product its real size.
+ */
 export function buildUgcAdGraphState(opts?: {
   promptText?: string
   durationSec?: number
@@ -75,16 +82,18 @@ export function buildUgcAdGraphState(opts?: {
   const durationSec = opts?.durationSec ?? UGC_AD_DEFAULT_DURATION_SEC
   const promptText = opts?.promptText ?? ''
 
-  // Image 1 is the person. Image 2 is the product. Matches the locked UGC prompt.
-  // Spaced for 256 px photo blocks and a 288 px video block, so filled photos never overlap.
+  // Image 1 is the person. Image 2 is the Scale chart (person + product at true size), which the
+  // locked UGC prompt calls the product. Image 3 is the product photo, for its exact packaging.
+  // Spaced for 256 px photo blocks and 288 px gen blocks, so filled blocks never overlap.
   const person = catalogNode('tool-upload-image', 'uploadImage-person', { x: 0, y: 0 })
   const product = catalogNode('tool-upload-image', 'uploadImage-product', { x: 0, y: 400 })
-  const prompt = catalogNode('tool-prompt', 'prompt-ugc', { x: 320, y: 220 }, {
+  const scaleChart = catalogNode(SCALE_CHART_CATALOG_ID, UGC_SCALE_CHART_NODE_ID, { x: 320, y: 400 })
+  const prompt = catalogNode('tool-prompt', 'prompt-ugc', { x: 320, y: 0 }, {
     text: promptText,
   })
-  const videoGen = catalogNode('video-seedance-2-5', 'videoGen-ugc', { x: 660, y: 120 }, {
+  const videoGen = catalogNode('video-seedance-2-5', 'videoGen-ugc', { x: 680, y: 120 }, {
     label: 'Seedance 2.5',
-    referenceSlotCount: 2,
+    referenceSlotCount: 3,
     options: {
       ratio: '9:16',
       duration: durationSec,
@@ -96,7 +105,7 @@ export function buildUgcAdGraphState(opts?: {
 
   return {
     version: GRAPH_STATE_VERSION,
-    nodes: [person, product, prompt, videoGen],
+    nodes: [person, product, scaleChart, prompt, videoGen],
     edges: [
       {
         id: 'e-prompt-video',
@@ -113,11 +122,32 @@ export function buildUgcAdGraphState(opts?: {
         targetHandle: 'ref-1',
       },
       {
-        id: 'e-product-ref2',
+        id: 'e-person-chart',
+        source: 'uploadImage-person',
+        target: UGC_SCALE_CHART_NODE_ID,
+        sourceHandle: 'image',
+        targetHandle: 'ref-1',
+      },
+      {
+        id: 'e-product-chart',
         source: 'uploadImage-product',
+        target: UGC_SCALE_CHART_NODE_ID,
+        sourceHandle: 'image',
+        targetHandle: 'ref-2',
+      },
+      {
+        id: 'e-chart-ref2',
+        source: UGC_SCALE_CHART_NODE_ID,
         target: 'videoGen-ugc',
         sourceHandle: 'image',
         targetHandle: 'ref-2',
+      },
+      {
+        id: 'e-product-ref3',
+        source: 'uploadImage-product',
+        target: 'videoGen-ugc',
+        sourceHandle: 'image',
+        targetHandle: 'ref-3',
       },
     ],
   }
@@ -130,6 +160,10 @@ export type UgcAdProjectSnapshot = {
   durationSec?: number
   personPreviewUrl?: string | null
   productPreviewUrl?: string | null
+  /** ENG-1188 — the product's real size read from its page, kept on the product block's options. */
+  productSize?: ProductSize | null
+  /** The product's name from its page. The Scale chart writes it into its prompt. */
+  productName?: string | null
   /** Optional finished draft clip on the Seedance cube. */
   videoPreviewUrl?: string | null
   videoGenerationId?: string | null
@@ -150,6 +184,7 @@ export function createProjectFromUgcSnapshot(snapshot: UgcAdProjectSnapshot = {}
     typeof snapshot.videoPreviewUrl === 'string' ? snapshot.videoPreviewUrl.trim() : ''
   const generationId =
     typeof snapshot.videoGenerationId === 'string' ? snapshot.videoGenerationId.trim() : ''
+  const productName = typeof snapshot.productName === 'string' ? snapshot.productName.trim().slice(0, 120) : ''
 
   return {
     ...graph,
@@ -160,11 +195,17 @@ export function createProjectFromUgcSnapshot(snapshot: UgcAdProjectSnapshot = {}
           data: { ...node.data, previewUrl: personUrl.slice(0, 4_000), status: 'done' as const },
         }
       }
-      if (node.id === 'uploadImage-product' && productUrl) {
+      if (node.id === 'uploadImage-product' && (productUrl || snapshot.productSize)) {
+        const options = withProductSizeOptions(node.data.options, snapshot.productSize ?? null)
         return {
           ...node,
-          data: { ...node.data, previewUrl: productUrl.slice(0, 4_000), status: 'done' as const },
+          data: productUrl
+            ? { ...node.data, options, previewUrl: productUrl.slice(0, 4_000), status: 'done' as const }
+            : { ...node.data, options },
         }
+      }
+      if (node.id === UGC_SCALE_CHART_NODE_ID && productName) {
+        return { ...node, data: { ...node.data, options: { ...node.data.options, productName } } }
       }
       if (node.id === 'videoGen-ugc' && videoUrl) {
         return {

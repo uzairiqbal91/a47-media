@@ -517,7 +517,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         }
         // Pessimistic update — update local state after server confirms
         applyReviewResult(id, 'approved')
-        toast.success('Content approved')
+        // ENG-1215 — approving a video carousel can approve its waiting carousel too.
+        const { alsoApproved } = (await res.json().catch(() => ({}))) as { alsoApproved?: string[] }
+        for (const other of alsoApproved ?? []) applyReviewResult(other, 'approved')
+        toast.success(alsoApproved?.length ? 'Approved, with the carousel it was made from' : 'Content approved')
       } catch {
         toast.error('Failed to approve')
       } finally {

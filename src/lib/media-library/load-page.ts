@@ -1,3 +1,4 @@
+import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contract'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene, normalizeMusic } from '@/lib/media-library/normalize'
@@ -9,7 +10,13 @@ import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryCon
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
 type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'sound-scene' | 'music' | 'story-voice' | 'reel-voice'
-type Source = { type: MediaType; kind: SourceKind; query: any }
+type Source = { type: MediaType; kind: SourceKind; query: any; socialEmbed?: boolean }
+
+function missingSocialRelation(error: { code?: string; message?: string } | null | undefined) {
+  if (!error) return false
+  return error.code === 'PGRST200' || error.code === 'PGRST205' || error.code === '42P01'
+    || /creator_video_social/i.test(error.message ?? '')
+}
 
 export type MediaLibraryPageResult =
   | { ok: true; items: MediaLibraryItem[]; nextCursor: string | null }
@@ -39,7 +46,9 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, status: 401, error: 'Unauthorized' }
 
-  const active = filters.type === 'all' ? [...(['image', 'video', 'voice'] as const)] : [filters.type]
+  const socialEnabled = isCreatorSocialPostingEnabled()
+  const socialFilter = socialEnabled ? filters.social ?? 'all' : 'all'
+  const active: MediaType[] = socialFilter !== 'all' ? (filters.type === 'all' || filters.type === 'video' ? ['video'] : []) : filters.type === 'all' ? [...(['image', 'video', 'voice'] as const)] : [filters.type]
   const sources: Source[] = []
   const add = (type: MediaType, kind: SourceKind, query: any) => {
     sources.push({
@@ -56,12 +65,30 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
       .neq('status', 'failed')
       .is('deleted_at', null))
   }
-  if (active.includes('video')) {
-    add('video', 'video', (supabase.from('ai_video_generations' as never) as any)
-      .select('id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source')
+  const videoSelect = 'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source,client_workspace_id,seedance_draft_role'
+  const socialRelations = socialEnabled
+    ? ',creator_video_social_drafts(generation_id),creator_video_social_posts(platform,status,url)' +
+      (socialFilter === 'posted' ? ',social_match:creator_video_social_posts!inner(generation_id)' : socialFilter === 'not-posted' ? ',social_match:creator_video_social_posts(generation_id)' : '')
+    : ''
+  const videoGenerations = (includeSocial: boolean) => {
+    let videoQuery = (supabase.from('ai_video_generations' as never) as any)
+      .select(videoSelect + (includeSocial ? socialRelations : ''))
       .eq('publisher_id', user.id)
-      .neq('status', 'failed'))
-    add('video', 'avatar', (supabase.from('ai_avatar_generations' as never) as any)
+      .neq('status', 'failed')
+    if (includeSocial && socialFilter !== 'all') videoQuery = videoQuery.is('client_workspace_id', null).eq('status', 'completed').or('seedance_draft_role.is.null,seedance_draft_role.neq.preview')
+    if (includeSocial && (socialFilter === 'posted' || socialFilter === 'not-posted')) videoQuery = videoQuery.eq('social_match.status', 'completed')
+    if (includeSocial && socialFilter === 'not-posted') videoQuery = videoQuery.is('social_match', null)
+    if (includeSocial && socialFilter === 'drafts') videoQuery = videoQuery.not('creator_video_social_drafts', 'is', null)
+    return videoQuery
+  }
+  if (active.includes('video')) {
+    sources.push({
+      type: 'video',
+      kind: 'video',
+      socialEmbed: socialEnabled,
+      query: withCursor(videoGenerations(socialEnabled), 'video', cursor.positions.video, filters.sort === 'newest', filters.limit),
+    })
+    if (socialFilter === 'all') add('video', 'avatar', (supabase.from('ai_avatar_generations' as never) as any)
       .select('id,script,created_at,status,video_url,duration_sec:final_duration_sec,credits_refunded')
       .eq('publisher_id', user.id)
       .neq('status', 'failed'))
@@ -95,7 +122,14 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
   }
 
   const results = await Promise.all(sources.map(async (source) => ({ source, result: await source.query })))
+  const socialEntry = results.find((entry) => entry.source.socialEmbed && missingSocialRelation(entry.result.error))
+  if (socialEntry && socialFilter === 'all') {
+    socialEntry.result = await withCursor(videoGenerations(false), 'video', cursor.positions.video, filters.sort === 'newest', filters.limit)
+  }
   if (results.some(({ result }) => result.error)) {
+    if (socialFilter !== 'all' && socialEntry && missingSocialRelation(socialEntry.result.error)) {
+      return { ok: false, status: 500, error: 'Social posting is not ready yet.' }
+    }
     return { ok: false, status: 500, error: 'Failed to load media library' }
   }
   for (const entry of results) {

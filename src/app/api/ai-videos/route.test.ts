@@ -368,6 +368,28 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(await response.json()).toEqual({ error: 'Combined reference video duration must not exceed 15 seconds' })
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
+
+  // ENG-1193: Seedance 2.5 reads its own limits; the route no longer repeats 2.0's numbers.
+  it('lets a 20 s Seedance 2.5 reference clip past validation', async () => {
+    const response = await POST(request({
+      model: 'seedance-2-5',
+      options: { references: [{ type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec: 20 }] },
+    }))
+
+    expect(response.status).not.toBe(400)
+    expect(mockCreateServiceClient).toHaveBeenCalled()
+  })
+
+  it('refuses a 31 s Seedance 2.5 reference clip, naming 30 s', async () => {
+    const response = await POST(request({
+      model: 'seedance-2-5',
+      options: { references: [{ type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec: 31 }] },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Reference video duration must be between 2 and 30 seconds' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
 })
 
 describe('POST /api/ai-videos Auto envelope', () => {

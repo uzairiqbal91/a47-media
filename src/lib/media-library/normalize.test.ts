@@ -21,6 +21,16 @@ describe('media-library normalization', () => {
     expect(normalizeVoice({ id: 'voice-1', input_text: 'A daily news briefing', created_at: '2026-08-03T00:00:00Z', status: 'failed', duration_sec: 12, credits_refunded: true, error_message: 'That script took too long to synthesise. Try splitting it into shorter pieces.' }, null, 'signed.mp3')).toMatchObject({ key: 'voice:voice-1', mediaUrl: 'signed.mp3', errorMessage: 'That script took too long to synthesise. Try splitting it into shorter pieces.' })
   })
 
+  it('offers social posting only for completed personal creator generations', () => {
+    const row = { id: 'v', publisher_id: 'owner', client_workspace_id: null, status: 'completed', created_at: '2026-10-09T00:00:00Z' }
+    expect(normalizeVideo(row, null).socialEligible).toBe(true)
+    for (const changed of [{ client_workspace_id: 'workspace' }, { status: 'processing' }, { seedance_draft_role: 'preview' }, { publisher_id: undefined }, { client_workspace_id: undefined }]) {
+      expect(normalizeVideo({ ...row, ...changed }, null).socialEligible).toBe(false)
+    }
+    const item = normalizeVideo({ ...row, creator_video_social_drafts: { generation_id: 'v' }, creator_video_social_posts: [{ platform: 'instagram', status: 'completed', url: 'https://instagram.com/reel/test' }] }, null)
+    expect(item.social).toEqual({ hasDraft: true, posts: [{ platform: 'instagram', status: 'completed', url: 'https://instagram.com/reel/test' }] })
+  })
+
   it('uses a truncated source title and merges newest first', () => {
     const item = normalizeImage({ id: 'one', prompt: 'a'.repeat(130), created_at: '2026-08-01T00:00:00Z', status: 'completed', image_url: null }, null)
     expect(item.title).toBe(`${'a'.repeat(77)}…`)

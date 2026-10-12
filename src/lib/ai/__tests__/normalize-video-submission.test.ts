@@ -172,7 +172,7 @@ describe('normalizeVideoSubmission', () => {
     }
   })
 
-  it.each([['manual', 2], ['auto_conservative', 15]] as const)('preserves the separate Seedance 2.5 %s reservation', (pricingMode, referenceSeconds) => {
+  it.each(['manual', 'auto_conservative'] as const)('holds the Seedance 2.5 clip cap, not the claimed length, in %s pricing (ENG-1193)', (pricingMode) => {
     const result = normalizeVideoSubmission({
       prompt: 'Animate the source clip',
       model: 'seedance-2-5',
@@ -183,9 +183,22 @@ describe('normalizeVideoSubmission', () => {
     if (result.ok) {
       expect(result.value.resolution).toBe('480p')
       expect(result.value.perVideoCost).toBe(
-        calculateSeedance25ReservationCredits(5, 'with-reference-video', referenceSeconds, '480p'),
+        calculateSeedance25ReservationCredits(5, 'with-reference-video', 30, '480p'),
       )
     }
+  })
+
+  it('refuses an extend that is not exactly one clip', () => {
+    const extend = (references: unknown[]) => normalize({
+      prompt: 'What happens next',
+      model: 'seedance-2-5',
+      options: { duration: 5, resolution: '720p', omniReferenceTaskType: 'extend', references },
+    })
+    expect(extend([])).toMatchObject({ ok: false, message: 'An extend needs exactly one video clip' })
+    expect(extend([
+      { type: 'video', role: 'reference_video', url: OWN('a.mp4'), durationSec: 8 },
+      { type: 'video', role: 'reference_video', url: OWN('b.mp4'), durationSec: 8 },
+    ])).toMatchObject({ ok: false, message: 'An extend needs exactly one video clip' })
   })
 
   it('accepts a 4–30s clip when the task is extend and forces adaptive', () => {
@@ -208,8 +221,62 @@ describe('normalizeVideoSubmission', () => {
       omni_reference_task_type: 'extend',
     })
     expect(result.value.perVideoCost).toBe(
-      calculateSeedance25ReservationCredits(5, 'with-reference-video', 12, '720p'),
+      calculateSeedance25ReservationCredits(5, 'with-reference-video', 30, '720p'),
     )
+  })
+
+  it('sends a Seedance 2.5 edit at the clip\'s own length and shape, flagged for BytePlus (ENG-1155)', () => {
+    const result = normalize({
+      prompt: 'Edit @Video 1: swap the background',
+      model: 'seedance-2-5',
+      options: {
+        duration: 5,
+        resolution: '720p',
+        ratio: '9:16',
+        omniReferenceTaskType: 'edit',
+        references: [{ type: 'video', role: 'reference_video', url: OWN('clip.mp4'), durationSec: 13.6 }],
+      },
+    })
+    expect(result).toMatchObject({ ok: true, value: { duration: -1 } })
+    if (!result.ok) return
+    expect(result.value.providerOptions).toMatchObject({ ratio: 'adaptive', duration: -1, omni_reference_task_type: 'edit' })
+    // -1 holds the 30 s output maximum and the clip at its 30 s cap (ENG-1193); both settle on real tokens.
+    expect(result.value.perVideoCost).toBe(
+      calculateSeedance25ReservationCredits(30, 'with-reference-video', 30, '720p'),
+    )
+  })
+
+  it('takes a 4–30 s clip to edit, per BytePlus (ENG-1155)', () => {
+    const edit = (durationSec: number) => normalize({
+      prompt: 'Edit @Video 1: swap the background',
+      model: 'seedance-2-5',
+      options: { resolution: '720p', omniReferenceTaskType: 'edit', references: [{ type: 'video', role: 'reference_video', url: OWN('clip.mp4'), durationSec }] },
+    })
+    expect(edit(24)).toMatchObject({ ok: true })
+    expect(edit(3)).toMatchObject({ ok: false, message: 'The clip to edit must be between 4 and 30 seconds' })
+    expect(edit(31)).toMatchObject({ ok: false })
+  })
+
+  it('does not flag an edit on Seedance 2.0, which has no edit task', () => {
+    const result = normalize({
+      prompt: 'Edit @Video 1: swap the background',
+      model: 'seedance-2-0',
+      options: { duration: 5, resolution: '720p', omniReferenceTaskType: 'edit', references: [{ type: 'video', role: 'reference_video', url: OWN('clip.mp4'), durationSec: 8 }] },
+    })
+    expect(result.ok && result.value.providerOptions).not.toHaveProperty('omni_reference_task_type')
+  })
+
+  it('refuses an edit without exactly one clip (ENG-1155)', () => {
+    const edit = (references: unknown[]) => normalize({
+      prompt: 'Edit @Video 1: swap the background',
+      model: 'seedance-2-5',
+      options: { resolution: '720p', omniReferenceTaskType: 'edit', references },
+    })
+    expect(edit([{ type: 'image', role: 'reference_image', url: OWN('a.png') }])).toMatchObject({ ok: false })
+    expect(edit([
+      { type: 'video', role: 'reference_video', url: OWN('a.mp4'), durationSec: 5 },
+      { type: 'video', role: 'reference_video', url: OWN('b.mp4'), durationSec: 5 },
+    ])).toMatchObject({ ok: false })
   })
 
   it('keeps Seedance 2.5 output duration up to 30s and still clamps 2.0 at 15s', () => {

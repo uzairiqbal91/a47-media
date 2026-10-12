@@ -12,6 +12,7 @@ import {
 } from '@/lib/content/carousel-qa-snapshot'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
+import { approveCarouselWithVideo, carouselApprovedWithVideo, type CarouselWithVideo } from '@/lib/clip-reel/video-carousel-approval'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { data: contentOutput, error: fetchError } = await serviceClient
     .from('content_outputs')
     .select(`
-      id, review_status, client_workspace_id, content, carousel_copy, hero_image,
+      id, review_status, client_workspace_id, content, carousel_copy, hero_image, generated_image_urls,
       runs!inner (publisher_id)
     `)
     .eq('id', id)
@@ -104,6 +105,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     if (externalDenial) return externalDenial
   }
 
+  let withVideo: CarouselWithVideo = { kind: 'alone' }
   if (action === 'approve') {
     // ENG-859 — an article's pictures are made after it is saved. Approving before they land would
     // approve a piece that is about to change, so approval waits (reject does not).
@@ -138,13 +140,30 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         )
       }
     }
+    // ENG-1215 — approving a video carousel also approves the carousel it was made from, when that
+    // carousel is still waiting for review: its own checks run first, and one failing approves nothing.
+    withVideo = await carouselApprovedWithVideo(serviceClient, contentOutput)
+    if (withVideo.kind === 'refused') {
+      return NextResponse.json(
+        { error: withVideo.error, code: withVideo.code, ...(withVideo.check ? { check: withVideo.check } : {}) },
+        { status: withVideo.status },
+      )
+    }
+  }
+
+  const reviewedAt = new Date().toISOString()
+  if (withVideo.kind === 'with_carousel' && !(await approveCarouselWithVideo(serviceClient, withVideo.carouselId, withVideo.slides, user.id, reviewedAt))) {
+    return NextResponse.json(
+      { error: 'Its carousel could not be approved (it was changed or rejected meanwhile), so nothing was approved. Reload and try again.', code: 'video_carousel_source_changed' },
+      { status: 409 },
+    )
   }
 
   // Update review status
   const updates: Record<string, unknown> = {
     review_status: action === 'approve' ? 'approved' : 'rejected',
     reviewed_by: user.id,
-    reviewed_at: new Date().toISOString(),
+    reviewed_at: reviewedAt,
   }
 
   if (action === 'reject') {
@@ -173,6 +192,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   // ENG-1197 — an approved carousel whose story's photo slideshow a person accepted on the card is
   // made now (once, within the day's video cap). Best-effort after the response, like the learning.
   if (action === 'approve') startAcceptedSlideshowAfterResponse(serviceClient, id)
+  if (withVideo.kind === 'with_carousel') startAcceptedSlideshowAfterResponse(serviceClient, withVideo.carouselId)
 
   if (contentOutput.client_workspace_id && action === 'reject') {
     const workspaceId = contentOutput.client_workspace_id as string
@@ -191,5 +211,5 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     )
   }
 
-  return NextResponse.json({ contentOutput: updated })
+  return NextResponse.json({ contentOutput: updated, ...(withVideo.kind === 'with_carousel' ? { alsoApproved: [withVideo.carouselId] } : {}) })
 }

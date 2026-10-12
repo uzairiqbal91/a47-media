@@ -299,6 +299,92 @@ export function outsidePhotosRuledOut(text: string | null | undefined, draft?: s
   return asksOwnMaterialOnly(text, draft)
 }
 
+const SOURCE_NOUN = String.raw`(?:videos?|clips?|reels?|links?|urls?|posts?|tweets?|threads?|articles?|pages?|sources?|reports?|documents?|pdfs?|transcripts?|interviews?|podcasts?|episodes?)`
+const THIS_SOURCE = String.raw`(?:this|that|these|those|my|our|the\s+(?:pasted|attached|linked|above|provided|supplied|given))\s+(?:(?:pasted|attached|linked|above|youtube|tiktok|instagram|x|twitter|linkedin)\s+)?${SOURCE_NOUN}`
+const USING = String.raw`(?:from|use|using|based\s+on|with|on|stick(?:ing)?\s+to|draw(?:ing)?\s+on|build(?:ing)?\s+(?:it\s+)?from|write\s+(?:it\s+)?from)`
+/** Review round 1 — "use this clip only for the hook", "with this video only as the hero": a role, not a source rule. */
+const NOT_A_ROLE = String.raw`(?!\s+(?:for|as)\s+(?:the\s+|a\s+|an\s+|my\s+|our\s+)?(?:hook|hero|intro|opening|outro|cover|thumbnail|visuals?|footage|b-?roll|background|first\s+slide|example|reference|inspiration|soundtrack|audio)\b)`
+/**
+ * ENG-1218 — the operator keeping the piece to the link they pasted: "from this video only", "use only
+ * this link", "only from this article", "use just these posts", "this video is the only source".
+ * A bare "only this post" is no such ask ("but only this post is urgent").
+ */
+const PASTED_SOURCE_ONLY_ASK = new RegExp([
+  String.raw`\b${USING}\s+${THIS_SOURCE}\s+only\b${NOT_A_ROLE}`,
+  String.raw`\b${USING}\s+(?:only|solely|exclusively|just)\s+${THIS_SOURCE}\b${NOT_A_ROLE}`,
+  String.raw`\b(?:only|solely|exclusively)\s+${USING}\s+${THIS_SOURCE}\b`,
+  String.raw`\bnothing\s+(?:but|beyond|outside(?:\s+of)?|else\s+(?:but|than))\s+${THIS_SOURCE}\b`,
+  String.raw`\b${THIS_SOURCE}\s+(?:is|as)\s+(?:the|my|our|your)\s+only\s+source\b`,
+  String.raw`\b(?:the\s+)?only\s+source\s+(?:is|should\s+be|will\s+be)\s+${THIS_SOURCE}\b`,
+].join('|'), 'gi')
+
+/**
+ * ENG-1218 — did the operator rule out searching beyond what they handed us? ENG-977's own-material ask
+ * ("no web search", "no other sources", "only my figures") or an ask to use only the link they pasted
+ * ("from this video only"), not negated ("not only from this video") and not undone by a research ask
+ * in the same text ("please also search the web"). Read by the research producers: with pasted links,
+ * research then reads only those links and runs no search at all.
+ */
+export function outsideSearchRuledOut(text: string | null | undefined): boolean {
+  if (!text) return false
+  const words = text.replace(PICTURE_SEARCH_SCOPE, ' ').replace(RESEARCH_AS_NOUN, ' ')
+  // Review round 2 — inside the text that sets the rule, only an ask that names the web beats it: "use
+  // the other articles I pasted" or "back it up with quotes from the clip" stays inside their material.
+  if (webSearchAsked(words)) return false
+  if (asksOwnMaterialOnly(words, null)) return true
+  return askedPhrases(words, null, PASTED_SOURCE_ONLY_ASK, OWN_MATERIAL_NEGATION).some((negated) => !negated)
+}
+
+/**
+ * Review round 1 — "do not search the web for images", "no web search for photos": a rule about the
+ * pictures (ENG-977's fix-up reads that one), not about the facts. Taken out before the facts rule is read.
+ */
+const PICTURE_SEARCH_SCOPE = new RegExp(String.raw`\b(?:no|don['’]?t|dont|do\s+not|never|without)\b[^.!?;\n]{0,40}?\b(?:search|research|brows|googl)\w*[^.!?;\n]{0,25}?\bfor\s+(?:any\s+|the\s+|stock\s+)?(?:images?|photos?|photographs?|pictures?|visuals?|graphics?|imagery|b-?roll)\b`, 'gi')
+/** "No research paper jargon": "research" naming a kind of document or team, not the act. */
+const RESEARCH_AS_NOUN = /\bresearch(?=[\s-]+(?:papers?|jargon|speak|language|terms|notes?|reports?|firms?|teams?|style)\b)/gi
+const NOT_NEGATING = String.raw`(?!(?:no|not|never|without|only)\b)`
+/**
+ * Review rounds 1–2 — an ask that names the WEB: "you can search the web", "add context from the web",
+ * "google it". Not negated ("do not search the web").
+ */
+const WEB_SEARCH_ASK = new RegExp([
+  String.raw`\bsearch(?:ing)?\s+(?:the\s+)?(?:web|internet|online)\b`,
+  String.raw`\b(?:from|on)\s+the\s+(?:web|internet)\b|\bfrom\s+online\b`,
+  String.raw`\bweb\s+search(?:es|ing)?\s+(?:is\s+)?(?:fine|ok|okay|allowed)\b`,
+  String.raw`\bgoogle\s+(?:it|this|them)\b`,
+].join('|'), 'gi')
+/**
+ * Review rounds 1–2 — a NEWER text lifting the rule in plain words: "actually, look for other sources
+ * too", "go wider and add more sources". Never sources they handed over themselves ("the other articles I
+ * pasted", "more sources from my notes below"), and never negated ("don't add other sources").
+ */
+const OTHER_SOURCES_ASK = new RegExp([
+  String.raw`\b(?:search\s+for|look\s+for|find|add|pull\s+in|bring\s+in|include|use|cite)\b(?:\s+${NOT_NEGATING}[\p{L}'’-]+){0,3}?\s+(?:more|other|outside|extra|additional|external)\s+(?:sources|coverage|reporting|articles|outlets)\b(?!\s+(?:(?:that\s+)?(?:i|we)(?:['’]ve)?\s+(?:pasted|attached|shared|sent|gave|linked|uploaded|added)|below|above|(?:from|in)\s+(?:my|our|the\s+(?:notes|doc|file|attachment))))`,
+  String.raw`\bgo\s+wider\b`,
+].join('|'), 'giu')
+
+function webSearchAsked(text: string): boolean {
+  if (askedPhrases(text, null, RESEARCH_ASK).some((negated) => !negated)) return true
+  return askedPhrases(text, null, WEB_SEARCH_ASK).some((negated) => !negated)
+}
+
+function searchLifted(text: string): boolean {
+  return webSearchAsked(text) || askedPhrases(text, null, OTHER_SOURCES_ASK).some((negated) => !negated)
+}
+
+/**
+ * ENG-1218 — the same question across the operator's words for this request, NEWEST FIRST: the first
+ * text that rules search out, or asks for research, decides. So "no web search" in the message is still
+ * the rule at "LinkedIn, please" in the next turn, and a newer "can you search the web too?" lifts it.
+ */
+export function outsideSearchRuledOutFor(newestFirst: readonly string[]): boolean {
+  for (const text of newestFirst) {
+    if (searchLifted(text)) return false
+    if (outsideSearchRuledOut(text)) return true
+  }
+  return false
+}
+
 /**
  * ENG-893 — did the operator ask for their own story / opinion / experience (or, ENG-977, to use only
  * their own material: "only my figures, no web search")? Their words are read

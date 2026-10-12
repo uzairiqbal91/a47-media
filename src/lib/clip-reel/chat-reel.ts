@@ -32,7 +32,8 @@ import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 import type { BrandFitBrief } from './brand-fit'
 import { planAroundClutter } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
-import { apifyRef, keepSource } from './prepare-reel'
+import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
+import { rebaseOntoCut } from './keep-source'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { refundChatReel } from './chat-reel-store'
@@ -157,6 +158,9 @@ export async function findChatReelClip(
     // ── Watch the best two at once: the brand verdict and the clutter plan ──
     const brief = await chatBrandFitBrief(service, reel.client_workspace_id)
     const reasons: string[] = []
+    /** ENG-1230 — the clips judged not to fit, and those too large to store: the summary names the true cause. */
+    const brandRejected = new Set<string>()
+    const tooLarge = new Set<string>()
     const watchOne = async (candidate: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }, story: string | null, operatorChose = false): Promise<Watched | null> => {
       const target = classifyReelSourceUrl(candidate.postUrl)
       if (!target.ok || !isReelPlatform(target.platform)) return null
@@ -196,9 +200,11 @@ export async function findChatReelClip(
         attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
       })
       costRefs.push(...watched.costRefs)
+      // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
+      if (watched.held) { reasons.push(`${account}: ${watched.held}`); return null }
       if (!watched.analysis || !watched.fit) { reasons.push(`${account}: it could not be watched.`); return null }
-      if (!watched.fit.fits) { reasons.push(`${account}: ${watched.fit.reason}`); return null }
-      const analysis: Record<string, unknown> = { ...watched.analysis }
+      if (!watched.fit.fits) { brandRejected.add(candidate.postUrl); reasons.push(`${account}: ${watched.fit.reason}`); return null }
+      let analysis: Record<string, unknown> = { ...watched.analysis }
       let window = watched.window
       // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
       // the watch missed); what it finds joins the clutter cropped off or dropped for.
@@ -210,13 +216,32 @@ export async function findChatReelClip(
       if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
       if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
       if (plan.kind !== 'clean') analysis.clean_plan = plan
-      const kept = await keepSource(service, reel.requested_by, `chat-reel-src-${reelId}-${randomUUID()}`, acquired.path)
-      if (!kept) { reasons.push(`${account}: the clip could not be kept.`); return null }
+      // ENG-1230 — a clip over the video bucket's limit is kept as a smaller copy cut to its window; its
+      // times move onto the copy, so the make step and every later change read one timeline.
+      const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
+      const keeping = await keepSource(service, reel.requested_by, keepName, acquired.path, {
+        durationSeconds: probed.durationSeconds,
+        window,
+        budgetMs: () => timeLeft() - 15_000,
+        onCompute: async (seconds) => {
+          costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null }))
+        },
+      })
+      if (!keeping.kept) {
+        if (keeping.why === 'too_large') tooLarge.add(candidate.postUrl)
+        reasons.push(keeping.why === 'too_large' ? `${account}: the clip is too large to store, so it is not used.` : `${account}: the clip could not be kept.`)
+        return null
+      }
+      let sourceSeconds = probed.durationSeconds
+      if (keeping.cut) {
+        ({ window, analysis } = rebaseOntoCut(window, analysis, keeping.cut))
+        sourceSeconds = keeping.cut.seconds
+      }
       return {
         video: { postUrl: candidate.postUrl, account, platform: candidate.platform, caption: acquired.caption ?? candidate.caption },
         fitScore: (watched.fit.score ?? 0) * 10 + (watched.fit.viralScore ?? 0),
-        kept,
-        probed: { durationSeconds: probed.durationSeconds, width: probed.width, height: probed.height },
+        kept: keeping.kept,
+        probed: { durationSeconds: sourceSeconds, width: probed.width, height: probed.height },
         window,
         analysis,
       }
@@ -233,11 +258,13 @@ export async function findChatReelClip(
         ])
         const shortlist = interleave(watched, searched ? chatShortlist(searched.videos, blocked) : [])
         // The best clip, and the next one if the best cannot be used.
-        for (const video of shortlist.slice(0, 2)) {
+        const tried = shortlist.slice(0, 2)
+        for (const video of tried) {
           const watched = await watchOne({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }, story).catch(() => null)
           if (watched) return { story, watched }
         }
-        return { story, watched: null as Watched | null, reason: searched ? (shortlist.length ? 'no clip fit the brand' : 'no recent video from a credible account') : 'the search failed' }
+        const onlyTooLarge = tried.some((v) => tooLarge.has(v.postUrl)) && !tried.some((v) => brandRejected.has(v.postUrl))
+        return { story, watched: null as Watched | null, reason: onlyTooLarge ? 'its video is too large to store' : searched ? (shortlist.length ? 'no clip fit the brand' : 'no recent video from a credible account') : 'the search failed' }
       }))
       const found = perStory.filter((s): s is { story: string; watched: Watched } => Boolean(s.watched))
       const leftOut = perStory.filter((s) => !s.watched).map((s) => ({ story: s.story, reason: (s as { reason?: string }).reason ?? 'no usable video' }))
@@ -323,8 +350,10 @@ export async function findChatReelClip(
     })))).filter((w): w is Watched => Boolean(w))
     await saveCosts()
     if (watched.length === 0) {
+      // "No clip fit the brand" only when a clip was judged not to fit; a clip that fit but could not
+      // be used (too large to store, not downloadable…) is never reported as a misfit (ENG-1230).
       return fail(reasons.length > 0
-        ? `No clip fit the brand. ${reasons.slice(0, 3).join(' ')}`
+        ? `${brandRejected.size > 0 ? 'No clip fit the brand.' : 'No clip could be used.'} ${reasons.slice(0, 3).join(' ')}`
         : 'No clip could be used.')
     }
     const best = watched.sort((a, b) => b.fitScore - a.fitScore)[0]

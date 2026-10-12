@@ -394,8 +394,15 @@ export function createAgentToolRegistry(
           .describe(
             'Source URLs that research must read and preserve as sources. Two callers: a link the '
             + 'operator pasted, and the `source_urls` of a library article returned by '
-            + 'search_articles. Either way these exact pages are fetched and cited, and no keyword '
-            + 'search is run — so never put a topic guess in here. '
+            + 'search_articles. Either way these exact pages are fetched and cited first, so never put a '
+            + 'topic guess in here; a search may add corroborating sources in the slots they leave. '
+            // ENG-1218 — the server enforces this from the operator's own words; saying so keeps the
+            // model from trying to signal it some other way (it once wrote "…:video-only" into
+            // from_library_article_id).
+            + 'When the operator said to use only their link ("from this video only", "no web search", '
+            + '"no other sources"), the server runs NO search: the piece cites only their link. Then '
+            + 'pass only their link, no widen_search and no background_topics; if it reads thin, tell '
+            + 'them what it does and does not cover and ask before looking any further. '
             // ENG-577 — ENG-568 made a pasted video citable THROUGH THIS FIELD, and this description
             // never said so. A model holding a reel the operator pasted had no reason to believe the
             // field would take it, so "make a carousel about this video" looked impossible.
@@ -455,7 +462,8 @@ export function createAgentToolRegistry(
             + 'coverage, or an earlier search this turn came back thin. When the operator\'s own words set a '
             + 'date window ("latest", "this week"), a widen after a thin search is capped at week — ask for '
             + 'week, and say how far back you looked. A SCHEDULED (automated) run never widens: its window '
-            + 'is fixed, and nothing found in it means nothing new today.'),
+            + 'is fixed, and nothing found in it means nothing new today. Never set it when the operator '
+            + 'said no web search or to use only their pasted link.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-568 — the research leg itself, plus a pasted video in `source_urls` watched through this
@@ -827,6 +835,7 @@ export function createAgentToolRegistry(
         own_photo_path: z.string().trim().min(1).max(4_000).optional().describe('action "redo" on ONE slide only, and only when the operator ATTACHED (or linked) their own photo: its attachment-manifest path, exactly as listed. It goes on the slide as they gave it. Never a description of a photo (that is photo_subject), and never with search_again.'),
         search_again: z.boolean().optional().describe('action "redo" only: true when the operator asks to search again for (or find) a real photo for those slides.'),
         photo_subject: z.string().trim().min(1).max(1_000).optional().describe('action "redo" with search_again: what the photo should show, in the operator\'s words ("MrBeast portrait"). Leave it out when they named nothing.'),
+        paint_artwork: z.boolean().optional().describe('action "redo" only (ENG-1237): true ONLY after the operator agreed to have those slides painted as artwork in the deck\'s own style, when a search for a real photo found none on a deck of real photos only (the result says so). No photo is searched. Never with own_photo_path, search_again or photo_subject.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // An operator's request in chat: an unattended run has nobody asking for a slide.
@@ -1169,7 +1178,7 @@ export function createAgentToolRegistry(
         + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
       inputSchema: z.object({
         story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
-        post_url: workflowHttpUrl('ONLY a video link the OPERATOR pasted in this conversation (Instagram, TikTok or X). Never a link you found, remember or guess — leave it out and the story is searched.').max(2_048).optional(),
+        post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess. A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
         stories: z.array(z.string().trim().min(1).max(300)).max(4).optional()
           .describe('ONLY after the operator chose "One roundup reel": the 2 to 4 stories, one sentence each. They play back to back, each with its own headline card. For "A separate reel for each story", call make_reel once per story instead.'),
@@ -1255,6 +1264,12 @@ export function createAgentToolRegistry(
         + 'EXCEPTION: when the operator asked you to ask them questions first ("ask me questions '
         + 'first", "before you begin, ask me…", "interview me first"), call this before making '
         + 'anything, however clear the request looks; never write those questions in your reply instead. '
+        + 'EXCEPTION: when they asked for a piece but did not name the format (article, carousel, '
+        + 'LinkedIn post, graphic, or video), or they left a choice open ("I have not decided on photos", '
+        + '"go with whichever is stronger", "write about whether" without saying opinion or reported, '
+        + '"something short" without a length or shape), call this with that choice before making anything, even '
+        + 'if you could infer one. After they answer, put their chosen words into generate_full_pipeline '
+        + 'as modality, format_description, photo_policy, and instructions so the piece follows the pick. '
         + 'Ask about choices only the operator can make — angle, length, audience, destination, '
         + 'which of two readings they meant. Never ask what you can look up, and never ask them '
         + 'to confirm something you already know. One question is better than three; ask for what '

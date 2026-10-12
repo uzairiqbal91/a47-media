@@ -11,6 +11,7 @@ import {
   type VideoGenerationMode,
 } from '@/lib/ai/ai-video-models'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import { SCALE_CHART_CATALOG_ID, SCALE_CHART_MODEL } from '@/lib/studio/scale-chart'
 import {
   POWER_NODE_KIND_LABEL,
   NODE_INPUT_KINDS,
@@ -20,6 +21,7 @@ import {
   type PowerNodeOptionValue,
   type PortKind,
 } from './power-studio-graph'
+import { CATALOG_CARD_COPY, type CatalogCardCopy } from './power-studio-catalog-copy'
 
 export type CatalogCategory = 'tools' | 'image' | 'video'
 
@@ -33,6 +35,12 @@ export type CatalogEntry = {
   modelId?: string
   videoProductKey?: string
   videoModes?: { mode: VideoGenerationMode; modelId: ModelId; label: string }[]
+  /** Image tab section. Blocks that keep people and products the same across a video. */
+  group?: 'consistent'
+  /** The hover card (ENG-1147), from `power-studio-catalog-copy.ts`. */
+  card?: CatalogCardCopy
+  /** Adds the `from` block with this prompt and these settings already set (Cyber casting, ENG-1166). */
+  preset?: { from: string; text: string; options: Record<string, PowerNodeOptionValue> }
 }
 
 export const CATALOG_CATEGORY_LABEL: Record<CatalogCategory, string> = {
@@ -93,6 +101,12 @@ export function canvasVideoModeChoices(
   ]
 }
 
+/** ENG-1166: a fixed casting script, so every casting clip shows the same turns on the same plain set. */
+export const CYBER_CASTING_PROMPT =
+  'Casting tape of the person in @Image 1. Plain light grey studio background, steady camera at chest height, soft even light. ' +
+  'The person faces the camera, turns slightly to their left, back to the camera, slightly to their right, then faces the camera again. ' +
+  'Calm, natural movement. Same face, hair, body and clothes throughout. No other people, no text, no music.'
+
 const TOOL_ENTRIES: CatalogEntry[] = [
   {
     id: 'tool-prompt',
@@ -116,6 +130,44 @@ const TOOL_ENTRIES: CatalogEntry[] = [
     subtitle: 'Drop a clip into the graph',
   },
 ]
+
+/** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
+const CONSISTENT_ENTRIES: CatalogEntry[] = [
+  {
+    id: SCALE_CHART_CATALOG_ID,
+    category: 'image',
+    boxKind: 'imageGen',
+    title: 'Scale chart',
+    subtitle: 'Person and product at their real sizes',
+    provider: AI_IMAGE_MODELS[SCALE_CHART_MODEL].provider,
+    modelId: SCALE_CHART_MODEL,
+    group: 'consistent',
+  },
+]
+
+export function isScaleChartData(data: Pick<PowerNodeData, 'catalogId'> | null | undefined): boolean {
+  return data?.catalogId === SCALE_CHART_CATALOG_ID
+}
+
+/**
+ * ENG-1166 — use when the same person appears in more than one shot or video. Adds a Seedance 2.5
+ * Reference block with the casting script. Wire the character picture into it, approve the clip
+ * it makes, then wire that clip into the final video's reference slot.
+ */
+function cyberCastingEntry(seedanceReference: CatalogEntry): CatalogEntry {
+  return {
+    ...seedanceReference,
+    id: 'tool-cyber-casting',
+    category: 'tools',
+    title: 'Cyber casting',
+    subtitle: 'Casting clip of a repeat character',
+    preset: {
+      from: SEEDANCE_25_REFERENCE_CATALOG_ID,
+      text: CYBER_CASTING_PROMPT,
+      options: { duration: 6, generateAudio: false, resolution: '480p' },
+    },
+  }
+}
 
 function imageEntries(): CatalogEntry[] {
   return VALID_MODELS.map(id => ({
@@ -179,7 +231,13 @@ let cachedCatalog: CatalogEntry[] | null = null
 /** Full flat catalog (tools, then images, then videos). */
 export function getPowerStudioCatalog(): CatalogEntry[] {
   if (!cachedCatalog) {
-    cachedCatalog = [...TOOL_ENTRIES, ...imageEntries(), ...videoEntries()]
+    const videos = videoEntries()
+    const seedanceReference = videos.find(entry => entry.id === SEEDANCE_25_REFERENCE_CATALOG_ID)
+    const tools = seedanceReference ? [...TOOL_ENTRIES, cyberCastingEntry(seedanceReference)] : TOOL_ENTRIES
+    cachedCatalog = [...tools, ...CONSISTENT_ENTRIES, ...imageEntries(), ...videos].map(entry => ({
+      ...entry,
+      card: CATALOG_CARD_COPY[entry.id],
+    }))
   }
   return cachedCatalog
 }
@@ -231,6 +289,12 @@ export function defaultOptionsForModel(modelId: string | null | undefined): Reco
 }
 
 export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
+  // A preset becomes an ordinary `from` block, so it runs, prices and reopens like one.
+  const from = entry.preset ? findCatalogEntry(entry.preset.from) : undefined
+  if (entry.preset && from) {
+    const data = createDataFromCatalogEntry(from)
+    return { ...data, label: entry.title, text: entry.preset.text, options: { ...data.options, ...entry.preset.options } }
+  }
   const modelId = entry.modelId ?? null
   const mode = entry.videoModes?.find(item => item.modelId === modelId)?.mode ?? null
   return {
@@ -255,9 +319,11 @@ export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
     referenceSlotCount:
       videoCanvasPorts(entry.id) === 'frames'
         ? 0
-        : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
-          ? 1
-          : 0,
+        : entry.id === SCALE_CHART_CATALOG_ID
+          ? 2
+          : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
+            ? 1
+            : 0,
     durationSec: null,
   }
 }

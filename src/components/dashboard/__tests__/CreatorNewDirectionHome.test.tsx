@@ -1,7 +1,9 @@
-import { act, render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CreatorNewDirectionHome } from '../CreatorNewDirectionHome'
-import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
+import { inspirationCatalog, type VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 
 const showcaseClip: VideoInspirationItem = {
   id: 'showcase-jennifer',
@@ -40,10 +42,30 @@ function flightThenable<T>(settle: (resolve: (value: T) => void) => void): Promi
   return thenable as unknown as Promise<T>
 }
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+const { push, generateHomeMedia } = vi.hoisted(() => ({ push: vi.fn(), generateHomeMedia: vi.fn() }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+vi.mock('@/lib/dashboard/home-generate', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/dashboard/home-generate')>(),
+  generateHomeMedia,
+}))
 
 describe('CreatorNewDirectionHome UGC rail', () => {
-  afterEach(() => { vi.unstubAllGlobals() })
+  beforeEach(() => {
+    push.mockClear()
+    generateHomeMedia.mockClear()
+    window.sessionStorage.clear()
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      disconnect() {}
+      unobserve() {}
+    })
+  })
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
   it('shows the four real UGC clips instead of the image starters', () => {
     render(<CreatorNewDirectionHome />)
@@ -65,11 +87,11 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     const ugc = screen.getByRole('region', { name: 'UGC' })
     const seedance = screen.getByRole('region', { name: 'Seedance 2.5' })
 
-    expect(within(starters).getByText('Monumental passage')).toBeInTheDocument()
+    expect(within(starters).getByText('UGC ad')).toBeInTheDocument()
     expect(within(starters).queryByText('jennifer_lopez')).not.toBeInTheDocument()
     expect(within(ugc).queryByText('jennifer_lopez')).not.toBeInTheDocument()
     expect(within(seedance).getByText('jennifer_lopez')).toBeInTheDocument()
-    expect(within(seedance).getByRole('button', { name: /jennifer_lopez/i }).querySelector('video')).toHaveAttribute('src', showcaseClip.previewSrc)
+    expect(seedance.querySelector('video')).toHaveAttribute('src', showcaseClip.previewSrc)
     expect(ugc.compareDocumentPosition(seedance) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
@@ -99,7 +121,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(screen.queryByRole('region', { name: 'Seedance 2.5' })).not.toBeInTheDocument()
   })
 
-  it('renders original starters in "A good place to start" and showcase cards under "Seedance 2.5" below UGC', async () => {
+  it('renders video genre starters in "A good place to start" and showcase cards under "Seedance 2.5" below UGC', async () => {
     const showcaseCards = [
       {
         id: 'showcase-1',
@@ -155,9 +177,10 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     const ugcRegion = screen.getByRole('region', { name: 'UGC' })
     const seedanceRegion = screen.getByRole('region', { name: 'Seedance 2.5' })
 
-    // "A good place to start" has original image starters, not showcase cards
-    expect(within(starterRegion).getByText('Monumental passage')).toBeInTheDocument()
-    expect(within(starterRegion).getByText('After-hours edition')).toBeInTheDocument()
+    for (const title of ['UGC ad', 'Product hero', 'Fashion', 'Cinematic']) {
+      expect(within(starterRegion).getByText(title)).toBeInTheDocument()
+    }
+    expect(starterRegion.querySelectorAll('video')).toHaveLength(4)
     expect(within(starterRegion).queryByText('jighit')).not.toBeInTheDocument()
     expect(within(starterRegion).queryByText('yernaz')).not.toBeInTheDocument()
 
@@ -180,7 +203,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
   })
 
   it('groups showcase cards by model into separate rails (e.g. Seedance 2.5 and Genjutsu)', () => {
-    const publishedCards: any[] = [
+    const publishedCards: VideoInspirationItem[] = [
       {
         id: 'showcase-s1',
         title: 'Sushi Bistro',
@@ -228,4 +251,50 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(genjutsuIdx).toBeGreaterThan(-1)
     expect(seedanceIdx).toBeLessThan(genjutsuIdx)
   })
+
+  it('recreates an opening video example in Video Studio without generating', () => {
+    render(<CreatorNewDirectionHome />)
+    const starter = VIDEO_STUDIO_TEMPLATES.find((item) => item.id === 'video-studio-cinematic')!
+    const region = screen.getByRole('region', { name: 'A good place to start' })
+    fireEvent.click(within(region).getByRole('button', { name: 'Recreate Cinematic' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: starter.prompt })
+    expect(generateHomeMedia).not.toHaveBeenCalled()
+  })
+
+  it('keeps published model settings when recreating directly from Home', () => {
+    render(<CreatorNewDirectionHome publishedCards={[showcaseClip]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Recreate jennifer_lopez' }))
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video', prompt: showcaseClip.prompt, model: 'seedance-2-5',
+      options: { duration: 15, ratio: '16:9', generateAudio: true },
+    })
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
+    expect(generateHomeMedia).not.toHaveBeenCalled()
+  })
+
+  it('recreates an audio example in Sound scene with its references', () => {
+    const item = inspirationCatalog.find((example) => example.type === 'audio')!
+    render(<CreatorNewDirectionHome publishedCards={[item]} />)
+    fireEvent.click(screen.getByRole('button', { name: `Recreate ${item.title}` }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-audio?mode=sound-scene')
+    expect(consumeCreationPrefill('sound-scene')).toMatchObject({
+      mode: 'sound-scene', prompt: item.prompt,
+      ...(item.type === 'audio' ? { durationSeconds: item.durationSeconds, promptParts: item.promptParts } : {}),
+    })
+    expect(generateHomeMedia).not.toHaveBeenCalled()
+  })
+
+  it('packs complete bento groups and fills a single-card remainder', () => {
+    const cards = Array.from({ length: 9 }, (_, index) => ({ ...showcaseClip, id: `showcase-${index}`, title: `Example ${index}` }))
+    render(<CreatorNewDirectionHome publishedCards={cards} />)
+    const region = screen.getByRole('region', { name: 'Seedance 2.5' })
+    const grids = region.querySelectorAll('.grid')
+    expect(grids).toHaveLength(2)
+    expect(grids[0]).toHaveClass('lg:grid-cols-8')
+    expect(grids[0].children).toHaveLength(8)
+    expect(grids[1]).toHaveClass('grid-cols-1')
+    expect(grids[1].children).toHaveLength(1)
+  })
+
 })

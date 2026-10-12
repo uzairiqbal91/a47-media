@@ -1140,11 +1140,6 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   }
   watch(([en]) => { fsSeen = !!en?.isIntersecting; fsCheckView() }).observe(fs)
   onArm(() => { fsLoadNear(); fsPlay() })
-  // The footer's Use cases column opens that use case: its segment of the showcase.
-  $$<HTMLAnchorElement>('.foot [data-rail]').forEach((a) => on(a, 'click', (e) => {
-    e.preventDefault()
-    fsGo(Math.max(0, FEATURES.findIndex((f) => f.id === a.dataset.rail)))
-  }))
   fsUpdate()
 
   // ── Gallery: one tight wall that grows as you scroll ────────────

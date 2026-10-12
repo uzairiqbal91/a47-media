@@ -17,7 +17,12 @@ import { after } from 'next/server'
 
 import { dispatchSlideshow, dispatchVideoCarouselFromCandidate } from '@/lib/clip-reel/reel-dispatch'
 import { overVideoBudget, videoSpendForDay } from '@/lib/clip-reel/video-budget'
+import { MORNING_SLIDESHOW_MIN_PHOTOS, slidesFromCarousel, tooFewPhotosReason } from '@/lib/clip-reel/slideshow-slides'
+import { CAN_TAKE_VIDEO } from '@/lib/clip-reel/video-carousel-source'
+import { carouselQaHasHardBlocker, carouselRequiresQaEvidence, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow, type AcceptedVideoCarousel } from './morning-slideshow-state'
+import { recentApprovedMorningSlideshows, scheduleApprovedMorningSlideshow, type ScheduleSlideshowOutcome } from './morning-slideshow-slot'
+import { addDaysToPlanDate } from './time'
 
 export { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow, type AcceptedVideoCarousel }
 
@@ -26,13 +31,19 @@ export interface SlideshowOffer {
   headline: string
 }
 
+/** ENG-1233 — how many real photos a slideshow of this carousel would use (its selected render's first). */
+export async function slideshowPhotoCount(service: SupabaseClient, carouselId: string, carouselCopy: unknown): Promise<number> {
+  const { data } = await service.from('content_render_variants').select('render_metadata').eq('content_output_id', carouselId).eq('is_selected', true).limit(1).maybeSingle()
+  return slidesFromCarousel(carouselCopy, (data as { render_metadata?: unknown } | null)?.render_metadata ?? null).length
+}
+
 /** The carousel stories a slideshow may be offered for: at most `room`, most important first. [] on any error. */
 export async function slideshowOffersForPlan(service: SupabaseClient, planId: string, room: number): Promise<SlideshowOffer[]> {
   if (room <= 0) return []
   try {
     const { data, error } = await service
       .from('daily_plan_items')
-      .select('id, headline, position')
+      .select('id, headline, position, content_output_id')
       .eq('plan_id', planId)
       .eq('kind', 'pick')
       .eq('format', 'carousel')
@@ -40,9 +51,22 @@ export async function slideshowOffersForPlan(service: SupabaseClient, planId: st
       // An undecided story (no decision yet) counts; only a dropped one does not.
       .or('decision.is.null,decision.neq.drop')
       .order('position', { ascending: true })
-      .limit(room)
+      // A few more than the room: a story skipped for too few photos leaves its place to the next.
+      .limit(room + 3)
     if (error) return []
-    return ((data ?? []) as Array<{ id: string; headline: string }>).map((row) => ({ item_id: row.id, headline: row.headline }))
+    const rows = (data ?? []) as Array<{ id: string; headline: string; content_output_id?: string | null }>
+    // ENG-1233 — a carousel already made with fewer than 3 real photos is not offered one.
+    const offered: SlideshowOffer[] = []
+    for (const row of rows) {
+      if (row.content_output_id) {
+        const { data: piece } = await service.from('content_outputs').select('carousel_copy').eq('id', row.content_output_id).maybeSingle()
+        const copy = (piece as { carousel_copy?: unknown } | null)?.carousel_copy
+        if (await slideshowPhotoCount(service, row.content_output_id, copy) < MORNING_SLIDESHOW_MIN_PHOTOS) continue
+      }
+      offered.push({ item_id: row.id, headline: row.headline })
+      if (offered.length >= room) break
+    }
+    return offered
   } catch {
     // An offer is never worth failing the hunt's ending for.
     return []
@@ -136,11 +160,18 @@ export async function startAcceptedSlideshow(service: SupabaseClient, contentOut
 
     const { data: piece } = await service
       .from('content_outputs')
-      .select('review_status, runs!inner (publisher_id)')
+      .select('review_status, carousel_copy, runs!inner (publisher_id)')
       .eq('id', contentOutputId)
       .maybeSingle()
-    const row = piece as { review_status: string; runs: { publisher_id: string } | Array<{ publisher_id: string }> } | null
+    const row = piece as { review_status: string; carousel_copy: unknown; runs: { publisher_id: string } | Array<{ publisher_id: string }> } | null
     if (!row || (row.review_status !== 'approved' && row.review_status !== 'published')) return { started: false, note: null }
+    // ENG-1233 — fewer than 3 real photos: not made, nothing spent, and the card says why (Andre, 11 Oct).
+    const photos = await slideshowPhotoCount(service, contentOutputId, row.carousel_copy)
+    if (photos < MORNING_SLIDESHOW_MIN_PHOTOS) {
+      const note = `This carousel ${tooFewPhotosReason(photos).replace(/^it /, '')}.`
+      await updateSlideshow(service, item.id, (current) => (current && !current.started_at && current.note !== note ? { ...current, note } : null))
+      return { started: false, note }
+    }
     const owner = Array.isArray(row.runs) ? row.runs[0]?.publisher_id : row.runs?.publisher_id
     if (!owner) return { started: false, note: null }
 
@@ -168,10 +199,67 @@ export async function startAcceptedSlideshow(service: SupabaseClient, contentOut
   }
 }
 
-/** Every accepted morning extra of an approved carousel: its slideshow (ENG-1197) and its video carousel (ENG-1198). Never throws. */
+/**
+ * Every accepted morning extra of an approved piece: an approved carousel's slideshow (ENG-1197) and
+ * video carousel (ENG-1198), and an approved morning slideshow's slot (ENG-1224). Never throws.
+ */
 export async function startAcceptedMorningExtras(service: SupabaseClient, contentOutputId: string): Promise<void> {
   await startAcceptedSlideshow(service, contentOutputId)
   await startAcceptedVideoCarousel(service, contentOutputId)
+  await postApprovedMorningSlideshow(service, contentOutputId)
+}
+
+/** What the carousel story's card says once its slideshow was approved. PURE. */
+export function slideshowSlotNote(outcome: ScheduleSlideshowOutcome, planDate: string | null): string | null {
+  if (outcome.scheduled) {
+    if (!outcome.slotTime) return null
+    const time = outcome.slotTime.slice(0, 5)
+    const day = !outcome.slotDate || outcome.slotDate === planDate ? ''
+      : outcome.slotDate === (planDate ? addDaysToPlanDate(planDate, 1) : null) ? ' tomorrow' : ` on ${outcome.slotDate}`
+    return `Approved. The photo slideshow posts by itself at ${time}${day}.`
+  }
+  switch (outcome.reason) {
+    case 'waiting_for_next_day':
+      return "Approved. Today's video slots are taken, so it posts by itself in tomorrow's first free video slot, once tomorrow's videos are chosen."
+    case 'no_free_slot':
+      return 'The photo slideshow is approved, but no video slot is free today or tomorrow. Post it from the feed.'
+    case 'routine_not_active':
+      return 'The photo slideshow is approved. The routine is paused, so it posts by itself only once the routine is resumed (or post it from the feed).'
+    case 'too_late':
+      return 'The photo slideshow was approved too long after its day to post by itself. Post it from the feed.'
+    default:
+      return null
+  }
+}
+
+/**
+ * ENG-1224 — an approved morning slideshow takes the next free video slot and posts by itself there
+ * (`scheduleApprovedMorningSlideshow`); its carousel story's card says when. Anything that is not an
+ * approved morning slideshow is left alone. Never throws.
+ */
+export async function postApprovedMorningSlideshow(service: SupabaseClient, contentOutputId: string, now: Date = new Date()): Promise<ScheduleSlideshowOutcome | null> {
+  try {
+    const outcome = await scheduleApprovedMorningSlideshow(service, contentOutputId, now)
+    const itemId = outcome.scheduled ? (outcome.created ? outcome.carouselItemId : null) : outcome.carouselItemId ?? null
+    if (itemId) {
+      const note = slideshowSlotNote(outcome, outcome.scheduled ? outcome.planDate ?? null : null)
+      if (note) await updateSlideshow(service, itemId, (current) => (current && current.note !== note ? { ...current, note } : null))
+    }
+    return outcome
+  } catch (error) {
+    console.error('[morning-slideshow] slot failed', { contentOutputId, error: (error as Error).message })
+    return null
+  }
+}
+
+/** ENG-1224 — the per-minute catch-up: an approved morning slideshow whose approval left no slot (a lost hand-off, or approved on a surface without the hook). */
+export async function postApprovedMorningSlideshows(service: SupabaseClient, now: Date = new Date()): Promise<number> {
+  let scheduled = 0
+  for (const id of await recentApprovedMorningSlideshows(service, now).catch(() => [] as string[])) {
+    const outcome = await postApprovedMorningSlideshow(service, id, now)
+    if (outcome?.scheduled && outcome.created) scheduled += 1
+  }
+  return scheduled
 }
 
 /** From a route that just approved a piece: after the response. Outside a request (a test, a script) it is skipped. */
@@ -183,7 +271,7 @@ export function startAcceptedSlideshowAfterResponse(service: SupabaseClient, con
   }
 }
 
-/** ENG-1198 — a person accepts the morning's video carousel offer on a carousel story. Started at once when that carousel is already approved. */
+/** ENG-1198 — a person accepts the morning's video carousel offer on a carousel story. Started at once when that carousel is already made. */
 export async function acceptVideoCarouselOffer(service: SupabaseClient, params: { workspaceId: string; itemId: string; actorUserId: string }): Promise<AcceptOutcome> {
   const { data: itemRow, error } = await service
     .from('daily_plan_items')
@@ -213,10 +301,10 @@ export async function acceptVideoCarouselOffer(service: SupabaseClient, params: 
     return { ok: false, status: 503, error: 'The answer could not be saved. Try again.' }
   }
   const started = item.content_output_id ? await startAcceptedVideoCarousel(service, item.content_output_id) : { started: false, note: null }
-  return { ok: true, started: started.started, note: started.note ?? 'Accepted. The video carousel is made once the carousel is approved.' }
+  return { ok: true, started: started.started, note: started.note ?? 'Accepted. The video carousel is made once the carousel is ready; one approval then covers both.' }
 }
 
-/** ENG-1198 — an approved carousel whose paired clip a person accepted: made once, within the day's cap. Never throws. */
+/** ENG-1198 — a made carousel (approved or still waiting) whose paired clip a person accepted: made once, within the day's cap. Never throws. */
 export async function startAcceptedVideoCarousel(service: SupabaseClient, contentOutputId: string): Promise<{ started: boolean; note: string | null }> {
   try {
     const { data: itemRow } = await service
@@ -231,9 +319,13 @@ export async function startAcceptedVideoCarousel(service: SupabaseClient, conten
     if (!item || !accepted || accepted.started_at) return { started: false, note: null }
     const plan = Array.isArray(item.daily_plans) ? item.daily_plans[0] : item.daily_plans
     if (!plan) return { started: false, note: null }
-    const { data: piece } = await service.from('content_outputs').select('review_status, runs!inner (publisher_id)').eq('id', contentOutputId).maybeSingle()
-    const row = piece as { review_status: string; runs: { publisher_id: string } | Array<{ publisher_id: string }> } | null
-    if (!row || (row.review_status !== 'approved' && row.review_status !== 'published')) return { started: false, note: null }
+    const { data: piece } = await service.from('content_outputs').select('review_status, generated_image_urls, carousel_copy, runs!inner (publisher_id)').eq('id', contentOutputId).maybeSingle()
+    const row = piece as { review_status: string; generated_image_urls: string[] | null; carousel_copy: unknown; runs: { publisher_id: string } | Array<{ publisher_id: string }> } | null
+    // ENG-1215 — made once the carousel is, approved or still waiting (one approval of the video carousel
+    // covers both). A waiting one only once its slides are final: rendered and checked with no failure,
+    // or the copy would be stale before anyone saw it (review of #1591). Its approval starts it otherwise.
+    if (!row || !CAN_TAKE_VIDEO.includes(row.review_status)) return { started: false, note: null }
+    if (row.review_status !== 'approved' && row.review_status !== 'published' && !slidesFinal(row)) return { started: false, note: null }
     const owner = Array.isArray(row.runs) ? row.runs[0]?.publisher_id : row.runs?.publisher_id
     if (!owner) return { started: false, note: null }
     const spend = await videoSpendForDay(service, plan.client_workspace_id, plan.plan_date).catch(() => null)
@@ -267,15 +359,26 @@ export async function startAcceptedVideoCarousel(service: SupabaseClient, conten
   }
 }
 
+/** A waiting carousel's slides are final: there are some, and any slide check finished without a failure. PURE. */
+export function slidesFinal(row: { generated_image_urls: string[] | null; carousel_copy: unknown }): boolean {
+  if ((row.generated_image_urls ?? []).length === 0) return false
+  if (!carouselRequiresQaEvidence(row.carousel_copy)) return true
+  const qa = readCarouselQaFromCarouselCopy(row.carousel_copy)
+  return Boolean(qa && qa.status !== 'rendering' && !carouselQaHasHardBlocker(qa))
+}
+
 /**
  * A morning extra that was started but could not be made: the card says why (instead of "being made"
- * for ever). Not started again by itself; a person can make it from the carousel's own buttons.
+ * for ever). A video carousel is tried again on its carousel's next approval; a slideshow is not
+ * started again by itself (a person can make one from the carousel's own buttons).
  */
 export async function noteMorningExtraFailed(service: SupabaseClient, planItemId: string, kind: 'slideshow' | 'video_carousel', reason: string): Promise<void> {
   const what = kind === 'slideshow' ? 'The photo slideshow' : 'The video carousel'
   const note = `${what} could not be made: ${reason.replace(/\.$/, '')}.`
   await updateMaterialKey(service, planItemId, kind, (material) => {
     const current = (material as Record<string, unknown> | null)?.[kind] as Record<string, unknown> | undefined
-    return current ? { ...current, note } : null
+    // ENG-1215 — a video carousel may now start before its carousel is approved: one that could not be
+    // made is tried again on the carousel's approval (the maker refuses a second one if one exists).
+    return current ? { ...current, note, ...(kind === 'video_carousel' ? { started_at: null } : {}) } : null
   }).catch(() => false)
 }

@@ -18,7 +18,7 @@ export const metadata: Metadata = {
   title: 'Company: Built by operators who ran content at scale',
   description:
     'A47 was started by two operators who spent the last decade scaling digital media. Headquartered in Dubai. Engineered in Kuala Lumpur.',
-  alternates: { canonical: '/company' },
+  alternates: { canonical: '/about-us' },
 }
 
 // Why-now beats. Each leads with a large figure (animated) or a short kicker, so

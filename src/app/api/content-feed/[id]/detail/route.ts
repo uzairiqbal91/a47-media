@@ -9,18 +9,20 @@ import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-cha
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { composerDefaultText } from '@/lib/social/post-capabilities'
+import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import type { ContentOutputDetails } from '@/types/content-output'
 import {
   generatedContentTitle,
+  madeVideoTitle,
   protectedTopicFromRunMetadata,
   resolveArticleTextTitle,
   resolveNonTextPieceTitle,
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import { isMadeVideoKind, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
-import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
+import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { staleVideoCarouselReason, videoCarouselSourceWaiting } from '@/lib/clip-reel/video-carousel-source'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
@@ -404,14 +406,8 @@ export async function GET(
     canRetract = retractAuth
   }
 
-  // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it.
-  // Nested `content.content.title` is still ignored (writer scaffolding). Carousel cover
-  // copy and the run's protected topic name the piece when `news.title` is missing.
-  const reelTitle = isMadeVideoKind((row.content as { kind?: unknown; title?: unknown } | null)?.kind)
-    && typeof (row.content as { title?: unknown }).title === 'string'
-    && (row.content as { title: string }).title.trim()
-    ? (row.content as { title: string }).title
-    : null
+  // ENG-535 / ENG-1222: a video we made is named by its own title (see `madeVideoTitle`).
+  const reelTitle = madeVideoTitle(row.content)
   const title = fmt?.format === 'text'
     ? resolveArticleTextTitle({
         modality: fmt.format,
@@ -491,7 +487,13 @@ export async function GET(
     // ENG-1179 — slide 1 is a video: the card plays it, then shows the slides.
     videoCarousel: isVideoCarouselContent(row.content),
     // Its carousel rejected or re-rendered since: the copy is stale and will not post (the publisher refuses too).
-    videoCarouselStale: isVideoCarouselContent(row.content) ? await staleVideoCarouselReason(service, row as never) : null,
+    // ENG-1215 — before its own approval, a carousel still waiting for review is not stale: approving this approves both.
+    videoCarouselStale: isVideoCarouselContent(row.content)
+      ? await staleVideoCarouselReason(service, row as never, { beforeApproval: row.review_status === 'pending_review' || row.review_status === 'draft' })
+      : null,
+    videoCarouselApprovesCarousel: isVideoCarouselContent(row.content) && (row.review_status === 'pending_review' || row.review_status === 'draft')
+      ? await videoCarouselSourceWaiting(service, row as never)
+      : false,
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],
     renderRun,
@@ -563,6 +565,10 @@ export async function GET(
     // Canonical default caption for the publish composer and the client's post preview. A video we
     // made opens with the caption it posts with, creator credits included (ENG-1214); blog /
     // newsletter / thread shapes are assembled by the same helper the Library composer uses.
-    defaultText: composerDefaultText(outputDetails),
+    // ENG-1225 — a slideshow saved with only its headline opens with its carousel's caption.
+    defaultText: composerDefaultText(await withSlideshowCarouselCaption(service, {
+      ...outputDetails,
+      client_workspace_id: (row.client_workspace_id as string | null) ?? null,
+    })),
   })
 }

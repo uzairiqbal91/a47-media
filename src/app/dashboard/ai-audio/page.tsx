@@ -1,4 +1,6 @@
 import { redirect } from 'next/navigation'
+import { loadSavedRecreation } from '@/lib/dashboard/saved-recreation-server'
+import { parseAudioStudioMode } from '@/lib/ai/audio-scene-model'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AudioStudio, type AudioStudioGallery } from '@/components/audio-studio/AudioStudio'
 import { getAudioSceneFeature, type AudioSceneFeature } from '@/lib/ai/audio-scene-feature'
@@ -176,13 +178,19 @@ async function loadAudioStudioGallery(
   }
 }
 
-export default async function AiAudioPage() {
+export default async function AiAudioPage({ searchParams }: { searchParams?: Promise<{ mode?: string; recreate?: string }> } = {}) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')
 
   const feature = getAudioSceneFeature()
   const musicEnabled = getMusicFeature(user.id)
+  const query = await searchParams
+  const mode = parseAudioStudioMode(query?.mode ?? null, feature.soundScene, musicEnabled)
+  const disabled = query?.recreate && query.mode !== mode
+  const { recreation, error: recreationError } = disabled
+    ? { recreation: null, error: 'This audio mode is unavailable.' }
+    : await loadSavedRecreation(supabase, user, mode, query?.recreate)
   const galleryPromise = loadAudioStudioGallery(supabase, user.id, feature, musicEnabled)
 
   // Creator New Direction: same wrapper and phone mode nav as the Image studio page (batch 1).
@@ -192,8 +200,10 @@ export default async function AiAudioPage() {
       ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
       : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
+      {recreationError && <p role="alert" className="p-4 text-sm text-destructive">{recreationError}</p>}
       <AudioStudio
         feature={feature}
+        initialRecreation={recreation ?? undefined}
         galleryPromise={galleryPromise}
         voiceover={{ stockVoices: stockVoicesForControls(), initialClones: [], initialGenerations: [] }}
         soundScene={{ initialGenerations: [] }}
