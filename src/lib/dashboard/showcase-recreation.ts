@@ -171,10 +171,11 @@ async function loadReference(service: SupabaseClient, url: string): Promise<{ ba
   return { base64: buffer.toString('base64'), mimeType }
 }
 
-async function makeStill(service: SupabaseClient, row: WorkRow): Promise<string> {
+/** Null when the post has no reference image. That post runs as text-to-video. */
+async function makeStill(service: SupabaseClient, row: WorkRow): Promise<string | null> {
   if (row.owned_poster_path.startsWith('https://')) return row.owned_poster_path
   const urls = showcaseReferenceUrls(row.reference_image_url, row.settings ?? {})
-  if (urls.length === 0) throw new Error('This post has no reference image')
+  if (urls.length === 0) return null
   const references = []
   for (const url of urls) references.push(await loadReference(service, url))
   const still = await generateGptImage(
@@ -264,8 +265,8 @@ async function portraitAssetUrl(service: SupabaseClient, row: WorkRow, uploadUrl
   return next
 }
 
-async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: string): Promise<void> {
-  const prompt = showcaseVideoPrompt(row.prompt)
+async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: string | null): Promise<void> {
+  const prompt = showcaseVideoPrompt(row.prompt, posterUrl !== null)
   const taskId = await submitSeedance2Job(SEEDANCE_MODEL_ID, prompt, {
     ratio: seedanceRatio(row),
     duration: showcaseVideoDuration(row.settings.prefillDuration),
@@ -273,7 +274,7 @@ async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: str
     draft: true,
     generate_audio: row.settings.generateAudio !== false,
     watermark: false,
-    references: [{ type: 'image', role: 'reference_image', url: posterUrl }],
+    references: posterUrl ? [{ type: 'image', role: 'reference_image', url: posterUrl }] : [],
     safetyIdentifier: row.reviewed_by ?? undefined,
   })
   const { data, error } = await service
@@ -594,8 +595,8 @@ export async function advanceShowcaseRecreations(service: SupabaseClient): Promi
       await submitFinal(service, row)
     } else {
       const posterUrl = await makeStill(service, row)
-      row.owned_poster_path = posterUrl
-      const uploadUrl = rememberedPortrait(row.settings)
+      if (posterUrl) row.owned_poster_path = posterUrl
+      const uploadUrl = posterUrl ? rememberedPortrait(row.settings) : null
       if (uploadUrl) {
         const assetUrl = await portraitAssetUrl(service, row, uploadUrl)
         if (!assetUrl) {

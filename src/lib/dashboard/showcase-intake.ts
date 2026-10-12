@@ -253,8 +253,9 @@ export function showcaseStillAspect(ratio: string | null): '1:1' | '9:16' | '16:
   return '16:9'
 }
 
-export function showcaseVideoPrompt(sourcePrompt: string): string {
-  return (SHOWCASE_VIDEO_LEAD + sourcePrompt).slice(0, SEEDANCE_PROMPT_MAX)
+/** Text-only posts have no character sheet, so the sheet lead is left off. */
+export function showcaseVideoPrompt(sourcePrompt: string, hasSheet = true): string {
+  return ((hasSheet ? SHOWCASE_VIDEO_LEAD : '') + sourcePrompt).slice(0, SEEDANCE_PROMPT_MAX)
 }
 
 export function showcaseVideoDuration(duration: number | null): number {
