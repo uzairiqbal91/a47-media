@@ -419,7 +419,7 @@ function isReelPlatform(platform: string): platform is ReelSourcePlatform {
 
 const OFFICIAL_SUFFIXES = ['', 'official', 'hq', 'inc', 'global', 'app', 'corp', 'team']
 /** A news outlet's handle: a known outlet, or a name that says it is one. */
-const NEWS_HANDLE = /news|times|journal|tribune|herald|reuters|bloomberg|cnn|bbc|cnbc|aljazeera|alarabiya|skynews|guardian|theverge|techcrunch|wired|engadget|axios|politico|apnews|euronews|france24|wion|ndtv|khaleej|thenational|arabnews|espn|nytimes|forbes|fortune|businessinsider|macrumors|9to5mac|9to5google|androidauthority|tomshardware|gizmodo|mashable|variety/
+const NEWS_HANDLE = /news|times|journal|tribune|herald|reuters|bloomberg|cnn|bbc|cnbc|aljazeera|alarabiya|skynews|guardian|theverge|techcrunch|wired|engadget|axios|politico|apnews|euronews|france24|wion|ndtv|khaleej|thenational|arabnews|espn|nytimes|forbes|fortune|businessinsider|macrumors|9to5mac|9to5google|androidauthority|tomshardware|gizmodo|mashable|variety|digitaltrends|cnet|zdnet|venturebeat|arstechnica|theinformation|yahoofinance|marketwatch|barrons|economist/
 /** Outlets with short names are matched whole ("@ft", "@foxnews"), never inside a fan's handle ("@swiftie"). */
 const SHORT_NEWS_HANDLE = /^(ft|dw|abc|fox|cbs|nbc|afp|cbc|wsj|ap|bbc|cnn)(news|tv|world|live|business|sports)?\d*$/
 

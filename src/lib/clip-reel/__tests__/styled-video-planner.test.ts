@@ -54,6 +54,7 @@ describe('checks', () => {
     expect(sourceKindOf('@edwardclips', 'Apple unveils the iPhone 18')).toBe('fan')
     expect(sourceKindOf('@FT', 'Apple unveils the iPhone 18')).toBe('news')
     expect(sourceKindOf('@foxnews', 'Apple unveils the iPhone 18')).toBe('news')
+    expect(sourceKindOf('@DigitalTrends', 'Apple sets October 13 launch')).toBe('news') // staging, 13 Oct: flagged a fan upload
   })
 
   it('reads a clean area as source pixels and refuses nonsense', () => {
