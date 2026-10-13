@@ -17,8 +17,11 @@
  */
 import { z } from 'zod'
 
-export const BRAND_FIT_HARD_RULES = ['advert', 'accident', 'crime', 'death', 'disaster'] as const
+export const BRAND_FIT_HARD_RULES = ['advert', 'accident', 'crime', 'death', 'disaster', 'not_the_story'] as const
 export type BrandFitHardRule = (typeof BRAND_FIT_HARD_RULES)[number]
+/** The rules a brand's own clips are judged on; "not_the_story" is only for a story the operator chose. */
+const BEAT_HARD_RULES = BRAND_FIT_HARD_RULES.filter((r) => r !== 'not_the_story')
+const hardRuleChoices = (rules: readonly string[]) => 'hard_rule is one of "none", ' + rules.map((r) => `"${r}"`).join(', ') + '.'
 
 /** A clip must score at least this (0–10) on brand fit to be offered. */
 export const BRAND_FIT_MIN_SCORE = 6
@@ -115,7 +118,7 @@ export function brandFitPromptBlock(brief: BrandFitBrief): string {
     `score is 0–10 brand fit (${BRAND_FIT_MIN_SCORE}+ means a clear fit). viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence a person can disagree with: why it fits this brand, or the rule it fails.',
     `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
-    'hard_rule is one of "none", ' + BRAND_FIT_HARD_RULES.map((r) => `"${r}"`).join(', ') + '.',
+    hardRuleChoices(BEAT_HARD_RULES),
   ].filter((line) => line !== '').join('\n')
 }
 
@@ -143,7 +146,7 @@ function operatorChoseBlock(brief: BrandFitBrief): string {
     `score is 0–10 brand fit; viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence: the rule it breaks, or that it breaks none.',
     `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
-    'hard_rule is one of "none", ' + BRAND_FIT_HARD_RULES.map((r) => `"${r}"`).join(', ') + '.',
+    hardRuleChoices(BEAT_HARD_RULES),
   ].filter((line) => line !== '').join('\n')
 }
 
@@ -168,11 +171,15 @@ function storyChosenBlock(brief: BrandFitBrief, story: string): string {
     'Hard rules — fits is false whatever else is true: a sponsored post, a giveaway, or an advert for anything other than this story ("advert").',
     'Footage from the company, person or organisation the story is about, showing the product, launch or event the story reports, is NOT an advert: it is the news.',
     'A video that SHOWS injured or dead people, or graphic violence ("death", or "accident", "crime", "disaster" for what it shows). A sober video about such a story that shows none of that is allowed.',
+    // ENG-1278 (staging, 13 Oct) — "a reel about Alexandr Wang and Muse" used an animated song from his
+    // own account: the subject posted it and it named Muse, but it was not footage of the news.
+    'Footage of the story only ("not_the_story" otherwise, fits false, score 0): never a song or music video, a cartoon or animation made for entertainment, a meme, a fan edit, a compilation of other clips, a reaction or commentary video, or footage of something else — even when the story\'s own subject posted it or it names the story.',
+    'A product\'s own launch or demo video IS footage of the story, animated product shots included; so is a news report or broadcast package about it, an interview with the people in it, or a hands-on review showing the product, even edited from several shots or set to music.',
     'Never refuse for newsworthiness, quality, taste or audience: those are the operator\'s call.',
     `score is 0–10 how clearly the video shows the story; viral_score is 0–10: how likely people watch to the end and share.`,
-    'reason is one plain sentence: what it shows of the story, or the rule it breaks.',
+    'reason is one plain sentence: what it shows of the story, or the rule it breaks (for "not_the_story", what it is instead: "an animated music video, not footage of the launch").',
     `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
-    'hard_rule is one of "none", ' + BRAND_FIT_HARD_RULES.map((r) => `"${r}"`).join(', ') + '.',
+    hardRuleChoices(BRAND_FIT_HARD_RULES),
   ].filter((line) => line !== '').join('\n')
 }
 
