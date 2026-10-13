@@ -21,7 +21,7 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: mocks.createServiceClient,
 }))
 
-import { dispatchAgentTask } from '../dispatcher'
+import { TaskNotDispatchableError, dispatchAgentTask } from '../dispatcher'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 
@@ -33,14 +33,14 @@ const taskId = '11111111-1111-4111-8111-111111111111'
  * chains threw a TypeError that both call sites swallow by design, so the assertions below would have
  * been checking that `update()` was reached and nothing after it.
  */
-function serviceWithTask(externalRunId: string | null) {
+function serviceWithTask(externalRunId: string | null, status = 'queued') {
   const query = {
     select: vi.fn(() => query),
     eq: vi.fn(() => query),
     is: vi.fn(() => query),
     in: vi.fn(() => query),
     maybeSingle: vi.fn(async () => ({
-      data: { id: taskId, external_run_id: externalRunId },
+      data: { id: taskId, external_run_id: externalRunId, status },
       error: null,
     })),
     update: vi.fn(() => query),
@@ -53,6 +53,15 @@ function serviceWithTask(externalRunId: string | null) {
 describe('dispatchAgentTask', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('ENG-1292 — a task waiting for a person (or already over) with no run is never started: no orphan run', async () => {
+    for (const status of ['needs_reconciliation', 'failed', 'completed', 'cancelled']) {
+      mocks.createServiceClient.mockResolvedValue(serviceWithTask(null, status))
+      await expect(dispatchAgentTask(taskId)).rejects.toBeInstanceOf(TaskNotDispatchableError)
+    }
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(mocks.bindWorkflowRun).not.toHaveBeenCalled()
   })
 
   it('returns an already-bound workflow run without starting another run', async () => {

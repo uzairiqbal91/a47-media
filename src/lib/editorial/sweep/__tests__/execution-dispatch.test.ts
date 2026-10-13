@@ -238,6 +238,18 @@ describe('the execution run (ENG-534)', () => {
     expect(notLive.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'failed' })
   })
 
+  it('ENG-1292 — a piece whose agent task waits for a person is held, never requeued, and never blocks the next piece', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [queued({ slot_at: '2026-09-06T18:00:00.000Z' }), queued({ id: 'item-2', slot_at: '2026-09-06T19:00:00.000Z' })] })
+    const runAgentTurn = vi.fn()
+      .mockResolvedValueOnce({ ok: false, reason: 'task_needs_attention', message: 'Its agent task (t-1) needs a person: needs_reconciliation.', taskId: 't-1' })
+      .mockResolvedValueOnce({ ok: true, status: 'queued', draftProduced: false, taskId: 'task-2', conversationId: 'conv-2' })
+    const summary = await runExecutionDispatch(await buildContext(db), { runAgentTurn } as never)
+
+    expect(summary).toMatchObject({ held: 1, requeued: 0, dispatched: 1 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.agentTaskNeedsAttention, agent_task_id: 't-1' })
+    expect(db.row('daily_plan_items', 'item-2')).toMatchObject({ execution_status: 'making', agent_task_id: 'task-2' })
+  })
+
   describe('ENG-1144 — the client account is out of usage', () => {
     const outOfUsage = () => turnRunner({ ok: false, reason: 'out_of_usage', message: 'Paused' })
     const paused = async () => ({ run: false as const, billing: {} as never, reason: 'client_out_of_usage' as const, message: 'Paused' })
