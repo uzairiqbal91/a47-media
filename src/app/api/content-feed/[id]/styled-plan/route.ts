@@ -1,27 +1,36 @@
 /**
- * ENG-1270 (V6) — a person approves or turns down a style-matched video's PLAN (ENG-1264).
- * POST { action: 'approve' | 'reject' } on the plan's draft piece. Approving starts the make step
- * (a few minutes); turning it down refunds the hold. Only a signed-in person with access to the
- * workspace, never an external review-only user and never the agent (it has no session here).
+ * ENG-1270 (V6) / ENG-1271 (V7) — a style-matched video's PLAN (ENG-1264), on its draft piece.
+ * GET: the plan for its card (each page's words, sources, clip with a signed preview, alternates).
+ * POST { action: 'approve', checked: true } | { action: 'reject' } | an edit (edit_page, remove_page,
+ * swap_clip). Approving needs the person's "I've checked this" tick and starts the make step;
+ * turning it down refunds the hold. Only a signed-in person with access to the workspace, never an
+ * external review-only user and never the agent (it has no session here).
  */
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
+import { editStyledPlan } from '@/lib/clip-reel/styled-plan-edit'
+import { readStyledRequest } from '@/lib/clip-reel/styled-request'
 import { approveStyledPlan, rejectStyledPlan } from '@/lib/clip-reel/styled-video-maker'
+import { signAiVideoUrls } from '@/lib/storage/sign-ai-video-urls'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
-const bodySchema = z.object({ action: z.enum(['approve', 'reject']) })
+const index = z.number().int().min(0).max(20)
+const bodySchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('approve'), checked: z.boolean().optional() }),
+  z.object({ action: z.literal('reject') }),
+  z.object({ action: z.literal('edit_page'), index, headline: z.string().max(400).optional(), body: z.string().max(1_000).optional() }),
+  z.object({ action: z.literal('remove_page'), index }),
+  z.object({ action: z.literal('swap_clip'), index, postUrl: z.string().url().max(2_048) }),
+])
 
-export async function POST(req: Request, { params }: RouteParams) {
-  const { id } = await params
-  const body = bodySchema.safeParse(await req.json().catch(() => null))
-  if (!body.success) return NextResponse.json({ error: 'Say approve or reject.' }, { status: 400 })
-
+/** The signed-in person and the piece's workspace, or the response that refuses them. */
+async function personFor(id: string): Promise<{ userId: string; workspaceId: string; service: Awaited<ReturnType<typeof createServiceClient>> } | Response> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -32,12 +41,84 @@ export async function POST(req: Request, { params }: RouteParams) {
   // Workspace access (created_by OR staff), and never an external review-only user: this spends money.
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
-  const external = await forbidIfExternal(service, user.id)
+  return { userId: user.id, workspaceId, service }
+}
+
+export async function GET(_req: Request, { params }: RouteParams) {
+  const { id } = await params
+  const who = await personFor(id)
+  if (who instanceof Response) return who
+  const { service, workspaceId } = who
+  const { data: piece } = await service.from('content_outputs').select('content').eq('id', id).maybeSingle()
+  const reelId = (piece as { content?: { styled_reel_id?: unknown } } | null)?.content?.styled_reel_id
+  if (typeof reelId !== 'string') return NextResponse.json({ error: 'This is not a video plan.' }, { status: 404 })
+  const { data: row } = await service.from('editorial_reels').select('client_workspace_id, status, chat_stage, error, styled').eq('id', reelId).maybeSingle()
+  const reel = row as { client_workspace_id: string; status: string; chat_stage: string | null; error: string | null; styled: unknown } | null
+  const request = reel ? readStyledRequest(reel.styled) : null
+  if (!reel || !request || reel.client_workspace_id !== workspaceId || request.draftPieceId !== id) {
+    return NextResponse.json({ error: 'This is not a video plan.' }, { status: 404 })
+  }
+  // The kept clips are in the private bucket: the card plays signed copies.
+  const signed = await signAiVideoUrls(service, request.plan.pages.map((p) => p.clip?.storageUrl))
+  return NextResponse.json({
+    format: request.format,
+    // A made video's row is ready while its stage still says making: the card then shows the video.
+    stage: reel.status === 'failed' ? 'failed' : reel.status === 'ready' ? 'made' : reel.chat_stage,
+    editable: reel.status === 'queued' && reel.chat_stage === 'plan_ready',
+    error: reel.status === 'failed' ? reel.error : null,
+    subtitles: request.subtitles,
+    hold: request.hold,
+    dropped: request.plan.dropped,
+    pages: request.plan.pages.map((p, i) => ({
+      index: i,
+      role: p.role,
+      kind: p.kind,
+      headline: p.headline,
+      body: p.body,
+      stat: p.stat ?? null,
+      story: p.story ?? null,
+      sources: p.sources.map((src) => ({ name: src.source_name || src.url, url: src.url, date: src.published_date ?? null })),
+      clip: p.clip ? {
+        account: p.clip.account,
+        platform: p.clip.platform,
+        postUrl: p.clip.postUrl,
+        shows: p.clip.shows,
+        sourceKind: p.clip.sourceKind,
+        startSeconds: p.clip.window.startSeconds,
+        endSeconds: p.clip.window.endSeconds,
+        previewUrl: p.clip.storageUrl ? signed.get(p.clip.storageUrl) ?? null : null,
+      } : null,
+      moreClips: p.moreClips.length,
+      useClipOfPage: p.useClipOfPage ?? null,
+      alternates: p.alternates.map((a) => ({ postUrl: a.postUrl, account: a.account, platform: a.platform, caption: a.caption.slice(0, 160) })),
+      clipNote: p.clipNote ?? null,
+      swapNote: p.swapNote ?? null,
+      swapping: Boolean(p.swapTo),
+      flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan' },
+    })),
+  })
+}
+
+export async function POST(req: Request, { params }: RouteParams) {
+  const { id } = await params
+  const body = bodySchema.safeParse(await req.json().catch(() => null))
+  if (!body.success) return NextResponse.json({ error: 'That change could not be read.' }, { status: 400 })
+  const who = await personFor(id)
+  if (who instanceof Response) return who
+  const { service, workspaceId, userId } = who
+  // Never an external review-only user: every action here spends money or changes what is made.
+  const external = await forbidIfExternal(service, userId)
   if (external) return external
 
-  const decided = body.data.action === 'approve'
-    ? await approveStyledPlan(service, { pieceId: id, workspaceId, actorUserId: user.id, dispatchMake: (reelId) => dispatchStyledVideo(reelId, 'make') })
-    : await rejectStyledPlan(service, { pieceId: id, workspaceId })
+  const edit = body.data
+  if (edit.action === 'approve' && edit.checked !== true) {
+    return NextResponse.json({ error: 'Tick "I\'ve checked this" before approving.' }, { status: 422 })
+  }
+  const decided = edit.action === 'approve'
+    ? await approveStyledPlan(service, { pieceId: id, workspaceId, actorUserId: userId, dispatchMake: (reelId) => dispatchStyledVideo(reelId, 'make') })
+    : edit.action === 'reject'
+      ? await rejectStyledPlan(service, { pieceId: id, workspaceId })
+      : await editStyledPlan(service, { pieceId: id, workspaceId, edit, dispatchHunt: (reelId) => dispatchStyledVideo(reelId, 'hunt') })
   if (!decided.ok) return NextResponse.json({ error: decided.error }, { status: decided.status })
-  return NextResponse.json({ ok: true, message: decided.message }, { status: body.data.action === 'approve' ? 202 : 200 })
+  return NextResponse.json({ ok: true, message: decided.message }, { status: edit.action === 'approve' || edit.action === 'swap_clip' ? 202 : 200 })
 }

@@ -39,7 +39,7 @@ import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { renderKitPage, type KitPageText } from './render-kit-page'
 import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
-import { freePlanClips } from './styled-video-planner'
+import { closeDraftPiece, freePlanClips, setDraftContent } from './styled-video-planner'
 import { VIDEO_CANVAS, kitPageFor, type KitPage, type VideoKit } from './video-kit'
 import { ensureVideoKitFonts } from './video-kit-fonts'
 import { resolveVideoKit } from './video-kit-store'
@@ -59,7 +59,7 @@ const COVER_SECONDS = 6
 const CAROUSEL_PAGE_MAX_SECONDS = 60
 const STILL_BUCKET = 'ai_videos'
 
-const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id'
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at'
 
 interface MakeRow {
   id: string
@@ -72,6 +72,8 @@ interface MakeRow {
   cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }> | null
   styled: unknown
   content_output_id: string | null
+  /** The plan's version: a decision or an edit writes only over the plan it read. */
+  updated_at?: string
 }
 
 type Deps = {
@@ -86,7 +88,7 @@ export type PlanDecision = { ok: true; message: string } | { ok: false; status: 
 // ── Approve / reject (a person) ────────────────────────────────────────────────────────────────
 
 /** The plan behind a draft piece, while it waits for a person, in this workspace. */
-async function waitingPlan(service: SupabaseClient, pieceId: string, workspaceId: string): Promise<{ row: MakeRow; request: StyledRequest } | PlanDecision> {
+export async function waitingPlan(service: SupabaseClient, pieceId: string, workspaceId: string): Promise<{ row: MakeRow; request: StyledRequest } | PlanDecision> {
   const { data: piece } = await service.from('content_outputs').select('id, client_workspace_id, content').eq('id', pieceId).maybeSingle()
   const content = (piece as { client_workspace_id?: string | null; content?: { kind?: unknown; styled_reel_id?: unknown } } | null)
   if (!content || content.client_workspace_id !== workspaceId || content.content?.kind !== STYLED_VIDEO_KIND || typeof content.content.styled_reel_id !== 'string') {
@@ -106,9 +108,7 @@ async function waitingPlan(service: SupabaseClient, pieceId: string, workspaceId
 }
 
 async function setPieceContent(service: SupabaseClient, pieceId: string, patch: Record<string, unknown>): Promise<void> {
-  const { data } = await service.from('content_outputs').select('content').eq('id', pieceId).maybeSingle()
-  const content = (data as { content?: Record<string, unknown> | null } | null)?.content
-  if (content) await service.from('content_outputs').update({ content: { ...content, ...patch } }).eq('id', pieceId)
+  return setDraftContent(service, pieceId, patch)
 }
 
 /** A person approves the plan: the row goes to the make step. The caller has checked the person. */
@@ -122,9 +122,9 @@ export async function approveStyledPlan(
   const approved: StyledRequest = { ...request, plan: { ...request.plan, status: 'approved' }, approvedBy: input.actorUserId, approvedAt: new Date().toISOString() }
   const { data: moved } = await service.from('editorial_reels')
     .update({ chat_stage: 'making', styled: approved, updated_at: new Date().toISOString() })
-    .eq('id', row.id).eq('status', 'queued').eq('chat_stage', 'plan_ready')
+    .eq('id', row.id).eq('status', 'queued').eq('chat_stage', 'plan_ready').eq('updated_at', row.updated_at ?? '')
     .select('id').maybeSingle()
-  if (!moved) return { ok: false, status: 409, error: 'This plan has already been decided.' }
+  if (!moved) return { ok: false, status: 409, error: 'The plan changed or was decided meanwhile. Look again, then decide.' }
   await setPieceContent(service, input.pieceId, { plan_status: 'approved' })
   // A lost hand-off is the minute sweep's: the row is queued at the making stage.
   await input.dispatchMake(row.id).catch(() => undefined)
@@ -138,11 +138,11 @@ export async function rejectStyledPlan(service: SupabaseClient, input: { pieceId
   const { row, request } = found
   const { data: moved } = await service.from('editorial_reels')
     .update({ status: 'failed', error: 'The plan was turned down. Nothing was made; the charge was given back.', styled: { ...request, plan: { ...request.plan, status: 'rejected' } }, updated_at: new Date().toISOString() })
-    .eq('id', row.id).eq('status', 'queued').eq('chat_stage', 'plan_ready')
+    .eq('id', row.id).eq('status', 'queued').eq('chat_stage', 'plan_ready').eq('updated_at', row.updated_at ?? '')
     .select('id').maybeSingle()
-  if (!moved) return { ok: false, status: 409, error: 'This plan has already been decided.' }
+  if (!moved) return { ok: false, status: 409, error: 'The plan changed or was decided meanwhile. Look again, then decide.' }
   await freePlanClips(service, request)
-  await setPieceContent(service, input.pieceId, { plan_status: 'rejected' })
+  await closeDraftPiece(service, input.pieceId, 'rejected', 'The plan was turned down.')
   await refundChatReel(service, row, 'plan turned down')
   return { ok: true, message: 'Turned down. Nothing was made and the charge was given back.' }
 }
@@ -283,7 +283,8 @@ export async function abandonStyledVideo(service: SupabaseClient, request: Style
   await freeMadePages(service, request.made)
   await freePlanClips(service, request)
   if (!request.draftPieceId) return
-  await setPieceContent(service, request.draftPieceId, { plan_status: 'failed', plan_error: reason, pages: [] }).catch(() => undefined)
+  await setPieceContent(service, request.draftPieceId, { pages: [] }).catch(() => undefined)
+  await closeDraftPiece(service, request.draftPieceId, 'failed', reason).catch(() => undefined)
   await service.from('content_outputs').update({ video_url: null, video_status: 'failed' }).eq('id', request.draftPieceId).then(() => undefined, () => undefined)
 }
 

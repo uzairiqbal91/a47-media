@@ -341,6 +341,11 @@ export async function GET(request: Request) {
     // A reel whose hand-off never took in this long is not waited for any more (and is refunded).
     const neverStarted = row.status === 'queued' && now.getTime() - new Date(row.updated_at).getTime() > CHAT_REEL_GIVE_UP_MS
     if (stale || neverStarted) {
+      // ENG-1271 — a plan sent back only to check a picked clip shows again as it was.
+      if (row.styled && !row.content_output_id && row.chat_stage === 'planning') {
+        const { recoverStalledSwap } = await import('@/lib/clip-reel/styled-video-planner')
+        if (await recoverStalledSwap(service, row).catch(() => false)) continue
+      }
       const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
       const { data: died } = await service.from('editorial_reels')
         .update({

@@ -39,7 +39,7 @@ import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import type { ReelCostRef } from './reel-watch'
 import { findCleanArea } from './styled-clean-area'
-import { readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
+import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
 import { listVideoKits, resolveVideoKit } from './video-kit-store'
 import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef } from './video-kit-presets'
 
@@ -109,7 +109,27 @@ async function failStyled(service: SupabaseClient, row: StyledRow, reason: strin
     updated_at: new Date().toISOString(),
   }).eq('id', row.id)
   if (request) await freePlanClips(service, request)
+  // A plan already shown on its card says it stopped, and leaves the review queue.
+  if (request?.draftPieceId) await closeDraftPiece(service, request.draftPieceId, 'failed', reason).catch(() => undefined)
   await refundChatReel(service, row, reason)
+}
+
+/**
+ * V7 — a plan a person is looking at went back to its hunt only to check a clip they picked. A slip
+ * there (a list that could not be read, a crash) refuses that pick with a note and shows the plan
+ * again as it was: it never fails, empties and refunds a finished plan over one clip.
+ */
+async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[]): Promise<boolean> {
+  if (!request.draftPieceId) return false
+  await freeClips(service, fresh)
+  const pages = request.plan.pages.map((p) => (p.swapTo ? { ...p, swapTo: undefined, swapNote: 'The clip you picked could not be checked just now. Try again in a minute.' } : p))
+  const kept: StyledRequest = { ...request, plan: { ...request.plan, status: 'ready', pages } }
+  // The piece first: once the row is waiting again a person may approve, and that status must win.
+  await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
+  if (!(await saveAndQueue(service, row.id, kept, costRefs, 'plan_ready'))) {
+    await setDraftContent(service, request.draftPieceId, { plan_status: 'failed' }).catch(() => undefined)
+  }
+  return true
 }
 
 /** Delete every clip a plan kept (its pages, extra clips). Best effort. */
@@ -477,9 +497,14 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
   const workDirs: string[] = []
   // Clips this slot kept: on no saved row until the slot saves, so freed on every way out that does not.
   const fresh: StyledClip[] = []
+  // Clips a person swapped out on the plan card: still on the saved plan until this slot saves.
+  const replaced: StyledClip[] = []
   try {
     const blocked = await loadNeverRepostKeys(service, row.client_workspace_id).catch(() => null)
-    if (!blocked) return failStyled(service, row, 'The never-repost list could not be read, so no clip was chosen. Try again in a minute.', costRefs, request)
+    if (!blocked) {
+      if (await keepPlanAfterSwapSlip(service, row, request, costRefs, fresh)) return
+      return failStyled(service, row, 'The never-repost list could not be read, so no clip was chosen. Try again in a minute.', costRefs, request)
+    }
     const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }
     const ctx: WatchContext = {
       service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
@@ -493,7 +518,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     const taken = new Set(pages.flatMap((p) => [p.clip, ...p.moreClips]).filter((c): c is StyledClip => Boolean(c)).map((c) => c.postUrl))
     const todo = pages
       .map((page, index) => ({ page, index }))
-      .filter(({ page }) => page.kind === 'video' && !page.clip && !page.clipNote && !page.useClipOfPage)
+      .filter(({ page }) => page.swapTo || (page.kind === 'video' && !page.clip && !page.clipNote && !page.useClipOfPage))
     const insideIndex = (index: number) => pages.slice(0, index).filter((p) => p.role === 'inside' || p.role === 'reel').length
 
     // Both pages finish (or fail) before anything is cleaned up: a failed page never pulls the
@@ -501,6 +526,32 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     const hunted = await Promise.allSettled(todo.slice(0, PAGES_PER_SLOT).map(async ({ page, index }) => {
       // Each page keeps its own reasons (the two pages of a slot run side by side).
       const pageCtx: WatchContext = { ...ctx, reasons: [] }
+      // V7 — the alternate a person picked: watched like any searched clip (the story, the brand's
+      // rules, never-repost). Used, it replaces the page's clip; refused, the page keeps what it had.
+      if (page.swapTo) {
+        const pick = page.swapTo
+        const others = page.alternates.filter((a) => a.postUrl !== pick.postUrl)
+        const onAnother = taken.has(pick.postUrl)
+        const watched = !onAnother && isReelPlatform(pick.platform)
+          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, page.story ?? null, false).catch(() => null)
+          : null
+        if (!watched) {
+          const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'
+          pages[index] = { ...page, swapTo: undefined, swapNote: `The clip you picked was not used: ${why}` }
+          return
+        }
+        taken.add(pick.postUrl)
+        const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
+        workDirs.push(workDir)
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs })
+        const clip = asClip(watched, clean, page.story, false)
+        fresh.push(clip)
+        replaced.push(...[page.clip, ...page.moreClips].filter((c): c is StyledClip => Boolean(c)))
+        // The clip swapped out stays on offer, so the person can change their mind.
+        const back = page.clip ? [{ postUrl: page.clip.postUrl, platform: page.clip.platform, account: page.clip.account, caption: page.clip.caption }] : []
+        pages[index] = { ...page, kind: 'video', clip, moreClips: [], clipNote: undefined, swapTo: undefined, swapNote: undefined, alternates: [...back, ...others].slice(0, 4) }
+        return
+      }
       // The operator's links first: a reel uses them all (joined), a carousel one per story page, in order.
       const pasted = request.format === 'reel' ? request.pastedUrls : request.pastedUrls.slice(insideIndex(index), insideIndex(index) + 1)
       const pastedCandidates: ChatCandidate[] = pasted.map((url) => {
@@ -545,16 +596,20 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     if (broken) throw broken.reason
 
     request = { ...request, plan: { ...request.plan, pages } }
-    const remaining = pages.some((p) => p.kind === 'video' && !p.clip && !p.clipNote && !p.useClipOfPage)
+    const remaining = pages.some((p) => p.swapTo || (p.kind === 'video' && !p.clip && !p.clipNote && !p.useClipOfPage))
     if (remaining) {
-      if (await saveAndQueue(service, reelId, request, costRefs, 'planning')) await deps.dispatchHunt?.(reelId)
+      if (await saveAndQueue(service, reelId, request, costRefs, 'planning')) {
+        await freeClips(service, replaced)
+        await deps.dispatchHunt?.(reelId)
       // The row moved on without us (the sweep failed it): the clips this slot kept are on no row.
-      else await freeClips(service, fresh)
+      } else await freeClips(service, fresh)
       return
     }
-    return finishPlan(service, row, request, costRefs, fresh)
+    // A clip a person swapped out goes only once the plan holding its replacement is saved.
+    if (await finishPlan(service, row, request, costRefs, fresh)) await freeClips(service, replaced)
   } catch (error) {
     console.error('[styled-video] hunt failed', { reelId, error: (error as Error).message })
+    if (await keepPlanAfterSwapSlip(service, row, claimed.request, costRefs, fresh)) return
     await failStyled(service, row, 'Finding clips for the video failed. Try again in a minute.', costRefs, request)
     await freeClips(service, fresh)
   } finally {
@@ -563,7 +618,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
 }
 
 /** Every page hunted: the cover takes a clip that exists, the draft piece is made, and the plan waits for a person. */
-async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = []): Promise<void> {
+async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = []): Promise<boolean> {
   const pages = request.plan.pages.map((p) => ({ ...p }))
   const firstWithClip = pages.findIndex((p) => p.role !== 'cover' && p.clip)
   for (const [i, page] of pages.entries()) {
@@ -571,10 +626,22 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
     pages[i] = firstWithClip >= 0 ? { ...page, kind: 'video', useClipOfPage: firstWithClip + 1 } : { ...page, kind: 'photo', useClipOfPage: undefined, clipNote: 'No story has a clip, so the cover is a photo.' }
   }
   if (request.format === 'reel' && !pages[0]?.clip) {
-    return failStyled(service, row, `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`, costRefs, request)
+    await failStyled(service, row, `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`, costRefs, request)
+    return false
   }
   const plan = { ...request.plan, status: 'ready' as const, pages, readyAt: new Date().toISOString() }
   const ready: StyledRequest = { ...request, plan }
+  // V7 — a plan changed on its card (a clip swapped) shows again on the same draft piece.
+  if (request.draftPieceId) {
+    // The piece first: once the row is waiting again a person may approve, and that status must win.
+    await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
+    if (!(await saveAndQueue(service, row.id, ready, costRefs, 'plan_ready'))) {
+      await freeClips(service, fresh)
+      await setDraftContent(service, request.draftPieceId, { plan_status: 'failed' }).catch(() => undefined)
+      return false
+    }
+    return true
+  }
   const lead = pages.find((p) => p.clip)?.clip
   const draft = await createClipReelContentOutput(service, {
     workspaceId: row.client_workspace_id,
@@ -597,30 +664,85 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
       styled_reel_id: row.id,
       style_ref: request.styleRef,
       text: '',
-      pages: pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan' } })),
+      pages: planPieceSummary(pages),
     },
   }).catch(() => ({ ok: false as const, reason: 'draft piece failed' }))
-  if (!draft.ok) return failStyled(service, row, 'The plan could not be shown in the chat. Try again in a minute.', costRefs, request)
+  if (!draft.ok) { await failStyled(service, row, 'The plan could not be shown in the chat. Try again in a minute.', costRefs, request); return false }
   const withDraft: StyledRequest = { ...ready, draftPieceId: draft.contentOutputId }
   if (!(await saveAndQueue(service, row.id, withDraft, costRefs, 'plan_ready'))) {
     // The row moved on without us: the draft, its run and this slot's clips belong to nothing.
     await service.from('content_outputs').delete().eq('id', draft.contentOutputId)
     if (draft.runId) await service.from('runs').delete().eq('id', draft.runId)
     await freeClips(service, fresh)
+    return false
   }
+  return true
+}
+
+/**
+ * A plan's draft piece whose plan ended (turned down, expired, failed): it says so and leaves the
+ * review queue (rejected, with the reason), so no "Review plan" waits on a plan nobody can decide.
+ */
+export async function closeDraftPiece(service: SupabaseClient, pieceId: string, planStatus: 'failed' | 'expired' | 'rejected', reason: string): Promise<void> {
+  await setDraftContent(service, pieceId, { plan_status: planStatus, plan_error: reason })
+  await service.from('content_outputs').update({ review_status: 'rejected', rejection_reason: reason.slice(0, 500) }).eq('id', pieceId).eq('review_status', 'draft')
+}
+
+/**
+ * V7 — the sweep found a plan that went back to its hunt only to check a picked clip, and that slot
+ * died or never started: the plan shows again as it was (the pick refused with a note), never
+ * failed and refunded over one clip. False when this is not such a plan (the sweep fails it).
+ */
+export async function recoverStalledSwap(service: SupabaseClient, row: { id: string; status: string; updated_at: string; styled?: unknown }): Promise<boolean> {
+  const request = readStyledRequest(row.styled)
+  if (!request?.draftPieceId || request.plan.status !== 'hunting' || !request.plan.pages.some((p) => p.swapTo)) return false
+  const pages = request.plan.pages.map((p) => (p.swapTo ? { ...p, swapTo: undefined, swapNote: 'Checking the clip you picked took too long. Try again.' } : p))
+  const kept: StyledRequest = { ...request, plan: { ...request.plan, status: 'ready', pages } }
+  await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
+  const { data } = await service.from('editorial_reels')
+    .update({ status: 'queued', chat_stage: 'plan_ready', claimed_at: null, styled: kept, updated_at: new Date().toISOString() })
+    .eq('id', row.id).eq('status', row.status).eq('updated_at', row.updated_at)
+    .select('id').maybeSingle()
+  return Boolean(data)
+}
+
+/** What the draft piece shows of each plan page. PURE. */
+export function planPieceSummary(pages: readonly StyledPage[]): Array<Record<string, unknown>> {
+  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan' } }))
+}
+
+/**
+ * Merge into a styled piece's content, over the copy it read: each write bumps `plan_rev`, and one
+ * that lost a race (an approve beside a swap's finish, two edits) reads again rather than putting
+ * back a stale status or page list.
+ */
+export async function setDraftContent(service: SupabaseClient, pieceId: string, patch: Record<string, unknown>): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data } = await service.from('content_outputs').select('content').eq('id', pieceId).maybeSingle()
+    const content = (data as { content?: Record<string, unknown> | null } | null)?.content
+    if (!content) return
+    const rev = typeof content.plan_rev === 'number' ? content.plan_rev : null
+    const update = service.from('content_outputs').update({ content: { ...content, ...patch, plan_rev: (rev ?? 0) + 1 } }).eq('id', pieceId)
+    const { data: wrote } = await (rev == null ? update.is('content->>plan_rev', null) : update.eq('content->>plan_rev', String(rev))).select('id').maybeSingle()
+    if (wrote) return
+  }
+  console.error('[styled-video] the piece kept changing; its status was not written', { pieceId, patch: Object.keys(patch) })
 }
 
 /**
  * A plan no one approved within a day: failed, its kept clips deleted, the hold refunded once, and the
  * draft piece says it expired. Only while it is still waiting (a person approving at the same moment wins).
  */
-export async function expireStyledPlan(service: SupabaseClient, reelId: string): Promise<boolean> {
+export async function expireStyledPlan(service: SupabaseClient, reelId: string, olderThan: string = new Date(Date.now() - STYLED_PLAN_TTL_MS).toISOString()): Promise<boolean> {
+  const reason = 'The plan was not approved within a day, so it expired. Nothing was made; the charge was given back.'
   const { data } = await service
     .from('editorial_reels')
-    .update({ status: 'failed', error: 'The plan was not approved within a day, so it expired. Nothing was made; the charge was given back.', updated_at: new Date().toISOString() })
+    .update({ status: 'failed', error: reason, updated_at: new Date().toISOString() })
     .eq('id', reelId)
     .eq('status', 'queued')
     .eq('chat_stage', 'plan_ready')
+    // Still untouched for a day: a person editing it at this moment keeps it.
+    .lt('updated_at', olderThan)
     .select(ROW_COLUMNS)
     .maybeSingle()
   const row = data as StyledRow | null
@@ -628,11 +750,7 @@ export async function expireStyledPlan(service: SupabaseClient, reelId: string):
   const request = readStyledRequest(row.styled)
   if (request) {
     await freePlanClips(service, request)
-    if (request.draftPieceId) {
-      const { data: piece } = await service.from('content_outputs').select('content').eq('id', request.draftPieceId).maybeSingle()
-      const content = (piece as { content?: Record<string, unknown> } | null)?.content
-      if (content) await service.from('content_outputs').update({ content: { ...content, plan_status: 'expired' } }).eq('id', request.draftPieceId)
-    }
+    if (request.draftPieceId) await closeDraftPiece(service, request.draftPieceId, 'expired', reason)
   }
   await refundChatReel(service, row, 'plan expired')
   return true

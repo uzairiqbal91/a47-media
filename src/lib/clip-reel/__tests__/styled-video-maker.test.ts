@@ -23,7 +23,7 @@ const m = vi.hoisted(() => ({
   rpc: vi.fn(async (..._a: unknown[]) => ({ error: null })),
 }))
 vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund, settleChatReelCharge: m.settle }))
-vi.mock('../styled-video-planner', () => ({ freePlanClips: m.freePlan }))
+vi.mock('../styled-video-planner', async (importOriginal) => ({ ...(await importOriginal<typeof import('../styled-video-planner')>()), freePlanClips: m.freePlan }))
 vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: vi.fn(async () => ({ name: 'Torchlight 10' })) }))
 vi.mock('../reel-brand', () => ({ loadReelBranding: vi.fn(async () => ({ colors: { groundHex: '#000000', accentHex: '#ff0000', inkHex: '#ffffff' }, logo: null })) }))
 vi.mock('../video-kit-fonts', async (importOriginal) => {
@@ -66,6 +66,13 @@ import { videoPreset } from '../video-kit-presets'
 type Row = Record<string, unknown>
 
 /** An in-memory editorial_reels + content_outputs with the filters these paths use. */
+function cell(r: Row, col: string): unknown {
+  const [base, key] = col.split('->>')
+  if (key === undefined) return r[base]
+  const v = (r[base] as Record<string, unknown> | null | undefined)?.[key]
+  return v == null ? null : String(v)
+}
+
 function fakeService(tables: Record<string, Row[]>) {
   const writes: Array<{ table: string; patch: Row }> = []
   const query = (table: string) => {
@@ -80,8 +87,9 @@ function fakeService(tables: Record<string, Row[]>) {
     const chain: Record<string, unknown> = {
       select: () => chain,
       update: (p: Row) => { patch = p; return chain },
-      eq: (col: string, val: unknown) => { filters.push((r) => r[col] === val); return chain },
-      is: (col: string, val: unknown) => { filters.push((r) => (r[col] ?? null) === val); return chain },
+      // A json path ("content->>plan_rev") reads the key as text, as PostgREST does.
+      eq: (col: string, val: unknown) => { filters.push((r) => cell(r, col) === val); return chain },
+      is: (col: string, val: unknown) => { filters.push((r) => (cell(r, col) ?? null) === val); return chain },
       not: (col: string) => { filters.push((r) => r[col] != null); return chain },
       maybeSingle: async () => { const hit = run()[0]; return { data: hit ? { ...hit } : null, error: null } },
       then: (resolve: (v: unknown) => unknown) => resolve({ data: run(), error: null }),
@@ -152,7 +160,7 @@ describe('pages and caption', () => {
 describe('approve / turn down', () => {
   const tables = () => ({
     content_outputs: [{ id: 'piece-1', client_workspace_id: 'ws-1', content: { kind: 'styled_video', styled_reel_id: 'reel-1', plan_status: 'awaiting_approval' } }],
-    editorial_reels: [{ id: 'reel-1', client_workspace_id: 'ws-1', status: 'queued', chat_stage: 'plan_ready', styled: request({ plan: { status: 'ready', pages: carouselPages, dropped: [] } }), chat_charge: { status: 'ok' }, content_output_id: null }],
+    editorial_reels: [{ id: 'reel-1', client_workspace_id: 'ws-1', status: 'queued', chat_stage: 'plan_ready', updated_at: '2026-10-13T00:00:00+00:00', styled: request({ plan: { status: 'ready', pages: carouselPages, dropped: [] } }), chat_charge: { status: 'ok' }, content_output_id: null }],
   })
 
   it('approving moves the plan to the make step once, naming the person', async () => {

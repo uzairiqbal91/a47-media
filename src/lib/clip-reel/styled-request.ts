@@ -88,6 +88,10 @@ export const styledPageSchema = z.object({
   alternates: z.array(styledAlternateSchema).max(4).default([]),
   /** Why the page has no clip yet (shown on the plan card). */
   clipNote: z.string().optional(),
+  /** An alternate a person picked on the plan card, waiting to be watched (V7). */
+  swapTo: styledAlternateSchema.optional(),
+  /** Why the alternate a person picked was not used (the page kept what it had). */
+  swapNote: z.string().optional(),
   /** A person may have to tick these before approving (V7). */
   flags: z.object({ sensitive: z.boolean().default(false), fanUpload: z.boolean().default(false) }).default({ sensitive: false, fanUpload: false }),
 })
