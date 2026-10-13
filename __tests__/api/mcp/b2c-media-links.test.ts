@@ -507,6 +507,7 @@ describe('b2c media links', () => {
           status: 'completed',
           publisher_id: PUBLISHER_ID,
           video_url: 'https://cdn.example/video.mp4',
+          options: { duration: 3, ratio: '16:9' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
           error_message: null,
@@ -522,7 +523,44 @@ describe('b2c media links', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
-  it('returns not found when the video job belongs to someone else', async () => {
+  it('returns a poster image block for an owned video with a first-frame url', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(poster, { status: 200, headers: { 'content-type': 'image/png' } }),
+    )
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png', duration: 3 },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
+      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      image: { data: poster.toString('base64'), mimeType: 'image/png' },
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/frame.png',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+    fetchMock.mockRestore()
+  })
+
+  it('does not fetch a poster when the video job belongs to someone else', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
     installClient({
       ai_video_generations: makeChain({
         data: {
@@ -530,6 +568,7 @@ describe('b2c media links', () => {
           status: 'completed',
           publisher_id: OTHER_PUBLISHER,
           video_url: 'https://cdn.example/secret.mp4',
+          options: { firstFrameUrl: 'https://cdn.example/secret-frame.png' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
           error_message: null,
@@ -540,6 +579,104 @@ describe('b2c media links', () => {
       }),
     })
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({ text: LINK_NOT_FOUND })
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockRestore()
+  })
+
+  it('keeps text only when the poster host is not our storage', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://cdn.example/frame.png' },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
+      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('returns a poster image block for an owned video generation', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const fetchImpl = vi.fn(async () => new Response(poster, {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })).resolves.toEqual({
+      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      image: { data: poster.toString('base64'), mimeType: 'image/png' },
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/frame.png',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+  })
+
+  it('attaches a poster when listing one owned video', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(poster, {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    })))
+    installClient(libraryTables({
+      videos: [{
+        id: VIDEO_ID,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'A quiet street',
+        negative_prompt: null,
+        options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
+        created_at: '2026-08-02T00:00:00Z',
+        status: 'completed',
+        video_url: 'https://example.com/video.mp4',
+        storage_path: null,
+        storage_provider: null,
+        duration_sec: 5,
+        credits_refunded: false,
+        model: 'seedance-2-0',
+        source: null,
+      }],
+    }))
+    await expect(listLibraryLinks(PUBLISHER_ID, { type: 'video', limit: 1 })).resolves.toEqual({
+      text: `Ready files: 1\n\nVideo\nhttps://example.com/video.mp4\nid: ${VIDEO_ID}`,
+      image: { data: poster.toString('base64'), mimeType: 'image/png' },
+    })
   })
 
   it('returns not ready when the video job has no url', async () => {
@@ -696,6 +833,51 @@ describe('POST /api/mcp', () => {
     )
     expect(res.status).toBe(200)
     await expect(toolText(res)).resolves.toBe(`Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`)
+  })
+
+  it('includes an MCP image poster block on get_video_job_link when a first frame exists', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(poster, { status: 200, headers: { 'content-type': 'image/png' } }),
+    )
+    installClient({
+      api_keys: keyRow(),
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('get_video_job_link', { id: JOB_ID }),
+    )
+    expect(res.status).toBe(200)
+    const result = await toolContent(res)
+    expect(result?.structuredContent).toBeUndefined()
+    expect(result?.content).toEqual([
+      { type: 'text', text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}` },
+      { type: 'image', data: poster.toString('base64'), mimeType: 'image/png' },
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/frame.png',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+    fetchMock.mockRestore()
   })
 
   it('accepts an OAuth token whose client id is not the publisher', async () => {

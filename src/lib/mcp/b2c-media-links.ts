@@ -12,6 +12,10 @@ import {
   fetchOwnedImagePreview,
   type McpImageBlock,
 } from '@/lib/mcp/image-preview'
+import {
+  fetchOwnedVideoPosterPreview,
+  resolveVideoPosterUrl,
+} from '@/lib/mcp/video-preview'
 import { getRequestHost } from '@/lib/net/request-host'
 import { createServiceClient } from '@/lib/supabase/server'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
@@ -22,7 +26,7 @@ export const LINK_NONE = 'No ready files.'
 
 /**
  * MCP tool payload. Text is always present.
- * `image` is a ready owned image (or, later, a video poster).
+ * `image` is a ready owned image, or a video poster.
  * `audio` is a ready owned voice or sound scene.
  */
 export type MediaLinkResult = {
@@ -60,6 +64,7 @@ export const MCP_REPLY_GUIDE = [
   'Put the id on the next line.',
   'If a picture appears in the tool result, leave it visible; still show the link and id.',
   'If audio appears in the tool result, leave it playable; still show the link and id.',
+  'For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link.',
   'If the text says "Not ready", say the file is still being made and do not invent a link.',
   'If the text says "Not found", say this account does not have that item.',
   'If the text says "No ready files", say that in one sentence.',
@@ -161,6 +166,35 @@ async function withOwnedAudioPreview(text: string, url: string): Promise<MediaLi
   return { text: body, audio: preview.audio }
 }
 
+/** Owned-row options for a video poster. Refuses another publisher. */
+async function ownedVideoPosterSource(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<{ options: unknown; posterUrl: string | null } | null> {
+  const { data, error } = await supabase
+    .from('ai_video_generations')
+    .select('publisher_id, options')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data || data.publisher_id !== publisherId) return null
+  return { options: data.options ?? null, posterUrl: null }
+}
+
+async function withOwnedVideoPoster(
+  text: string,
+  options: unknown,
+  posterUrl?: string | null,
+): Promise<MediaLinkResult> {
+  const raw = resolveVideoPosterUrl(options, posterUrl)
+  if (!raw) return textOnly(text)
+  const openUrl = await openable(raw)
+  const preview = await fetchOwnedVideoPosterPreview(openUrl)
+  const body = preview.note ? `${text}\n${preview.note}` : text
+  if (!preview.image) return textOnly(body)
+  return { text: body, image: preview.image }
+}
+
 export async function listLibraryLinks(
   publisherId: string,
   input: { type?: MediaType; limit?: number },
@@ -195,6 +229,10 @@ export async function listLibraryLinks(
   if (limit === 1 && urls.length === 1 && urls[0].item.type === 'voice' && input.type === 'voice') {
     return withOwnedAudioPreview(text, urls[0].url)
   }
+  if (limit === 1 && urls.length === 1 && urls[0].item.type === 'video' && input.type === 'video') {
+    const item = urls[0].item
+    return withOwnedVideoPoster(text, item.videoOptions ?? null, item.posterUrl)
+  }
   return textOnly(text)
 }
 
@@ -218,6 +256,11 @@ export async function getGenerationLink(
   const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true), input.id)
   if (input.kind === 'image') return withOwnedImagePreview(text, openUrl)
   if (input.kind === 'voice') return withOwnedAudioPreview(text, openUrl)
+  if (input.kind === 'video') {
+    const source = await ownedVideoPosterSource(supabase, publisherId, input.id)
+    if (!source) return textOnly(text)
+    return withOwnedVideoPoster(text, source.options, source.posterUrl)
+  }
   return textOnly(text)
 }
 
@@ -231,5 +274,8 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
   const url = result.data.video_url?.trim() ?? ''
   if (!url) return textOnly(await withCheckLink(LINK_NOT_READY, id))
-  return textOnly(await withCheckLink(formatFile('video', id, await openable(url), true), id))
+  const text = await withCheckLink(formatFile('video', id, await openable(url), true), id)
+  const source = await ownedVideoPosterSource(supabase, publisherId, id)
+  if (!source) return textOnly(text)
+  return withOwnedVideoPoster(text, source.options, source.posterUrl)
 }
