@@ -42,7 +42,7 @@ import type { ReelCostRef } from './reel-watch'
 import { findCleanArea } from './styled-clean-area'
 import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
 import { listVideoKits, resolveVideoKit } from './video-kit-store'
-import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef } from './video-kit-presets'
+import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from './video-kit-presets'
 
 export const STYLED_SEARCH_OPERATION = 'styled_video_search' as const
 export const STYLED_WRITER_OPERATION = 'styled_video_writer' as const
@@ -311,7 +311,7 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
 
     // The style: the one the operator named (a saved style or a ready-made look), else the brand default.
     if (!request.styleRef) {
-      const wanted = request.styleName ? await styleRefByName(service, row.client_workspace_id, request.styleName) : null
+      const wanted = request.styleName ? await styleRefByName(service, row.client_workspace_id, request.styleName, request.format) : null
       const resolved = await resolveVideoKit(service, row.client_workspace_id, request.format, wanted)
       request = { ...request, styleRef: resolved.ref }
     }
@@ -370,13 +370,15 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
   }
 }
 
-async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string): Promise<string | null> {
+async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string, format: StyledRequest['format']): Promise<string | null> {
   const wanted = name.trim().toLowerCase().replace(/\s+style$/, '')
   if (!wanted) return null
+  // Only a look of the format asked for: "my Evolving style" for a carousel is never the Evolving reel.
   const saved = await listVideoKits(service, workspaceId).catch(() => [])
-  const match = saved.find((k) => k.status === 'confirmed' && (k.name.toLowerCase().includes(wanted) || wanted.includes(k.name.toLowerCase())))
+  const match = saved.find((k) => k.status === 'confirmed' && k.format === format && (k.name.toLowerCase().includes(wanted) || wanted.includes(k.name.toLowerCase())))
   if (match) return match.id
-  const preset = VIDEO_PRESET_IDS.find((id) => VIDEO_PRESET_NAMES[id].toLowerCase().includes(wanted) || wanted.includes(VIDEO_PRESET_NAMES[id].toLowerCase().replace(/ (reel|carousel)$/, '')))
+  const preset = VIDEO_PRESET_IDS.find((id) => videoPreset(id).format === format
+    && (VIDEO_PRESET_NAMES[id].toLowerCase().includes(wanted) || wanted.includes(VIDEO_PRESET_NAMES[id].toLowerCase().replace(/ (reel|carousel)$/, ''))))
   return preset ? presetRef(preset) : null
 }
 

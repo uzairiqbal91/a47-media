@@ -7,6 +7,7 @@ import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { ReelStyleSection } from './ReelStyleSection'
+import { VideoStylesSection } from './VideoStylesSection'
 import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
@@ -211,6 +212,8 @@ function LookScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }
       <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} />
       {/* ENG-1036 — the morning videos' layout, separate from the carousel style sets above. */}
       <ReelStyleSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      {/* ENG-1273 — the looks of style-matched reels and video carousels made in chat. */}
+      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
       <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
     </div>
   )

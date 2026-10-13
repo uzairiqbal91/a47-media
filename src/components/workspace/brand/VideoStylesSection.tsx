@@ -1,0 +1,218 @@
+'use client'
+
+/**
+ * ENG-1273 (V9) — Brand setup › Look › Video styles: the looks the chat's style-matched reels and
+ * video carousels are made in (ENG-1264). One row per format: the look new carousels (or reels) use,
+ * the ready-made looks and the brand's saved styles, each drawn in this brand's colours, logo and
+ * font. A card is picked as the default for its format; a saved style can be renamed, deleted, and
+ * have its subtitles turned off. The morning reel styles above are separate and unchanged.
+ *
+ * Mobbin (13 Oct): Teachable's "Active template" above its gallery, Square's outlined pick with a
+ * one-line description, Flodesk's per-card menu.
+ */
+import { useCallback, useEffect, useState } from 'react'
+import { Check, Film, Loader2 } from 'lucide-react'
+import { toast } from 'sonner'
+
+type Format = 'carousel' | 'reel'
+interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
+interface SavedCard { id: string; name: string; format: Format; origin: string; isDefault: boolean; subtitles: boolean; preview: string | null }
+interface Styles {
+  presets: PresetCard[]
+  saved: SavedCard[]
+  defaults: Record<Format, { name: string; styleId: string | null; house: boolean }>
+}
+
+const FORMAT_COPY: Record<Format, { title: string; use: string; line: string }> = {
+  carousel: { title: 'Video carousels', use: 'Use for new carousels', line: 'Up to 10 pages; each page a clip, a photo or text.' },
+  reel: { title: 'Reels', use: 'Use for new reels', line: 'One upright video; it may join several clips.' },
+}
+const PRESET_LINES: Record<string, string> = {
+  cream_editorial: 'Cream paper, a serif headline and a numbered story on every page.',
+  evolving_carousel: 'Black pages, a bold numbered title and the clip in a wide box.',
+  evolving_reel: 'Black frame, your logo and headline above the clip, big subtitles.',
+  a47_reel: 'The story photo on top, the clip below, a serif headline between.',
+}
+
+export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: string; canEdit: boolean }) {
+  const [styles, setStyles] = useState<Styles | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+
+  // Pictures are drawn once; after a change the list is read again without them, and they are kept.
+  const load = useCallback(async (withPreviews = true) => {
+    const res = await fetch(`/api/w/${workspaceId}/brand-kit/video-styles${withPreviews ? '' : '?previews=0'}`).catch(() => null)
+    if (!res?.ok) { setError('Your video styles could not be loaded. Refresh to try again.'); return }
+    setError(null)
+    const next = (await res.json()) as Styles
+    setStyles((prev) => {
+      if (withPreviews || !prev) return next
+      const kept = new Map([...prev.presets, ...prev.saved].map((c) => [c.id, c.preview]))
+      return {
+        ...next,
+        presets: next.presets.map((p) => ({ ...p, preview: p.preview ?? kept.get(p.id) ?? null })),
+        saved: next.saved.map((s) => ({ ...s, preview: s.preview ?? kept.get(s.id) ?? null })),
+      }
+    })
+  }, [workspaceId])
+  useEffect(() => { void load() }, [load])
+
+  async function change(key: string, body: Record<string, unknown>, done: string) {
+    setBusy(key)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/video-styles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) { toast.error(json.error ?? 'That did not save. Try again.'); return }
+      toast.success(done)
+    } finally {
+      await load(false)
+      setBusy(null)
+    }
+  }
+
+  return (
+    <section className="space-y-3" aria-label="Video styles">
+      <div className="flex items-center gap-2">
+        <Film className="h-4 w-4 text-muted-foreground" />
+        <h3 className="font-display text-base font-semibold text-foreground">Video styles</h3>
+      </div>
+      <p className="font-sans text-sm text-muted-foreground">
+        How reels and video carousels made in chat look. Each look uses your logo, colours and font. Pick one for new
+        carousels and one for new reels; asking for another look in chat (&ldquo;in my Evolving style&rdquo;) uses it once.
+      </p>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!styles && !error && (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Drawing your video styles…
+        </p>
+      )}
+      {styles && (['carousel', 'reel'] as const).map((format) => {
+        const current = styles.defaults[format]
+        const presets = styles.presets.filter((p) => p.format === format)
+        const saved = styles.saved.filter((s) => s.format === format)
+        return (
+          <div key={format} className="space-y-2 rounded-xl border p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <p className="text-sm font-semibold text-foreground">{FORMAT_COPY[format].title} <span className="font-normal text-muted-foreground">· {FORMAT_COPY[format].line}</span></p>
+              <p className="text-xs text-muted-foreground">
+                New {format === 'reel' ? 'reels' : 'carousels'} use <span className="font-semibold text-foreground">{current.name}</span>
+                {current.house ? ' (the house look, until you pick one)' : ''}
+                {!current.house && canEdit && (
+                  <>
+                    {' · '}
+                    <button type="button" className="underline underline-offset-2" disabled={busy !== null} onClick={() => void change(`clear-${format}`, { action: 'clear_default', format }, 'Back to the house look.')}>Use the house look</button>
+                  </>
+                )}
+              </p>
+            </div>
+            <div className={`grid grid-cols-2 gap-3 ${format === 'reel' ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+              {presets.map((p) => (
+                <StyleCard
+                  key={p.id}
+                  format={format}
+                  name={p.name}
+                  line={PRESET_LINES[p.id] ?? ''}
+                  preview={p.preview}
+                  active={p.isDefault || (current.house && current.name === p.name)}
+                  canEdit={canEdit}
+                  busy={busy === `use-${p.id}`}
+                  disabled={busy !== null}
+                  useLabel={FORMAT_COPY[format].use}
+                  onUse={() => void change(`use-${p.id}`, { action: 'use_preset', presetId: p.id }, `New ${format === 'reel' ? 'reels' : 'carousels'} use ${p.name}.`)}
+                  subtitles={{ on: p.subtitles, toggle: () => void change(`subs-${p.id}`, { action: 'subtitles', ...(p.styleId ? { styleId: p.styleId } : { presetId: p.id }), show: !p.subtitles }, p.subtitles ? 'Subtitles off for this look.' : 'Subtitles on for this look.') }}
+                />
+              ))}
+              {saved.map((s) => (
+                <StyleCard
+                  key={s.id}
+                  format={format}
+                  name={s.name}
+                  line={s.origin === 'learned' ? 'Learned from your examples.' : s.origin === 'chat_reference' ? 'Saved from a reference in chat.' : 'Your saved style.'}
+                  preview={s.preview}
+                  active={s.isDefault}
+                  canEdit={canEdit}
+                  busy={busy === `use-${s.id}`}
+                  disabled={busy !== null}
+                  useLabel={FORMAT_COPY[format].use}
+                  onUse={() => void change(`use-${s.id}`, { action: 'make_default', styleId: s.id }, `New ${format === 'reel' ? 'reels' : 'carousels'} use ${s.name}.`)}
+                  subtitles={{ on: s.subtitles, toggle: () => void change(`subs-${s.id}`, { action: 'subtitles', styleId: s.id, show: !s.subtitles }, s.subtitles ? 'Subtitles off for this style.' : 'Subtitles on for this style.') }}
+                  onRename={(name) => void change(`rename-${s.id}`, { action: 'rename', styleId: s.id, name }, 'Renamed.')}
+                  onDelete={() => void change(`delete-${s.id}`, { action: 'delete', styleId: s.id }, 'Style deleted.')}
+                />
+              ))}
+            </div>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+function StyleCard(props: {
+  format: Format
+  name: string
+  line: string
+  preview: string | null
+  active: boolean
+  canEdit: boolean
+  busy: boolean
+  disabled: boolean
+  useLabel: string
+  onUse: () => void
+  subtitles: { on: boolean; toggle: () => void } | null
+  onRename?: (name: string) => void
+  onDelete?: () => void
+}) {
+  const [renaming, setRenaming] = useState(false)
+  const [draft, setDraft] = useState(props.name)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  return (
+    <div className={`relative flex flex-col rounded-lg border p-2.5 ${props.active ? 'border-foreground ring-1 ring-foreground' : 'border-border'}`}>
+      {props.active && (
+        <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-foreground text-background">
+          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="sr-only">In use</span>
+        </span>
+      )}
+      {props.preview
+        // eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server
+        ? <img src={props.preview} alt={`${props.name}, drawn in your brand`} className={`w-full rounded ${props.format === 'reel' ? 'aspect-[9/16]' : 'aspect-[4/5]'} object-cover`} />
+        : <div className={`w-full rounded bg-muted ${props.format === 'reel' ? 'aspect-[9/16]' : 'aspect-[4/5]'}`} aria-hidden="true" />}
+      {renaming ? (
+        <div className="mt-2 flex gap-1.5">
+          <input className="min-w-0 flex-1 rounded border px-2 py-1 text-sm" value={draft} maxLength={60} onChange={(e) => setDraft(e.target.value)} aria-label="Style name" />
+          <button type="button" className="rounded bg-foreground px-2 text-xs text-background" onClick={() => { props.onRename?.(draft); setRenaming(false) }}>Save</button>
+        </div>
+      ) : (
+        <p className="mt-2 flex items-center gap-1.5 text-sm font-semibold text-foreground">
+          {props.name}
+          {props.busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+        </p>
+      )}
+      <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{props.line}</p>
+      {props.canEdit && (
+        <div className="mt-auto space-y-1.5 pt-2">
+          {!props.active && (
+            <button type="button" disabled={props.disabled} onClick={props.onUse} className="w-full rounded border border-foreground/30 px-2 py-1 text-xs font-medium hover:border-foreground disabled:opacity-50">
+              {props.useLabel}
+            </button>
+          )}
+          {props.subtitles && (
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <input type="checkbox" checked={props.subtitles.on} disabled={props.disabled} onChange={props.subtitles.toggle} />
+              Subtitles where someone speaks
+            </label>
+          )}
+          {(props.onRename || props.onDelete) && (
+            <div className="flex gap-3 text-xs">
+              {props.onRename && !renaming && <button type="button" className="underline underline-offset-2" onClick={() => { setDraft(props.name); setRenaming(true) }}>Rename</button>}
+              {props.onDelete && (confirmDelete
+                ? <span>Delete it? <button type="button" className="font-semibold text-red-700 underline underline-offset-2" onClick={props.onDelete}>Delete</button> · <button type="button" className="underline underline-offset-2" onClick={() => setConfirmDelete(false)}>Keep</button></span>
+                : <button type="button" className="text-red-700 underline underline-offset-2" onClick={() => setConfirmDelete(true)}>Delete</button>)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

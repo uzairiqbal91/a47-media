@@ -1,0 +1,39 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+import { VideoStylesSection } from './VideoStylesSection'
+
+const styles = {
+  presets: [
+    { id: 'cream_editorial', name: 'Cream editorial', format: 'carousel', styleId: null, isDefault: false, subtitles: true, preview: 'data:image/jpeg;base64,AA' },
+    { id: 'evolving_carousel', name: 'Evolving AI carousel', format: 'carousel', styleId: null, isDefault: false, subtitles: true, preview: null },
+    { id: 'evolving_reel', name: 'Evolving AI reel', format: 'reel', styleId: 's-1', isDefault: true, subtitles: true, preview: null },
+    { id: 'a47_reel', name: 'A47 News reel', format: 'reel', styleId: null, isDefault: false, subtitles: true, preview: null },
+  ],
+  saved: [],
+  defaults: { carousel: { name: 'Cream editorial', styleId: null, house: true }, reel: { name: 'Evolving AI reel', styleId: 's-1', house: false } },
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('VideoStylesSection', () => {
+  it('says which look new carousels and reels use, and picks another', async () => {
+    const fetchMock = vi.fn(async (_u: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === 'POST' ? { ok: true } : styles), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<VideoStylesSection workspaceId="ws-1" canEdit />)
+    expect(await screen.findByText(/the house look, until you pick one/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Use for new reels' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'POST')).toBe(true))
+    const post = fetchMock.mock.calls.find(([, i]) => i?.method === 'POST')!
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ action: 'use_preset', presetId: 'a47_reel' })
+  })
+
+  it('shows no changes to someone who may only look', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(styles), { status: 200 })))
+    render(<VideoStylesSection workspaceId="ws-1" canEdit={false} />)
+    await screen.findByText('A47 News reel')
+    expect(screen.queryByRole('button', { name: /Use for new/ })).toBeNull()
+  })
+})

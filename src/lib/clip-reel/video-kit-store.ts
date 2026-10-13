@@ -11,7 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { ReelStyleStatus } from './reel-style-store'
 import { videoKitSchema, type VideoFormat, type VideoKit } from './video-kit'
-import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_NAMES, presetIdOf, presetRef, videoPreset } from './video-kit-presets'
+import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_NAMES, presetIdOf, presetRef, videoPreset, type VideoPresetId } from './video-kit-presets'
 
 export const VIDEO_KIT_ORIGINS = ['preset', 'learned', 'template_image', 'chat_reference'] as const
 export type VideoKitOrigin = (typeof VIDEO_KIT_ORIGINS)[number]
@@ -67,6 +67,13 @@ function usableRow(row: VideoKitRow | null, workspaceId: string, format: VideoFo
   if (!row || row.client_workspace_id !== workspaceId || row.status !== 'confirmed' || row.format !== format) return null
   const kit = videoKitSchema.safeParse(row.kit)
   if (!kit.success || kit.data.format !== format) return null
+  // ENG-1273 — a ready-made look the brand picked is drawn from the code (so later fixes reach it);
+  // the row keeps only the brand's choices, such as subtitles off.
+  const presetId = row.origin === 'preset' ? presetIdOf(row.description) : null
+  if (presetId) {
+    const preset = videoPreset(presetId)
+    return { ref: row.id, kit: { ...preset, subtitles: { ...preset.subtitles, show: kit.data.subtitles.show } }, styleId: row.id, name: row.name }
+  }
   return { ref: row.id, kit: kit.data, styleId: row.id, name: row.name }
 }
 
@@ -106,4 +113,96 @@ export async function resolveVideoKit(
   const fallback = usableRow(data as unknown as VideoKitRow | null, workspaceId, format)
   if (fallback) return wantedMissing ? { ...fallback, wantedMissing } : fallback
   return fromPreset(format, wantedMissing || undefined)
+}
+
+// ── ENG-1273 (V9) — managing a brand's video styles from Brand setup ─────────────────────────────
+
+export type KitChange = { ok: true; styleId?: string } | { ok: false; status: number; error: string }
+
+/** A preset the brand picked is kept as its own row, marked by its ref, so the default can point at it. */
+async function presetRow(service: SupabaseClient, workspaceId: string, presetId: VideoPresetId): Promise<string | KitChange> {
+  const lookup = async () => {
+    const { data, error } = await service.from('brand_reel_styles').select('id').eq('client_workspace_id', workspaceId).eq('origin', 'preset').eq('description', presetRef(presetId)).not('kit', 'is', null).order('created_at', { ascending: true }).limit(5)
+    return { ids: ((data ?? []) as Array<{ id: string }>).map((r) => r.id), error }
+  }
+  const found = await lookup()
+  if (found.error) return { ok: false, status: 503, error: 'Your video styles could not be read. Try again.' }
+  if (found.ids.length) return found.ids[0]
+  // A ready-made look is not one of the brand's own styles: it never counts against their limit.
+  const kit = videoPreset(presetId)
+  const { data, error } = await service.from('brand_reel_styles').insert({
+    client_workspace_id: workspaceId,
+    name: VIDEO_PRESET_NAMES[presetId],
+    status: 'confirmed',
+    kit,
+    format: kit.format,
+    origin: 'preset',
+    description: presetRef(presetId),
+  }).select('id').single()
+  if (error || !data) return { ok: false, status: 503, error: 'The style could not be saved. Try again.' }
+  // Two picks at the same moment may both have saved it: the oldest copy is kept, the others go.
+  const after = await lookup()
+  if (after.ids.length > 1) await service.from('brand_reel_styles').delete().eq('client_workspace_id', workspaceId).in('id', after.ids.slice(1)).eq('is_kit_default', false)
+  return after.ids[0] ?? (data as { id: string }).id
+}
+
+/** Make a saved style (or a preset, saved on first use) the brand's default for its format. */
+export async function setVideoKitDefault(service: SupabaseClient, workspaceId: string, target: { styleId: string } | { presetId: VideoPresetId }): Promise<KitChange> {
+  let styleId: string
+  if ('presetId' in target) {
+    const row = await presetRow(service, workspaceId, target.presetId)
+    if (typeof row !== 'string') return row
+    styleId = row
+  } else styleId = target.styleId
+  const { data: style } = await service.from('brand_reel_styles').select('id, format, status').eq('client_workspace_id', workspaceId).eq('id', styleId).not('kit', 'is', null).maybeSingle()
+  const s = style as { id: string; format: VideoFormat; status: string } | null
+  if (!s) return { ok: false, status: 404, error: 'That style is not in this brand.' }
+  if (s.status !== 'confirmed') return { ok: false, status: 409, error: 'Only a confirmed style can be the default.' }
+  // One default per format (a unique index): the old one is cleared first.
+  const cleared = await service.from('brand_reel_styles').update({ is_kit_default: false, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('format', s.format).eq('is_kit_default', true).neq('id', styleId)
+  if (cleared.error) return { ok: false, status: 503, error: 'The default could not be changed. Try again.' }
+  const { error } = await service.from('brand_reel_styles').update({ is_kit_default: true, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('id', styleId)
+  if (error) return { ok: false, status: 409, error: 'The default could not be changed. Try again.' }
+  return { ok: true, styleId }
+}
+
+/** No saved default for a format: the house default is used again. */
+export async function clearVideoKitDefault(service: SupabaseClient, workspaceId: string, format: VideoFormat): Promise<KitChange> {
+  const { error } = await service.from('brand_reel_styles').update({ is_kit_default: false, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('format', format).eq('is_kit_default', true)
+  return error ? { ok: false, status: 503, error: 'The default could not be changed. Try again.' } : { ok: true }
+}
+
+export async function renameVideoKit(service: SupabaseClient, workspaceId: string, styleId: string, name: string): Promise<KitChange> {
+  const clean = name.replace(/\s+/g, ' ').trim()
+  if (clean.length < 1 || clean.length > 60) return { ok: false, status: 422, error: 'A name is 1 to 60 characters.' }
+  const { data, error } = await service.from('brand_reel_styles').update({ name: clean, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('id', styleId).not('kit', 'is', null).select('id').maybeSingle()
+  if (error) return { ok: false, status: 503, error: 'The name could not be saved. Try again.' }
+  return data ? { ok: true, styleId } : { ok: false, status: 404, error: 'That style is not in this brand.' }
+}
+
+/**
+ * A style's subtitles switch: off, its videos get none even where someone speaks. A ready-made look
+ * (the house look too) is saved for the brand on first use, so its switch can be kept.
+ */
+export async function setVideoKitSubtitles(service: SupabaseClient, workspaceId: string, target: { styleId: string } | { presetId: VideoPresetId }, show: boolean): Promise<KitChange> {
+  let styleId: string
+  if ('presetId' in target) {
+    const saved = await presetRow(service, workspaceId, target.presetId)
+    if (typeof saved !== 'string') return saved
+    styleId = saved
+  } else styleId = target.styleId
+  const { data: row, error: readError } = await service.from('brand_reel_styles').select('kit').eq('client_workspace_id', workspaceId).eq('id', styleId).not('kit', 'is', null).maybeSingle()
+  if (readError) return { ok: false, status: 503, error: 'The style could not be read. Try again.' }
+  const kit = videoKitSchema.safeParse((row as { kit?: unknown } | null)?.kit)
+  if (!row || !kit.success) return { ok: false, status: 404, error: 'That style is not in this brand.' }
+  const next: VideoKit = { ...kit.data, subtitles: { ...kit.data.subtitles, show } }
+  const { error } = await service.from('brand_reel_styles').update({ kit: next, updated_at: new Date().toISOString() }).eq('client_workspace_id', workspaceId).eq('id', styleId)
+  return error ? { ok: false, status: 503, error: 'The switch could not be saved. Try again.' } : { ok: true, styleId }
+}
+
+/** Delete a saved style. A default goes too: the house default is used again. */
+export async function deleteVideoKit(service: SupabaseClient, workspaceId: string, styleId: string): Promise<KitChange> {
+  const { data, error } = await service.from('brand_reel_styles').delete().eq('client_workspace_id', workspaceId).eq('id', styleId).not('kit', 'is', null).select('id').maybeSingle()
+  if (error) return { ok: false, status: 503, error: 'The style could not be deleted. Try again.' }
+  return data ? { ok: true } : { ok: false, status: 404, error: 'That style is not in this brand.' }
 }
