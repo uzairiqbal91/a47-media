@@ -85,6 +85,9 @@ export function styledVideoContent(content: unknown): StyledVideoContent | null 
 export function styledVideoNotPostable(output: { content?: unknown; video_url?: string | null; video_status?: string | null }): string | null {
   const video = styledVideoContent(output.content)
   if (!video) return 'This is not a style-matched video.'
+  // ENG-1271 — a video being changed (or still a plan) never posts: its pages are being replaced.
+  const planStatus = (output.content as { plan_status?: unknown } | null)?.plan_status
+  if (planStatus !== undefined && planStatus !== 'made') return 'The video is being changed. Post it once the change shows and it is approved again.'
   if (video.format === 'reel') {
     if (output.video_status !== 'completed' || !output.video_url) return 'The reel is not finished yet.'
     if (video.seconds === undefined) return 'The reel\'s length is not known, so it cannot be checked against Instagram\'s limit.'

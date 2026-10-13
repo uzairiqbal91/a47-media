@@ -111,7 +111,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (isStyledVideoContent(contentOutput.content)) {
     const planStatus = (contentOutput.content as { plan_status?: unknown }).plan_status
     // A plan still waiting or being made (a failed or expired one may be cleared away here).
-    const pending = planStatus === 'awaiting_approval' || planStatus === 'swapping' || planStatus === 'approved'
+    const pending = planStatus === 'awaiting_approval' || planStatus === 'swapping' || planStatus === 'approved' || planStatus === 'remaking'
     if (pending || (action === 'approve' && planStatus !== 'made')) {
       return NextResponse.json({ error: 'This is a video plan: approve or turn it down on its card.' }, { status: 409 })
     }
@@ -189,13 +189,19 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   // Update via the SERVICE client too (actor already authorized) — the owner-only RLS would otherwise
   // 0-row a staffer's approval of non-owned content, silently no-op'ing the review.
-  const { data: updated, error: updateError } = await serviceClient
-    .from('content_outputs')
-    .update(updates)
-    .eq('id', id)
-    .select('id, review_status, reviewed_by, reviewed_at, rejection_reason')
-    .single()
+  const styledVideo = isStyledVideoContent(contentOutput.content)
+  let write = serviceClient.from('content_outputs').update(updates).eq('id', id)
+  // ENG-1271 — only over the video as it was read: a change started since then wins (409, look again).
+  if (styledVideo) write = write.eq('content->>plan_status', String((contentOutput.content as { plan_status?: unknown }).plan_status))
+  const selected = write.select('id, review_status, reviewed_by, reviewed_at, rejection_reason')
+  const { data: updated, error: updateError } = styledVideo ? await selected.maybeSingle() : await selected.single()
 
+  if (!updateError && !updated) {
+    return NextResponse.json(
+      { error: styledVideo ? 'The video is being changed. Look at it again once the change shows.' : 'Content output not found' },
+      { status: styledVideo ? 409 : 404 },
+    )
+  }
   if (updateError) {
     console.error('[content-feed/review] Update error:', updateError)
     return NextResponse.json({ error: 'Failed to update review status' }, { status: 500 })

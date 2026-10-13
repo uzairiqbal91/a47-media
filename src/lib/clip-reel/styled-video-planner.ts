@@ -69,6 +69,8 @@ interface StyledRow {
 
 type Deps = {
   dispatchHunt?: (reelId: string) => Promise<unknown>
+  /** V7 — a clip swapped on a video already made goes back to its make step. */
+  dispatchMake?: (reelId: string) => Promise<unknown>
   /** Tests inject these. */
   research?: typeof researchTopicToArticle
   write?: typeof callOpenRouterWithFinishReason
@@ -119,10 +121,16 @@ async function failStyled(service: SupabaseClient, row: StyledRow, reason: strin
  * there (a list that could not be read, a crash) refuses that pick with a note and shows the plan
  * again as it was: it never fails, empties and refunds a finished plan over one clip.
  */
-async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[]): Promise<boolean> {
+async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[], dispatchMakeFor?: (reelId: string) => Promise<unknown>): Promise<boolean> {
   if (!request.draftPieceId) return false
   await freeClips(service, fresh)
   const pages = request.plan.pages.map((p) => (p.swapTo ? { ...p, swapTo: undefined, swapNote: 'The clip you picked could not be checked just now. Try again in a minute.' } : p))
+  // A video already made goes back to its make step unchanged (it re-saves as it was, with the note).
+  if (request.approvedBy) {
+    const kept: StyledRequest = { ...request, plan: { ...request.plan, pages } }
+    if (await saveAndQueue(service, row.id, kept, costRefs, 'making')) await dispatchMakeFor?.(row.id)
+    return true
+  }
   const kept: StyledRequest = { ...request, plan: { ...request.plan, status: 'ready', pages } }
   // The piece first: once the row is waiting again a person may approve, and that status must win.
   await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
@@ -143,7 +151,7 @@ async function freeClips(service: SupabaseClient, clips: readonly StyledClip[]):
 }
 
 /** Save the request and hand the row to its next step (or leave it waiting). */
-async function saveAndQueue(service: SupabaseClient, reelId: string, request: StyledRequest, costRefs: ReelCostRef[], stage: 'planning' | 'plan_ready', extra: Record<string, unknown> = {}): Promise<boolean> {
+async function saveAndQueue(service: SupabaseClient, reelId: string, request: StyledRequest, costRefs: ReelCostRef[], stage: 'planning' | 'plan_ready' | 'making', extra: Record<string, unknown> = {}): Promise<boolean> {
   const { data, error } = await service.from('editorial_reels').update({
     status: 'queued',
     chat_stage: stage,
@@ -507,10 +515,12 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
   const fresh: StyledClip[] = []
   // Clips a person swapped out on the plan card: still on the saved plan until this slot saves.
   const replaced: StyledClip[] = []
+  // V7 — pages whose clip a person swapped: on a video already made, they are made again.
+  const swapped = new Set<number>()
   try {
     const blocked = await loadNeverRepostKeys(service, row.client_workspace_id).catch(() => null)
     if (!blocked) {
-      if (await keepPlanAfterSwapSlip(service, row, request, costRefs, fresh)) return
+      if (await keepPlanAfterSwapSlip(service, row, request, costRefs, fresh, deps.dispatchMake)) return
       return failStyled(service, row, 'The never-repost list could not be read, so no clip was chosen. Try again in a minute.', costRefs, request)
     }
     const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }
@@ -545,7 +555,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
           : null
         if (!watched) {
           const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'
-          pages[index] = { ...page, swapTo: undefined, swapNote: `The clip you picked was not used: ${why}` }
+          // A refused pick leaves the list: it is not offered again.
+          pages[index] = { ...page, swapTo: undefined, swapNote: `The clip you picked was not used: ${why}`, alternates: onAnother ? page.alternates : others }
           return
         }
         taken.add(pick.postUrl)
@@ -554,6 +565,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs })
         const clip = asClip(watched, clean, page.story, false)
         fresh.push(clip)
+        swapped.add(index)
         replaced.push(...[page.clip, ...page.moreClips].filter((c): c is StyledClip => Boolean(c)))
         // The clip swapped out stays on offer, so the person can change their mind.
         const back = page.clip ? [{ postUrl: page.clip.postUrl, platform: page.clip.platform, account: page.clip.account, caption: page.clip.caption }] : []
@@ -613,11 +625,20 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       } else await freeClips(service, fresh)
       return
     }
+    // A video already made: back to its make step, the swapped pages (and a cover borrowing them) made again.
+    if (request.approvedBy) {
+      const again = (i: number) => swapped.has(i) || (pages[i].useClipOfPage != null && swapped.has(pages[i].useClipOfPage! - 1))
+      const remake: StyledRequest = { ...request, made: request.made.filter((m) => !again(m.index)) }
+      // The swapped-out clip stays until the change finishes (it is the video's if the change fails).
+      if (await saveAndQueue(service, reelId, remake, costRefs, 'making')) await deps.dispatchMake?.(reelId)
+      else await freeClips(service, fresh)
+      return
+    }
     // A clip a person swapped out goes only once the plan holding its replacement is saved.
     if (await finishPlan(service, row, request, costRefs, fresh)) await freeClips(service, replaced)
   } catch (error) {
     console.error('[styled-video] hunt failed', { reelId, error: (error as Error).message })
-    if (await keepPlanAfterSwapSlip(service, row, claimed.request, costRefs, fresh)) return
+    if (await keepPlanAfterSwapSlip(service, row, claimed.request, costRefs, fresh, deps.dispatchMake)) return
     await failStyled(service, row, 'Finding clips for the video failed. Try again in a minute.', costRefs, request)
     await freeClips(service, fresh)
   } finally {
@@ -705,6 +726,7 @@ export async function recoverStalledSwap(service: SupabaseClient, row: { id: str
   const request = readStyledRequest(row.styled)
   if (!request?.draftPieceId || request.plan.status !== 'hunting' || !request.plan.pages.some((p) => p.swapTo)) return false
   const pages = request.plan.pages.map((p) => (p.swapTo ? { ...p, swapTo: undefined, swapNote: 'Checking the clip you picked took too long. Try again.' } : p))
+  // (A video already made never comes here: the sweep puts it back with restoreMadeVideo first.)
   const kept: StyledRequest = { ...request, plan: { ...request.plan, status: 'ready', pages } }
   await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
   const { data } = await service.from('editorial_reels')

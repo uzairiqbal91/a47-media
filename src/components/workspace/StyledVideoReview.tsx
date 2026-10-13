@@ -106,7 +106,7 @@ export function StyledVideoReview({
 }) {
   const made = content.plan_status === 'made'
   return made
-    ? <MadeVideo pieceId={pieceId} reviewStatus={reviewStatus} content={content} canReview={canReview} onApproved={onApproved} onRequestReject={onRequestReject} />
+    ? <MadeVideo pieceId={pieceId} reviewStatus={reviewStatus} content={content} canReview={canReview} onApproved={onApproved} onChanged={onPlanChanged} onRequestReject={onRequestReject} />
     : <PlanCard pieceId={pieceId} content={content} canReview={canReview} onDecided={onPlanChanged} />
 }
 
@@ -192,7 +192,11 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
       {!plan.editable && plan.stage !== 'failed' && (
         <p className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-[12px] text-sky-950">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          {plan.stage === 'making' ? 'Approved. The video is being made; it shows here for a last look in a few minutes.' : 'Checking the clip you picked. The plan shows again in a minute or two.'}
+          {content.plan_status === 'remaking'
+            ? 'Making your change. The updated video shows here in a minute or two.'
+            : plan.stage === 'making'
+              ? 'Approved. The video is being made; it shows here for a last look in a few minutes.'
+              : 'Checking the clip you picked. It shows here again in a minute or two.'}
         </p>
       )}
 
@@ -321,19 +325,93 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
 
 // ── The finished video ──────────────────────────────────────────────────────────────────────────
 
-function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onRequestReject }: {
+/** A finished page's changes: its words, or one of its alternate clips. Only that page is made again. */
+function MadePageTools({ page, busy, change }: { page: PlanPage; busy: boolean; change: (body: Record<string, unknown>) => Promise<boolean> }) {
+  const [editing, setEditing] = useState(false)
+  const [swapOpen, setSwapOpen] = useState(false)
+  const [headline, setHeadline] = useState(page.headline)
+  const [body, setBody] = useState(page.body)
+  // A finished photo page stays a photo page (its video charge was given back when it was made).
+  const canSwap = page.kind === 'video' && page.role !== 'end' && !page.useClipOfPage && page.alternates.length > 0
+  if (editing) {
+    return (
+      <div className="space-y-1.5 pt-1">
+        <input className="w-full rounded border px-2 py-1 text-[12px] font-semibold" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label={`Headline of page ${page.index + 1}`} />
+        <textarea className="w-full rounded border px-2 py-1 text-[11px]" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label={`Text of page ${page.index + 1}`} />
+        <div className="flex gap-1.5">
+          <Button size="sm" className="h-7 text-[11px]" disabled={busy} onClick={async () => { if (await change({ action: 'edit_made_page', index: page.index, headline, body })) setEditing(false) }}>Save and redraw</Button>
+          <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => { setHeadline(page.headline); setBody(page.body); setEditing(false) }}>Cancel</Button>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-1 pt-1">
+      <div className="flex flex-wrap gap-1.5">
+        <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => setEditing(true)}>Edit words</Button>
+        {canSwap && <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => setSwapOpen((v) => !v)}>{swapOpen ? 'Close' : `Swap clip (${page.alternates.length})`}</Button>}
+      </div>
+      {swapOpen && canSwap && (
+        <ul className="divide-y rounded-lg border">
+          {page.alternates.map((alt) => (
+            <li key={alt.postUrl} className="flex items-center gap-2 p-2">
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{alt.account || 'Unknown account'} · {PLATFORM[alt.platform] ?? alt.platform}</p>
+                {alt.caption && <p className="truncate text-muted-foreground">{alt.caption}</p>}
+              </div>
+              <a href={alt.postUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-muted-foreground underline underline-offset-2">Watch <ExternalLink className="h-3 w-3" /></a>
+              <Button size="sm" className="h-7 text-[11px]" disabled={busy} aria-label={`Use the clip from ${alt.account || 'this account'}`} onClick={async () => { if (await change({ action: 'swap_made_clip', index: page.index, postUrl: alt.postUrl })) setSwapOpen(false) }}>Use this clip</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onChanged, onRequestReject }: {
   pieceId: string
   reviewStatus: string
   content: StyledContent
   canReview: boolean
   onApproved: () => void
+  /** A change was started: the piece is read again and the card shows it being made. */
+  onChanged: () => void
   onRequestReject?: (id: string) => void
 }) {
   const [checked, setChecked] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [plan, setPlan] = useState<Plan | null>(null)
   const pages = content.pages ?? []
   const flagged = pages.some((p) => p.flags?.sensitive || p.flags?.fan_upload)
   const awaiting = reviewStatus === 'pending_review'
+  // A video waiting for review, or approved but not yet posted, can still change (and is checked again).
+  const changeable = canReview && (reviewStatus === 'pending_review' || reviewStatus === 'approved')
+
+  useEffect(() => {
+    if (!changeable) return
+    let cancelled = false
+    fetch(`/api/content-feed/${pieceId}/styled-plan`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: Plan | null) => { if (!cancelled) setPlan(data) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [pieceId, changeable])
+
+  async function change(body: Record<string, unknown>): Promise<boolean> {
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/content-feed/${pieceId}/styled-plan`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) { toast.error(json.error ?? 'That change could not be started.'); return false }
+      toast.success(json.message ?? 'Making your change.')
+      onChanged()
+      return true
+    } finally {
+      setBusy(false)
+    }
+  }
+  const hasSubtitledVideo = Boolean(plan?.subtitles) && pages.some((p) => p.kind === 'video')
 
   async function approve() {
     setBusy(true)
@@ -349,7 +427,12 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onRe
 
   return (
     <div className="mx-auto max-w-[620px] space-y-3">
-      <p className="text-[13px] font-semibold">{content.format === 'reel' ? 'Reel' : `Video carousel · ${pages.length} pages`} <span className="font-normal text-muted-foreground">· posts to Instagram only</span></p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] font-semibold">{content.format === 'reel' ? 'Reel' : `Video carousel · ${pages.length} pages`} <span className="font-normal text-muted-foreground">· posts to Instagram only</span></p>
+        {changeable && hasSubtitledVideo && (
+          <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => void change({ action: 'remove_subtitles' })}>Remove subtitles</Button>
+        )}
+      </div>
       <div className={cn('grid gap-2', content.format === 'reel' ? 'grid-cols-1 justify-items-center' : 'grid-cols-2 sm:grid-cols-3')}>
         {pages.map((page, i) => (
           <figure key={page.url ?? i} className={cn('space-y-1', content.format === 'reel' && 'w-[280px]')}>
@@ -364,6 +447,7 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onRe
               {page.seconds ? <span className="text-muted-foreground"> · {Math.round(page.seconds)} s</span> : null}
               {(page.credits ?? []).map((c) => <span key={`${c.name}-${c.platform}`} className="block text-muted-foreground">Video: {c.name} on {PLATFORM[c.platform] ?? c.platform}</span>)}
               <Flags sensitive={Boolean(page.flags?.sensitive)} fanUpload={Boolean(page.flags?.fan_upload)} />
+              {changeable && plan?.pages?.[i] && <MadePageTools page={plan.pages[i]} busy={busy} change={change} />}
             </figcaption>
           </figure>
         ))}

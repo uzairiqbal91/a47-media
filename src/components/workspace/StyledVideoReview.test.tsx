@@ -89,3 +89,30 @@ describe('StyledVideoReview — the finished video', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/content-feed/p1/review', expect.objectContaining({ body: JSON.stringify({ action: 'approve', checked: true }) }))
   })
 })
+
+describe('StyledVideoReview — changing the finished video', () => {
+  it('offers Remove subtitles and a page\'s Edit words, and starts the change', async () => {
+    const madePlan = { ...plan, stage: 'made', editable: false }
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => (init?.method === 'POST'
+      ? new Response(JSON.stringify({ ok: true, message: 'Making your change.' }), { status: 202 })
+      : new Response(JSON.stringify(madePlan), { status: 200 })))
+    vi.stubGlobal('fetch', fetchMock)
+    const onChanged = vi.fn()
+    render(<StyledVideoReview pieceId="p1" reviewStatus="approved" canReview onApproved={vi.fn()} onPlanChanged={onChanged}
+      content={{ kind: 'styled_video', format: 'carousel', plan_status: 'made', pages: [{ kind: 'video', url: 'https://s/p0.mp4', headline: 'The week' }, { kind: 'video', url: 'https://s/p1.mp4', headline: 'Apple sets a launch' }, { kind: 'photo', url: 'https://s/p2.jpg', headline: 'HSBC cuts' }, { kind: 'text', url: 'https://s/p3.jpg', headline: 'Follow us' }] }} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove subtitles' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ action: 'remove_subtitles' })
+    expect(screen.getAllByRole('button', { name: 'Edit words' })).toHaveLength(4)
+    expect(screen.getByRole('button', { name: 'Swap clip (1)' })).toBeTruthy()
+  })
+
+  it('a posted video cannot change', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(plan), { status: 200 })))
+    render(<StyledVideoReview pieceId="p1" reviewStatus="published" canReview onApproved={vi.fn()} onPlanChanged={vi.fn()}
+      content={{ kind: 'styled_video', format: 'reel', plan_status: 'made', pages: [{ kind: 'video', url: 'https://s/p0.mp4', headline: 'Reel' }] }} />)
+    expect(screen.queryByRole('button', { name: 'Remove subtitles' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit words' })).toBeNull()
+  })
+})

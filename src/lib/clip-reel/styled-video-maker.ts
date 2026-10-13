@@ -246,6 +246,8 @@ interface MakeContext {
   timeLeft: () => number
   /** The approved style could not be used: said on the piece for the person reviewing it. */
   styleNote?: string | null
+  /** V7 — the piece now shows the changed video: from here a failure never puts the old one back. */
+  progress?: { pieceSaved: boolean }
 }
 
 /** Claim the row for one make slot (queued + making + approved → making). */
@@ -309,6 +311,7 @@ export async function makeStyledVideo(service: SupabaseClient, reelId: string, d
   const deadline = Date.now() + STEP_BUDGET_MS
   const costRefs = existingCosts(row)
   const workDir = await mkdtemp(join(tmpdir(), `styled-make-${reelId.slice(0, 8)}-`))
+  const progress = { pieceSaved: false }
   try {
     const resolved = await resolveVideoKit(service, row.client_workspace_id, request.format, request.styleRef ?? null)
       .catch(() => resolveVideoKit(service, row.client_workspace_id, request.format, null).then((k) => ({ ...k, wantedMissing: true })))
@@ -322,6 +325,7 @@ export async function makeStyledVideo(service: SupabaseClient, reelId: string, d
       colours: { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex },
       brandName: identity?.name || '',
       timeLeft: () => deadline - Date.now(),
+      progress,
       styleNote: resolved.wantedMissing ? `The approved style was not available, so the video was made in ${resolved.name}.` : null,
     }
     const pages = request.plan.pages
@@ -348,9 +352,64 @@ export async function makeStyledVideo(service: SupabaseClient, reelId: string, d
     await finishMake(ctx, request)
   } catch (error) {
     console.error('[styled-video] make failed', { reelId, error: (error as Error).message })
+    // V7 — a change to a video already made: the video stays as it was, and says the change failed.
+    if (row.content_output_id && !progress.pieceSaved) {
+      await restoreMadeVideo(service, reelId, row.content_output_id, `Your change could not be made: ${(error as Error).message}`.slice(0, 300), { status: 'making' })
+      return
+    }
     await failMake(service, row, request, `Making the video failed: ${(error as Error).message}`.slice(0, 400), costRefs)
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * V7 — a change to a finished video failed or its slot died: the row is the finished video again
+ * (ready), and the piece shows the video it had, with a note. Its pages were overwritten in place, so
+ * nothing it points at was deleted.
+ */
+export async function restoreMadeVideo(
+  service: SupabaseClient,
+  reelId: string,
+  pieceId: string,
+  note: string,
+  /** Only over the row as the caller saw it (the sweep's read, or this slot's own claim). */
+  guard: { status: string; updatedAt?: string },
+): Promise<boolean> {
+  const { data: reel } = await service.from('editorial_reels').select('styled').eq('id', reelId).maybeSingle()
+  const request = readStyledRequest((reel as { styled?: unknown } | null)?.styled)
+  if (!request) return false
+  // The video as it was before the change: its plan, its subtitles and its made pages, whole.
+  const before: StyledRequest = request.restore
+    // The rev only goes up: a later change never writes over a page this video still shows.
+    ? { ...request, plan: request.restore.plan, subtitles: request.restore.subtitles, made: request.restore.made, restore: undefined }
+    : { ...request, plan: { ...request.plan, pages: request.plan.pages.map((p) => ({ ...p, swapTo: undefined })) } }
+  let update = service.from('editorial_reels')
+    .update({ status: 'ready', chat_stage: 'making', claimed_at: null, styled: before, updated_at: new Date().toISOString() })
+    .eq('id', reelId).eq('status', guard.status)
+  if (guard.updatedAt) update = update.eq('updated_at', guard.updatedAt)
+  const { data: moved } = await update.select('id').maybeSingle()
+  if (!moved) return false
+  // What the change made or kept is not the video's: its new page files and a newly picked clip go.
+  if (request.restore) await freeChangeLeftovers(service, request, before)
+  const { data } = await service.from('content_outputs').select('content').eq('id', pieceId).maybeSingle()
+  const warnings = ((data as { content?: { warnings?: unknown } } | null)?.content?.warnings as string[] | undefined) ?? []
+  await setPieceContent(service, pieceId, { plan_status: 'made', warnings: [note, ...warnings.filter((w) => w !== note)] })
+  // Its approval comes back as it was (a change withdraws it; a failed change gives it back).
+  if (request.restore) {
+    await service.from('content_outputs').update({ review_status: request.restore.reviewStatus }).eq('id', pieceId).eq('review_status', 'pending_review')
+  }
+  return true
+}
+
+/** Files and clips `from` holds that `to` does not: deleted, best effort. */
+async function freeChangeLeftovers(service: SupabaseClient, from: StyledRequest, to: StyledRequest): Promise<void> {
+  const keptPaths = new Set(to.made.map((m) => m.storagePath))
+  await freeMadePages(service, from.made.filter((m) => !keptPaths.has(m.storagePath)))
+  const clipsOf = (r: StyledRequest) => r.plan.pages.flatMap((p) => [p.clip, ...p.moreClips]).filter((c): c is StyledClip => Boolean(c))
+  const keptClips = new Set(clipsOf(to).map((c) => c.storagePath))
+  for (const clip of clipsOf(from).filter((c) => !keptClips.has(c.storagePath))) {
+    await deleteVideoFromStorage(clip.storagePath, clip.storageProvider as never, service).catch(() => undefined)
   }
 }
 
@@ -374,7 +433,8 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     logo: ctx.branding.logo?.png ?? null,
     brandHeadingFont: ctx.branding.fontFamily,
   })
-  const name = `${row.id}-p${index + 1}`
+  // V7 — a change makes its pages under new names: the video on screen stays whole until it finishes.
+  const name = `${row.id}-p${index + 1}${request.remakeRev ? `-r${request.remakeRev}` : ''}`
 
   if (page.kind !== 'video') {
     const jpeg = await composeKitStill({ canvas, pagePng: drawn.png, mediaBox: drawn.mediaBox, photo: photo ? { image: photo } : null })
@@ -493,25 +553,50 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
       }
     }),
     credits,
-    warnings: [...(ctx.styleNote ? [ctx.styleNote] : []), ...made.flatMap((m) => m.warnings.map((w) => `Page ${m.index + 1}: ${w}`))],
+    warnings: [
+      ...(ctx.styleNote ? [ctx.styleNote] : []),
+      // V7 — a clip a person picked after the video was made, and refused.
+      ...pages.flatMap((p, i) => (p.swapNote ? [`Page ${i + 1}: ${p.swapNote}`] : [])),
+      ...made.flatMap((m) => m.warnings.map((w) => `Page ${m.index + 1}: ${w}`)),
+    ],
   }
   // A new video is always looked at again before it can post (person-only approval, V4).
-  const { data: saved, error } = await service.from('content_outputs').update({
+  // V7 — a change that made no page again (a picked clip was refused) gives the approval back as it was.
+  const unchanged = request.restore
+    && request.restore.made.length === made.length
+    && request.restore.made.every((m) => made.some((n) => n.storagePath === m.storagePath))
+  let save = service.from('content_outputs').update({
     content,
     video_url: request.format === 'reel' ? made[0].url : null,
     video_status: 'completed',
     sources,
     research_derived: sources.length > 0,
     content_class: derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources)),
-    review_status: 'pending_review',
-  }).eq('id', pieceId).select('id').maybeSingle()
+    review_status: unchanged ? request.restore!.reviewStatus : 'pending_review',
+  }).eq('id', pieceId)
+  // A change never lands on a video that was posted meanwhile (that post stays as it went out).
+  if (request.restore) save = save.in('review_status', ['pending_review', 'approved'])
+  const { data: saved, error } = await save.select('id').maybeSingle()
   if (error) throw new Error(`the finished video could not be saved: ${error.message}`)
   // The draft was deleted while it was being made: nothing to settle against, so it is refunded.
-  if (!saved) throw new Error('the plan\'s piece was deleted while the video was being made')
+  if (!saved) throw new Error(request.restore ? 'the video was posted or removed while the change was made' : 'the plan\'s piece was deleted while the video was being made')
+  if (ctx.progress) ctx.progress.pieceSaved = true
 
   // The piece exists: settle first, so no failure path from here refunds the whole hold.
-  await settleChatReelCharge(service, row.id, pieceId)
-  await service.from('editorial_reels').update({ status: 'ready', claimed_at: null, styled: request, cost_refs: costRefRows(ctx.costRefs), updated_at: new Date().toISOString() }).eq('id', row.id)
+  // Settled once, when the video was first made (a change is free).
+  if (!request.restore) await settleChatReelCharge(service, row.id, pieceId)
+  // V7 — a change is done: the video it replaced (pages, a swapped-out clip) goes, and a refused pick's
+  // note, shown once in the warnings, is cleared.
+  const done: StyledRequest = {
+    ...request,
+    plan: { ...request.plan, pages: pages.map((p) => ({ ...p, swapNote: undefined })) },
+    restore: undefined,
+  }
+  await service.from('editorial_reels').update({ status: 'ready', claimed_at: null, styled: done, cost_refs: costRefRows(ctx.costRefs), updated_at: new Date().toISOString() }).eq('id', row.id)
+  if (request.restore) {
+    const before: StyledRequest = { ...request, plan: request.restore.plan, made: request.restore.made }
+    await freeChangeLeftovers(service, before, done)
+  }
   await settleDown(service, row, request.hold.cents, videoPagesOf(pages, request.format) * STYLED_VIDEO_PAGE_CENTS)
 }
 

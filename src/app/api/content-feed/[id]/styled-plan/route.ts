@@ -1,8 +1,9 @@
 /**
  * ENG-1270 (V6) / ENG-1271 (V7) — a style-matched video's PLAN (ENG-1264), on its draft piece.
  * GET: the plan for its card (each page's words, sources, clip with a signed preview, alternates).
- * POST { action: 'approve', checked: true } | { action: 'reject' } | an edit (edit_page, remove_page,
- * swap_clip). Approving needs the person's "I've checked this" tick and starts the make step;
+ * POST { action: 'approve', checked: true } | { action: 'reject' } | a plan edit (edit_page, remove_page,
+ * swap_clip) | a change to the finished video (edit_made_page, swap_made_clip, remove_subtitles: only
+ * the touched pages are made again). Approving needs the person's "I've checked this" tick and starts the make step;
  * turning it down refunds the hold. Only a signed-in person with access to the workspace, never an
  * external review-only user and never the agent (it has no session here).
  */
@@ -11,6 +12,7 @@ import { z } from 'zod'
 
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { editStyledPlan } from '@/lib/clip-reel/styled-plan-edit'
+import { editMadeVideo } from '@/lib/clip-reel/styled-video-remake'
 import { readStyledRequest } from '@/lib/clip-reel/styled-request'
 import { approveStyledPlan, rejectStyledPlan } from '@/lib/clip-reel/styled-video-maker'
 import { signAiVideoUrls } from '@/lib/storage/sign-ai-video-urls'
@@ -27,6 +29,10 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('edit_page'), index, headline: z.string().max(400).optional(), body: z.string().max(1_000).optional() }),
   z.object({ action: z.literal('remove_page'), index }),
   z.object({ action: z.literal('swap_clip'), index, postUrl: z.string().url().max(2_048) }),
+  // V7 — changes to the finished video.
+  z.object({ action: z.literal('edit_made_page'), index, headline: z.string().max(400).optional(), body: z.string().max(1_000).optional() }),
+  z.object({ action: z.literal('swap_made_clip'), index, postUrl: z.string().url().max(2_048) }),
+  z.object({ action: z.literal('remove_subtitles') }),
 ])
 
 /** The signed-in person and the piece's workspace, or the response that refuses them. */
@@ -114,11 +120,16 @@ export async function POST(req: Request, { params }: RouteParams) {
   if (edit.action === 'approve' && edit.checked !== true) {
     return NextResponse.json({ error: 'Tick "I\'ve checked this" before approving.' }, { status: 422 })
   }
+  const dispatchMake = (reelId: string) => dispatchStyledVideo(reelId, 'make')
+  const dispatchHunt = (reelId: string) => dispatchStyledVideo(reelId, 'hunt')
   const decided = edit.action === 'approve'
-    ? await approveStyledPlan(service, { pieceId: id, workspaceId, actorUserId: userId, dispatchMake: (reelId) => dispatchStyledVideo(reelId, 'make') })
+    ? await approveStyledPlan(service, { pieceId: id, workspaceId, actorUserId: userId, dispatchMake })
     : edit.action === 'reject'
       ? await rejectStyledPlan(service, { pieceId: id, workspaceId })
-      : await editStyledPlan(service, { pieceId: id, workspaceId, edit, dispatchHunt: (reelId) => dispatchStyledVideo(reelId, 'hunt') })
+      : edit.action === 'edit_made_page' || edit.action === 'swap_made_clip' || edit.action === 'remove_subtitles'
+        ? await editMadeVideo(service, { pieceId: id, workspaceId, edit, dispatchMake, dispatchHunt })
+        : await editStyledPlan(service, { pieceId: id, workspaceId, edit, dispatchHunt })
   if (!decided.ok) return NextResponse.json({ error: decided.error }, { status: decided.status })
-  return NextResponse.json({ ok: true, message: decided.message }, { status: edit.action === 'approve' || edit.action === 'swap_clip' ? 202 : 200 })
+  const started = edit.action === 'approve' || edit.action === 'swap_clip' || edit.action === 'edit_made_page' || edit.action === 'swap_made_clip' || edit.action === 'remove_subtitles'
+  return NextResponse.json({ ok: true, message: decided.message }, { status: started ? 202 : 200 })
 }

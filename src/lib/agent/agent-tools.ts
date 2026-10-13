@@ -2843,7 +2843,7 @@ async function executeReviewContent(
   // ENG-1271 — a style-matched video's plan is decided by a person on its card (that holds the charge
   // and starts the make step); the agent neither approves nor turns down a plan still in play.
   const styledPlan = (contentOutput as { content?: { kind?: unknown; plan_status?: unknown } | null }).content
-  if (styledPlan?.kind === 'styled_video' && ['awaiting_approval', 'swapping', 'approved'].includes(String(styledPlan.plan_status))) {
+  if (styledPlan?.kind === 'styled_video' && ['awaiting_approval', 'swapping', 'approved', 'remaking'].includes(String(styledPlan.plan_status))) {
     return { success: false, error: 'This is a video plan: the operator approves or turns it down on its card in the piece panel.' }
   }
 

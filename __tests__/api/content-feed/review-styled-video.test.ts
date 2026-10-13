@@ -49,7 +49,12 @@ function service() {
       select: () => q,
       update: (p: Row) => { patch = p; return q },
       // A jsonb column is compared as its JSON text, as PostgREST does.
-      eq: (col: string, val: unknown) => { filters.push((row) => row[col] === val || (typeof val === 'string' && JSON.stringify(row[col]) === val)); return q },
+      // A json path ("content->>plan_status") reads the key as text, as PostgREST does.
+      eq: (col: string, val: unknown) => {
+        const [base, key] = col.split('->>')
+        filters.push((row) => (key !== undefined ? String((row[base] as Row | null)?.[key] ?? '') === val : row[col] === val || (typeof val === 'string' && JSON.stringify(row[col]) === val)))
+        return q
+      },
       in: (col: string, vals: unknown[]) => { filters.push((row) => vals.includes(row[col])); return q },
       maybeSingle: async () => ({ data: run()[0] ?? null, error: null }),
       single: async () => { const [row] = run(); return row ? { data: { ...row, runs: { publisher_id: PERSON } }, error: null } : { data: null, error: { message: 'none' } } },
@@ -101,6 +106,22 @@ describe('a style-matched video in the review route', () => {
     vi.mocked(forbidIfExternal).mockResolvedValueOnce(new Response('{}', { status: 403 }) as never)
     expect((await POST(req(PIECE, { action: 'approve', checked: true }), params(PIECE))).status).toBe(403)
     expect(updates).toHaveLength(0)
+  })
+
+  it('never approves a video a change started on since it was read', async () => {
+    let reads = 0
+    const svc = service() as unknown as { from: (t: string) => Record<string, unknown> }
+    const from = svc.from
+    svc.from = (t: string) => {
+      const q = from(t)
+      const single = q.single as () => Promise<unknown>
+      // The change lands between the route's read and its write.
+      q.single = async () => { const r = await single(); if (reads++ === 0) (rows[PIECE].content as Row).plan_status = 'remaking'; return r }
+      return q
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+    expect((await POST(req(PIECE, { action: 'approve', checked: true }), params(PIECE))).status).toBe(409)
+    expect(rows[PIECE].review_status).toBe('pending_review')
   })
 
   it('a failed plan can be cleared away', async () => {

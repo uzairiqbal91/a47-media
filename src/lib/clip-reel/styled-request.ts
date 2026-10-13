@@ -112,6 +112,14 @@ export const styledMadePageSchema = z.object({
 })
 export type StyledMadePage = z.infer<typeof styledMadePageSchema>
 
+const planSchema = z.object({
+  status: z.enum(['researching', 'hunting', 'ready', 'approved', 'expired', 'rejected']),
+  pages: z.array(styledPageSchema).default([]),
+  /** Stories left out, and why (no dated source, nothing fit the brand…). */
+  dropped: z.array(z.object({ story: z.string(), reason: z.string() })).default([]),
+  readyAt: z.string().optional(),
+})
+
 export const styledRequestSchema = z.object({
   version: z.literal(1),
   format: z.enum(STYLED_FORMATS),
@@ -129,13 +137,7 @@ export const styledRequestSchema = z.object({
   styleRef: z.string().optional(),
   /** What was held on the client's usage when the tool started; settled down once at the end. */
   hold: z.object({ videoPages: z.number().int(), cents: z.number().int() }),
-  plan: z.object({
-    status: z.enum(['researching', 'hunting', 'ready', 'approved', 'expired', 'rejected']),
-    pages: z.array(styledPageSchema).default([]),
-    /** Stories left out, and why (no dated source, nothing fit the brand…). */
-    dropped: z.array(z.object({ story: z.string(), reason: z.string() })).default([]),
-    readyAt: z.string().optional(),
-  }).default({ status: 'researching', pages: [], dropped: [] }),
+  plan: planSchema.default({ status: 'researching', pages: [], dropped: [] }),
   /** The draft styled_video piece showing the plan in the conversation (not the finished video). */
   draftPieceId: z.string().optional(),
   /** The person who approved the plan (never the agent: the approve route needs a signed-in person). */
@@ -143,6 +145,17 @@ export const styledRequestSchema = z.object({
   approvedAt: z.string().optional(),
   /** Pages made so far, in any order (V6). */
   made: z.array(styledMadePageSchema).default([]),
+  /**
+   * V7 — a change to the finished video in progress: pages are made again under new names (`r<n>`),
+   * and this is the video as it was, put back whole if the change fails. Cleared when it finishes.
+   */
+  remakeRev: z.number().int().min(1).optional(),
+  restore: z.object({
+    plan: planSchema,
+    subtitles: z.boolean(),
+    made: z.array(styledMadePageSchema),
+    reviewStatus: z.string(),
+  }).optional(),
 })
 export type StyledRequest = z.infer<typeof styledRequestSchema>
 

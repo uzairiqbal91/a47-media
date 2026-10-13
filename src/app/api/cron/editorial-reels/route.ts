@@ -117,7 +117,7 @@ export async function POST(request: Request) {
         }
         const { planStyledVideo, huntStyledClips } = await import('@/lib/clip-reel/styled-video-planner')
         if (step === 'plan') await planStyledVideo(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt') })
-        else await huntStyledClips(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt') })
+        else await huntStyledClips(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt'), dispatchMake: (id) => dispatchStyledVideo(id, 'make') })
       } catch (error) {
         console.error('[editorial-reels] styled video threw', { styledReelId, step, error: (error as Error).message })
       }
@@ -341,6 +341,12 @@ export async function GET(request: Request) {
     // A reel whose hand-off never took in this long is not waited for any more (and is refunded).
     const neverStarted = row.status === 'queued' && now.getTime() - new Date(row.updated_at).getTime() > CHAT_REEL_GIVE_UP_MS
     if (stale || neverStarted) {
+      // ENG-1271 — a change to a finished video that died or never started: the video stays as it was.
+      if (row.styled && row.content_output_id) {
+        const { restoreMadeVideo } = await import('@/lib/clip-reel/styled-video-maker')
+        await restoreMadeVideo(service, row.id, row.content_output_id, 'Your change took too long and was not made. Try again.', { status: row.status, updatedAt: row.updated_at }).catch(() => undefined)
+        continue
+      }
       // ENG-1271 — a plan sent back only to check a picked clip shows again as it was.
       if (row.styled && !row.content_output_id && row.chat_stage === 'planning') {
         const { recoverStalledSwap } = await import('@/lib/clip-reel/styled-video-planner')
