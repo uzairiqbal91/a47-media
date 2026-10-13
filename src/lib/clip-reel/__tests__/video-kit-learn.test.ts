@@ -5,7 +5,8 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
-import { formatOfPicture, groundColourOf, kitFromPicture } from '../video-kit-learn'
+import { formatOfPicture, groundColourOf, kitFromPicture, withRoom } from '../video-kit-learn'
+import { videoPreset } from '../video-kit-presets'
 
 const ev = { source: 'vision_classification' as const, confidence: 0.9 }
 function analysis(components: ReferenceSlideAnalysis['components']): ReferenceSlideAnalysis {
@@ -75,4 +76,50 @@ describe.skipIf(!SAMPLE)('learning from a real picture (calls the vision model)'
       writeFileSync(join(process.env.VIDEO_KIT_PREVIEW_OUT, 'learned.jpg'), Buffer.from(url.split(',')[1], 'base64'))
     }
   }, 120_000)
+})
+
+describe('room for learned words (staging, 13 Oct: a 45 px headline drawn at 24 px)', () => {
+  const headline = { content: 'headline', box: { x: 0.084, y: 0.163, width: 0.408, height: 0.046 }, align: 'left', verticalAlign: 'top', family: 'sans', weight: 800, sizePx: 45, lineHeight: 1.15, letterSpacingEm: 0, case: 'upper', italic: false, skewDeg: 0, colour: '#ffffff', prefix: 'none', maxLines: 2, shadow: false } as never
+  it('takes the page\'s text width and the height of its lines', () => {
+    const roomy = withRoom(headline, [{ x: 0.006, y: 0.4, width: 0.988, height: 0.45 }], 1350)
+    expect(roomy.box.width).toBeCloseTo(0.832, 3)
+    expect(roomy.box.height).toBeCloseTo((45 * 1.15 * 2) / 1350, 3)
+  })
+  it('never grows over what sits below it or beside it', () => {
+    const below = withRoom(headline, [{ x: 0, y: 0.22, width: 1, height: 0.3 }], 1350)
+    expect(below.box.y + below.box.height).toBeLessThanOrEqual(0.22)
+    expect(below.box.height).toBeGreaterThanOrEqual(0.046) // never shorter than it was
+    const beside = withRoom(headline, [{ x: 0.6, y: 0.15, width: 0.3, height: 0.05 }], 1350)
+    expect(beside.box.width).toBeCloseTo(0.408, 3)
+  })
+})
+
+describe('room never takes what the ready-made look keeps (review of #1644)', () => {
+  it('a top-left headline grows down, not over the brand name and logo beside it', () => {
+    const learned = kitFromPicture(analysis([
+      { role: 'media', box: { x: 0.05, y: 0.4, width: 0.9, height: 0.45 }, evidence: ev },
+      { role: 'headline', box: { x: 0.04, y: 0.02, width: 0.5, height: 0.04 }, evidence: ev, lineCount: 1, typography: { family: 'sans', sizePx: 45, weight: 800, lineHeight: 1.1, letterSpacingEm: 0, color: '#ffffff' } },
+    ]), 'carousel', '#000000')
+    if (!learned.ok) throw new Error(learned.reason)
+    const inside = learned.kit.pages.inside!
+    const preset = videoPreset('evolving_carousel').pages.inside!
+    // Whatever of the ready-made look sat clear of the original headline is still there.
+    for (const t of preset.texts.filter((t) => t.content !== 'headline' && t.content !== 'body' && !(t.box.x < 0.54 && t.box.y < 0.06))) {
+      if (!(t.box.y + t.box.height > 0.4 && t.box.y < 0.85)) expect(inside.texts.some((k) => k.content === t.content)).toBe(true)
+    }
+    if (preset.logo) expect(inside.logo).toBeTruthy()
+    expect(inside.texts.find((t) => t.content === 'headline')!.box.height).toBeGreaterThan(0.04)
+  })
+
+  it('a headline and its text never end up over each other', () => {
+    const learned = kitFromPicture(analysis([
+      { role: 'media', box: { x: 0.05, y: 0.5, width: 0.9, height: 0.4 }, evidence: ev },
+      { role: 'headline', box: { x: 0.55, y: 0.1, width: 0.4, height: 0.05 }, evidence: ev, align: 'right', lineCount: 1, typography: { family: 'sans', sizePx: 60, weight: 800, lineHeight: 1.1, letterSpacingEm: 0, color: '#ffffff' } },
+      { role: 'body', box: { x: 0.05, y: 0.2, width: 0.4, height: 0.05 }, evidence: ev, lineCount: 1, typography: { family: 'sans', sizePx: 30, weight: 400, lineHeight: 1.3, letterSpacingEm: 0, color: '#ffffff' } },
+    ]), 'carousel', '#000000')
+    if (!learned.ok) throw new Error(learned.reason)
+    const texts = learned.kit.pages.inside!.texts
+    const [h, b] = [texts.find((t) => t.content === 'headline')!.box, texts.find((t) => t.content === 'body')!.box]
+    expect(h.x < b.x + b.width && b.x < h.x + h.width && h.y < b.y + b.height && b.y < h.y + h.height).toBe(false)
+  })
 })

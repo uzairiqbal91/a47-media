@@ -12,7 +12,7 @@ import sharp from 'sharp'
 
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 
-import { kitPageSchema, videoKitSchema, type KitPage, type KitTextSlot, type VideoFormat, type VideoKit } from './video-kit'
+import { VIDEO_CANVAS, kitPageSchema, videoKitSchema, type KitPage, type KitTextSlot, type VideoFormat, type VideoKit } from './video-kit'
 import { videoPreset, type VideoPresetId } from './video-kit-presets'
 
 type Box = { x: number; y: number; width: number; height: number }
@@ -62,6 +62,28 @@ export function contrastRatio(a: string, b: string): number {
 }
 function overlaps(a: Box, b: Box): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+/**
+ * A learned title or text box is as big as the reference's words were: one short line. Our words run
+ * longer, and the page drawer shrinks them to fit (staging, 13 Oct: a 45 px headline drawn at 24 px).
+ * It gets the page's text width (mirroring its margin) and the height of its lines, stopping short of
+ * whatever sits below it; never over anything else learned. PURE.
+ */
+export function withRoom(slot: KitTextSlot, others: readonly Box[], canvasHeight: number): KitTextSlot {
+  const b = slot.box
+  const margin = slot.align === 'right' ? Math.max(0, 1 - (b.x + b.width)) : slot.align === 'center' ? Math.min(b.x, Math.max(0, 1 - (b.x + b.width))) : b.x
+  const wide = slot.align === 'right'
+    ? { ...b, x: Math.min(b.x, margin), width: b.x + b.width - Math.min(b.x, margin) }
+    : slot.align === 'center'
+      ? { ...b, x: margin, width: Math.max(b.width, 1 - 2 * margin) }
+      : { ...b, width: Math.max(b.width, Math.min(1 - b.x, 1 - 2 * margin)) }
+  const box = others.some((o) => overlaps(wide, o)) ? b : wide
+  const need = (slot.sizePx * slot.lineHeight * slot.maxLines) / canvasHeight
+  const sidesMeet = (o: Box) => o.x < box.x + box.width && box.x < o.x + o.width
+  const ceiling = Math.min(1, ...others.filter((o) => sidesMeet(o) && o.y >= b.y + b.height - 0.005).map((o) => o.y - 0.01))
+  const height = Math.max(b.height, Math.min(need, ceiling - b.y))
+  return { ...slot, box: clampBox({ ...box, height }) }
 }
 
 function largest(components: readonly Component[], roles: readonly Component['role'][]): Component | null {
@@ -129,9 +151,23 @@ export function learnedPage(analysis: ReferenceSlideAnalysis, role: PageRole, ba
     const overVideo = mediaBox && overlaps(slot.box, mediaBox)
     return !overVideo && /^#[0-9a-f]{6}$/i.test(slot.colour) && contrastRatio(slot.colour, ground) < 3 ? { ...slot, colour: inkHex, shadow: false } : slot
   }
+  const read: KitTextSlot[] = []
+  if (headline) read.push(readable({ ...textSlot(headline, 'headline', template.texts.find((t) => t.content === titleRole), inkHex), content: titleRole }))
+  if (body) read.push(readable({ ...textSlot(body, 'body', template.texts.find((t) => t.content === lineRole), inkHex), content: lineRole }))
+  const canvasHeight = VIDEO_CANVAS[videoPreset(base).format].height
+  // Room never takes what would have stayed: the video, a learned logo, the ready-made look's other
+  // words and logo that sit clear of the learned words, and its title when none was learned.
+  const clearOfRead = (box: Box) => !read.some((l) => overlaps(l.box, box))
+  const stays = [
+    ...(mediaBox ? [mediaBox] : []),
+    ...(logo ? [clampBox(logo.box)] : template.logo && clearOfRead(template.logo.box) ? [template.logo.box] : []),
+    ...template.texts.filter((t) => !read.some((l) => l.content === t.content) && clearOfRead(t.box)).map((t) => t.box),
+  ]
+  // One after the other, each against the room the ones before it took.
   const learnedTexts: KitTextSlot[] = []
-  if (headline) learnedTexts.push(readable({ ...textSlot(headline, 'headline', template.texts.find((t) => t.content === titleRole), inkHex), content: titleRole }))
-  if (body) learnedTexts.push(readable({ ...textSlot(body, 'body', template.texts.find((t) => t.content === lineRole), inkHex), content: lineRole }))
+  for (const [i, slot] of read.entries()) {
+    learnedTexts.push(withRoom(slot, [...stays, ...learnedTexts.map((t) => t.box), ...read.slice(i + 1).map((t) => t.box)], canvasHeight))
+  }
   const taken = [...(mediaBox ? [mediaBox] : []), ...learnedTexts.map((t) => t.box), ...(logo ? [clampBox(logo.box)] : [])]
   // The ready-made title stands in only where it sits clear of what was learned.
   const fallbackTitle = template.texts.find((t) => t.content === titleRole)
