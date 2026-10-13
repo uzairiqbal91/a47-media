@@ -102,6 +102,12 @@ export const styledPageSchema = z.object({
   pendingLong: styledAlternateSchema.optional(),
   /** Its slot came (used or not): a page gets one such slot, never a loop. */
   longTried: z.boolean().optional(),
+  /**
+   * The video put off is a short YouTube clip, not a long one (production, 14 Oct: the search took a
+   * minute and both YouTube clips found were refused "for no time"; the reel failed). It gets the same
+   * one slot of its own, and is watched whole (no moment to cut).
+   */
+  pendingShort: z.boolean().optional(),
   /** ENG-1279 — the checked photo of a photo page (a cover's is its first story's; a reel's is its top picture). */
   photo: styledPhotoSchema.optional(),
   /** Why no photo passed the check: the page is drawn as text. */

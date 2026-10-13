@@ -33,7 +33,7 @@ import { searchTopicVideos } from '@/lib/ingest/video-search'
 import { searchYouTubeClips } from '@/lib/ingest/youtube-clips'
 import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
 
-import { chatBrandFitBrief, chatShortlist, watchCandidate, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
+import { YOUTUBE_WATCH_NEEDS_MS, chatBrandFitBrief, chatShortlist, watchCandidate, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel } from './chat-reel-store'
 import { interleave, watchListVideosForStory, type WatchListVideo } from './chat-watch-list'
 import { createClipReelContentOutput } from './create-reel-output'
@@ -664,7 +664,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       let candidates: ChatCandidate[] = pastedCandidates
       if (!candidates.length && page.pendingLong) {
         // ENG-1282 — a long video put off for want of time: this slot is its own, with nothing else to watch.
-        candidates = [{ ...page.pendingLong, platform: 'youtube', long: true }]
+        candidates = [{ ...page.pendingLong, platform: 'youtube', ...(page.pendingShort ? {} : { long: true }) }]
       } else if (!candidates.length && page.story) {
         const [searched, listed, youtube] = await Promise.all([
           (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
@@ -694,6 +694,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         // Another page's clip is neither watched again nor offered here as an alternate.
         if (!operatorChose && taken.has(candidate.postUrl)) { tried.add(candidate.postUrl); continue }
         if (candidate.long && !page.pendingLong && !page.longTried && timeLeft() < LONG_WATCH_NEEDS_MS) { deferred ??= candidate; tried.add(candidate.postUrl); continue }
+        // A YouTube clip reached too late in the slot gets the same one slot of its own (production, 14 Oct).
+        if (candidate.platform === 'youtube' && !candidate.long && !page.pendingLong && !page.longTried && timeLeft() < YOUTUBE_WATCH_NEEDS_MS) { deferred ??= candidate; tried.add(candidate.postUrl); continue }
         taken.add(candidate.postUrl)
         tried.add(candidate.postUrl)
         const watched = await watch(pageCtx, candidate, operatorChose ? null : (page.story ?? null), operatorChose).catch(() => null)
@@ -705,7 +707,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         chosen.push(clip)
         fresh.push(clip)
       }
-      const longDone = page.pendingLong ? { pendingLong: undefined, longTried: true } : {}
+      const longDone = page.pendingLong ? { pendingLong: undefined, pendingShort: undefined, longTried: true } : {}
       // A long video's own slot keeps the alternates the first slot found (its only candidate is that video).
       const alternates = page.pendingLong ? page.alternates : candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4)
       if (chosen.length) {
@@ -713,7 +715,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       } else if (deferred) {
         // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
         const { postUrl, platform, account, caption } = deferred
-        pages[index] = { ...page, pendingLong: { postUrl, platform, account, caption }, alternates }
+        pages[index] = { ...page, pendingLong: { postUrl, platform, account, caption }, ...(deferred.long ? {} : { pendingShort: true }), alternates }
       } else {
         const why = pageCtx.reasons.slice(0, 2).join(' ') || (candidates.length ? 'No clip could be used.' : 'No recent video of this story turned up.')
         pages[index] = { ...page, ...longDone, kind: 'photo', clipNote: why, alternates }

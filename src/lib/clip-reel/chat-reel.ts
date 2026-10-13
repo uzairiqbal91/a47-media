@@ -152,6 +152,9 @@ export interface WatchContext {
  * added text, and keep one candidate clip. Null (with the reason in `ctx.reasons`) when it cannot be
  * used. Shared by the chat reel's find step and the style-matched video's clip hunt (ENG-1269).
  */
+/** A YouTube clip's paid download is waited for: it needs this much of a slot to be watched and kept. */
+export const YOUTUBE_WATCH_NEEDS_MS = 210_000
+
 export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> {
   const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
   const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
@@ -163,7 +166,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // ENG-1282 — a long video's moment (transcript, pick, cut) needs its own time before the watch.
   const long = youtube && candidate.long
   if (long && !story) { reasons.push(`${candidate.account || 'A clip'}: a long video is only cut for a story.`); return null }
-  if (timeLeft() < (long ? 120_000 + YOUTUBE_MOMENT_MIN_MS : youtube ? 210_000 : 120_000)) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
+  if (timeLeft() < (long ? 120_000 + YOUTUBE_MOMENT_MIN_MS : youtube ? YOUTUBE_WATCH_NEEDS_MS : 120_000)) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
   const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
   workDirs.push(workDir)
   const acquired = await acquireSocialVideo(target, {
