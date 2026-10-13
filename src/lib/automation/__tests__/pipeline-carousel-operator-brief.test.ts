@@ -492,6 +492,15 @@ describe('an origin story, profile, history or journey is a story deck, told in 
     expect(prompt).toContain('or on your own hedge about the numbers ("X is not quantified"')
   })
 
+  it('ENG-1277 — a list deck numbers its items so the cover count can be checked, and no slide recaps another', async () => {
+    writeDeck()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+    const [, prompt] = writerMock.mock.calls[0] as [string, string]
+    expect(prompt).toContain('each item gets its own story slide whose headline starts with its number ("1. …", "2. …"), and the cover\'s count equals the numbered slides')
+    expect(prompt).toContain('the cover says how many it shows ("8 of the 10 tips")')
+    expect(prompt).toContain('Every story slide carries a fact no other slide states. Slide 2 moves on from the cover\'s fact')
+  })
+
   it('PR #1254 review, findings 8 and 9 — a set that closes on its CTA closer: the slide before it ends the story; the closer carries none of it', async () => {
     vi.mocked(resolveCarouselStyleProfile).mockImplementation(async () => AURUM_PROFILE)
     try {
