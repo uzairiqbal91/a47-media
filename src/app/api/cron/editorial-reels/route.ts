@@ -1,5 +1,4 @@
 import { NextResponse, after } from 'next/server'
-import { z } from 'zod'
 
 import { PREPARE_BUDGET_MS, freeMontageClips, prepareReel } from '@/lib/clip-reel/prepare-reel'
 import { dispatchCandidateVets, dispatchChatReel, dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
@@ -14,6 +13,7 @@ import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
 import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
 import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource } from '@/lib/editorial/video-hunt'
 import { createServiceClient } from '@/lib/supabase/service'
+import { reelRouteBodySchema } from '@/lib/clip-reel/reel-route-body'
 import { noteMorningExtraFailed, postApprovedMorningSlideshows } from '@/lib/editorial/morning-slideshow'
 
 /**
@@ -50,16 +50,8 @@ function authorized(request: Request): boolean {
   return Boolean(secret) && request.headers.get('authorization') === `Bearer ${secret}`
 }
 
-const bodySchema = z.union([
-  z.object({ reelId: z.string().uuid() }),
-  z.object({ candidateId: z.string().uuid() }),
-  z.object({ huntPlanId: z.string().uuid() }),
-  z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
-  z.object({ styledReelId: z.string().uuid(), step: z.enum(['plan', 'hunt', 'make']) }),
-  z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), conversationId: z.string().uuid().optional(), planItemId: z.string().uuid().optional() }),
-  z.object({ videoCarouselOf: z.string().uuid(), reelPieceId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
-  z.object({ videoCarouselFromCandidate: z.string().uuid(), candidateId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), planItemId: z.string().uuid() }),
-])
+// The request shapes live beside their test (a shape's order decides which job runs).
+const bodySchema = reelRouteBodySchema
 
 export async function POST(request: Request) {
   if (!authorized(request)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
