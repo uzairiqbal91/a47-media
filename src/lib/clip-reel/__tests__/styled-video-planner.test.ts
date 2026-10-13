@@ -1,0 +1,153 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest'
+
+import { cleanAreaFromReply, wholeFrame } from '../styled-clean-area'
+import { heldVideoPages, readStyledRequest, videoPagesOf } from '../styled-request'
+import { learnReference, planPages, readWriterReply, sourceKindOf, unsupportedNumbers } from '../styled-video-planner'
+
+const story = (n: number) => ({ story: `Story ${n}`, newsId: `news-${n}`, title: `Title ${n}`, summary: `Summary ${n}`, article: 'It ships on 16 October from $2,599.', sources: [{ url: `https://s${n}.com`, title: 't', source_name: `s${n}.com` }] })
+const words = (n: number) => ({ headline: `Headline ${n}`, body: `Body ${n}.`, stat: '16 OCT', clip_moment: `Moment ${n}` })
+
+describe('planPages', () => {
+  it('builds cover, a page per story and an end card for a carousel; the cover shows page 2\'s clip', () => {
+    const pages = planPages('carousel', [story(1), story(2)], { cover: { headline: 'Cover', highlight: 'this week', dek: 'Dek' }, pages: [words(1), words(2)], end: { cta_title: 'That\'s the week.', cta_body: 'Follow us.' } }, 'Torchlight 10')
+    expect(pages.map((p) => p.role)).toEqual(['cover', 'inside', 'inside', 'end'])
+    expect(pages[0]).toMatchObject({ headline: 'Cover', highlight: 'this week', useClipOfPage: 2, kind: 'video' })
+    expect(pages[1]).toMatchObject({ story: 'Story 1', newsId: 'news-1', headline: 'Headline 1', clipMoment: 'Moment 1', kind: 'video' })
+    expect(pages[3]).toMatchObject({ role: 'end', kind: 'text' })
+  })
+
+  it('keeps a reel\'s page when the writer adds an empty end card or cover', () => {
+    const reply = readWriterReply({ cover: { headline: '' }, pages: [words(1)], end: {} })
+    expect(reply?.pages).toHaveLength(1)
+    expect(reply?.end).toBeUndefined()
+    expect(reply?.cover).toBeUndefined()
+    expect(readWriterReply({ pages: [] })).toBeNull()
+    // Pages past the stories are never used, so their numbers are never held against empty research.
+    expect(unsupportedNumbers('Sold 3 million units', '')).toEqual(['3'])
+  })
+
+  it('builds one page for a reel', () => {
+    const pages = planPages('reel', [story(1)], { pages: [words(1)] }, 'T10')
+    expect(pages).toHaveLength(1)
+    expect(pages[0].role).toBe('reel')
+  })
+})
+
+describe('checks', () => {
+  it('names numbers a page states that its research never mentions', () => {
+    expect(unsupportedNumbers('Ships 16 Oct from $2,599', 'It ships on 16 October from $2,599.')).toEqual([])
+    expect(unsupportedNumbers('Sold 3 million units', 'It ships on 16 October.')).toEqual(['3'])
+    // Research that spells a number backs the figure (staging, 13 Oct: "4 WEEKS" from "a four-week pilot").
+    expect(unsupportedNumbers('100 PATIENTS · 4 WEEKS', 'At least 100 patients over a four-week pilot.')).toEqual([])
+  })
+
+  it('calls a clip official when the account is the story\'s subject', () => {
+    expect(sourceKindOf('@Microsoft', 'Microsoft and Nvidia unveil the Surface Laptop Ultra')).toBe('official')
+    expect(sourceKindOf('@CNBCTV18', 'Microsoft and Nvidia unveil the Surface Laptop Ultra')).toBe('news')
+    expect(sourceKindOf('@openai', 'Open AI ships a new model')).toBe('official')
+    // A company's own team account (staging, 13 Oct: Meta's clip of Wang was flagged a fan upload).
+    expect(sourceKindOf('@AIatMeta', 'Meta Muse, the AI agent launched by Alexandr Wang')).toBe('official')
+    expect(sourceKindOf('@getmuse', 'Meta Muse launches')).toBe('official')
+  })
+
+  it('flags anyone else as a fan upload, and never calls a fan account official for sharing a word', () => {
+    expect(sourceKindOf('@nvidiafanclub', 'Nvidia unveils a new chip')).toBe('fan')
+    expect(sourceKindOf('@appleinsider', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@techguy_99', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@swiftie', 'Taylor Swift tour')).toBe('fan')
+    expect(sourceKindOf('@edwardclips', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@musefans', 'Meta Muse launches')).toBe('fan')
+    expect(sourceKindOf('@theapplefan', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@FT', 'Apple unveils the iPhone 18')).toBe('news')
+    expect(sourceKindOf('@foxnews', 'Apple unveils the iPhone 18')).toBe('news')
+    expect(sourceKindOf('@DigitalTrends', 'Apple sets October 13 launch')).toBe('news') // staging, 13 Oct: flagged a fan upload
+  })
+
+  it('reads a clean area as source pixels and refuses nonsense', () => {
+    const area = cleanAreaFromReply({ clean: { left: 0.17, top: 0.05, right: 1, bottom: 0.86 }, subject: { x: 0.05, y: 0.5 }, clutter: ['timing tower, left'] }, 1920, 1080)!
+    expect(area.clean.x).toBe(326)
+    expect(area.focus.x).toBeGreaterThanOrEqual(area.clean.x) // subject pulled inside the clean part
+    expect(cleanAreaFromReply({ clean: { left: 0.6, top: 0, right: 0.5, bottom: 1 }, subject: { x: 0.5, y: 0.5 } }, 1920, 1080)).toBeNull()
+    expect(cleanAreaFromReply({ clean: { left: 0, top: 0, right: 0.3, bottom: 0.3 }, subject: { x: 0.1, y: 0.1 } }, 1920, 1080)).toBeNull()
+    expect(wholeFrame(1080, 1920).checked).toBe(false)
+  })
+})
+
+describe('the styled request', () => {
+  it('holds the most video pages: a reel 1, a carousel its stories plus the cover (at most 10)', () => {
+    expect(heldVideoPages('reel', 3)).toBe(1)
+    expect(heldVideoPages('carousel', 5)).toBe(6)
+    expect(heldVideoPages('carousel', 20)).toBe(10)
+  })
+
+  it('charges only pages that show a clip', () => {
+    expect(videoPagesOf([{ kind: 'video' }, { kind: 'photo' }, { kind: 'video' }, { kind: 'text' }], 'carousel')).toBe(2)
+  })
+
+  it('reads a stored request, keeping the draft piece id', () => {
+    const r = readStyledRequest({ version: 1, format: 'reel', stories: ['x'], hold: { videoPages: 1, cents: 55 }, draftPieceId: 'p1' })
+    expect(r?.draftPieceId).toBe('p1')
+    expect(r?.plan.status).toBe('researching')
+  })
+})
+
+describe('ENG-1272 — clip order', () => {
+  it('the story subject\'s own account first, then news, then anyone else; found order within each', async () => {
+    const { rankClipCandidates } = await import('../styled-video-planner')
+    const ranked = rankClipCandidates([
+      { account: '@fanpage', postUrl: 'a' },
+      { account: '@cnbc', postUrl: 'b' },
+      { account: '@musefans', postUrl: 'c' },
+      { account: '@meta', postUrl: 'd' },
+    ], 'Meta launches Muse')
+    expect(ranked.map((c) => c.postUrl)).toEqual(['d', 'b', 'a', 'c'])
+  })
+})
+
+describe('V11 — learning the operator\'s reference link', () => {
+  function db(row: Record<string, unknown> | null) {
+    const deleted: string[] = []
+    const inserted: Array<Record<string, unknown>> = []
+    const service = {
+      from: () => {
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'eq', 'neq', 'not', 'or']) chain[name] = self
+        chain.insert = (r: Record<string, unknown>) => { inserted.push(r); return { select: () => ({ single: async () => ({ data: { id: 'style-1' }, error: null }) }) } }
+        chain.delete = () => { deleted.push('style-1'); return chain }
+        chain.maybeSingle = async () => ({ data: row, error: null })
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null, count: 0 })
+        return chain
+      },
+    }
+    return { service: service as never, deleted, inserted }
+  }
+  const request = readStyledRequest({ version: 1, format: 'carousel', stories: ['A'], hold: { videoPages: 2, cents: 110 }, referenceUrl: 'https://www.instagram.com/evolving.ai/p/AAA/' })!
+  const row = { id: 'r1', client_workspace_id: 'ws', requested_by: 'u1', conversation_id: null, chat_charge: null, cost_refs: [], styled: request }
+
+  it('a learned reference becomes this video\'s one-off look, kept out of the brand\'s list until saved', async () => {
+    const { service, inserted } = db(null)
+    const learn = vi.fn(async () => 'ready' as const)
+    const next = await learnReference(service, row as never, request, { learnReference: learn as never })
+    expect(next.referenceStyleId).toBe('style-1')
+    expect(inserted[0]).toMatchObject({ origin: 'chat_reference', status: 'learning', format: 'carousel', name: 'Look from @evolving.ai', examples: [{ url: request.referenceUrl }] })
+    expect(learn).toHaveBeenCalledWith(service, 'style-1', 'u1', {}, 1, []) // its reads go on the video's cost record
+  })
+
+  it('a reference that cannot be learned says why, is not kept, and the brand\'s style is used', async () => {
+    const { service, deleted } = db({ error: 'Only 0 of 1', examples: [{ url: 'x', error: 'This example is not a carousel.' }] })
+    const next = await learnReference(service, row as never, request, { learnReference: (async () => 'failed') as never })
+    expect(next.referenceStyleId).toBeUndefined()
+    expect(next.referenceNote).toBe('The reference is not a carousel. This video uses the brand\'s own style.')
+    expect(deleted).toHaveLength(1)
+  })
+
+  it('a reference too slow to read gives way to the brand\'s style, and keeps nothing', async () => {
+    const { service, deleted } = db(null)
+    const next = await learnReference(service, row as never, request, { learnReference: (() => new Promise(() => undefined)) as never, referenceBudgetMs: 20 })
+    expect(next.referenceStyleId).toBeUndefined()
+    expect(next.referenceNote).toMatch(/took too long/)
+    expect(deleted).toHaveLength(1)
+  })
+})

@@ -267,7 +267,7 @@ describe('the settlement watch (ENG-534)', () => {
     expect(summary).toMatchObject({ failed: 1, mismatched: 1, made: 0 })
     const failure = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
     expect(failure).toContain(FAILURE_REASONS.formatMismatch)
-    expect(failure).toContain('a carousel with 7 slides')
+    expect(failure).toContain('a carousel of five to ten slides, sized by the article')
     expect(failure).toContain('a single image')
     // Never a quiet substitution: the piece is not approved and nothing is published.
     expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })

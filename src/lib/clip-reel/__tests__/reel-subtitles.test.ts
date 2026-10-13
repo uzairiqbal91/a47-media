@@ -225,3 +225,24 @@ describe('render — subtitles never cost the reel', () => {
     vi.doUnmock('../compose-brand-reel')
   })
 })
+
+describe('ENG-1280 — a video style\'s own size and words per cue', () => {
+  const said = ['Meta', 'just', 'shipped', 'Muse', 'to', 'everyone', 'today'].map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.25 }))
+  it('cues hold the style\'s words per cue (3), not the reel drawer\'s 4', () => {
+    expect(subtitleCues(said, [], 3).map((c) => c.words.length)).toEqual([3, 3, 1])
+    expect(subtitleCues(said).map((c) => c.words.length)).toEqual([4, 3])
+  })
+  it('the reel drawer still splits a 4-word run over 30 characters (morning reels unchanged)', () => {
+    const long = ['Abcdefgh', 'Ijklmnop', 'Qrstuvwx', 'Yzab'].map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.25 })) // 31 characters
+    expect(subtitleCues(long).map((c) => c.words.length)).toEqual([3, 1])
+  })
+  it('the A47 News reel (clip at y 1100–1920): two lines are not clear under the safe area, one line is', async () => {
+    const { kitSubtitleAvoid } = await import('../compose-kit-page')
+    const avoid = kitSubtitleAvoid({ x: 0, y: 1100, width: 1080, height: 820 }, 1920, [])
+    const lineHeight = Math.round(46 * 1.22)
+    expect(clearSubtitleBand(avoid.boxes, avoid.bands, 2 * lineHeight + 44)).toBeNull()
+    const one = clearSubtitleBand(avoid.boxes, avoid.bands, lineHeight + 44)
+    expect(one).not.toBeNull()
+    expect(one!.y).toBeGreaterThanOrEqual(1100)
+  })
+})

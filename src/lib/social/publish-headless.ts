@@ -115,7 +115,8 @@ import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/con
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
-import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { isStyledVideoContent, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { styledVideoContent, styledVideoNotPostable } from '@/lib/content/styled-video'
 import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
 import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
@@ -456,6 +457,13 @@ export async function preparePublish(
         { actorFailure: actor },
       )
     }
+  }
+
+  // ENG-1268 — a style-matched video posts only whole: every page made, within Instagram's limits.
+  // Before the format matrix, which offers it nothing while it cannot post, so the reason is shown.
+  if (isStyledVideoContent(output.content)) {
+    const why = styledVideoNotPostable(output)
+    if (why) return refuse('not_postable', 'format', why, { status: 409, body: { error: why } })
   }
 
   // ─── The format matrix, server-side ───
@@ -1077,6 +1085,16 @@ export async function resolveMedia(
     items.push({ url: await prepareMediaForPostForMe(output.video_url) })
     for (const imgUrl of output.generated_image_urls ?? []) items.push({ url: await prepareMediaForPostForMe(imgUrl) })
     return items
+  }
+
+  // ENG-1268 — a style-matched carousel: its pages in order, each a video or an image (all 4:5).
+  const styled = styledVideoContent(output.content)
+  if (styled?.format === 'carousel') {
+    if (postType !== 'carousel') return items
+    // Never a shorter carousel: a page with no media refuses the whole post.
+    const missing = styled.pages.findIndex((page) => !page.url)
+    if (missing >= 0) throw new Error(`Page ${missing + 1} of this carousel has no media.`)
+    return Promise.all(styled.pages.map(async (page) => ({ url: await prepareMediaForPostForMe(page.url!) })))
   }
 
   if (VIDEO_POST_TYPES.has(postType) && output.video_url) {

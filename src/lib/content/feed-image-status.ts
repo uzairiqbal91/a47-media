@@ -10,6 +10,7 @@
  * Deliberately free of server-only imports so a client component can read it.
  */
 import { isMadeVideoKind } from './agent-media-kinds'
+import { styledVideoPoster } from './styled-video'
 
 export const IMAGE_STATUS_MAX_IDS = 50
 
@@ -248,7 +249,7 @@ export function resolveFeedThumbnailUrl(input: {
   const content = input.content as { kind?: unknown; thumbnail_url?: unknown } | null
   const ownPoster = isMadeVideoKind(content?.kind) && typeof content?.thumbnail_url === 'string'
     ? content.thumbnail_url
-    : null
+    : styledVideoPoster(content)
   return (
     ownPoster ||
     slide ||

@@ -83,7 +83,7 @@ export interface EditorialReelRow {
   /** ENG-1182 — a chat reel's request, its usage charge (for the refund) and its step. */
   chat_request: Record<string, unknown> | null
   chat_charge: Record<string, unknown> | null
-  chat_stage: 'finding' | 'making' | null
+  chat_stage: 'finding' | 'making' | 'planning' | 'plan_ready' | null
   /** ENG-1176 — the other watched clips cut in after the lead (`candidate_id`), in order. */
   montage_candidate_ids: string[] | null
   /** ENG-1176 — what the finished montage used, per clip (every creator is credited in the caption). */
@@ -98,6 +98,8 @@ export interface EditorialReelRow {
   cover_cleared: { bands: Array<{ top: number; bottom: number }>; corners: Array<'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'> } | null
   /** ENG-1175 — the learned style it was made in; null = the built-in named in `template`. */
   style_id: string | null
+  /** ENG-1288 — the video style (kit) a morning reel was drawn in; null = the reel look. */
+  kit_ref?: string | null
   /** ENG-1202 — the spoken words, kept once transcribed (see `SubtitleWordsCache`). */
   subtitle_words?: unknown
 }
@@ -121,7 +123,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared, origin, conversation_id, requested_by, chat_request, chat_charge, chat_stage, subtitle_words
+  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared, origin, conversation_id, requested_by, chat_request, chat_charge, chat_stage, subtitle_words, kit_ref
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {

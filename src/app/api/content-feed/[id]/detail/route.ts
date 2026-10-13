@@ -216,12 +216,24 @@ export async function GET(
   // ENG-1149 — `ai_videos` is private (ENG-691): the stored video link and a clip reel's poster are
   // only pointers, so the viewer gets 1-hour signed ones (a morning video here was a black box on
   // 8 Oct). Nothing signed is stored.
-  const storedContent = row.content as { thumbnail_url?: unknown } | null
+  const storedContent = row.content as { thumbnail_url?: unknown; pages?: unknown } | null
   const storedPoster = typeof storedContent?.thumbnail_url === 'string' ? storedContent.thumbnail_url : null
-  const signedMedia = await signAiVideoUrls(service, [row.video_url as string | null, storedPoster])
+  // ENG-1271 — a style-matched video's finished pages (and their posters) are in the same bucket.
+  const storedPages = Array.isArray(storedContent?.pages) ? (storedContent.pages as Array<Record<string, unknown>>) : null
+  const pageLinks = (storedPages ?? []).flatMap((p) => [p.url, p.posterUrl]).filter((u): u is string => typeof u === 'string')
+  const signedMedia = await signAiVideoUrls(service, [row.video_url as string | null, storedPoster, ...pageLinks])
   const playbackVideoUrl = signedOr(signedMedia, (row.video_url as string | null) ?? null)
-  const playbackContent = storedPoster && signedMedia.has(storedPoster)
-    ? { ...(storedContent as Record<string, unknown>), thumbnail_url: signedMedia.get(storedPoster) }
+  const signedPages = storedPages?.map((p) => ({
+    ...p,
+    ...(typeof p.url === 'string' && signedMedia.has(p.url) ? { url: signedMedia.get(p.url) } : {}),
+    ...(typeof p.posterUrl === 'string' && signedMedia.has(p.posterUrl) ? { posterUrl: signedMedia.get(p.posterUrl) } : {}),
+  }))
+  const playbackContent = (storedPoster && signedMedia.has(storedPoster)) || signedPages
+    ? {
+        ...(storedContent as Record<string, unknown>),
+        ...(storedPoster && signedMedia.has(storedPoster) ? { thumbnail_url: signedMedia.get(storedPoster) } : {}),
+        ...(signedPages ? { pages: signedPages } : {}),
+      }
     : row.content
 
   const fmt = (Array.isArray(run?.format_specs) ? run?.format_specs[0] : run?.format_specs) as

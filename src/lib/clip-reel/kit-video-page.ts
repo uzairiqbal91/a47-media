@@ -1,0 +1,91 @@
+/**
+ * ENG-1287 (V12 M1) — one video page of a style (kit), drawn and filled: the page drawn in the brand
+ * (renderKitPage), each clip cropped to its clean area around its subject and fitted to the page's
+ * video box, the spoken words laid end to end across the clips, and the page composed over the video
+ * (composeKitVideo: the still photo, subtitles clear of the page's words). Shared by the chat's
+ * style-matched videos and (V12) the morning editorial's: the same look, from one place.
+ *
+ * The caller fetches the clips, transcribes (it owns the clock and the cost record), names and stores
+ * the result. Throws on anything that would leave the page wrong.
+ */
+import type { ReelBrandColors } from './render-brand-reel-overlay'
+import type { SpokenWord } from './reel-subtitles'
+import { composeKitVideo, cropForBox, type KitClipSegment } from './compose-kit-page'
+import { renderKitPage, type KitPageText, type RenderKitPageResult } from './render-kit-page'
+import { VIDEO_CANVAS, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
+
+/** A clip on disk, the part of it the page shows, and where it is clean (source pixels). */
+export interface KitVideoClip {
+  path: string
+  startSeconds: number
+  endSeconds: number
+  /** The part of the frame clear of someone else's words and marks, in source pixels. */
+  clean: { x: number; y: number; width: number; height: number }
+  /** What the crop keeps in view, in source pixels. */
+  focus: { x: number; y: number }
+  hasAudio: boolean
+}
+
+export interface KitVideoPageParams {
+  page: KitPage
+  format: VideoFormat
+  colours: { accent: string; ground: string; ink: string }
+  text: KitPageText
+  logo: Buffer | null
+  brandHeadingFont?: string | null
+  /** The page's still photo (the A47 News reel's top picture); null drops its box. */
+  still: Buffer | null
+  clips: readonly KitVideoClip[]
+  /**
+   * Subtitles: the kit's look, the brand's colours, and the words heard in each clip (times from its
+   * own start). Null, or a clip with no words: no subtitles there.
+   */
+  subtitles: null | {
+    kit: VideoKit['subtitles']
+    colours: ReelBrandColors
+    wordsFor: (clip: KitVideoClip, index: number) => Promise<readonly SpokenWord[] | null>
+  }
+  outPath: string
+  workDir: string
+  /** The encode's time limit, read after the words are heard (the caller's clock has moved by then). */
+  timeoutMs: () => number
+  /** How errors name this page ("page 2"). */
+  label?: string
+}
+
+/** Draw, fill and compose one video page. Returns its length and the drawing's warnings. */
+export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ seconds: number; warnings: string[]; drawn: RenderKitPageResult }> {
+  const drawn = await renderKitPage({
+    page: params.still ? params.page : { ...params.page, still: undefined },
+    format: params.format,
+    colours: params.colours,
+    text: params.text,
+    logo: params.logo,
+    brandHeadingFont: params.brandHeadingFont ?? undefined,
+  })
+  if (!drawn.mediaBox) throw new Error(`the style's ${params.label ?? 'page'} has no video box`)
+  if (!params.clips.length) throw new Error(`${params.label ?? 'the page'} has no clip to show`)
+  const segments: KitClipSegment[] = []
+  const words: SpokenWord[] = []
+  let offset = 0
+  for (const [i, clip] of params.clips.entries()) {
+    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, crop: cropForBox(clip.clean, clip.focus, drawn.mediaBox), hasAudio: clip.hasAudio })
+    const heard = params.subtitles ? await params.subtitles.wordsFor(clip, i) : null
+    // No speech, or none heard in time: this clip simply has no subtitles.
+    if (heard) words.push(...heard.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))
+    offset += clip.endSeconds - clip.startSeconds
+  }
+  const { seconds } = await composeKitVideo({
+    canvas: VIDEO_CANVAS[params.format],
+    pagePng: drawn.png,
+    mediaBox: drawn.mediaBox,
+    segments,
+    still: params.still && drawn.stillBox ? { image: params.still, box: drawn.stillBox } : null,
+    subtitles: params.subtitles && words.length ? { words, kit: params.subtitles.kit, colours: params.subtitles.colours } : null,
+    textBoxes: drawn.textBoxes,
+    outPath: params.outPath,
+    workDir: params.workDir,
+    timeoutMs: params.timeoutMs(),
+  })
+  return { seconds, warnings: drawn.warnings, drawn }
+}

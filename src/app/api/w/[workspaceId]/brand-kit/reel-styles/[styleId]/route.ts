@@ -110,7 +110,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!uuid.safeParse(styleId).success) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const auth = await authorize(workspaceId, true)
   if ('response' in auth) return auth.response
-  const { data, error } = await auth.actor.client.from('brand_reel_styles').delete().eq('id', styleId).eq('client_workspace_id', workspaceId).select('id')
+  const { data, error } = await auth.actor.client.from('brand_reel_styles').delete().eq('id', styleId).eq('client_workspace_id', workspaceId).is('kit', null).select('id')
   if (error) return NextResponse.json({ error: 'That could not be deleted. Try again.' }, { status: 503 })
   return (data ?? []).length > 0 ? NextResponse.json({ deleted: true }) : NextResponse.json({ error: 'Not found' }, { status: 404 })
 }

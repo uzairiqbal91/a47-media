@@ -208,9 +208,9 @@ export type VideoChange =
   | { kind: 'style'; ref: string }
 
 /** The change, checked against the kept facts of the reel. Null when it is fine. */
-export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url'>>): string | null {
+export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'> & Partial<Pick<EditorialReelRow, 'style_id' | 'template' | 'source_video_url' | 'kit_ref'>>): string | null {
   if (change.kind === 'style') {
-    const current = reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null)
+    const current = reel.kit_ref ?? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null)
     if (change.ref === current) return 'The video is already in that style.'
     if (reel.source_video_url === null) return 'The original clip was not kept, so the style cannot be changed. Swap in the clip again instead.'
     return null

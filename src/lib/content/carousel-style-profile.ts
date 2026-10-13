@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { carouselNormalizedBoxSchema } from '@/lib/content/carousel-normalized-box'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouterVision,
@@ -213,14 +214,7 @@ function isSingleImageReferenceAnchor(
   return slide.position === 2
 }
 
-export const carouselNormalizedBoxSchema = z.object({
-  x: z.number().min(0).max(1),
-  y: z.number().min(0).max(1),
-  width: z.number().positive().max(1),
-  height: z.number().positive().max(1),
-}).refine((box) => box.x + box.width <= 1.001 && box.y + box.height <= 1.001, {
-  message: 'slot box must remain inside the canvas',
-})
+export { carouselNormalizedBoxSchema }
 
 export const carouselTextColorSemanticsSchema = z.object({
   baseColor: z.string().regex(/^#[0-9a-f]{6}$/i),

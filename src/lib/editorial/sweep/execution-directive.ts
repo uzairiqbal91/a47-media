@@ -145,11 +145,16 @@ export function slideCountFor(item: Pick<DailyPlanItemRow, 'slide_count'>, fallb
  * ENG-609 — "a 2-slide single card" said a number and not a shape, and the shape is the point: the
  * card, then the brand end card. The planner's ladder, this sentence and the settlement gate now
  * all describe the same two slides.
+ *
+ * ENG-1277 — a carousel's sentence names no number. "a carousel with 6 slides" was copied into
+ * `format_description`, where `extractSlideCountFromDescription` read it back as the count: every
+ * one of 34 made carousels (6–12 Oct) came out at exactly the plan's guess. The range is in words
+ * so that reader finds no number in it.
  */
-export function formatSentence(format: ExecutableFormat, slideCount: number): string {
+export function formatSentence(format: ExecutableFormat): string {
   return format === 'single_card'
     ? 'a single card (the card, then the brand end card — 2 slides)'
-    : `a carousel with ${slideCount} slides`
+    : 'a carousel of five to ten slides, sized by the article'
 }
 
 /**
@@ -170,14 +175,19 @@ export const SINGLE_CARD_RECIPE =
  * ENG-1024 — how a carousel is SIZED, in the maker's tool fields.
  *
  * The morning plan counts facts from a headline and a 300-character summary; the maker is the first
- * step that reads the whole article (ENG-1023), so it re-counts there. It may move the count but
- * never below {@link MIN_SLIDES}, and the padding clause is the half that matters: the writer must
- * return exactly `target_slides`, and a count above what the facts support is how it starts inventing.
+ * step that reads the whole article (ENG-1023), so it counts there. The padding clause is the half
+ * that matters: the writer must return exactly `target_slides`, and a count above what the facts
+ * support is how it starts inventing.
+ *
+ * ENG-1277 — the plan's guess is no longer quoted: told "the plan estimated 6", the maker passed 6,
+ * and 89% of 145 carousels (6–12 Oct) were 5 or 6 slides. A numbered list counts one slide per item,
+ * up to the eight a ten-slide deck holds, and the cover says how many it shows.
  */
-export function carouselSizingRule(plannedSlides: number): string {
-  return `Size it by the article: the cover, one slide per separate fact the sources state, then the closer. `
-    + `The plan estimated ${plannedSlides} slides from the headline; once research_topic returns, pass target_slides `
-    + `= the article's separate facts + 2, never fewer than ${MIN_SLIDES} or more than ${MAX_SLIDES}. `
+export function carouselSizingRule(): string {
+  return 'Size it by the article: the cover, one slide per separate fact the sources state, then the closer. '
+    + 'Once research_topic returns, count those facts — a list of tips, steps or places counts one per item — and pass '
+    + `target_slides = the article's separate facts + 2, never fewer than ${MIN_SLIDES} or more than ${MAX_SLIDES}. `
+    + `A list longer than ${MAX_SLIDES - 2} items shows ${MAX_SLIDES - 2}, numbered, and the cover says so ("${MAX_SLIDES - 2} of the 10 tips"). `
     + 'Never pad: no slide repeats another or says anything the sources do not.'
 }
 
@@ -250,10 +260,10 @@ export function buildExecutionInstruction(input: ExecutionInstructionInput): str
   const lines: string[] = [
     "Make today's scheduled piece for this client. It is already planned; nothing here is a suggestion.",
     '',
-    `Format: ${formatSentence(format, slideCountFor(item))}`,
+    `Format: ${formatSentence(format)}`,
   ]
   if (format === 'single_card') lines.push(SINGLE_CARD_RECIPE)
-  else lines.push(carouselSizingRule(slideCountFor(item)))
+  else lines.push(carouselSizingRule())
 
   // `bucket` is a CHECK-constrained enum, so it is ours and needs no wrap. It is included because
   // the four buckets are the playbook's own vocabulary and the brand voice differs across them.

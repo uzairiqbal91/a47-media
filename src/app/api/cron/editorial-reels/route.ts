@@ -1,8 +1,8 @@
 import { NextResponse, after } from 'next/server'
-import { z } from 'zod'
 
 import { PREPARE_BUDGET_MS, freeMontageClips, prepareReel } from '@/lib/clip-reel/prepare-reel'
-import { dispatchCandidateVets, dispatchChatReel } from '@/lib/clip-reel/reel-dispatch'
+import { dispatchCandidateVets, dispatchChatReel, dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
+import { STYLED_PLAN_TTL_MS, readStyledRequest } from '@/lib/clip-reel/styled-request'
 import { findChatReelClip } from '@/lib/clip-reel/chat-reel'
 import { freeRoundupClips, makeChatRoundup } from '@/lib/clip-reel/roundup'
 import { makeSlideshowFromCarousel } from '@/lib/clip-reel/slideshow'
@@ -13,6 +13,7 @@ import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
 import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
 import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource } from '@/lib/editorial/video-hunt'
 import { createServiceClient } from '@/lib/supabase/service'
+import { reelRouteBodySchema } from '@/lib/clip-reel/reel-route-body'
 import { noteMorningExtraFailed, postApprovedMorningSlideshows } from '@/lib/editorial/morning-slideshow'
 
 /**
@@ -49,15 +50,8 @@ function authorized(request: Request): boolean {
   return Boolean(secret) && request.headers.get('authorization') === `Bearer ${secret}`
 }
 
-const bodySchema = z.union([
-  z.object({ reelId: z.string().uuid() }),
-  z.object({ candidateId: z.string().uuid() }),
-  z.object({ huntPlanId: z.string().uuid() }),
-  z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
-  z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), conversationId: z.string().uuid().optional(), planItemId: z.string().uuid().optional() }),
-  z.object({ videoCarouselOf: z.string().uuid(), reelPieceId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
-  z.object({ videoCarouselFromCandidate: z.string().uuid(), candidateId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), planItemId: z.string().uuid() }),
-])
+// The request shapes live beside their test (a shape's order decides which job runs).
+const bodySchema = reelRouteBodySchema
 
 export async function POST(request: Request) {
   if (!authorized(request)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -102,6 +96,26 @@ export async function POST(request: Request) {
     })
     return NextResponse.json({ started: true }, { status: 202 })
   }
+  if ('styledReelId' in parsed.data) {
+    // ENG-1269 — a style-matched video's plan: research and page words, then the clip hunt (a few pages per slot).
+    // ENG-1270 — once a person approved it, the make step (a few pages per slot).
+    const { styledReelId, step } = parsed.data
+    after(async () => {
+      try {
+        if (step === 'make') {
+          const { makeStyledVideo } = await import('@/lib/clip-reel/styled-video-maker')
+          await makeStyledVideo(service, styledReelId, { dispatchMake: (id) => dispatchStyledVideo(id, 'make') })
+          return
+        }
+        const { planStyledVideo, huntStyledClips } = await import('@/lib/clip-reel/styled-video-planner')
+        if (step === 'plan') await planStyledVideo(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt') })
+        else await huntStyledClips(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt'), dispatchMake: (id) => dispatchStyledVideo(id, 'make') })
+      } catch (error) {
+        console.error('[editorial-reels] styled video threw', { styledReelId, step, error: (error as Error).message })
+      }
+    })
+    return NextResponse.json({ started: true }, { status: 202 })
+  }
   if ('chatReelId' in parsed.data) {
     // ENG-1182 — a chat reel: find its clip (then hand the make step on), or make it.
     const { chatReelId, step } = parsed.data
@@ -110,9 +124,15 @@ export async function POST(request: Request) {
         if (step === 'find') await findChatReelClip(service, chatReelId, { dispatchMake: (id) => dispatchChatReel(id, 'make') })
         else {
           // ENG-1183 — a roundup is joined story by story; a single reel goes through the reel maker.
-          const { data: row, error: readError } = await service.from('editorial_reels').select('chat_request').eq('id', chatReelId).maybeSingle()
+          const { data: row, error: readError } = await service.from('editorial_reels').select('chat_request, styled').eq('id', chatReelId).maybeSingle()
           // A failed read decides nothing (never a roundup made as one reel): the sweep hands it on again.
           if (readError || !row) return
+          // ENG-1270 — a style-matched video is made by its own maker.
+          if ((row as { styled?: unknown }).styled) {
+            const { makeStyledVideo } = await import('@/lib/clip-reel/styled-video-maker')
+            await makeStyledVideo(service, chatReelId, { dispatchMake: (id) => dispatchStyledVideo(id, 'make') })
+            return
+          }
           const roundup = Array.isArray((row as { chat_request?: { roundup_clips?: unknown } } | null)?.chat_request?.roundup_clips)
           if (roundup) await makeChatRoundup(service, chatReelId)
           else await prepareReel(service, chatReelId, new Date(), { chat: true })
@@ -171,7 +191,7 @@ export async function GET(request: Request) {
   //     saved stay on the row, plus one UNKNOWN entry for the step it died in — never read as $0.
   const { data: staleRows } = await service
     .from('editorial_reels')
-    .select('id, plan_id, cost_refs, edit, content_output_id, candidate_id, montage_candidate_ids')
+    .select('id, plan_id, cost_refs, edit, content_output_id, candidate_id, montage_candidate_ids, chat_charge')
     // ENG-1181 — chat reels are made and looked after by chat (B1), never by the morning sweep.
     .eq('origin', 'morning')
     .eq('status', 'making')
@@ -179,7 +199,7 @@ export async function GET(request: Request) {
     .limit(20)
   const touchedPlans = new Set<string>()
   let failedStale = 0
-  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown; edit: unknown; content_output_id: string | null; candidate_id: string | null; montage_candidate_ids: string[] | null }>) {
+  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown; edit: unknown; content_output_id: string | null; candidate_id: string | null; montage_candidate_ids: string[] | null; chat_charge: unknown }>) {
     const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
     const costs = [...kept, { provider: 'unknown', external_id: null, cost_usd: null, recorded: false }]
     // ENG-1039 — a reviewer's change that died keeps the previous, finished video.
@@ -200,6 +220,8 @@ export async function GET(request: Request) {
       touchedPlans.add(row.plan_id)
       // ENG-1176 — a first make that died never uses its montage's other clips: their files are freed.
       if (!wasEdit) await freeMontageClips(service, row).catch(() => undefined)
+      // ENG-1289 — no reel came of it: its charge (kept on the row) is given back, at most once.
+      if (!wasEdit) await refundChatReel(service, row, 'stopped', 'Morning video reel').catch(() => undefined)
     }
   }
 
@@ -287,16 +309,43 @@ export async function GET(request: Request) {
   // is handed on again (the step is in its row).
   const { data: chatRows } = await service
     .from('editorial_reels')
-    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs, source_storage_path, source_storage_provider, content_output_id, chat_request')
+    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs, source_storage_path, source_storage_provider, content_output_id, chat_request, styled')
     .eq('origin', 'chat')
     .in('status', ['queued', 'making'])
+    // ENG-1269 — plans waiting for a person are checked apart (below), so they never fill this batch.
+    .or('chat_stage.is.null,chat_stage.neq.plan_ready')
     .order('created_at', { ascending: true })
     .limit(20)
-  for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown; source_storage_path: string | null; source_storage_provider: string | null; content_output_id: string | null }>) {
+  const { data: expiredPlans } = await service
+    .from('editorial_reels')
+    .select('id')
+    .eq('origin', 'chat')
+    .eq('status', 'queued')
+    .eq('chat_stage', 'plan_ready')
+    .lt('updated_at', new Date(now.getTime() - STYLED_PLAN_TTL_MS).toISOString())
+    .limit(20)
+  if (expiredPlans?.length) {
+    const { expireStyledPlan } = await import('@/lib/clip-reel/styled-video-planner')
+    for (const plan of expiredPlans as Array<{ id: string }>) {
+      await expireStyledPlan(service, plan.id).catch((error: unknown) => console.error('[editorial-reels] plan expiry failed', { id: plan.id, error: (error as Error).message }))
+    }
+  }
+  for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | 'planning' | 'plan_ready' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown; source_storage_path: string | null; source_storage_provider: string | null; content_output_id: string | null; styled?: unknown }>) {
     const stale = row.status === 'making' && row.claimed_at && now.getTime() - new Date(row.claimed_at).getTime() > REEL_STALE_AFTER_MS
     // A reel whose hand-off never took in this long is not waited for any more (and is refunded).
     const neverStarted = row.status === 'queued' && now.getTime() - new Date(row.updated_at).getTime() > CHAT_REEL_GIVE_UP_MS
     if (stale || neverStarted) {
+      // ENG-1271 — a change to a finished video that died or never started: the video stays as it was.
+      if (row.styled && row.content_output_id) {
+        const { restoreMadeVideo } = await import('@/lib/clip-reel/styled-video-maker')
+        await restoreMadeVideo(service, row.id, row.content_output_id, 'Your change took too long and was not made. Try again.', { status: row.status, updatedAt: row.updated_at }).catch(() => undefined)
+        continue
+      }
+      // ENG-1271 — a plan sent back only to check a picked clip shows again as it was.
+      if (row.styled && !row.content_output_id && row.chat_stage === 'planning') {
+        const { recoverStalledSwap } = await import('@/lib/clip-reel/styled-video-planner')
+        if (await recoverStalledSwap(service, row).catch(() => false)) continue
+      }
       const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
       const { data: died } = await service.from('editorial_reels')
         .update({
@@ -317,9 +366,17 @@ export async function GET(request: Request) {
         // ENG-1183 — a roundup's story clips too.
         const roundupClips = (row as { chat_request?: { roundup_clips?: unknown } }).chat_request?.roundup_clips
         if (!row.content_output_id && Array.isArray(roundupClips)) await freeRoundupClips(service, roundupClips as never).catch(() => undefined)
+        // ENG-1269/1270 — a style-matched video's clips and made pages, and its draft says why.
+        const styled = !row.content_output_id && row.styled ? readStyledRequest(row.styled) : null
+        if (styled) {
+          const { abandonStyledVideo } = await import('@/lib/clip-reel/styled-video-maker')
+          await abandonStyledVideo(service, styled, stale ? 'Making this video took too long, so it was stopped.' : 'This video could not be started.').catch(() => undefined)
+        }
       }
     } else if (row.status === 'queued' && row.chat_stage && now.getTime() - new Date(row.updated_at).getTime() > QUEUED_GRACE_MS) {
-      await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
+      if (row.chat_stage === 'planning') await dispatchStyledVideo(row.id, 'hunt').catch(() => undefined)
+      else if (row.chat_stage === 'making' && row.styled) await dispatchStyledVideo(row.id, 'make').catch(() => undefined)
+      else await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
     }
   }
   for (const planId of touchedPlans) {

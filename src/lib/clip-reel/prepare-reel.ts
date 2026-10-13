@@ -17,7 +17,6 @@
  * it is never silently swapped for something else. The item stays pending: confirmation holds it
  * until a person approves the finished video (`decideConfirmation`, ENG-1030).
  */
-import { REEL_CENTS } from '@/lib/usage/prices'
 import {
   backgroundWorkGate,
   chargeBackgroundWork,
@@ -34,7 +33,7 @@ import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 
-import type { ReelTemplateId } from './brand-reel-layout'
+import type { KeepClearBand, ReelTemplateId } from './brand-reel-layout'
 import { ComposeError, FFMPEG_TIMEOUT_MS, extractClipFrame, probeMedia } from './compose-seventy-thirty'
 import { getCandidate, updateCandidate } from './candidate-store'
 import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
@@ -61,6 +60,11 @@ import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
+import { renderKitVideoPage } from './kit-video-page'
+import { cleanFromBands, morningKitFor, morningReelCents } from './morning-kit'
+import { kitPageFor } from './video-kit'
+import { presetIdOf } from './video-kit-presets'
+import type { ResolvedVideoKit } from './video-kit-store'
 import { cachedSubtitleWords, joinedSubtitleSkipReason, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 
 /** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
@@ -128,6 +132,82 @@ const COVER_PICK_MS = 20_000
 const COVER_PICK_ESTIMATE_USD = 0.01
 const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
 
+/**
+ * ENG-1288 (V12 M2) — a morning reel drawn in a video style: the style's reel page over the window,
+ * cropped clear of the bands the watch saw, with the words heard as the style's subtitles. Shaped
+ * like the reel renderer's result for the steps after it (no layout: the style places everything).
+ */
+async function renderKitReel(kit: ResolvedVideoKit, params: {
+  clipPath: string
+  workDir: string
+  outPath: string
+  sourceWidth: number
+  sourceHeight: number
+  startSeconds: number
+  durationSeconds: number
+  branding: Awaited<ReturnType<typeof loadReelBranding>>
+  headline: string
+  keepClear?: KeepClearBand[]
+  spokenWords: SpokenWord[] | null
+  clutter: readonly ClutterItem[]
+  brandName: string
+  timeoutMs: () => number
+}) {
+  const words = params.spokenWords
+  const end = params.startSeconds + params.durationSeconds
+  // Only what shows inside the window is cropped around (an end-screen banner elsewhere is not).
+  const bands = params.clutter.filter((c) => (c.from_seconds == null || c.from_seconds < end) && (c.to_seconds == null || c.to_seconds > params.startSeconds))
+  const subtitled = Boolean(kit.kit.subtitles.show && words?.length)
+  const { seconds, warnings } = await renderKitVideoPage({
+    page: kitPageFor(kit.kit, 'reel'),
+    format: 'reel',
+    colours: { accent: params.branding.colors.accentHex, ground: params.branding.colors.groundHex, ink: params.branding.colors.inkHex },
+    text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 } },
+    logo: params.branding.logo?.png ?? null,
+    brandHeadingFont: params.branding.fontFamily,
+    // The style's top picture needs a checked story photo; a morning reel has none, so its box is dropped.
+    still: null,
+    clips: [{
+      path: params.clipPath,
+      startSeconds: params.startSeconds,
+      endSeconds: params.startSeconds + params.durationSeconds,
+      hasAudio: true,
+      ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? []),
+    }],
+    subtitles: subtitled && words ? { kit: kit.kit.subtitles, colours: params.branding.colors, wordsFor: async () => words } : null,
+    outPath: params.outPath,
+    workDir: params.workDir,
+    timeoutMs: params.timeoutMs,
+    label: 'reel page',
+  })
+  return {
+    path: params.outPath,
+    durationSeconds: seconds,
+    headlineLeftOut: null,
+    headlineOverflow: warnings.some((w) => w.startsWith('The headline is longer than its space')),
+    // When words are on screen, so the cover is picked between them.
+    subtitles: subtitled && words ? { cues: words.length, spans: wordSpans(words) } : null,
+    layout: null,
+  }
+}
+
+/** The stretches of the reel with words on screen (words less than a second apart run together). PURE. */
+export function wordSpans(words: readonly SpokenWord[], gapSeconds = 1): Array<{ from: number; to: number }> {
+  const spans: Array<{ from: number; to: number }> = []
+  for (const w of [...words].sort((a, b) => a.start - b.start)) {
+    const last = spans.at(-1)
+    if (last && w.start - last.to < gapSeconds) last.to = Math.max(last.to, w.end)
+    else spans.push({ from: w.start, to: w.end })
+  }
+  return spans
+}
+
+/** ENG-1288 review — the bands a kept reel was drawn around (its own frame), or none. */
+function readRenderClutter(analysis: unknown): ClutterItem[] {
+  const value = (analysis as { render_clutter?: unknown } | null)?.render_clutter
+  return Array.isArray(value) ? value.filter((c): c is ClutterItem => typeof c?.top === 'number' && typeof c?.bottom === 'number') : []
+}
+
 export type PrepareReelOutcome =
   | { status: 'ready'; reelId: string; contentOutputId: string }
   | { status: 'skipped' | 'failed'; reelId: string; reason: string }
@@ -139,6 +219,11 @@ interface ItemContext {
   template: ReelTemplateId
   /** ENG-1175 — the style this video is made in (the brand's default, or the reviewer's switch). */
   style: ResolvedReelStyle
+  /**
+   * ENG-1288 — the video style (kit) a morning reel is drawn in, with MORNING_VIDEO_KITS_ENABLED on;
+   * null = the reel look above (a chat reel, the switch off, or a reel made before the switch).
+   */
+  kit: ResolvedVideoKit | null
   /** The story was dropped, or the day paused or cancelled: the video is not worth paying for. */
   storyGone: boolean
   /** The story is still to come (pending, queued or held), so its video may still change. */
@@ -159,6 +244,7 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
       brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
       template: style.template,
       style,
+      kit: null,
       storyGone: false,
       storyOpen: true,
     }
@@ -178,16 +264,21 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
   // ENG-1175 — the style: a reviewer's switch, else the style this reel was already made in (an edit
   // keeps its look), else the brand's default (a learned style or the built-in template).
   const edit = reel.content_output_id ? reel.edit : null
-  const wanted = edit?.kind === 'style'
+  const kit = await morningKitFor(service, reel, edit)
+  const wanted = kit ? null : edit?.kind === 'style'
     ? edit.ref
     : edit ? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null) : null
-  const style = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
+  const resolved = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
+  // ENG-1288 review — a switch to a ready-made video style with the video styles off is refused, never
+  // quietly made in the old look.
+  const style = !kit && edit?.kind === 'style' && presetIdOf(edit.ref) ? { ...resolved, wantedMissing: true } : resolved
   const template = style.template
   return {
     ownerUserId: owner,
     brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
     template,
     style,
+    kit,
     // `swap` = a backup is standing in for this story, so its video is not wanted either.
     storyGone: !story || story.execution_status === 'cancelled' || story.decision === 'drop' || story.decision === 'swap',
     storyOpen: Boolean(story && ['pending', 'queued', 'held'].includes(story.execution_status ?? '')),
@@ -222,8 +313,10 @@ export async function prepareReel(
   const costRefs: ReelCostRef[] = [...(edit || rescue ? readCostRefs(reel.cost_refs) : [])]
   let stored: StoredReel | null = null
   let ownerUserId: string | null = null
-  /** ENG-1144 — this attempt's 4-cent charge, given back (same ref) if no reel comes of it. */
+  /** ENG-1144 — this attempt's charge, given back (same ref) if no reel comes of it. */
   let reelCharge: WorkspaceChargeResult | null = null
+  /** ENG-1289 — the charge is on the row (`chat_charge`), so its refund is marked there first (once). */
+  let chargeOnRow = false
   /** ENG-1176 — the clips this reel cut together (null for one clip). */
   let montage: Montage | null = null
   /** ENG-1182 — the piece exists (the chat offers it): a later failure never refunds a chat reel. */
@@ -231,7 +324,8 @@ export async function prepareReel(
   const finish = async (status: 'skipped' | 'failed', reason: string): Promise<PrepareReelOutcome> => {
     if (stored) await removeStored(service, reel.id, stored)
     if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
-      await refundWorkspaceCharge(service, reelCharge, `Morning video reel refund — ${status}`)
+      if (chargeOnRow) await refundChatReel(service, { id: reel.id, chat_charge: reelCharge }, status, 'Morning video reel')
+      else await refundWorkspaceCharge(service, reelCharge, `Morning video reel refund — ${status}`)
       reelCharge = null
     }
     if (edit) {
@@ -264,10 +358,11 @@ export async function prepareReel(
     if (spend && overVideoBudget(spend)) {
       return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
     }
-    // ENG-1144 — the client account pays for the reel (4 cents). Out of usage: this reel is skipped
+    // ENG-1144 — the client account pays for the reel (ENG-1289: 55¢ with the video styles on, else
+    // 4¢). Out of usage: this reel is skipped
     // with the reason on its card; tomorrow's reels run again once the week resets or extra usage
     // is added.
-    const usageGate = chat ? null : await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: REEL_CENTS, action: 'the morning video' })
+    const usageGate = chat ? null : await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: morningReelCents(), action: 'the morning video' })
     if (usageGate && !usageGate.run) return finish('skipped', usageGate.message)
     // Keyed per attempt: a retry after a refunded failure is charged again. A reviewer's edit of a
     // finished reel is the same reel and is not charged.
@@ -276,17 +371,22 @@ export async function prepareReel(
         workspaceId: reel.client_workspace_id,
         billing: usageGate.billing,
         kind: 'reel',
-        cents: REEL_CENTS,
+        cents: morningReelCents(),
         dedupeKey: `reel:${reel.id}:${reel.attempts ?? 1}`,
         description: 'Morning video reel',
       })
+      // ENG-1289 — kept on the row, so a slot that dies mid-make is refunded by the sweep.
+      if (reelCharge.status === 'ok' && !reelCharge.alreadyCharged && reelCharge.cents > 0) {
+        await updateReel(service, reel.id, { chat_charge: reelCharge as unknown as Record<string, unknown> })
+        chargeOnRow = true
+      }
     }
     workDir = await mkdtemp(join(tmpdir(), `reel-${reel.id.slice(0, 8)}-`))
 
     const context = await loadItemContext(service, reel)
     ownerUserId = context.ownerUserId
     // ENG-1175 — a switch to a style that is gone since it was asked for is refused, not made in another look.
-    if (edit?.kind === 'style' && context.style.wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
+    if (edit?.kind === 'style' && (context.kit ?? context.style).wantedMissing) return finish('failed', 'That style is no longer available. The previous video is kept.')
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
@@ -611,7 +711,10 @@ export async function prepareReel(
     // ENG-1175 — a learned style's own length limit: the window is shortened (never stretched), and
     // the stored trim says so.
     // A reviewer's own trim is never cut (they chose it).
-    const maxSeconds = context.style.recipe?.pacing.maxSeconds
+    // ENG-1288 — a video style's length never drops a montage clip: a montage is made whole.
+    // A swapped-in clip is one clip, whatever the row still says about the montage it replaces.
+    const montaged = Boolean(montage) || (!swap && (reel.montage_clips ?? []).length > 1)
+    const maxSeconds = context.kit ? (montaged ? undefined : context.kit.kit.pacing.maxSeconds) : context.style.recipe?.pacing.maxSeconds
     // ENG-1176 — a montage is never cut short by a later style switch: its last clips would go while
     // their creators stayed credited.
     if (maxSeconds && edit?.kind === 'style' && (reel.montage_clips ?? []).length > 1 && window.endSeconds - window.startSeconds > maxSeconds + 0.5) {
@@ -633,8 +736,8 @@ export async function prepareReel(
     // burned in. ENG-1199 — a montage is one joined file: its speech is transcribed from that file,
     // and every clip is checked for captions it still shows.
     let spokenWords: SpokenWord[] | null = null
-    const subtitleStyle = context.style.recipe?.subtitles
-    if (subtitleStyle?.show && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
+    const showSubtitles = context.kit ? context.kit.kit.subtitles.show : context.style.recipe?.subtitles?.show
+    if (showSubtitles && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
       // A change to a finished montage re-renders the kept joined file with only the lead's watch on the
       // row: it never decides afresh — it uses what the first make kept (words, or none), else none.
       const montageEdit = !montage && (reel.montage_clips ?? []).length > 1
@@ -700,6 +803,13 @@ export async function prepareReel(
       spokenWords,
       sentenceEnds: (analysis?.sentence_end_seconds ?? []).map((t) => t - window.startSeconds).filter((t) => t > 0),
     }
+    // ENG-1288 review — the bands on the frame this reel is drawn from (a crop's or a montage's own), kept
+    // on the analysis for later changes: the saved `clutter` stays in the watch's frame (the cover reads
+    // it there). A change to a reel kept before this has none (the old look already cropped or dropped
+    // clutter), so nothing more is cropped.
+    const renderClutter: ClutterItem[] = montage
+      ? montage.clutter
+      : captionsLeft ?? (!edit || edit.kind === 'swap' ? analysis?.clutter ?? [] : readRenderClutter(analysis))
     if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
@@ -707,7 +817,9 @@ export async function prepareReel(
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
       try {
-        return await renderBrandReel({ ...renderParams, timeoutMs: renderLimitMs(renderSeconds, timeLeft()) })
+        return context.kit
+          ? await renderKitReel(context.kit, { ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter })
+          : await renderBrandReel({ ...renderParams, timeoutMs: renderLimitMs(renderSeconds, timeLeft()) })
       } finally {
         costRefs.push(await recordComposeCost(service, {
           workspaceId: reel.client_workspace_id,
@@ -733,12 +845,16 @@ export async function prepareReel(
     if ((edit?.kind === 'headline' || edit?.kind === 'style') && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
     }
+    // ENG-1288 review — a style draws a too-long headline whole, over its space: a reviewer's is refused.
+    if ((edit?.kind === 'headline' || edit?.kind === 'style') && 'headlineOverflow' in rendered && rendered.headlineOverflow) {
+      return finish('failed', 'That headline is too long for this style\'s headline space. Try a shorter one. The previous video is kept.')
+    }
 
     // 6 — the cover: the sharpest frame of the finished reel (ENG-1040).
     // The cover comes from the clip itself, while the headline is on it — never the end card.
     const coverSpan = Math.min(
       window.endSeconds - window.startSeconds,
-      context.style.recipe?.headline.timing === 'first_seconds' ? context.style.recipe.headline.seconds : Infinity,
+      !context.kit && context.style.recipe?.headline.timing === 'first_seconds' ? context.style.recipe.headline.seconds : Infinity,
     )
     // ENG-1177 — the cover: at the moment the watch named as the main action, cleaned of what was
     // added on top of the video and of board advertising, then checked (a look must find nothing
@@ -749,7 +865,8 @@ export async function prepareReel(
     const freshWatch = !edit || edit.kind === 'swap'
     const timeline = coverTimeline ?? { start: window.startSeconds, end: window.endSeconds, crop: null }
     const keptSeconds = reel.cover_source_seconds == null ? null : Number(reel.cover_source_seconds)
-    const keptCover = !freshWatch && reel.cover_source_path && keptSeconds !== null && keptSeconds >= window.startSeconds && keptSeconds <= window.endSeconds
+    // ENG-1288 — a reel in a video style takes its cover from the composed video, drawn in the style.
+    const keptCover = !context.kit && !freshWatch && reel.cover_source_path && keptSeconds !== null && keptSeconds >= window.startSeconds && keptSeconds <= window.endSeconds
       ? { path: reel.cover_source_path, seconds: keptSeconds, cleared: readCleared(reel.cover_cleared) }
       : null
     const mainAction = keptCover
@@ -797,6 +914,8 @@ export async function prepareReel(
       const png = await readCoverSource(service, keptCover.path)
       if (png) cleanedFrame = { png, cleared: keptCover.cleared, sourceSeconds: keptCover.seconds }
       else coverNote = 'The cleaned cover could not be read back, so the plain frame is used.'
+    } else if (context.kit) {
+      // No clean-up: the cover is a frame of the finished video, drawn in its style.
     } else if (!freshWatch && reel.cover_cleaned) {
       coverNote = reel.cover_source_path
         ? 'The cleaned cover is outside the new trim, so the plain frame is used.'
@@ -976,16 +1095,20 @@ export async function prepareReel(
       window_reason: window.reason,
       trim_checked: window.trimChecked,
       trim_adjustments: window.adjustments,
-      analysis: analysis as unknown as Record<string, unknown> | null,
+      analysis: (context.kit && analysis ? { ...analysis, render_clutter: renderClutter } : analysis) as unknown as Record<string, unknown> | null,
       headline,
       caption,
       headline_note: headline
         ? (rendered.headlineLeftOut ? headlineNote(rendered.headlineLeftOut) : null)
         : (headlineError ?? null),
       // A learned style's planner template is not its name: `template` names a BUILT-IN only.
-      template: context.style.styleId ? null : context.template,
-      style_id: context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
-      layout: { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText) },
+      // ENG-1288 — a reel in a video style names its kit; the reel-look columns are left empty.
+      ...(chat ? {} : { kit_ref: context.kit?.ref ?? null }),
+      template: context.kit || context.style.styleId ? null : context.template,
+      style_id: !context.kit && context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
+      layout: rendered.layout
+        ? { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText) }
+        : { mode: 'kit', shape: null, position: null, logo: Boolean(branding.logo), coversClipText: false },
       content_output_id: contentOutputId,
       video_url: finished.videoUrl,
       cover_url: finished.thumbnailUrl,
@@ -1003,9 +1126,16 @@ export async function prepareReel(
         .eq('id', reel.plan_item_id)
       if (itemError) {
         // The saved video stays (its content row points at it); the reel is failed so nothing offers
-        // it for approval.
+        // it for approval — and (ENG-1289) its charge is given back, as no reel came of it.
+        if (chargeOnRow && reelCharge) await refundChatReel(service, { id: reel.id, chat_charge: reelCharge }, 'failed', 'Morning video reel', { linked: true })
+        reelCharge = null
         return finish('failed', 'The finished video could not be attached to its story.')
       }
+    }
+    // ENG-1289 — the reel is made and on its story: its charge is kept, and no later failure or sweep
+    // gives it back. (A slot that dies before this leaves the row `ready`, which no sweep refunds.)
+    if (chargeOnRow && reelCharge) {
+      await service.from('editorial_reels').update({ chat_charge: { ...reelCharge, status: 'settled' } }).eq('id', reel.id).eq('chat_charge->>status', 'ok')
     }
     // ENG-1176 — a montage that fell back to its lead clip: the other clips' files are no one's now
     // (a no-op for a montage, whose clips were freed once the joined file was kept).
@@ -1179,7 +1309,7 @@ async function buildMontage(
     ownLogoCorners: clip.analysis?.ownLogoCorners ?? [],
   }))
   // At most 60 s, or the style's own shorter limit.
-  const total = Math.min(MONTAGE_MAX_SECONDS, context.style.recipe?.pacing.maxSeconds ?? MONTAGE_MAX_SECONDS)
+  const total = context.kit ? MONTAGE_MAX_SECONDS : Math.min(MONTAGE_MAX_SECONDS, context.style.recipe?.pacing.maxSeconds ?? MONTAGE_MAX_SECONDS)
   const cuts = planMontageCuts(clips, total)
   // Never shorter than a one-clip reel may be (the lead alone would have made one).
   if (cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0) < REEL_MIN_SOURCE_SECONDS + 0.5) return null
@@ -1219,7 +1349,7 @@ async function buildMontage(
 async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string): Promise<string | null> {
   const wanted = name.trim().toLowerCase().replace(/\s+style$/, '')
   if (!wanted) return null
-  const { data } = await service.from('brand_reel_styles').select('id, name').eq('client_workspace_id', workspaceId).eq('status', 'confirmed')
+  const { data } = await service.from('brand_reel_styles').select('id, name').eq('client_workspace_id', workspaceId).eq('status', 'confirmed').is('kit', null)
   const learned = ((data ?? []) as Array<{ id: string; name: string }>).find((s) => s.name.trim().toLowerCase().includes(wanted) || wanted.includes(s.name.trim().toLowerCase()))
   if (learned) return learned.id
   const builtIn = Object.entries(BUILT_IN_NAMES).find(([, label]) => label.toLowerCase().includes(wanted) || wanted.includes(label.toLowerCase()))

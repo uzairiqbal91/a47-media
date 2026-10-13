@@ -37,6 +37,14 @@ import { MORNING_VIDEO_CAROUSEL_OPERATION } from './video-budget'
 import { REEL_FEED_COVER_CROP } from './reel-safe-zone'
 import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel } from './store-reel'
+import { backgroundWorkGate, chargeBackgroundWork, type WorkspaceBilling } from '@/lib/usage/workspace-billing'
+import { PIECE_CENTS } from '@/lib/usage/prices'
+import { renderKitVideoPage } from './kit-video-page'
+import { cleanFromBands, morningVideoKitsEnabled } from './morning-kit'
+import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
+import type { ClutterItem } from './reel-watch'
+import { VIDEO_CANVAS, kitPageFor } from './video-kit'
+import { resolveVideoKit } from './video-kit-store'
 
 const execFileAsync = promisify(execFile)
 
@@ -199,15 +207,17 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
   run?: (args: string[], timeoutMs: number) => Promise<unknown>
   /** What is left of the slot (the cut, the store and the piece must fit). Unbounded when absent. */
   timeLeft?: () => number
+  /** ENG-1290 — the video is already a 4:5 page (drawn in the brand's carousel style): no feed cut. */
+  feedReady?: boolean
 }): Promise<VideoCarouselOutcome> {
   const left = params.timeLeft ?? (() => Number.POSITIVE_INFINITY)
   const binary = ffmpegBinaryPath()
   if (!binary) return { ok: false, reason: 'The video tool is not available on this server.' }
   let stored: Awaited<ReturnType<typeof storeClipReel>> | null = null
   try {
-    const out = join(params.workDir, 'feed.mp4')
+    const out = params.feedReady ? params.reelPath : join(params.workDir, 'feed.mp4')
     // The cut waits for a slot only while it still leaves itself and the store their time.
-    const cut = await withRenderSlot(Math.max(0, Math.min(60_000, left() - CUT_AND_STORE_NEEDS_MS)), async () => {
+    const cut = params.feedReady || await withRenderSlot(Math.max(0, Math.min(60_000, left() - CUT_AND_STORE_NEEDS_MS)), async () => {
       const timeout = Math.min(CROP_TIMEOUT_MS, left() - STORE_NEEDS_MS)
       if (timeout < MIN_CUT_MS) return false
       await (params.run ? params.run(feedCropArgs(params.reelPath, out), timeout) : execFileAsync(binary, feedCropArgs(params.reelPath, out), { timeout, maxBuffer: 8 * 1024 * 1024 }))
@@ -352,6 +362,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
     let start = Number(candidate.window_start)
     const end = Number(candidate.window_end)
     let keepClear = analysis.keepClear ?? []
+    /** ENG-1290 — the watch's clutter bands, in the frame and timeline of the file drawn from. */
+    let clutter = ((analysis as { clutter?: ClutterItem[] }).clutter ?? [])
     // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel.
     if (analysis.clean_plan?.kind === 'crop') {
       const crop = { top: analysis.clean_plan.top ?? 0, bottom: analysis.clean_plan.bottom ?? 0 }
@@ -362,45 +374,115 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       clipPath = cropped
       start = 0
       keepClear = shiftBands(keepClear, crop)
+      // What the crop left is still cropped around, moved into the cropped file's frame and time.
+      const from = Number(candidate.window_start)
+      clutter = shiftBands(clutter, crop).map((c) => ({ ...c, from_seconds: c.from_seconds == null ? null : c.from_seconds - from, to_seconds: c.to_seconds == null ? null : c.to_seconds - from }))
     }
     const probed = await probeMedia(clipPath)
     if (!probed.width || !probed.height || probed.durationSeconds == null) return { ok: false, reason: 'The kept video could not be read.' }
     const [branding, { data: ws }] = await Promise.all([
       loadReelBranding(service, params.workspaceId),
-      service.from('client_workspaces').select('brand_kit_id').eq('id', params.workspaceId).maybeSingle(),
+      service.from('client_workspaces').select('brand_kit_id, name').eq('id', params.workspaceId).maybeSingle(),
     ])
-    const style = await resolveReelStyle(service, params.workspaceId, (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, null)
-    const maxSeconds = style.recipe?.pacing.maxSeconds ?? 60
-    // The chosen part's length (a cropped file starts at that part), within the file and the style's limit.
-    const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, maxSeconds)
     const reelPath = join(workDir, 'reel.mp4')
     const startedAt = Date.now()
-    const rendered = await withRenderSlot(Math.max(0, Math.min(60_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)), async () => {
-      const renderMs = Math.min(120_000, timeLeft() - CUT_AND_STORE_NEEDS_MS)
-      if (renderMs < 20_000) return false
-      await (deps.render ?? renderBrandReel)({
-      timeoutMs: renderMs,
-      clipPath,
-      workDir,
-      outPath: reelPath,
-      sourceWidth: probed.width!,
-      sourceHeight: probed.height!,
-      startSeconds: start,
-      durationSeconds: seconds,
-      template: style.recipe ? plannerTemplateFor(style.recipe) : style.template,
-      recipe: style.recipe,
-      branding,
-      headline: carouselHeadline(carousel) ?? '',
-      keepClear,
-      ownLogoCorners: analysis.ownLogoCorners ?? [],
+    // ENG-1290 (V12 M4) — with the video styles on, slide 1 is drawn as a 4:5 page of the brand's carousel
+    // style and charged as a video page (55¢), unless a reel already paid for this clip; it is charged
+    // only once the video carousel is saved, so a failure costs nothing.
+    const styled = morningVideoKitsEnabled()
+    let billing: WorkspaceBilling | null = null
+    let charge = false
+    if (styled && !await clipAlreadyPaid(service, params.candidateId)) {
+      const gate = await backgroundWorkGate(service, { workspaceId: params.workspaceId, cents: PIECE_CENTS.video, action: 'the video carousel' })
+      if (!gate.run) return { ok: false, reason: gate.message }
+      billing = gate.billing
+      charge = true
+    }
+    let rendered: boolean
+    if (styled) {
+      const kit = await resolveVideoKit(service, params.workspaceId, 'carousel', null)
+      // The video opens the carousel: drawn on the style's cover page (its inside page when the cover has no video box).
+      const page = kitPageFor(kit.kit, kit.kit.pages.cover?.media ? 'cover' : 'inside')
+      const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, kit.kit.pacing.maxSeconds, 60)
+      const watched = analysis as { spoken_words?: string | null; language?: string | null }
+      let words: SpokenWord[] | null = null
+      if (kit.kit.subtitles.show && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
+        const heard = await transcribeReelWindow(service, {
+          clipPath,
+          startSeconds: start,
+          durationSeconds: seconds,
+          workDir,
+          workspaceId: params.workspaceId,
+          ownerUserId: params.ownerUserId,
+          planItemId: params.planItemId,
+          externalId: `${params.carouselId}:video-carousel-subtitles:${params.candidateId}`,
+          language: watched.language ?? null,
+          budgetMs: Math.min(45_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS),
+        }).catch(() => null)
+        // Subtitles are an extra: none heard in time, the page simply has none.
+        words = heard?.ok ? heard.words : null
+      }
+      rendered = await withRenderSlot(Math.max(0, Math.min(60_000, timeLeft() - RENDER_NEEDS_MS - STORE_NEEDS_MS)), async () => {
+        const renderMs = Math.min(120_000, timeLeft() - STORE_NEEDS_MS)
+        if (renderMs < 20_000) return false
+        const heardWords = words
+        await renderKitVideoPage({
+          page,
+          format: 'carousel',
+          colours: { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex },
+          text: { brandName: (ws as { name?: string } | null)?.name ?? '', headline: carouselHeadline(carousel) ?? '', page: { index: 1, total: 1 + (carousel.generated_image_urls ?? []).length } },
+          logo: branding.logo?.png ?? null,
+          brandHeadingFont: branding.fontFamily,
+          still: null,
+          clips: [{
+            path: clipPath,
+            startSeconds: start,
+            endSeconds: start + seconds,
+            hasAudio: probed.hasAudio !== false,
+            // The watch's bands showing inside the window are cropped around.
+            ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear),
+          }],
+          subtitles: heardWords?.length ? { kit: kit.kit.subtitles, colours: branding.colors, wordsFor: async () => heardWords } : null,
+          outPath: reelPath,
+          workDir,
+          // Read when the encode starts (the page and its subtitles are drawn first).
+          timeoutMs: () => Math.max(5_000, Math.min(120_000, timeLeft() - STORE_NEEDS_MS)),
+          label: 'video page',
+        })
+        return true
       })
-      return true
-    })
+    } else {
+      const style = await resolveReelStyle(service, params.workspaceId, (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, null)
+      const maxSeconds = style.recipe?.pacing.maxSeconds ?? 60
+      // The chosen part's length (a cropped file starts at that part), within the file and the style's limit.
+      const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, maxSeconds)
+      rendered = await withRenderSlot(Math.max(0, Math.min(60_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)), async () => {
+        const renderMs = Math.min(120_000, timeLeft() - CUT_AND_STORE_NEEDS_MS)
+        if (renderMs < 20_000) return false
+        await (deps.render ?? renderBrandReel)({
+        timeoutMs: renderMs,
+        clipPath,
+        workDir,
+        outPath: reelPath,
+        sourceWidth: probed.width!,
+        sourceHeight: probed.height!,
+        startSeconds: start,
+        durationSeconds: seconds,
+        template: style.recipe ? plannerTemplateFor(style.recipe) : style.template,
+        recipe: style.recipe,
+        branding,
+        headline: carouselHeadline(carousel) ?? '',
+        keepClear,
+        ownLogoCorners: analysis.ownLogoCorners ?? [],
+        })
+        return true
+      })
+    }
     if (!rendered) return { ok: false, reason: 'There was no time left to make the video carousel.' }
     // The original creator, when the hunt found a clean copy of their footage elsewhere (ENG-1173).
     const creditAccount = analysis.credit?.account ?? candidate.account
     const creditPlatform = analysis.credit?.platform ?? candidate.platform
-    return await saveVideoCarousel(service, {
+    const outcome = await saveVideoCarousel(service, {
       workspaceId: params.workspaceId,
       carouselId: params.carouselId,
       carousel,
@@ -417,11 +499,31 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       startedAt,
       run: deps.run,
       timeLeft,
+      feedReady: styled,
     })
+    if (outcome.ok && charge) {
+      // Keyed on the carousel and its clip: a second make of the same pair is never charged twice.
+      const charged = await chargeBackgroundWork(service, {
+        workspaceId: params.workspaceId,
+        billing,
+        kind: 'reel',
+        cents: PIECE_CENTS.video,
+        dedupeKey: `video-carousel:${params.carouselId}:${params.candidateId}`,
+        description: 'Morning video carousel',
+      })
+      if (charged.status !== 'ok') console.error('[video-carousel] charge not taken', { carouselId: params.carouselId, candidateId: params.candidateId, status: charged.status })
+    }
+    return outcome
   } catch (err) {
     console.error('[video-carousel] from the morning clip failed', { carouselId: params.carouselId, error: (err as Error).message })
     return { ok: false, reason: 'The video carousel could not be made.' }
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
+}
+
+/** ENG-1290 — a morning reel was already made (and paid for) from this clip. */
+async function clipAlreadyPaid(service: SupabaseClient, candidateId: string): Promise<boolean> {
+  const { data } = await service.from('editorial_reels').select('id').eq('candidate_id', candidateId).eq('status', 'ready').limit(1)
+  return (data ?? []).length > 0
 }

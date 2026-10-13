@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
+import { styledVideoEnabled } from '@/lib/agent/styled-video-flag'
+import { STYLED_MAKE_REEL_DESCRIPTION, STYLED_MAX_STORIES } from '@/lib/agent/styled-video-copy'
 import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
 import { CAROUSEL_SLIDE_CHANGE_ACTIONS, MAX_CHANGED_SLIDES } from '@/lib/content/carousel-slide-change'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
@@ -21,7 +23,7 @@ import {
 } from '@/lib/agent/tool-costs'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
-import { CHAT_REEL_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+import { CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
 
 /**
  * The most one agent video can hold: every scene at the dearest routed 720p model (Seedance 2.0)
@@ -1163,7 +1165,7 @@ export function createAgentToolRegistry(
     register({
       name: 'make_reel',
       label: 'Making the reel',
-      description:
+      description: styledVideoEnabled() ? STYLED_MAKE_REEL_DESCRIPTION :
         'Make a short Instagram REEL from a real social video about a story: "make me a reel about this news", '
         + '"turn this into a reel", or a pasted Instagram/TikTok/X video link. It searches X and TikTok for recent '
         + 'videos of the story (or uses the link given), watches the best clips for brand fit and clean footage, '
@@ -1180,13 +1182,22 @@ export function createAgentToolRegistry(
         story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
         post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess. A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
-        stories: z.array(z.string().trim().min(1).max(300)).max(4).optional()
-          .describe('ONLY after the operator chose "One roundup reel": the 2 to 4 stories, one sentence each. They play back to back, each with its own headline card. For "A separate reel for each story", call make_reel once per story instead.'),
+        stories: z.array(z.string().trim().min(1).max(300)).max(styledVideoEnabled() ? STYLED_MAX_STORIES : 4).optional()
+          .describe(styledVideoEnabled()
+            ? 'For a video CAROUSEL: the stories, one sentence each (one page each, up to 8). Leave out for a reel (use story) or for a brief (use brief).'
+            : 'ONLY after the operator chose "One roundup reel": the 2 to 4 stories, one sentence each. They play back to back, each with its own headline card. For "A separate reel for each story", call make_reel once per story instead.'),
+        ...(styledVideoEnabled() ? {
+          format: z.enum(['reel', 'carousel']).optional().describe('reel (default): one vertical video about one story. carousel: an Instagram video carousel, one page per story, a clip on each page where one exists.'),
+          brief: z.string().trim().max(300).optional().describe('ONLY for a vague ask that names no stories ("the top 5 tech stories this week"): the ask in the operator\'s words. The stories are picked from dated sources in the background. Use with story_count.'),
+          story_count: z.number().int().min(1).max(STYLED_MAX_STORIES).optional().describe('With brief: how many stories (pages) the operator asked for.'),
+          subtitles: z.boolean().optional().describe('false ONLY when the operator asked for no subtitles. Subtitles are on by default wherever someone speaks.'),
+          reference_url: workflowHttpUrl('ONLY when the operator pasted a link to copy the LOOK of ("in the style of <link>", "following this reference <link>", "make it look like <link>"): that link, exactly as they pasted it in THIS message. It is a style, never footage or a source: do not also put it in post_url. A style NAME ("the A47 News style", "my Evolving style") goes in style, never here.').max(2_048).optional(),
+        } : {}),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-1182 — offered only where switched on: the price awaits Andre's written OK.
       catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
-      maxCredits: CHAT_REEL_MAX_CENTS, timeoutMs: 60_000,
+      maxCredits: styledVideoEnabled() ? Math.max(CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS) : CHAT_REEL_MAX_CENTS, timeoutMs: 60_000,
       retry: 'proven_pre_submit_only', operationKeys: ['start_reel'],
     }),
     register({

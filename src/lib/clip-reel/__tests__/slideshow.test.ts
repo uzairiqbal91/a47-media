@@ -19,6 +19,9 @@ vi.mock('../store-reel', () => ({ storeClipReel: async () => ({ videoUrl: 'https
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: async () => ({ seconds: 1, png: Buffer.from('p'), sharpness: 1 }) }))
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: async () => ({ durationSeconds: 8, width: 1080, height: 1920, hasAudio: true }) }))
 vi.mock('../prepare-reel', () => ({ recordComposeCost: m.cost }))
+const kitDraw = vi.hoisted(() => ({ page: vi.fn(async (..._a: unknown[]) => ({ png: Buffer.from('page'), mediaBox: { x: 0, y: 600, width: 1080, height: 700 }, stillBox: null, textBoxes: [], warnings: [] })), still: vi.fn(async (..._a: unknown[]) => Buffer.from('jpeg')) }))
+vi.mock('../render-kit-page', () => ({ renderKitPage: kitDraw.page }))
+vi.mock('../compose-kit-page', async (orig) => ({ ...(await orig<typeof import('../compose-kit-page')>()), composeKitStill: kitDraw.still }))
 // The SSRF check resolves the host; these photos come from the stubbed fetch.
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: (url: string, init: RequestInit) => fetch(url, init) }))
 
@@ -109,6 +112,35 @@ describe('makeSlideshowFromCarousel', () => {
     expect((m.create.mock.calls[0] as unknown[])[1]).toMatchObject({ morningPlanItemId: 'item-1' })
     await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1' }, { render: m.render as never })
     expect((m.create.mock.calls[1] as unknown[])[1]).toMatchObject({ morningPlanItemId: null })
+  })
+
+  it('ENG-1291 — with the video styles on, a morning slideshow\'s photos are drawn as still pages of the brand\'s reel style; chat\'s keep the reel look', async () => {
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', planItemId: 'item-1' }, { render: m.render as never })
+      const params = (m.render.mock.calls[0] as unknown[])[0] as { photoPaths: string[]; captions: string[]; still?: boolean }
+      expect(params).toMatchObject({ captions: [], still: true })
+      expect(params.photoPaths).toHaveLength(3)
+      expect(params.photoPaths[0]).toMatch(/page-0\.jpg$/)
+      // Each page: the style's reel page with the slide's words, the photo in its picture box.
+      expect((kitDraw.page.mock.calls[0] as unknown[])[0]).toMatchObject({ format: 'reel', text: { headline: 'Paramount wins', page: { index: 1, total: 3 } } })
+      // The house reel (no top picture spot): the photo fills its main picture box.
+      expect(((kitDraw.page.mock.calls[0] as unknown[])[0] as { page: { media?: unknown; still?: unknown } }).page).toMatchObject({ media: expect.anything(), still: undefined })
+      expect((kitDraw.still.mock.calls[0] as unknown[])[0]).toMatchObject({ canvas: { width: 1080, height: 1920 }, photo: { image: expect.any(Buffer) } })
+      await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', conversationId: 'conv-1' }, { render: m.render as never })
+      const chat = (m.render.mock.calls[1] as unknown[])[0] as { captions: string[]; still?: boolean }
+      expect(chat.captions).toHaveLength(3)
+      expect(chat.still).toBeUndefined()
+
+      // A page that cannot be drawn: the morning slideshow is still made, in the reel look.
+      kitDraw.page.mockRejectedValueOnce(new Error('font'))
+      expect((await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', planItemId: 'item-1' }, { render: m.render as never })).ok).toBe(true)
+      const fallback = (m.render.mock.calls[2] as unknown[])[0] as { captions: string[]; still?: boolean }
+      expect(fallback.captions).toHaveLength(3)
+      expect(fallback.still).toBeUndefined()
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
   })
 
   it('ENG-1233 — a morning slideshow of a carousel with 1 real photo is not made (nothing rendered); one made by hand still is', async () => {

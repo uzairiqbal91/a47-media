@@ -2,7 +2,7 @@ import { NextRequest, NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanReview, forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
-import { approvalStartsPaidRender } from '@/lib/content/agent-media-kinds'
+import { approvalStartsPaidRender, isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import {
@@ -105,6 +105,23 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     if (externalDenial) return externalDenial
   }
 
+  // ENG-1271 — a style-matched video's PLAN is decided on its own card (styled-plan: it holds the
+  // charge and starts the make step), never here. The finished video is approved only by a person who
+  // ticked "I've checked this", and never by an external review-only user.
+  if (isStyledVideoContent(contentOutput.content)) {
+    const planStatus = (contentOutput.content as { plan_status?: unknown }).plan_status
+    // A plan still waiting or being made (a failed or expired one may be cleared away here).
+    const pending = planStatus === 'awaiting_approval' || planStatus === 'swapping' || planStatus === 'approved' || planStatus === 'remaking'
+    if (pending || (action === 'approve' && planStatus !== 'made')) {
+      return NextResponse.json({ error: 'This is a video plan: approve or turn it down on its card.' }, { status: 409 })
+    }
+    if (action === 'approve') {
+      if (body.checked !== true) return NextResponse.json({ error: 'Tick "I\'ve checked this" before approving.' }, { status: 422 })
+      const externalDenial = await forbidIfExternal(serviceClient, user.id)
+      if (externalDenial) return externalDenial
+    }
+  }
+
   let withVideo: CarouselWithVideo = { kind: 'alone' }
   if (action === 'approve') {
     // ENG-859 — an article's pictures are made after it is saved. Approving before they land would
@@ -172,13 +189,19 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   // Update via the SERVICE client too (actor already authorized) — the owner-only RLS would otherwise
   // 0-row a staffer's approval of non-owned content, silently no-op'ing the review.
-  const { data: updated, error: updateError } = await serviceClient
-    .from('content_outputs')
-    .update(updates)
-    .eq('id', id)
-    .select('id, review_status, reviewed_by, reviewed_at, rejection_reason')
-    .single()
+  const styledVideo = isStyledVideoContent(contentOutput.content)
+  let write = serviceClient.from('content_outputs').update(updates).eq('id', id)
+  // ENG-1271 — only over the video as it was read: a change started since then wins (409, look again).
+  if (styledVideo) write = write.eq('content->>plan_status', String((contentOutput.content as { plan_status?: unknown }).plan_status))
+  const selected = write.select('id, review_status, reviewed_by, reviewed_at, rejection_reason')
+  const { data: updated, error: updateError } = styledVideo ? await selected.maybeSingle() : await selected.single()
 
+  if (!updateError && !updated) {
+    return NextResponse.json(
+      { error: styledVideo ? 'The video is being changed. Look at it again once the change shows.' : 'Content output not found' },
+      { status: styledVideo ? 409 : 404 },
+    )
+  }
   if (updateError) {
     console.error('[content-feed/review] Update error:', updateError)
     return NextResponse.json({ error: 'Failed to update review status' }, { status: 500 })

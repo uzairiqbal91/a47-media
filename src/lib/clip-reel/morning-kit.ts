@@ -1,0 +1,82 @@
+/**
+ * ENG-1288 (V12 M2) — the morning editorial's videos in the brand's video style (kit). One switch,
+ * `MORNING_VIDEO_KITS_ENABLED`, gates the look (and, from M3, the price); off is the rollback.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+import type { KeepClearBand } from './brand-reel-layout'
+import type { KitVideoClip } from './kit-video-page'
+import type { ClutterItem } from './reel-watch'
+import type { EditorialReelRow } from './reel-store'
+import { MIN_CLEAN_SHARE } from './styled-clean-area'
+import { PIECE_CENTS, REEL_CENTS } from '@/lib/usage/prices'
+import { presetIdOf, videoPreset } from './video-kit-presets'
+import { resolveVideoKit, type ResolvedVideoKit } from './video-kit-store'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function morningVideoKitsEnabled(): boolean {
+  return process.env.MORNING_VIDEO_KITS_ENABLED === 'true'
+}
+
+/**
+ * ENG-1289 (V12 M3) — a morning reel's price: with the switch on, a video page like chat's (55¢,
+ * Andre's written OK 13 Oct); off, the old 4¢. A change to a finished reel is never charged.
+ */
+export function morningReelCents(): number {
+  return morningVideoKitsEnabled() ? PIECE_CENTS.video : REEL_CENTS
+}
+
+/** A ref that names a reel video style of this brand (a ready-made reel look, or its own reel kit). */
+export async function isReelKitRef(service: SupabaseClient, workspaceId: string, ref: string): Promise<boolean> {
+  const preset = presetIdOf(ref)
+  if (preset) return videoPreset(preset).format === 'reel'
+  if (!UUID.test(ref)) return false
+  const { data } = await service.from('brand_reel_styles').select('id').eq('client_workspace_id', workspaceId).eq('id', ref).eq('format', 'reel').not('kit', 'is', null).maybeSingle()
+  return Boolean(data)
+}
+
+/**
+ * The video style a morning reel is drawn in, or null for the reel look: with the switch on, a first
+ * make takes the brand's default (else the house reel); an edit keeps the style the reel was stamped
+ * with; a style switch to a video style takes that one. A reel made before the switch keeps its look.
+ */
+export async function morningKitFor(
+  service: SupabaseClient,
+  reel: Pick<EditorialReelRow, 'client_workspace_id' | 'kit_ref'>,
+  edit: EditorialReelRow['edit'],
+): Promise<ResolvedVideoKit | null> {
+  if (!morningVideoKitsEnabled()) return null
+  if (edit?.kind === 'style') {
+    return await isReelKitRef(service, reel.client_workspace_id, edit.ref) ? resolveVideoKit(service, reel.client_workspace_id, 'reel', edit.ref) : null
+  }
+  if (edit) return reel.kit_ref ? resolveVideoKit(service, reel.client_workspace_id, 'reel', reel.kit_ref) : null
+  return resolveVideoKit(service, reel.client_workspace_id, 'reel', null)
+}
+
+/**
+ * The clean area and focus of a morning clip, from what its watch saw: someone else's captions,
+ * logos and graphics in bands along the top or bottom are cropped off; a face is kept in view. A band
+ * across the middle cannot be cropped around (subtitles skip it as before). With too little left,
+ * the whole frame is used. PURE.
+ */
+export function cleanFromBands(
+  width: number,
+  height: number,
+  clutter: readonly Pick<ClutterItem, 'top' | 'bottom'>[],
+  keepClear: readonly KeepClearBand[],
+): Pick<KitVideoClip, 'clean' | 'focus'> {
+  let top = 0
+  let bottom = 1
+  for (const band of clutter) {
+    if (band.bottom <= band.top) continue
+    // A band touching the upper third crops the top; one touching the lower third, the bottom.
+    if (band.top <= 1 / 3 && band.bottom <= 0.5) top = Math.max(top, band.bottom)
+    else if (band.bottom >= 2 / 3 && band.top >= 0.5) bottom = Math.min(bottom, band.top)
+  }
+  if (bottom - top < MIN_CLEAN_SHARE) { top = 0; bottom = 1 }
+  const y = Math.round(top * height)
+  const clean = { x: 0, y, width, height: Math.round(bottom * height) - y }
+  const face = keepClear.find((band) => band.kind === 'face' && band.bottom > band.top)
+  const fy = face ? ((face.top + face.bottom) / 2) * height : clean.y + clean.height * 0.45
+  return { clean, focus: { x: Math.round(width / 2), y: Math.round(Math.min(clean.y + clean.height, Math.max(clean.y, fy))) } }
+}

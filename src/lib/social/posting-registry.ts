@@ -1,5 +1,6 @@
 import { extractBestText } from './post-capabilities'
-import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { isStyledVideoContent, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
+import { styledVideoContent, styledVideoNotPostable } from '@/lib/content/styled-video'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 export type { ContentOutputDetails }
@@ -293,6 +294,15 @@ export function getPostablePlatforms(
     return output.video_status === 'completed' && output.video_url && slides >= 1 && slides <= 9
       ? [{ platform: 'instagram', postType: 'carousel', label: 'Publish as Instagram carousel (video first)' }]
       : []
+  }
+  // ENG-1268 — a style-matched video posts only to Instagram: a reel as a reel, a carousel as a
+  // carousel of its pages (videos on any page). Nothing is offered until it can post whole.
+  const styled = styledVideoContent(output.content)
+  if (styled || isStyledVideoContent(output.content)) {
+    if (!styled || styledVideoNotPostable(output)) return []
+    return styled.format === 'reel'
+      ? [{ platform: 'instagram', postType: 'reel', label: 'Publish as Instagram reel' }]
+      : [{ platform: 'instagram', postType: 'carousel', label: 'Publish as Instagram carousel' }]
   }
   const entries = getRegistryEntries(format, specName)
   if (!entries.length) return []

@@ -1,0 +1,390 @@
+/**
+ * ENG-1266 (V2) — draw one page of a video style kit (`video-kit.ts`) as a PNG the clip or photo sits
+ * UNDER: the background is cut away where the kit's media and still boxes are, so the compositor
+ * (V3) lays the footage on a black canvas and this page on top. Scrims, borders, rules, the logo and
+ * every text slot are drawn over the footage.
+ *
+ * Same engines as the reel overlay and the carousel compositor: shapes as an SVG rasterised by sharp,
+ * text through the shared satori layer (`renderAbsoluteTextLayer`), so the fonts come from the ONE
+ * shared cache (reentrancy rule, `overlay-text-layer.tsx`).
+ *
+ * Fitting is measured in the face that draws it: the only width tables in the repo are Montserrat's,
+ * so each face (bundled or a brand's upload) is calibrated once per process by drawing a sample and
+ * measuring its ink, and every width is scaled by that ratio. Text is wrapped at word boundaries and
+ * shrunk until it fits; a word is NEVER cut — a slot that still overflows at its smallest size is
+ * drawn whole and named in `warnings`.
+ */
+import sharp from 'sharp'
+
+import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
+import { measureLineWidth } from '@/lib/content/text-metrics'
+import { ensureCarouselDisplayFonts } from '@/lib/content/carousel-satori-fonts'
+
+import { resolveKitColour, VIDEO_CANVAS, type KitBrandColours, type KitPage, type KitTextContent, type KitTextSlot, type VideoFormat } from './video-kit'
+import { ensureVideoKitFonts, kitFontFace } from './video-kit-fonts'
+
+/** The words for one page. Text slots whose content has no words here are left empty. */
+export interface KitPageText {
+  headline?: string
+  body?: string
+  dek?: string
+  kicker?: string
+  stat?: string
+  cta_title?: string
+  cta_body?: string
+  /** A phrase inside the headline or end-card title to draw in the slot's highlight colour. */
+  highlight?: string
+  brandName?: string
+  /** 1-based page number and the total, for `number` and `page_count` slots. */
+  page?: { index: number; total: number }
+}
+
+export interface RenderKitPageParams {
+  page: KitPage
+  format: VideoFormat
+  colours: KitBrandColours
+  text: KitPageText
+  /** The brand's logo (any size; fitted into the slot). Null leaves the slot empty. */
+  logo: Buffer | null
+  /** A registered brand heading face; it wins over the kit's family for headlines and end-card titles. */
+  brandHeadingFont?: string
+}
+
+export interface RenderKitPageResult {
+  png: Buffer
+  width: number
+  height: number
+  /** Pixel boxes the footage goes into, for the compositor. */
+  mediaBox: PixelBox | null
+  stillBox: PixelBox | null
+  /** Where the page's words are, so subtitles never cover them (V3). */
+  textBoxes: PixelBox[]
+  /** Honest notes: a slot drawn smaller than asked, one that overflows, a style the renderer cannot draw. */
+  warnings: string[]
+}
+
+export interface PixelBox { x: number; y: number; width: number; height: number }
+
+const FIT_FLOOR = 0.55
+const WRAP_SAFETY = 0.97
+const HEX = /^#[0-9a-f]{6}$/i
+/** Ascent of a line's box above its baseline, as a share of the size (`overlay-text-layer.tsx`). */
+const BASELINE_RATIO = 0.86
+
+function pixelBox(box: { x: number; y: number; width: number; height: number }, W: number, H: number): PixelBox {
+  return { x: Math.round(box.x * W), y: Math.round(box.y * H), width: Math.round(box.width * W), height: Math.round(box.height * H) }
+}
+
+/** A kit colour in this brand, as a hex the SVG can hold (an unreadable brand colour falls back). PURE. */
+function hexOf(colour: Parameters<typeof resolveKitColour>[0], colours: KitBrandColours, fallback = '#000000'): string {
+  const hex = resolveKitColour(colour, colours)
+  return HEX.test(hex) ? hex : fallback
+}
+
+function roundedRectPath(b: PixelBox, r: number): string {
+  if (r <= 0) return `M${b.x} ${b.y}H${b.x + b.width}V${b.y + b.height}H${b.x}Z`
+  const rr = Math.min(r, b.width / 2, b.height / 2)
+  return `M${b.x + rr} ${b.y}H${b.x + b.width - rr}A${rr} ${rr} 0 0 1 ${b.x + b.width} ${b.y + rr}V${b.y + b.height - rr}`
+    + `A${rr} ${rr} 0 0 1 ${b.x + b.width - rr} ${b.y + b.height}H${b.x + rr}A${rr} ${rr} 0 0 1 ${b.x} ${b.y + b.height - rr}`
+    + `V${b.y + rr}A${rr} ${rr} 0 0 1 ${b.x + rr} ${b.y}Z`
+}
+
+/** The page's ground (whole canvas, no holes): background and streaks. PURE. */
+export function kitGroundSvg(page: KitPage, format: VideoFormat, colours: KitBrandColours): string {
+  const { width: W, height: H } = VIDEO_CANVAS[format]
+  const bg = page.background
+  const defs: string[] = []
+  let fill = hexOf(bg.colours[0], colours)
+  if (bg.kind === 'vertical_gradient' && bg.colours.length > 1) {
+    const stops = bg.colours.map((c, i) => `<stop offset="${(i / (bg.colours.length - 1)).toFixed(3)}" stop-color="${hexOf(c, colours)}"/>`).join('')
+    defs.push(`<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">${stops}</linearGradient>`)
+    fill = 'url(#bg)'
+  }
+  const parts = [`<rect x="0" y="0" width="${W}" height="${H}" fill="${fill}"/>`]
+  if (bg.kind === 'streaks') {
+    // Two soft diagonal light bands over the ground (the Evolving AI page).
+    defs.push('<linearGradient id="streak" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffffff" stop-opacity="0"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0.07"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>')
+    const band = (x: number, w: number) => `<rect x="${x}" y="${-H}" width="${w}" height="${H * 3}" fill="url(#streak)" transform="rotate(28 ${x + w / 2} ${H / 2})"/>`
+    parts.push(band(-0.18 * W, 0.39 * W), band(0.7 * W, 0.35 * W))
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><defs>${defs.join('')}</defs>${parts.join('')}</svg>`
+}
+
+/** The media and still boxes as opaque shapes, to punch out of the ground ('dest-out'): overlaps stay holes. PURE. */
+export function kitHolesSvg(page: KitPage, format: VideoFormat): string | null {
+  const { width: W, height: H } = VIDEO_CANVAS[format]
+  const holes = [page.media, page.still].filter(Boolean).map((m) => `<path d="${roundedRectPath(pixelBox(m!.box, W, H), m!.radiusPx)}" fill="#000000"/>`)
+  return holes.length ? `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${holes.join('')}</svg>` : null
+}
+
+/** What is drawn over the footage: scrims, borders, rules and the logo's backing. PURE. */
+export function kitOverlaySvg(page: KitPage, format: VideoFormat, colours: KitBrandColours): string {
+  const { width: W, height: H } = VIDEO_CANVAS[format]
+  const defs: string[] = []
+  const parts: string[] = []
+  page.scrims.forEach((scrim, i) => {
+    const b = pixelBox(scrim.box, W, H)
+    const [from, to] = scrim.toward === 'bottom' ? ['0', '1'] : ['1', '0']
+    const c = hexOf(scrim.colour, colours)
+    defs.push(`<linearGradient id="s${i}" x1="0" y1="${from}" x2="0" y2="${to}"><stop offset="0" stop-color="${c}" stop-opacity="0"/><stop offset="0.55" stop-color="${c}" stop-opacity="${(scrim.opacity * 0.85).toFixed(3)}"/><stop offset="1" stop-color="${c}" stop-opacity="${scrim.opacity}"/></linearGradient>`)
+    parts.push(`<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="url(#s${i})"/>`)
+  })
+  for (const m of [page.media, page.still]) {
+    if (!m?.border) continue
+    parts.push(`<path d="${roundedRectPath(pixelBox(m.box, W, H), m.radiusPx)}" fill="none" stroke="${hexOf(m.border, colours)}" stroke-width="2"/>`)
+  }
+  for (const rule of page.rules) {
+    const b = pixelBox(rule.box, W, H)
+    parts.push(`<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${Math.max(1, b.height)}" fill="${hexOf(rule.colour, colours)}"/>`)
+  }
+  if (page.logo && page.logo.shape !== 'none' && page.logo.backing) {
+    const b = pixelBox(page.logo.box, W, H)
+    const fill = hexOf(page.logo.backing, colours, '#ffffff')
+    parts.push(page.logo.shape === 'circle'
+      ? `<circle cx="${b.x + b.width / 2}" cy="${b.y + b.height / 2}" r="${Math.min(b.width, b.height) / 2}" fill="${fill}"/>`
+      : `<path d="${roundedRectPath(b, Math.round(Math.min(b.width, b.height) * 0.15))}" fill="${fill}"/>`)
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><defs>${defs.join('')}</defs>${parts.join('')}</svg>`
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+/** The words a slot shows, cased and prefixed; '' when the page has none. PURE. */
+export function slotWords(slot: KitTextSlot, text: KitPageText): string {
+  const from: Record<KitTextContent, string | undefined> = {
+    headline: text.headline,
+    body: text.body,
+    dek: text.dek,
+    kicker: text.kicker,
+    stat: text.stat,
+    number: text.page ? pad2(text.page.index - 1) : undefined,
+    page_count: text.page ? `${pad2(text.page.index)} / ${pad2(text.page.total)}` : undefined,
+    brand_name: text.brandName,
+    cta_title: text.cta_title,
+    cta_body: text.cta_body,
+    static: slot.text,
+  }
+  let words = (from[slot.content] ?? '').replace(/\s+/g, ' ').trim()
+  if (!words) return ''
+  if (slot.content === 'headline' && slot.prefix === 'number_dot' && text.page) words = `${pad2(text.page.index - 1)}. ${words}`
+  if (slot.content === 'headline' && slot.prefix === 'dash') words = `– ${words}`
+  if (slot.case === 'upper') words = words.toUpperCase()
+  if (slot.case === 'lower') words = words.toLowerCase()
+  return words
+}
+
+// ── Measuring in the face that draws ────────────────────────────────────────────────────────────
+
+const CALIBRATION_TEXT = 'The quick brown fox jumps over the lazy dog, 0123456789 Muse AI'
+const CALIBRATION_PX = 100
+const faceRatio = new Map<string, number>()
+
+/** Width of the ink in a transparent PNG (alpha above a faint threshold). */
+async function inkWidth(png: Buffer): Promise<number> {
+  const { data, info } = await sharp(png).ensureAlpha().extractChannel('alpha').raw().toBuffer({ resolveWithObject: true })
+  let min = info.width; let max = -1
+  for (let y = 0; y < info.height; y++) {
+    const row = y * info.width
+    for (let x = 0; x < info.width; x++) {
+      if (data[row + x] > 24) { if (x < min) min = x; if (x > max) max = x }
+    }
+  }
+  return max >= min ? max - min + 1 : 0
+}
+
+/**
+ * How much wider (>1) or narrower (<1) a face draws than the Montserrat tables say, measured once per
+ * face and weight by drawing a sample. 1 when it cannot be measured (the Montserrat estimate stands).
+ */
+export async function measuredFaceRatio(face: string | undefined, weight: 400 | 700): Promise<number> {
+  const key = `${face ?? ''}|${weight}`
+  const known = faceRatio.get(key)
+  if (known) return known
+  let ratio = 1
+  try {
+    const estimate = measureLineWidth(CALIBRATION_TEXT, CALIBRATION_PX, weight)
+    const png = await renderAbsoluteTextLayer(Math.ceil(estimate * 2.2), Math.ceil(CALIBRATION_PX * 1.6), [{
+      text: CALIBRATION_TEXT, x: 10, baseline: CALIBRATION_PX * 1.1, fontSize: CALIBRATION_PX, fontWeight: weight, color: '#000000', ...(face ? { fontFamily: face } : {}),
+    }])
+    const drawn = png ? await inkWidth(png) : 0
+    if (drawn > 0 && estimate > 0) ratio = Math.min(2.5, Math.max(0.4, drawn / estimate))
+  } catch {
+    ratio = 1
+  }
+  faceRatio.set(key, ratio)
+  return ratio
+}
+
+/**
+ * Greedy word wrap that never cuts a word: a word wider than the line takes a line of its own (and
+ * `overflow` says so). Widths are the Montserrat estimate times the face's measured ratio. PURE.
+ */
+export function wrapWords(words: string, maxWidth: number, size: number, weight: 400 | 700, spacing: number, ratio: number): { lines: string[]; overflow: boolean } {
+  const width = (s: string) => measureLineWidth(s, size, weight, spacing) * ratio
+  const lines: string[] = []
+  let overflow = false
+  let current = ''
+  for (const word of words.split(' ').filter(Boolean)) {
+    const candidate = current ? `${current} ${word}` : word
+    if (width(candidate) <= maxWidth) { current = candidate; continue }
+    if (current) lines.push(current)
+    current = word
+    if (width(word) > maxWidth) overflow = true
+  }
+  if (current) lines.push(current)
+  return { lines, overflow }
+}
+
+interface FittedSlot { lines: string[]; size: number; fitted: boolean }
+
+/** The largest size, from the kit's size down to {@link FIT_FLOOR} of it (inclusive), at which every word fits the box. PURE. */
+export function fitSlot(words: string, slot: KitTextSlot, box: PixelBox, ratio = 1): FittedSlot {
+  const weight = slot.weight >= 600 ? 700 : 400
+  const floor = Math.max(10, Math.floor(slot.sizePx * FIT_FLOOR))
+  const sizes: number[] = []
+  for (let size = Math.round(slot.sizePx); size > floor; size -= 2) sizes.push(size)
+  sizes.push(floor)
+  let last: { lines: string[]; size: number } = { lines: [words], size: floor }
+  for (const size of sizes) {
+    const { lines, overflow } = wrapWords(words, box.width * WRAP_SAFETY, size, weight, slot.letterSpacingEm * size, ratio)
+    last = { lines, size }
+    if (!overflow && lines.length <= slot.maxLines && lines.length * size * slot.lineHeight <= box.height * 1.04) return { lines, size, fitted: true }
+  }
+  return { ...last, fitted: false }
+}
+
+/**
+ * Which words of the text belong to the highlight PHRASE (the whole phrase, in order, wherever it
+ * first appears; matched without case or punctuation). Indices into the text's space-split words. PURE.
+ */
+export function highlightWordIndices(text: string, phrase: string | undefined): Set<number> {
+  const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  const words = text.split(' ').map(norm)
+  const target = (phrase ?? '').split(/\s+/).map(norm).filter(Boolean)
+  const marked = new Set<number>()
+  if (!target.length) return marked
+  for (let i = 0; i + target.length <= words.length; i++) {
+    if (target.every((t, k) => words[i + k] === t)) {
+      for (let k = 0; k < target.length; k++) marked.add(i + k)
+      break
+    }
+  }
+  return marked
+}
+
+/** A line as coloured runs, given the global index of its first word. PURE. */
+export function lineRuns(line: string, firstWord: number, marked: ReadonlySet<number>, base: string, accent: string): Array<{ text: string; color: string }> | undefined {
+  const words = line.split(' ')
+  if (!words.some((_, k) => marked.has(firstWord + k))) return undefined
+  const runs: Array<{ text: string; color: string }> = []
+  words.forEach((word, k) => {
+    const color = marked.has(firstWord + k) ? accent : base
+    const text = k < words.length - 1 ? `${word} ` : word
+    const last = runs[runs.length - 1]
+    if (last && last.color === color) last.text += text
+    else runs.push({ text, color })
+  })
+  return runs
+}
+
+export async function renderKitPage(params: RenderKitPageParams): Promise<RenderKitPageResult> {
+  const { page, format, colours, text } = params
+  const { width: W, height: H } = VIDEO_CANVAS[format]
+  const warnings: string[] = []
+  ensureCarouselDisplayFonts()
+  ensureVideoKitFonts()
+
+  // Ground with the media and still boxes punched out (dest-out: overlapping boxes stay holes).
+  const ground = await sharp(Buffer.from(kitGroundSvg(page, format, colours))).png().toBuffer()
+  const holes = kitHolesSvg(page, format)
+  const layers: sharp.OverlayOptions[] = []
+  if (holes) layers.push({ input: Buffer.from(holes), left: 0, top: 0, blend: 'dest-out' })
+  // No logo, no backing: an empty tile or circle reads as a broken picture.
+  layers.push({ input: Buffer.from(kitOverlaySvg(params.logo ? page : { ...page, logo: undefined }, format, colours)), left: 0, top: 0 })
+
+  if (page.logo && params.logo) {
+    const b = pixelBox(page.logo.box, W, H)
+    // A circle holds a square logo whole only inside its inscribed square (≈0.707 of the diameter).
+    const inset = page.logo.shape === 'none' ? 1 : page.logo.shape === 'circle' ? 0.66 : 0.78
+    const fitted = await sharp(params.logo).resize({ width: Math.max(1, Math.round(b.width * inset)), height: Math.max(1, Math.round(b.height * inset)), fit: 'inside' }).png().toBuffer({ resolveWithObject: true })
+    layers.push({ input: fitted.data, left: b.x + Math.round((b.width - fitted.info.width) / 2), top: b.y + Math.round((b.height - fitted.info.height) / 2) })
+  }
+
+  const items: AbsoluteTextItem[] = []
+  const blocks: string[] = []
+  for (const slot of page.texts) {
+    const words = slotWords(slot, text)
+    if (!words) continue
+    const label = slot.content.replace('_', ' ')
+    if (slot.italic || slot.skewDeg !== 0) warnings.push(`The ${label}'s ${slot.italic ? 'italic' : 'slant'} is not drawn yet.`)
+    const box = pixelBox(slot.box, W, H)
+    const face = kitFontFace(slot, params.brandHeadingFont)
+    const weight = slot.weight >= 600 ? 700 : 400
+    const ratio = await measuredFaceRatio(face, weight)
+    const fit = fitSlot(words, slot, box, ratio)
+    if (!fit.fitted) warnings.push(`The ${label} is longer than its space even at ${fit.size}px; it is drawn whole.`)
+    else if (fit.size < slot.sizePx) warnings.push(`The ${label} was drawn at ${fit.size}px to fit.`)
+    const lineH = fit.size * slot.lineHeight
+    const blockH = fit.lines.length * lineH
+    const top = slot.verticalAlign === 'bottom' ? box.y + box.height - blockH : slot.verticalAlign === 'center' ? box.y + (box.height - blockH) / 2 : box.y
+    const color = hexOf(slot.colour, colours, '#ffffff')
+    const accent = slot.highlight ? hexOf(slot.highlight.colour, colours, color) : color
+    const spacing = slot.letterSpacingEm * fit.size
+    const width = (s: string) => measureLineWidth(s, fit.size, weight, spacing) * ratio
+    const marked = slot.highlight?.style === 'text' && (slot.content === 'headline' || slot.content === 'cta_title')
+      ? highlightWordIndices(fit.lines.join(' '), text.highlight)
+      : new Set<number>()
+    let firstWord = 0
+    fit.lines.forEach((line, i) => {
+      const baseline = top + i * lineH + (lineH - fit.size) / 2 + BASELINE_RATIO * fit.size
+      const anchorX = slot.align === 'left' ? box.x : slot.align === 'center' ? box.x + box.width / 2 : box.x + box.width
+      const runs = lineRuns(line, firstWord, marked, color, accent)
+      firstWord += line.split(' ').length
+      if (slot.highlight?.style === 'block') {
+        // The last word sits on a filled block in the highlight colour ("TORCHLIGHT [10]").
+        const parts = line.split(' ')
+        const tail = parts.pop() ?? ''
+        const headW = parts.length ? width(`${parts.join(' ')} `) : 0
+        const tailW = width(tail)
+        const lineW = headW + tailW
+        const left = slot.align === 'left' ? box.x : slot.align === 'center' ? anchorX - lineW / 2 : anchorX - lineW
+        const pad = fit.size * 0.25
+        blocks.push(`<rect x="${(left + headW - pad).toFixed(1)}" y="${(baseline - fit.size * BASELINE_RATIO - pad * 0.4).toFixed(1)}" width="${(tailW + pad * 2).toFixed(1)}" height="${(fit.size * 1.05 + pad * 0.6).toFixed(1)}" rx="${(fit.size * 0.15).toFixed(1)}" fill="${accent}"/>`)
+      }
+      const item: AbsoluteTextItem = {
+        text: line,
+        ...(runs ? { runs } : {}),
+        x: anchorX,
+        baseline,
+        fontSize: fit.size,
+        fontWeight: weight,
+        color,
+        letterSpacing: spacing || undefined,
+        align: slot.align,
+        boxWidth: slot.align === 'left' ? undefined : box.width,
+        ...(face ? { fontFamily: face } : {}),
+      }
+      // A soft shadow under words set over footage.
+      if (slot.shadow) items.push({ ...item, runs: undefined, x: anchorX + 2, baseline: baseline + 3, color: 'rgba(0,0,0,0.55)' })
+      items.push(item)
+    })
+  }
+
+  if (blocks.length) layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${blocks.join('')}</svg>`), left: 0, top: 0 })
+  const textPng = await renderAbsoluteTextLayer(W, H, items)
+  if (textPng) layers.push({ input: textPng, left: 0, top: 0 })
+  // One composite pass over the ground.
+  const png = await sharp(ground).composite(layers).png().toBuffer()
+
+  return {
+    png,
+    width: W,
+    height: H,
+    mediaBox: page.media ? pixelBox(page.media.box, W, H) : null,
+    stillBox: page.still ? pixelBox(page.still.box, W, H) : null,
+    textBoxes: page.texts.filter((slot) => slotWords(slot, text)).map((slot) => pixelBox(slot.box, W, H)),
+    warnings: [...new Set(warnings)],
+  }
+}

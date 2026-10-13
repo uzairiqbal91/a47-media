@@ -1,0 +1,657 @@
+/**
+ * ENG-1270 (V6) — MAKE a style-matched video (ENG-1264) once a person approved its plan (V5).
+ *
+ *  approve / reject — a signed-in person only (the route checks them; the agent has no way here).
+ *                     Approving hands the row to the make step; rejecting fails it and refunds the hold.
+ *  make             — page by page, in the approved kit: the page is drawn (`renderKitPage`), a video
+ *                     page's kept clip is cropped to its clean area and put in the box with subtitles
+ *                     (`composeKitVideo`), a photo or text page becomes a JPEG (`composeKitStill`).
+ *                     Each finished page is stored and recorded on the row, so a slot that runs out of
+ *                     time hands the rest to the next slot.
+ *  finish           — the draft piece becomes the video: its pages (or the reel's video), the caption
+ *                     ("Sources: …", "Video: …"), the stories' own sources, back to pending review. The
+ *                     charge is settled (the piece exists, so nothing refunds it from here), then the
+ *                     hold comes down to the video pages made, once.
+ */
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
+import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
+import type { StyledVideoContent, StyledVideoCredit } from '@/lib/content/styled-video'
+import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { deleteVideoFromStorage, uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
+
+import { refundChatReel, settleChatReelCharge } from './chat-reel-store'
+import { composeKitStill } from './compose-kit-page'
+import { ffmpegBinaryPath } from './compose-seventy-thirty'
+import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
+import { fetchKeptSource } from './prepare-reel'
+import { loadReelBranding } from './reel-brand'
+import { costRefRows } from './reel-store'
+import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
+import type { ReelCostRef } from './reel-watch'
+import { renderKitPage, type KitPageText } from './render-kit-page'
+import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
+import { closeDraftPiece, freePlanClips, setDraftContent } from './styled-video-planner'
+import { VIDEO_CANVAS, kitPageFor, type KitPage, type VideoKit } from './video-kit'
+import { ensureVideoKitFonts } from './video-kit-fonts'
+import { resolveVideoKit } from './video-kit-store'
+
+const execFileAsync = promisify(execFile)
+const STEP_BUDGET_MS = 270_000
+/**
+ * What a video page needs, all in (download, subtitles, ffmpeg, poster, upload); an image page far
+ * less. Inside a page each step is held to what is left, so a page started with this much never runs
+ * past the slot.
+ */
+const VIDEO_PAGE_NEEDS_MS = 150_000
+const IMAGE_PAGE_NEEDS_MS = 20_000
+/** The cover shows a story page's clip: a few seconds of it, not the whole clip again. */
+const COVER_SECONDS = 6
+/** Instagram plays at most this much of a carousel video (STYLED_CAROUSEL_VIDEO_MAX_SECONDS). */
+const CAROUSEL_PAGE_MAX_SECONDS = 60
+const STILL_BUCKET = 'ai_videos'
+
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at'
+
+interface MakeRow {
+  id: string
+  client_workspace_id: string
+  requested_by: string
+  conversation_id: string | null
+  status: string
+  chat_stage: string | null
+  chat_charge: unknown
+  cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }> | null
+  styled: unknown
+  content_output_id: string | null
+  /** The plan's version: a decision or an edit writes only over the plan it read. */
+  updated_at?: string
+}
+
+type Deps = {
+  dispatchMake?: (reelId: string) => Promise<unknown>
+  /** Tests inject these. */
+  makePage?: typeof makePage
+  now?: Date
+}
+
+export type PlanDecision = { ok: true; message: string } | { ok: false; status: number; error: string }
+
+// ── Approve / reject (a person) ────────────────────────────────────────────────────────────────
+
+/** The plan behind a draft piece, while it waits for a person, in this workspace. */
+export async function waitingPlan(service: SupabaseClient, pieceId: string, workspaceId: string): Promise<{ row: MakeRow; request: StyledRequest } | PlanDecision> {
+  const { data: piece } = await service.from('content_outputs').select('id, client_workspace_id, content').eq('id', pieceId).maybeSingle()
+  const content = (piece as { client_workspace_id?: string | null; content?: { kind?: unknown; styled_reel_id?: unknown } } | null)
+  if (!content || content.client_workspace_id !== workspaceId || content.content?.kind !== STYLED_VIDEO_KIND || typeof content.content.styled_reel_id !== 'string') {
+    return { ok: false, status: 404, error: 'This is not a video plan.' }
+  }
+  const { data } = await service.from('editorial_reels').select(ROW_COLUMNS).eq('id', content.content.styled_reel_id).maybeSingle()
+  const row = data as MakeRow | null
+  const request = row ? readStyledRequest(row.styled) : null
+  // The row is found through the piece, and must agree with it: same workspace, this piece its draft.
+  if (!row || !request || row.client_workspace_id !== workspaceId || request.draftPieceId !== pieceId) {
+    return { ok: false, status: 404, error: 'This is not a video plan.' }
+  }
+  if (row.status !== 'queued' || row.chat_stage !== 'plan_ready') {
+    return { ok: false, status: 409, error: request.plan.status === 'expired' ? 'This plan expired. Ask for the video again.' : 'This plan has already been decided.' }
+  }
+  return { row, request }
+}
+
+async function setPieceContent(service: SupabaseClient, pieceId: string, patch: Record<string, unknown>): Promise<void> {
+  return setDraftContent(service, pieceId, patch)
+}
+
+/** A person approves the plan: the row goes to the make step. The caller has checked the person. */
+export async function approveStyledPlan(
+  service: SupabaseClient,
+  input: { pieceId: string; workspaceId: string; actorUserId: string; dispatchMake: (reelId: string) => Promise<{ started: string[] }> },
+): Promise<PlanDecision> {
+  const found = await waitingPlan(service, input.pieceId, input.workspaceId)
+  if ('ok' in found) return found
+  const { row, request } = found
+  const approved: StyledRequest = { ...request, plan: { ...request.plan, status: 'approved' }, approvedBy: input.actorUserId, approvedAt: new Date().toISOString() }
+  const { data: moved } = await service.from('editorial_reels')
+    .update({ chat_stage: 'making', styled: approved, updated_at: new Date().toISOString() })
+    .eq('id', row.id).eq('status', 'queued').eq('chat_stage', 'plan_ready').eq('updated_at', row.updated_at ?? '')
+    .select('id').maybeSingle()
+  if (!moved) return { ok: false, status: 409, error: 'The plan changed or was decided meanwhile. Look again, then decide.' }
+  await setPieceContent(service, input.pieceId, { plan_status: 'approved' })
+  // A lost hand-off is the minute sweep's: the row is queued at the making stage.
+  await input.dispatchMake(row.id).catch(() => undefined)
+  return { ok: true, message: 'Approved. The video is being made; it appears here in a few minutes for a last look before it can post.' }
+}
+
+/** A person turns the plan down: nothing is made, the kept clips go and the hold is refunded once. */
+export async function rejectStyledPlan(service: SupabaseClient, input: { pieceId: string; workspaceId: string }): Promise<PlanDecision> {
+  const found = await waitingPlan(service, input.pieceId, input.workspaceId)
+  if ('ok' in found) return found
+  const { row, request } = found
+  const { data: moved } = await service.from('editorial_reels')
+    .update({ status: 'failed', error: 'The plan was turned down. Nothing was made; the charge was given back.', styled: { ...request, plan: { ...request.plan, status: 'rejected' } }, updated_at: new Date().toISOString() })
+    .eq('id', row.id).eq('status', 'queued').eq('chat_stage', 'plan_ready').eq('updated_at', row.updated_at ?? '')
+    .select('id').maybeSingle()
+  if (!moved) return { ok: false, status: 409, error: 'The plan changed or was decided meanwhile. Look again, then decide.' }
+  await freePlanClips(service, request)
+  await closeDraftPiece(service, input.pieceId, 'rejected', 'The plan was turned down.')
+  await refundChatReel(service, row, 'plan turned down')
+  return { ok: true, message: 'Turned down. Nothing was made and the charge was given back.' }
+}
+
+// ── Pure pieces ─────────────────────────────────────────────────────────────────────────────────
+
+const PLATFORM_NAMES: Record<string, string> = { instagram: 'Instagram', tiktok: 'TikTok', x: 'X', youtube: 'YouTube', facebook: 'Facebook' }
+
+/** The clips a page shows, in order: its own (and a reel's joined ones), or the page it borrows from. PURE. */
+export function clipsOfPage(pages: readonly StyledPage[], index: number): StyledClip[] {
+  const page = pages[index]
+  if (!page || page.kind !== 'video') return []
+  const owner = page.useClipOfPage ? pages[page.useClipOfPage - 1] : page
+  if (!owner?.clip) return []
+  return page.role === 'reel' ? [owner.clip, ...owner.moreClips] : [owner.clip]
+}
+
+/** The part of each clip used, with its clip, inside the kit's pacing and Instagram's carousel limit. PURE. */
+export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role'], kit: VideoKit): Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> {
+  const most = role === 'cover'
+    ? Math.min(COVER_SECONDS, kit.pacing.maxSeconds)
+    : role === 'reel' ? kit.pacing.maxSeconds : Math.min(kit.pacing.maxSeconds, CAROUSEL_PAGE_MAX_SECONDS)
+  let left = most
+  const windows: Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> = []
+  for (const clip of clips) {
+    if (left < 1) break
+    const length = Math.min(clip.window.endSeconds - clip.window.startSeconds, left)
+    if (length < 1) continue
+    windows.push({ clip, startSeconds: clip.window.startSeconds, endSeconds: clip.window.startSeconds + length })
+    left -= length
+  }
+  return windows
+}
+
+/** The kit page a plan page is drawn on: a photo page uses the kit's photo page when it has one. PURE. */
+export function kitPageOf(kit: VideoKit, page: StyledPage, hasPhoto: boolean): KitPage {
+  const role = page.role === 'reel' ? 'reel' : page.role === 'cover' ? 'cover' : page.role === 'end' ? 'end' : page.kind === 'photo' && kit.pages.photo ? 'photo' : 'inside'
+  const drawn = kitPageFor(kit, role)
+  // A photo page with no picture, or a text page, has no empty box to show.
+  if (page.kind === 'text' || (page.kind === 'photo' && !hasPhoto)) return { ...drawn, media: undefined, still: undefined }
+  return drawn
+}
+
+export function pageText(page: StyledPage, index: number, total: number, brandName: string): KitPageText {
+  const base = { brandName, page: { index: index + 1, total }, highlight: page.highlight, kicker: page.kicker }
+  if (page.role === 'end') return { ...base, cta_title: page.headline, cta_body: page.body }
+  return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat }
+}
+
+/** "Sources: a.com, CNN." from the stories' own sources, by name, once each. PURE. */
+export function sourcesLine(pages: readonly StyledPage[]): string | null {
+  const names: string[] = []
+  for (const page of pages) {
+    for (const source of page.sources) {
+      const name = (source.source_name || hostOf(source.url)).trim()
+      if (name && !names.some((n) => n.toLowerCase() === name.toLowerCase())) names.push(name)
+    }
+  }
+  return names.length ? `Sources: ${names.join(', ')}.` : null
+}
+
+/**
+ * ENG-1279 — "Photos: reuters.com." for the checked photos that came from outside a story's own
+ * sources (the photo desk searches the web and free libraries), once each. PURE.
+ */
+export function photosLine(pages: readonly StyledPage[]): string | null {
+  const names: string[] = []
+  const own = new Set(pages.flatMap((p) => p.sources.map((s) => hostOf(s.url))))
+  for (const page of pages) {
+    // A reel's top picture is a photo too.
+    if (!page.photo || (page.kind !== 'photo' && page.role !== 'reel')) continue
+    const host = hostOf(page.photo.sourceUrl)
+    if (!host || own.has(host)) continue
+    // A library photo's credit is its author and licence (the CC terms); a web photo's, its outlet.
+    const name = (page.photo.sourceName || host).trim()
+    if (name && !names.some((n) => n.toLowerCase() === name.toLowerCase())) names.push(name)
+  }
+  return names.length ? `Photos: ${names.join(', ')}.` : null
+}
+
+/** The clips' makers, once each, as the caption credits them ("FORMULA 1 on YouTube"). PURE. */
+export function videoCredits(pages: readonly StyledPage[]): StyledVideoCredit[] {
+  const credits: StyledVideoCredit[] = []
+  for (const [index] of pages.entries()) {
+    for (const clip of clipsOfPage(pages, index)) {
+      const name = clip.account.trim()
+      if (!name || credits.some((c) => c.name.toLowerCase() === name.toLowerCase() && c.platform === clip.platform)) continue
+      credits.push({ name, platform: clip.platform, url: clip.postUrl })
+    }
+  }
+  return credits
+}
+
+/** The caption: the lead words, then the sources by name, then who made the video. PURE. */
+export function styledCaption(format: StyledRequest['format'], pages: readonly StyledPage[]): string {
+  const lead = format === 'reel'
+    ? [pages[0]?.headline, pages[0]?.body].filter(Boolean).join('\n\n')
+    : [pages[0]?.headline, ...pages.filter((p) => p.role === 'inside').map((p, i) => `${i + 1}. ${p.headline}`)].filter(Boolean).join('\n')
+  const credits = videoCredits(pages)
+  const video = credits.length ? `Video: ${credits.map((c) => `${c.name} on ${PLATFORM_NAMES[c.platform] ?? c.platform}`).join(', ')}.` : null
+  return [lead, sourcesLine(pages), video, photosLine(pages)].filter(Boolean).join('\n\n')
+}
+
+function hostOf(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' }
+}
+
+// ── Make ────────────────────────────────────────────────────────────────────────────────────────
+
+interface MakeContext {
+  service: SupabaseClient
+  row: MakeRow
+  request: StyledRequest
+  kit: VideoKit
+  colours: { accent: string; ground: string; ink: string }
+  branding: Awaited<ReturnType<typeof loadReelBranding>>
+  brandName: string
+  costRefs: ReelCostRef[]
+  workDir: string
+  timeLeft: () => number
+  /** The approved style could not be used: said on the piece for the person reviewing it. */
+  styleNote?: string | null
+  /** V7 — the piece now shows the changed video: from here a failure never puts the old one back. */
+  progress?: { pieceSaved: boolean }
+}
+
+/** Claim the row for one make slot (queued + making + approved → making). */
+async function claimForMake(service: SupabaseClient, reelId: string): Promise<{ row: MakeRow; request: StyledRequest } | null> {
+  const { data } = await service.from('editorial_reels')
+    .update({ status: 'making', claimed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .eq('id', reelId).eq('origin', 'chat').eq('status', 'queued').eq('chat_stage', 'making').not('styled', 'is', null)
+    .select(ROW_COLUMNS).maybeSingle()
+  const row = data as MakeRow | null
+  if (!row) return null
+  const request = readStyledRequest(row.styled)
+  if (!request || request.plan.status !== 'approved' || !request.draftPieceId) {
+    await failMake(service, row, request, 'The approved plan could not be read.', [])
+    return null
+  }
+  return { row, request }
+}
+
+/** Fail the make with a plain reason: made pages and kept clips go, the draft says so, the hold is refunded once. */
+async function failMake(service: SupabaseClient, row: MakeRow, request: StyledRequest | null, reason: string, costRefs: ReelCostRef[]): Promise<void> {
+  const { data: failed } = await service.from('editorial_reels')
+    .update({ status: 'failed', error: reason, cost_refs: costRefRows(costRefs.length ? costRefs : existingCosts(row)), updated_at: new Date().toISOString() })
+    .eq('id', row.id).eq('status', 'making').is('content_output_id', null)
+    .select('id').maybeSingle()
+  if (!failed) return
+  if (request) await abandonStyledVideo(service, request, reason)
+  await refundChatReel(service, row, reason)
+}
+
+/**
+ * A styled video that will not be finished: its made pages and kept clips go, and the draft piece
+ * says why and holds nothing that could post (no pages, no finished video). Best effort.
+ */
+export async function abandonStyledVideo(service: SupabaseClient, request: StyledRequest, reason: string): Promise<void> {
+  await freeMadePages(service, request.made)
+  await freePlanClips(service, request)
+  if (!request.draftPieceId) return
+  await setPieceContent(service, request.draftPieceId, { pages: [] }).catch(() => undefined)
+  await closeDraftPiece(service, request.draftPieceId, 'failed', reason).catch(() => undefined)
+  await service.from('content_outputs').update({ video_url: null, video_status: 'failed' }).eq('id', request.draftPieceId).then(() => undefined, () => undefined)
+}
+
+export async function freeMadePages(service: SupabaseClient, made: readonly StyledMadePage[]): Promise<void> {
+  for (const page of made) {
+    if (page.kind === 'video') {
+      await deleteVideoFromStorage(page.storagePath, page.storageProvider as never, service).catch(() => undefined)
+      if (page.posterUrl) await service.storage.from(STILL_BUCKET).remove([page.storagePath.replace(/\.mp4$/, '-poster.jpg')]).then(() => undefined, () => undefined)
+    } else await service.storage.from(STILL_BUCKET).remove([page.storagePath]).then(() => undefined, () => undefined)
+  }
+}
+
+function existingCosts(row: MakeRow): ReelCostRef[] {
+  return (row.cost_refs ?? []).map((r) => ({ provider: r.provider as ReelCostRef['provider'], externalId: r.external_id, costUsd: r.cost_usd, recorded: r.recorded }))
+}
+
+export async function makeStyledVideo(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+  const claimed = await claimForMake(service, reelId)
+  if (!claimed) return
+  const { row } = claimed
+  let request = claimed.request
+  const deadline = Date.now() + STEP_BUDGET_MS
+  const costRefs = existingCosts(row)
+  const workDir = await mkdtemp(join(tmpdir(), `styled-make-${reelId.slice(0, 8)}-`))
+  const progress = { pieceSaved: false }
+  try {
+    const resolved = await resolveVideoKit(service, row.client_workspace_id, request.format, request.styleRef ?? null)
+      .catch(() => resolveVideoKit(service, row.client_workspace_id, request.format, null).then((k) => ({ ...k, wantedMissing: true })))
+    const [branding, identity] = await Promise.all([
+      loadReelBranding(service, row.client_workspace_id),
+      loadBrandIdentity(row.client_workspace_id, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null),
+    ])
+    await ensureVideoKitFonts()
+    const ctx: MakeContext = {
+      service, row, request, kit: resolved.kit, branding, costRefs, workDir,
+      colours: { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex },
+      brandName: identity?.name || '',
+      timeLeft: () => deadline - Date.now(),
+      progress,
+      styleNote: resolved.wantedMissing ? `The approved style was not available, so the video was made in ${resolved.name}.` : null,
+    }
+    const pages = request.plan.pages
+    const make = deps.makePage ?? makePage
+    for (const [index, page] of pages.entries()) {
+      if (request.made.some((m) => m.index === index)) continue
+      const needs = page.kind === 'video' ? VIDEO_PAGE_NEEDS_MS : IMAGE_PAGE_NEEDS_MS
+      if (ctx.timeLeft() < needs) break
+      const made = await make(ctx, index)
+      request = { ...request, made: [...request.made, made] }
+      ctx.request = request
+      // Saved page by page: a slot that dies keeps what it made (the sweep fails it and frees them).
+      await service.from('editorial_reels').update({ styled: request, cost_refs: costRefRows(costRefs), updated_at: new Date().toISOString() }).eq('id', reelId).eq('status', 'making')
+    }
+    if (request.made.length < pages.length) {
+      // A slot that made nothing would hand on for ever: something is wrong, so it stops (refunded).
+      if (request.made.length === claimed.request.made.length) throw new Error('no page could be started in the time a slot has')
+      const { data: handed } = await service.from('editorial_reels')
+        .update({ status: 'queued', claimed_at: null, styled: request, cost_refs: costRefRows(costRefs), updated_at: new Date().toISOString() })
+        .eq('id', reelId).eq('status', 'making').select('id').maybeSingle()
+      if (handed) await deps.dispatchMake?.(reelId)
+      return
+    }
+    await finishMake(ctx, request)
+  } catch (error) {
+    console.error('[styled-video] make failed', { reelId, error: (error as Error).message })
+    // V7 — a change to a video already made: the video stays as it was, and says the change failed.
+    if (row.content_output_id && !progress.pieceSaved) {
+      await restoreMadeVideo(service, reelId, row.content_output_id, `Your change could not be made: ${(error as Error).message}`.slice(0, 300), { status: 'making' })
+      return
+    }
+    await failMake(service, row, request, `Making the video failed: ${(error as Error).message}`.slice(0, 400), costRefs)
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * V7 — a change to a finished video failed or its slot died: the row is the finished video again
+ * (ready), and the piece shows the video it had, with a note. Its pages were overwritten in place, so
+ * nothing it points at was deleted.
+ */
+export async function restoreMadeVideo(
+  service: SupabaseClient,
+  reelId: string,
+  pieceId: string,
+  note: string,
+  /** Only over the row as the caller saw it (the sweep's read, or this slot's own claim). */
+  guard: { status: string; updatedAt?: string },
+): Promise<boolean> {
+  const { data: reel } = await service.from('editorial_reels').select('styled').eq('id', reelId).maybeSingle()
+  const request = readStyledRequest((reel as { styled?: unknown } | null)?.styled)
+  if (!request) return false
+  // The video as it was before the change: its plan, its subtitles and its made pages, whole.
+  const before: StyledRequest = request.restore
+    // The rev only goes up: a later change never writes over a page this video still shows.
+    ? { ...request, plan: request.restore.plan, subtitles: request.restore.subtitles, made: request.restore.made, restore: undefined }
+    : { ...request, plan: { ...request.plan, pages: request.plan.pages.map((p) => ({ ...p, swapTo: undefined })) } }
+  let update = service.from('editorial_reels')
+    .update({ status: 'ready', chat_stage: 'making', claimed_at: null, styled: before, updated_at: new Date().toISOString() })
+    .eq('id', reelId).eq('status', guard.status)
+  if (guard.updatedAt) update = update.eq('updated_at', guard.updatedAt)
+  const { data: moved } = await update.select('id').maybeSingle()
+  if (!moved) return false
+  // What the change made or kept is not the video's: its new page files and a newly picked clip go.
+  if (request.restore) await freeChangeLeftovers(service, request, before)
+  const { data } = await service.from('content_outputs').select('content').eq('id', pieceId).maybeSingle()
+  const warnings = ((data as { content?: { warnings?: unknown } } | null)?.content?.warnings as string[] | undefined) ?? []
+  await setPieceContent(service, pieceId, { plan_status: 'made', warnings: [note, ...warnings.filter((w) => w !== note)] })
+  // Its approval comes back as it was (a change withdraws it; a failed change gives it back).
+  if (request.restore) {
+    await service.from('content_outputs').update({ review_status: request.restore.reviewStatus }).eq('id', pieceId).eq('review_status', 'pending_review')
+  }
+  return true
+}
+
+/** Files and clips `from` holds that `to` does not: deleted, best effort. */
+async function freeChangeLeftovers(service: SupabaseClient, from: StyledRequest, to: StyledRequest): Promise<void> {
+  const keptPaths = new Set(to.made.map((m) => m.storagePath))
+  await freeMadePages(service, from.made.filter((m) => !keptPaths.has(m.storagePath)))
+  const clipsOf = (r: StyledRequest) => r.plan.pages.flatMap((p) => [p.clip, ...p.moreClips]).filter((c): c is StyledClip => Boolean(c))
+  const keptClips = new Set(clipsOf(to).map((c) => c.storagePath))
+  for (const clip of clipsOf(from).filter((c) => !keptClips.has(c.storagePath))) {
+    await deleteVideoFromStorage(clip.storagePath, clip.storageProvider as never, service).catch(() => undefined)
+  }
+}
+
+/** One page, drawn, filled and stored. Throws on anything that would leave the page wrong. */
+export async function makePage(ctx: MakeContext, index: number): Promise<StyledMadePage> {
+  const { service, row, request, kit } = ctx
+  const pages = request.plan.pages
+  const page = pages[index]
+  const canvas = VIDEO_CANVAS[request.format]
+  // A cover tells the first story: its photo when the cover has no clip.
+  const newsId = page.newsId ?? (page.role === 'cover' ? pages.find((p) => p.newsId)?.newsId : undefined)
+  // ENG-1279 — the photo checked when the plan was made (the one the person saw); a plan from before
+  // the check (no photo, no note) falls back to the story's own image as it always did.
+  const photoOf = async () => page.photo ? await downloadPhoto(page.photo.url) : page.photoNote ? null : await storyPhoto(service, newsId)
+  const photo = page.kind === 'video' || page.role === 'end' ? null : await photoOf()
+  const kitPage = kitPageOf(kit, page, Boolean(photo))
+  // The A47 News reel's top picture is the story's photo (fetched only where the page has a box for it).
+  const still = page.kind === 'video' && kitPage.still ? await photoOf() : null
+  const text = pageText(page, index, pages.length, ctx.brandName)
+  // V7 — a change makes its pages under new names: the video on screen stays whole until it finishes.
+  const name = `${row.id}-p${index + 1}${request.remakeRev ? `-r${request.remakeRev}` : ''}`
+
+  if (page.kind !== 'video') {
+    const drawn = await renderKitPage({ page: { ...kitPage, still: undefined }, format: request.format, colours: ctx.colours, text, logo: ctx.branding.logo?.png ?? null, brandHeadingFont: ctx.branding.fontFamily })
+    const jpeg = await composeKitStill({ canvas, pagePng: drawn.png, mediaBox: drawn.mediaBox, photo: photo ? { image: photo } : null })
+    const storagePath = `${row.requested_by}/${name}.jpg`
+    const url = await uploadStill(service, storagePath, jpeg)
+    return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: drawn.warnings }
+  }
+
+  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit)
+  if (!windows.length) throw new Error(`page ${index + 1} has no clip to show`)
+  const clips: KitVideoClip[] = []
+  for (const [i, { clip, ...window }] of windows.entries()) {
+    const local = await fetchKeptSource(service, { source_storage_path: clip.storagePath, source_storage_provider: clip.storageProvider as never, source_video_url: clip.storageUrl ?? null }, join(ctx.workDir, `${name}-c${i}.mp4`))
+    if (!local) throw new Error(`the clip for page ${index + 1} could not be read back`)
+    clips.push({
+      path: local.path,
+      ...window,
+      clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
+      focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
+      hasAudio: clip.hasAudio,
+    })
+  }
+  const outPath = join(ctx.workDir, `${name}.mp4`)
+  const { seconds, warnings } = await renderKitVideoPage({
+    page: kitPage,
+    format: request.format,
+    colours: ctx.colours,
+    text,
+    logo: ctx.branding.logo?.png ?? null,
+    brandHeadingFont: ctx.branding.fontFamily,
+    still,
+    clips,
+    subtitles: request.subtitles && kit.subtitles.show ? {
+      kit: kit.subtitles,
+      colours: ctx.branding.colors,
+      wordsFor: async (clip, i) => {
+        // Whatever is left after the encode's share; under 10 s the page simply has no subtitles.
+        if (ctx.timeLeft() - 90_000 < 10_000) return null
+        const heard = await transcribeReelWindow(service, {
+          clipPath: clip.path,
+          startSeconds: clip.startSeconds,
+          durationSeconds: clip.endSeconds - clip.startSeconds,
+          workDir: ctx.workDir,
+          workspaceId: row.client_workspace_id,
+          ownerUserId: row.requested_by,
+          planItemId: null,
+          externalId: `${row.id}:styled-subtitles:${index}:${i}`,
+          budgetMs: Math.min(45_000, ctx.timeLeft() - 90_000),
+        })
+        if (heard.cost) ctx.costRefs.push(heard.cost)
+        return heard.ok ? heard.words : null
+      },
+    } : null,
+    outPath,
+    workDir: ctx.workDir,
+    timeoutMs: () => Math.max(30_000, Math.min(120_000, ctx.timeLeft() - 30_000)),
+    label: `page ${index + 1}`,
+  })
+  const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
+  const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
+  const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
+  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings }
+}
+
+async function downloadPhoto(url: string): Promise<Buffer | null> {
+  const image = await downloadImageAsBase64(url).catch(() => null)
+  return image ? Buffer.from(image.base64, 'base64') : null
+}
+
+/** The story's own photo (its research row's scraped image), or null. */
+async function storyPhoto(service: SupabaseClient, newsId: string | undefined): Promise<Buffer | null> {
+  if (!newsId) return null
+  // The plan keeps research's news_id (a uuid), never the row's numeric id (staging, 13 Oct: every photo page drew as text).
+  const { data } = await service.from('news').select('image_scrape_url').eq('news_id', newsId).maybeSingle()
+  const url = (data as { image_scrape_url?: string | null } | null)?.image_scrape_url
+  if (!url) return null
+  const image = await downloadImageAsBase64(url)
+  return image ? Buffer.from(image.base64, 'base64') : null
+}
+
+async function uploadStill(service: SupabaseClient, storagePath: string, bytes: Buffer): Promise<string> {
+  // Read before the upload, so a misconfiguration never leaves a file nothing points at.
+  const base = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/\/$/, '')
+  if (!base) throw new Error('storage is not configured')
+  const { error } = await service.storage.from(STILL_BUCKET).upload(storagePath, bytes, { contentType: 'image/jpeg', upsert: true })
+  if (error) throw new Error(`a page could not be stored: ${error.message}`)
+  return `${base}/storage/v1/object/public/${STILL_BUCKET}/${storagePath}`
+}
+
+async function posterFrame(videoPath: string, workDir: string): Promise<Buffer> {
+  const ffmpeg = ffmpegBinaryPath()
+  if (!ffmpeg) throw new Error('ffmpeg is not available')
+  const out = join(workDir, `poster-${Date.now()}.jpg`)
+  await execFileAsync(ffmpeg, ['-y', '-ss', '1', '-i', videoPath, '-frames:v', '1', '-q:v', '3', out], { timeout: 15_000 })
+  return readFile(out)
+}
+
+/** Every page made: the draft piece becomes the video, the charge is settled, the hold comes down once. */
+async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<void> {
+  const { service, row } = ctx
+  const pieceId = request.draftPieceId!
+  const pages = request.plan.pages
+  const made = [...request.made].sort((a, b) => a.index - b.index)
+  const sources = uniqueSources(pages)
+  const caption = styledCaption(request.format, pages)
+  const credits = videoCredits(pages)
+  const content: StyledVideoContent & Record<string, unknown> = {
+    kind: STYLED_VIDEO_KIND,
+    format: request.format,
+    plan_status: 'made',
+    styled_reel_id: row.id,
+    style_ref: request.styleRef,
+    text: caption,
+    thumbnail_url: made.find((m) => m.posterUrl)?.posterUrl ?? made.find((m) => m.kind !== 'video')?.url,
+    ...(request.format === 'reel' ? { seconds: made[0]?.seconds } : {}),
+    pages: made.map((m) => {
+      const page = pages[m.index]
+      const clips = clipsOfPage(pages, m.index)
+      return {
+        kind: m.kind,
+        url: m.url,
+        ...(m.seconds ? { seconds: m.seconds } : {}),
+        headline: page.headline,
+        credits: clips.map((c) => ({ name: c.account, platform: c.platform, url: c.postUrl })),
+        flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan') },
+      }
+    }),
+    credits,
+    warnings: [
+      ...(ctx.styleNote ? [ctx.styleNote] : []),
+      // V7 — a clip a person picked after the video was made, and refused.
+      ...pages.flatMap((p, i) => (p.swapNote ? [`Page ${i + 1}: ${p.swapNote}`] : [])),
+      ...made.flatMap((m) => m.warnings.map((w) => `Page ${m.index + 1}: ${w}`)),
+    ],
+  }
+  // A new video is always looked at again before it can post (person-only approval, V4).
+  // V7 — a change that made no page again (a picked clip was refused) gives the approval back as it was.
+  const unchanged = request.restore
+    && request.restore.made.length === made.length
+    && request.restore.made.every((m) => made.some((n) => n.storagePath === m.storagePath))
+  let save = service.from('content_outputs').update({
+    content,
+    video_url: request.format === 'reel' ? made[0].url : null,
+    video_status: 'completed',
+    sources,
+    research_derived: sources.length > 0,
+    content_class: derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources)),
+    review_status: unchanged ? request.restore!.reviewStatus : 'pending_review',
+  }).eq('id', pieceId)
+  // A change never lands on a video that was posted meanwhile (that post stays as it went out).
+  if (request.restore) save = save.in('review_status', ['pending_review', 'approved'])
+  const { data: saved, error } = await save.select('id').maybeSingle()
+  if (error) throw new Error(`the finished video could not be saved: ${error.message}`)
+  // The draft was deleted while it was being made: nothing to settle against, so it is refunded.
+  if (!saved) throw new Error(request.restore ? 'the video was posted or removed while the change was made' : 'the plan\'s piece was deleted while the video was being made')
+  if (ctx.progress) ctx.progress.pieceSaved = true
+
+  // The piece exists: settle first, so no failure path from here refunds the whole hold.
+  // Settled once, when the video was first made (a change is free).
+  if (!request.restore) await settleChatReelCharge(service, row.id, pieceId)
+  // V7 — a change is done: the video it replaced (pages, a swapped-out clip) goes, and a refused pick's
+  // note, shown once in the warnings, is cleared.
+  const done: StyledRequest = {
+    ...request,
+    plan: { ...request.plan, pages: pages.map((p) => ({ ...p, swapNote: undefined })) },
+    restore: undefined,
+  }
+  await service.from('editorial_reels').update({ status: 'ready', claimed_at: null, styled: done, cost_refs: costRefRows(ctx.costRefs), updated_at: new Date().toISOString() }).eq('id', row.id)
+  if (request.restore) {
+    const before: StyledRequest = { ...request, plan: request.restore.plan, made: request.restore.made }
+    await freeChangeLeftovers(service, before, done)
+  }
+  await settleDown(service, row, request.hold.cents, videoPagesOf(pages, request.format) * STYLED_VIDEO_PAGE_CENTS)
+}
+
+function uniqueSources(pages: readonly StyledPage[]): StyledPage['sources'] {
+  const seen = new Set<string>()
+  return pages.flatMap((p) => p.sources).filter((s) => !seen.has(s.url) && Boolean(seen.add(s.url)))
+}
+
+/** Give back what was held for video pages that ended as photo or text pages, once. Never throws. */
+async function settleDown(service: SupabaseClient, row: MakeRow, heldCents: number, usedCents: number): Promise<void> {
+  const charge = row.chat_charge as { status?: string; chargedTo?: string | null; usageRef?: string | null; cents?: number } | null
+  const refund = Math.min(heldCents, charge?.cents ?? heldCents) - usedCents
+  if (refund <= 0 || charge?.status !== 'ok' || !charge.chargedTo) return
+  const dedupeKey = `styled-video-settle:${row.id}`
+  try { // rpc-trycatch-ok: best-effort settle — { error } checked below; try guards a network throw
+    const { error } = await service.rpc('refund_usage_difference', {
+      p_publisher_id: charge.chargedTo,
+      p_dedupe_id: dedupeKey,
+      p_amount: refund,
+      p_description: 'Style-matched video: pages that ended without a clip',
+      p_usage_ref: charge.usageRef ?? null,
+    })
+    if (error) throw new Error(error.message)
+  } catch (error) {
+    await reportRefundFailure(service, {
+      dedupeKey,
+      message: `A style-matched video's settle of ${refund} cents FAILED`,
+      context: { rpc: 'refund_usage_difference', reelId: row.id, chargedTo: charge.chargedTo, refund, error: (error as Error).message },
+    }).catch(() => undefined)
+  }
+}

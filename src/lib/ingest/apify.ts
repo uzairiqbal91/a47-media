@@ -415,6 +415,8 @@ export async function runActorBounded(
      * metadata lookup left at a 2 GB default pays that fee twice.
      */
     memoryMbytes?: number
+    /** ENG-1282 — pin the actor's build (a small community actor changes under us otherwise). */
+    build?: string
   },
 ): Promise<BoundedRunResult> {
   const client = apifyClient()
@@ -422,6 +424,7 @@ export async function runActorBounded(
     timeout: options.timeoutSecs,
     maxTotalChargeUsd: options.maxChargeUsd ?? SINGLE_POST_MAX_CHARGE_USD,
     ...(options.memoryMbytes ? { memory: options.memoryMbytes } : {}),
+    ...(options.build ? { build: options.build } : {}),
   })
 
   const runClient = client.run(started.id)

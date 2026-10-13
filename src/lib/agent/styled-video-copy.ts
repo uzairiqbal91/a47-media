@@ -1,0 +1,20 @@
+/**
+ * ENG-1269 (V5) — what the agent is told about `make_reel` when style-matched videos are switched on
+ * (ENG-1264). Dependency-light: the tool catalog imports it.
+ */
+export { STYLED_MAX_STORIES } from '@/lib/clip-reel/styled-request'
+
+export const STYLED_MAKE_REEL_DESCRIPTION =
+  'Make a VIDEO in the brand\'s video style from real footage: a REEL (one story, one vertical video, possibly several clips) '
+  + 'or a video CAROUSEL (one page per story, a clip on each page where one exists, photo or text pages otherwise). '
+  + 'Use it for "make me a reel/video about…", "a video carousel of these stories", "the top 5 tech stories this week as a video", '
+  + 'or pasted Instagram/TikTok/X video links. It researches each story with dated sources, writes every page, finds a clip for each page '
+  + '(the client\'s pasted links first, then official accounts, news outlets and other credible accounts), and puts a PLAN in this chat in a '
+  + 'few minutes. The operator checks the plan (they can swap a clip or change a page) and approves it; only then is the video made, and '
+  + 'it appears as a piece to watch and approve. Only a person can approve the plan or the video: never call review_content to approve either. '
+  + 'Charged 55 cents per page that shows a clip (held now, settled to the final pages; refunded in full if nothing is made). '
+  + 'Pick the format from the operator\'s words: several stories or "carousel" → format "carousel"; otherwise a reel. A vague ask with no '
+  + 'stories named → brief and story_count. Subtitles are on wherever someone speaks unless the operator asked for none (subtitles false). '
+  + 'A style the operator named ("my Evolving style") → style. A link to copy the look of ("following this reference <link>") → reference_url: '
+  + 'the video is drawn in that look (it takes a minute or two longer), and when it is made its card offers "Save this look" to keep it. '
+  + 'There is no AI-generated video.'

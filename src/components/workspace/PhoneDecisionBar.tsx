@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Loader2 } from 'lucide-react'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
+import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { reviewAffordances } from './review-affordances'
 
 /**
@@ -55,7 +56,7 @@ export function PhoneDecisionBar({
   onApproved,
   onRequestReject,
 }: {
-  detail: { id: string; reviewStatus: string; regulated?: boolean }
+  detail: { id: string; reviewStatus: string; regulated?: boolean; content?: unknown }
   /**
    * Required, not read from context: R14's compliance link cannot be built without it, and an
    * optional id would make the link a feature that quietly disappears wherever a caller forgot.
@@ -77,7 +78,8 @@ export function PhoneDecisionBar({
   const barRef = useRef<HTMLDivElement | null>(null)
 
   const { awaitingDecision, canApprove, canReject } = reviewAffordances(detail)
-  const visible = isPhone && awaitingDecision
+  // ENG-1271 — a style-matched video is decided on its own card, which carries its own buttons.
+  const visible = isPhone && awaitingDecision && !isStyledVideoContent(detail.content)
 
   useEffect(() => {
     if (!visible) return

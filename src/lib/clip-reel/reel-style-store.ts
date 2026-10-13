@@ -30,13 +30,13 @@ export const REEL_STYLE_COLUMNS = 'id, client_workspace_id, name, status, recipe
 export const REEL_STYLES_MAX = 12
 
 export async function listReelStyles(service: SupabaseClient, workspaceId: string): Promise<ReelStyleRow[]> {
-  const { data, error } = await service.from('brand_reel_styles').select(REEL_STYLE_COLUMNS).eq('client_workspace_id', workspaceId).order('created_at', { ascending: false }).limit(REEL_STYLES_MAX * 2)
+  const { data, error } = await service.from('brand_reel_styles').select(REEL_STYLE_COLUMNS).eq('client_workspace_id', workspaceId).is('kit', null).order('created_at', { ascending: false }).limit(REEL_STYLES_MAX * 2)
   if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)
   return (data ?? []) as unknown as ReelStyleRow[]
 }
 
 export async function getReelStyle(service: SupabaseClient, workspaceId: string, id: string): Promise<ReelStyleRow | null> {
-  const { data, error } = await service.from('brand_reel_styles').select(REEL_STYLE_COLUMNS).eq('client_workspace_id', workspaceId).eq('id', id).maybeSingle()
+  const { data, error } = await service.from('brand_reel_styles').select(REEL_STYLE_COLUMNS).eq('client_workspace_id', workspaceId).eq('id', id).is('kit', null).maybeSingle()
   if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)
   return (data as unknown as ReelStyleRow | null) ?? null
 }
@@ -64,7 +64,7 @@ export async function resolveReelStyle(service: SupabaseClient, workspaceId: str
   const wantedBuiltIn = builtInTemplateOf(wanted)
   if (wantedBuiltIn) return builtIn(wantedBuiltIn)
   const learned = async (filter: { id: string } | { is_default: true }): Promise<ResolvedReelStyle | null> => {
-    let query = service.from('brand_reel_styles').select(REEL_STYLE_COLUMNS).eq('client_workspace_id', workspaceId).eq('status', 'confirmed')
+    let query = service.from('brand_reel_styles').select(REEL_STYLE_COLUMNS).eq('client_workspace_id', workspaceId).eq('status', 'confirmed').is('kit', null)
     query = 'id' in filter ? query.eq('id', filter.id) : query.eq('is_default', true)
     const { data, error } = await query.limit(1).maybeSingle()
     if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)

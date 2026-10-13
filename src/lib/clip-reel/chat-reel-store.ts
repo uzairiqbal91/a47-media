@@ -45,7 +45,9 @@ export interface NewChatReel {
   /** ENG-1182 — what was asked, the usage charge (for the refund), and the first step. */
   chatRequest?: Record<string, unknown> | null
   chatCharge?: unknown
-  chatStage?: 'finding' | 'making' | null
+  chatStage?: 'finding' | 'making' | 'planning' | null
+  /** ENG-1269 — a style-matched video's request and plan (`styled-request.ts`). */
+  styled?: Record<string, unknown> | null
 }
 
 export async function insertChatReel(service: SupabaseClient, reel: NewChatReel): Promise<ChatReelRow> {
@@ -56,6 +58,7 @@ export async function insertChatReel(service: SupabaseClient, reel: NewChatReel)
       ...(reel.chatRequest ? { chat_request: reel.chatRequest } : {}),
       ...(reel.chatCharge ? { chat_charge: reel.chatCharge } : {}),
       ...(reel.chatStage ? { chat_stage: reel.chatStage } : {}),
+      ...(reel.styled ? { styled: reel.styled } : {}),
       origin: 'chat',
       client_workspace_id: reel.workspaceId,
       requested_by: reel.requestedBy,
@@ -91,26 +94,27 @@ export async function listChatReels(service: SupabaseClient, workspaceId: string
  * made. A refund whose outcome is unknown (an error can come back from a refund that went through)
  * is NEVER retried by itself: the row says `refund_unknown` and the team is alerted to check the
  * client's usage by hand (critical-invariants: unknown effects are escalated, never blindly retried).
+ * ENG-1289 — a morning reel's charge is kept in the same column and given back the same way (`what`);
+ * `linked` gives back a reel whose finished piece was saved but could not be attached to its story.
  */
-export async function refundChatReel(service: SupabaseClient, reel: { id: string; chat_charge: unknown }, why: string): Promise<void> {
+export async function refundChatReel(service: SupabaseClient, reel: { id: string; chat_charge: unknown }, why: string, what = 'Chat reel', options: { linked?: boolean } = {}): Promise<void> {
   const charge = reel.chat_charge as (WorkspaceChargeResult & { status: string }) | null
   if (!charge || charge.status !== 'ok') return
-  const { data: marked } = await service
+  let mark = service
     .from('editorial_reels')
     .update({ chat_charge: { ...charge, status: 'refunded' } })
     .eq('id', reel.id)
     .eq('chat_charge->>status', 'ok')
-    .is('content_output_id', null)
-    .select('id')
-    .maybeSingle()
+  if (!options.linked) mark = mark.is('content_output_id', null)
+  const { data: marked } = await mark.select('id').maybeSingle()
   if (!marked) return
-  const refunded = await refundWorkspaceCharge(service, charge, `Chat reel refund — ${why}`).catch(() => false)
+  const refunded = await refundWorkspaceCharge(service, charge, `${what} refund — ${why}`).catch(() => false)
   if (refunded) return
   await service.from('editorial_reels').update({ chat_charge: { ...charge, status: 'refund_unknown' } }).eq('id', reel.id)
   await reportOpsAlert(service, {
     kind: 'refund_failure',
     dedupeKey: `chat-reel:${reel.id}`,
-    message: 'A chat reel\'s refund may not have gone through. Check the client\'s usage before giving it back by hand.',
+    message: `${what}: the refund may not have gone through. Check the client's usage before giving it back by hand.`,
     context: { reelId: reel.id, chargedTo: charge.chargedTo, cents: charge.cents, usageRef: charge.usageRef, why },
   }).catch(() => undefined)
 }

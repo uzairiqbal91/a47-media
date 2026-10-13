@@ -1,0 +1,942 @@
+/**
+ * ENG-1269 (V5) — the background PLAN of a style-matched video asked for in chat (ENG-1264):
+ *
+ *  1. plan  — (a brief first picks its dated stories, one slot), then each story is researched with
+ *             `researchTopicToArticle` (one survivor list per story: the page writer and the V6 claim
+ *             check read the same sources), and one writer call words every page.
+ *  2. hunt  — a clip for each page, two pages per slot: the operator's pasted links first, then the
+ *             client's watched Instagram accounts and an X/TikTok search, each candidate watched for
+ *             brand fit and clutter (`watchCandidate`, shared with the chat reel) and looked at once
+ *             more for its clean area (`findCleanArea`). A page with no clip becomes a photo page.
+ *  3. When every page is hunted: a DRAFT styled_video piece in this conversation, and the plan waits
+ *     (at most 24 h) for a person to approve it (V7). Nothing is rendered or settled here.
+ *
+ * Every way out leaves the row queued for its next step, or failed with a plain reason and refunded
+ * once. The draft piece is not the finished video: the row's `content_output_id` stays empty until
+ * the video exists, so a plan that is rejected or expires can still be refunded.
+ */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { z } from 'zod'
+
+import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
+import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
+import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { searchTopicVideos } from '@/lib/ingest/video-search'
+import { searchYouTubeClips } from '@/lib/ingest/youtube-clips'
+import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
+
+import { chatBrandFitBrief, chatShortlist, watchCandidate, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
+import { refundChatReel } from './chat-reel-store'
+import { interleave, watchListVideosForStory, type WatchListVideo } from './chat-watch-list'
+import { createClipReelContentOutput } from './create-reel-output'
+import { handleFromPostUrl } from './reel-limits'
+import { costRefRows, type ReelSourcePlatform } from './reel-store'
+import type { ReelCostRef } from './reel-watch'
+import { findCleanArea } from './styled-clean-area'
+import { pickStoryPhoto } from './styled-photo'
+import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
+import { learnVideoKitFromLinks } from './video-kit-learn-links'
+import { listVideoKits, resolveVideoKit, startLearningVideoKit } from './video-kit-store'
+import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from './video-kit-presets'
+
+export const STYLED_SEARCH_OPERATION = 'styled_video_search' as const
+export const STYLED_WRITER_OPERATION = 'styled_video_writer' as const
+const STEP_BUDGET_MS = 270_000
+/** Left for the writer after research: two calls at most, each bounded by what is left of the slot. */
+const WRITER_NEEDS_MS = 120_000
+/** ENG-1279 — the photo check stops this long before the slot's budget runs out (the plan must save). */
+const PHOTO_SAVE_MARGIN_MS = 20_000
+/** Less than this left: only the story's own photos are checked, not the web and the libraries. */
+const PHOTO_SEARCH_BUDGET_MS = 100_000
+/** Less than this left for it: no photo is checked (a check needs a download and a vision call). */
+const PHOTO_MIN_BUDGET_MS = 30_000
+/** ENG-1282 — a long video's moment plus the watch: less left than this, it gets a slot of its own. */
+const LONG_WATCH_NEEDS_MS = 120_000 + YOUTUBE_MOMENT_MIN_MS
+/** V11 — reading a reference link (download + vision) gets this long, inside its slot's 300 s. */
+const REFERENCE_BUDGET_MS = 180_000
+
+/** A model call's timeout inside the step: what is left of it (less a margin to save), at most a minute. */
+function callTimeout(deadline: number): number {
+  return Math.min(60_000, deadline - Date.now() - 15_000)
+}
+const SEARCH_HOURS = 7 * 24
+/** Pages hunted per slot: each may download and watch two clips. */
+const PAGES_PER_SLOT = 2
+
+interface StyledRow {
+  id: string
+  client_workspace_id: string
+  requested_by: string
+  conversation_id: string | null
+  chat_charge: unknown
+  cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }> | null
+  styled: unknown
+}
+
+type Deps = {
+  dispatchHunt?: (reelId: string) => Promise<unknown>
+  /** V7 — a clip swapped on a video already made goes back to its make step. */
+  dispatchMake?: (reelId: string) => Promise<unknown>
+  /** Tests inject these. */
+  research?: typeof researchTopicToArticle
+  write?: typeof callOpenRouterWithFinishReason
+  search?: typeof searchTopicVideos
+  watch?: typeof watchCandidate
+  learnReference?: typeof learnVideoKitFromLinks
+  referenceBudgetMs?: number
+  searchYouTube?: typeof searchYouTubeClips
+  now?: Date
+}
+
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, chat_charge, cost_refs, styled'
+
+/** Claim the row for one step (queued + planning → making). Null when another slot has it or it moved on. */
+async function claim(service: SupabaseClient, reelId: string): Promise<{ row: StyledRow; request: StyledRequest } | null> {
+  const { data } = await service
+    .from('editorial_reels')
+    .update({ status: 'making', claimed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .eq('id', reelId)
+    .eq('origin', 'chat')
+    .eq('status', 'queued')
+    .eq('chat_stage', 'planning')
+    .select(ROW_COLUMNS)
+    .maybeSingle()
+  const row = data as StyledRow | null
+  if (!row) return null
+  const request = readStyledRequest(row.styled)
+  if (!request) {
+    await failStyled(service, row, 'The request could not be read.', [])
+    return null
+  }
+  return { row, request }
+}
+
+/** Fail the row with a plain reason, free any kept clips and refund the hold once. */
+async function failStyled(service: SupabaseClient, row: StyledRow, reason: string, costRefs: ReelCostRef[], request?: StyledRequest | null): Promise<void> {
+  await service.from('editorial_reels').update({
+    status: 'failed',
+    error: reason,
+    cost_refs: costRefRows(costRefs),
+    updated_at: new Date().toISOString(),
+  }).eq('id', row.id)
+  if (request) await freePlanClips(service, request)
+  // A plan already shown on its card says it stopped, and leaves the review queue.
+  if (request?.draftPieceId) await closeDraftPiece(service, request.draftPieceId, 'failed', reason).catch(() => undefined)
+  await refundChatReel(service, row, reason)
+}
+
+/**
+ * V7 — a plan a person is looking at went back to its hunt only to check a clip they picked. A slip
+ * there (a list that could not be read, a crash) refuses that pick with a note and shows the plan
+ * again as it was: it never fails, empties and refunds a finished plan over one clip.
+ */
+async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[], dispatchMakeFor?: (reelId: string) => Promise<unknown>): Promise<boolean> {
+  if (!request.draftPieceId) return false
+  await freeClips(service, fresh)
+  const pages = request.plan.pages.map((p) => (p.swapTo ? { ...p, swapTo: undefined, swapNote: 'The clip you picked could not be checked just now. Try again in a minute.' } : p))
+  // A video already made goes back to its make step unchanged (it re-saves as it was, with the note).
+  if (request.approvedBy) {
+    const kept: StyledRequest = { ...request, plan: { ...request.plan, pages } }
+    if (await saveAndQueue(service, row.id, kept, costRefs, 'making')) await dispatchMakeFor?.(row.id)
+    return true
+  }
+  const kept: StyledRequest = { ...request, plan: { ...request.plan, status: 'ready', pages } }
+  // The piece first: once the row is waiting again a person may approve, and that status must win.
+  await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
+  if (!(await saveAndQueue(service, row.id, kept, costRefs, 'plan_ready'))) {
+    await setDraftContent(service, request.draftPieceId, { plan_status: 'failed' }).catch(() => undefined)
+  }
+  return true
+}
+
+/**
+ * Delete every clip a plan kept (its pages, extra clips), at the end of a video that will not be made.
+ * Its one-off look from a reference goes too, unless someone saved it. Best effort.
+ */
+export async function freePlanClips(service: SupabaseClient, request: StyledRequest): Promise<void> {
+  await freeClips(service, request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]).filter((c): c is StyledClip => Boolean(c)))
+  if (request.referenceStyleId) {
+    await service.from('brand_reel_styles').delete().eq('id', request.referenceStyleId).eq('origin', 'chat_reference').neq('status', 'confirmed').then(() => undefined, () => undefined)
+  }
+}
+
+async function freeClips(service: SupabaseClient, clips: readonly StyledClip[]): Promise<void> {
+  const { deleteVideoFromStorage } = await import('@/lib/storage/upload-video')
+  for (const clip of clips) await deleteVideoFromStorage(clip.storagePath, clip.storageProvider as never, service).catch(() => undefined)
+}
+
+/** Save the request and hand the row to its next step (or leave it waiting). */
+async function saveAndQueue(service: SupabaseClient, reelId: string, request: StyledRequest, costRefs: ReelCostRef[], stage: 'planning' | 'plan_ready' | 'making', extra: Record<string, unknown> = {}): Promise<boolean> {
+  const { data, error } = await service.from('editorial_reels').update({
+    status: 'queued',
+    chat_stage: stage,
+    claimed_at: null,
+    styled: request,
+    cost_refs: costRefRows(costRefs),
+    updated_at: new Date().toISOString(),
+    ...extra,
+  }).eq('id', reelId).eq('status', 'making').select('id').maybeSingle()
+  return !error && Boolean(data)
+}
+
+function existingCosts(row: StyledRow): ReelCostRef[] {
+  return (row.cost_refs ?? []).map((r) => ({ provider: r.provider as ReelCostRef['provider'], externalId: r.external_id, costUsd: r.cost_usd, recorded: r.recorded }))
+}
+
+// ── Writer ──────────────────────────────────────────────────────────────────────────────────────
+
+const pageWordsSchema = z.object({
+  headline: z.string().min(1).max(140),
+  body: z.string().max(320).default(''),
+  stat: z.string().max(40).optional(),
+  clip_moment: z.string().max(160).default(''),
+})
+const writerReplySchema = z.object({
+  // A cover or end card that is empty or off-shape is dropped (planPages writes its own), never the whole reply.
+  cover: z.object({ headline: z.string().min(1).max(160), highlight: z.string().max(60).optional(), dek: z.string().max(120).optional() }).optional().catch(undefined),
+  pages: z.array(pageWordsSchema).min(1),
+  end: z.object({ cta_title: z.string().max(60), cta_body: z.string().max(160) }).optional().catch(undefined),
+})
+type WriterReply = z.infer<typeof writerReplySchema>
+
+/** The writer's reply, or null when its pages are unusable. PURE. */
+export function readWriterReply(raw: unknown): WriterReply | null {
+  const parsed = writerReplySchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+interface ResearchedStory {
+  story: string
+  newsId: string
+  title: string
+  summary: string
+  article: string
+  sources: StyledPage['sources']
+}
+
+export function writerSystem(brandName: string, format: StyledRequest['format']): string {
+  return [
+    `You write the words of a short news ${format === 'carousel' ? 'video carousel (one page per story)' : 'reel'} for ${brandName}.`,
+    'Use ONLY facts in the research given for each story. Never add a name, number, date or claim that is not there.',
+    'Plain, neutral, English. No emoji, no hashtags, no exclamation marks.',
+    'For each story: a headline (at most 60 characters), two short sentences of body (at most 220 characters),',
+    'a short stat line with the key date or figure in capitals, like "8 SEP · US LAUNCH" (at most 28 characters, only facts from the research),',
+    'and clip_moment: what a video clip for this page must show, in a few words ("Verstappen crossing the finish line").',
+    format === 'carousel'
+      ? 'Also a cover: a headline for the whole set (at most 90 characters), the 2-4 word phrase of it to highlight, and a one-line dek; and an end card: cta_title (at most 30 characters) and cta_body (one line inviting people to follow the brand).'
+      : 'The reel has one page.',
+    format === 'carousel'
+      ? 'Reply with JSON only: {"cover": {...}, "pages": [{"headline", "body", "stat", "clip_moment"}], "end": {...}} with pages in the order of the stories.'
+      : 'Reply with JSON only: {"pages": [{"headline", "body", "stat", "clip_moment"}]}.',
+  ].join('\n')
+}
+
+export function writerUser(stories: readonly ResearchedStory[]): string {
+  return stories.map((s, i) => [
+    `STORY ${i + 1}: ${s.story}`,
+    `Title: ${s.title}`,
+    `Summary: ${s.summary}`,
+    `Research: ${s.article.slice(0, 1_800)}`,
+    `Sources: ${s.sources.map((src) => `${src.source_name || src.url}${src.published_date ? ` (${src.published_date.slice(0, 10)})` : ''}`).join('; ')}`,
+  ].join('\n')).join('\n\n')
+}
+
+const NUMBER_WORDS: Record<string, number> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100,
+}
+
+/** Numbers a page states that its story's research never mentions. PURE. */
+export function unsupportedNumbers(text: string, research: string): string[] {
+  // "2,599." at a sentence's end is 2599: separators and trailing punctuation are not part of the number.
+  const norm = (v: string) => v.replace(/[,\s]/g, '').replace(/\.+$/, '')
+  const known = new Set((research.match(/\d[\d,.]*/g) ?? []).map(norm))
+  // Research that spells a number ("a four-week pilot") supports the figure ("4 WEEKS"; staging, 13 Oct).
+  for (const word of research.toLowerCase().match(/[a-z]+/g) ?? []) if (word in NUMBER_WORDS) known.add(String(NUMBER_WORDS[word]))
+  return [...new Set((text.match(/\d[\d,.]*/g) ?? []).map(norm))].filter((n) => !known.has(n))
+}
+
+/** The plan's pages from the writer's reply. PURE. */
+export function planPages(format: StyledRequest['format'], stories: readonly ResearchedStory[], reply: WriterReply, brandName: string): StyledPage[] {
+  const empty = { moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }
+  const story = (s: ResearchedStory, words: WriterReply['pages'][number], role: 'inside' | 'reel'): StyledPage => ({
+    role,
+    story: s.story,
+    newsId: s.newsId,
+    sources: s.sources,
+    headline: words.headline.trim(),
+    body: words.body.trim(),
+    ...(words.stat ? { stat: words.stat.trim() } : {}),
+    clipMoment: words.clip_moment.trim() || s.story,
+    kind: 'video',
+    ...empty,
+  })
+  if (format === 'reel') return [story(stories[0], reply.pages[0], 'reel')]
+  const inside = stories.map((s, i) => story(s, reply.pages[i], 'inside'))
+  const cover: StyledPage = {
+    role: 'cover',
+    story: stories[0].story,
+    sources: [],
+    headline: reply.cover?.headline.trim() || inside[0].headline,
+    body: '',
+    ...(reply.cover?.highlight ? { highlight: reply.cover.highlight.trim() } : {}),
+    ...(reply.cover?.dek ? { dek: reply.cover.dek.trim() } : {}),
+    clipMoment: inside[0].clipMoment,
+    kind: 'video',
+    useClipOfPage: 2,
+    ...empty,
+  }
+  const end: StyledPage = {
+    role: 'end',
+    sources: [],
+    headline: reply.end?.cta_title.trim() || 'That\'s the week.',
+    body: reply.end?.cta_body.trim() || `Follow ${brandName} for more.`,
+    clipMoment: '',
+    kind: 'text',
+    ...empty,
+  }
+  return [cover, ...inside, end]
+}
+
+// ── Step 1: plan ────────────────────────────────────────────────────────────────────────────────
+
+const pickedSchema = z.object({ stories: z.array(z.object({ story: z.string().min(3).max(300), source_url: z.string() })).min(1) })
+
+export async function planStyledVideo(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+  const claimed = await claim(service, reelId)
+  if (!claimed) return
+  const { row } = claimed
+  let request = claimed.request
+  const deadline = Date.now() + STEP_BUDGET_MS
+  const costRefs = existingCosts(row)
+  const now = deps.now ?? new Date()
+  const research = deps.research ?? researchTopicToArticle
+  const write = deps.write ?? callOpenRouterWithFinishReason
+  const recency = { requestedDays: 7 as const, effectiveDays: 7 as const, timezone: 'UTC', forcedNews: true, now }
+  // A brief asks for THIS week's stories: research never widens past it, and an undated source cannot
+  // be shown to be inside it. A named story may need older coverage, but never more than a month's.
+  const briefRecency = { ...recency, ladderCeilingDays: 7, strictWindow: true }
+  const storyRecency = { ...recency, ladderCeilingDays: 30 }
+  try {
+    const identity = await loadBrandIdentity(row.client_workspace_id, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null)
+    const brandName = identity?.name || 'the brand'
+
+    // V11 — a reference link is learned first, in a slot of its own (reading it takes up to a minute or
+    // two); the next slot plans the video in that look.
+    if (request.referenceUrl && !request.referenceStyleId && !request.referenceNote && !request.styleRef) {
+      request = await learnReference(service, row, request, deps, costRefs)
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId) // the hunt step hands a plan still researching back to this step
+      return
+    }
+
+    // The style: the reference's look, else the one the operator named (a saved style or a ready-made
+    // look), else the brand default.
+    if (!request.styleRef) {
+      const wanted = request.referenceStyleId
+        ?? (request.styleName ? await styleRefByName(service, row.client_workspace_id, request.styleName, request.format) : null)
+      const resolved = await resolveVideoKit(service, row.client_workspace_id, request.format, wanted)
+      request = { ...request, styleRef: resolved.ref }
+    }
+
+    // A brief picks its stories first, in a slot of its own.
+    if (!request.stories.length && request.brief) {
+      const found = await research({ topic: request.brief, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: briefRecency, posture: 'current_news' })
+      if (!found.ok) return failStyled(service, row, `No dated stories were found for "${request.brief}". ${found.error}`, costRefs, request)
+      const picked = await pickStories(service, row, request, found.article, write, costRefs, deadline)
+      if (!picked.length) return failStyled(service, row, `No stories from the last week could be picked for "${request.brief}".`, costRefs, request)
+      request = { ...request, stories: picked }
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId) // the next slot carries on with the plan (see huntStyledClips)
+      return
+    }
+    if (!request.stories.length) {
+      // A reel made only from pasted links: the words come from the clip (written in the make step).
+      request = { ...request, plan: { ...request.plan, status: 'hunting', pages: [{ role: request.format === 'reel' ? 'reel' : 'inside', sources: [], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }] } }
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId)
+      return
+    }
+
+    // Each story researched on its own (one survivor list each), in parallel.
+    const researched = await Promise.all(request.stories.map(async (story) => {
+      const result = await research({ topic: story, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: request.brief ? briefRecency : storyRecency, posture: 'current_news' })
+        .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message }))
+      if (!result.ok) return { story, error: 'error' in result ? result.error : 'research failed' }
+      const a = result.article
+      return {
+        story,
+        newsId: a.news_id,
+        title: a.title,
+        summary: a.summary,
+        article: a.deep_research_article,
+        sources: a.sources.map((s) => ({ url: s.url, title: s.title, source_name: s.source_name, ...(s.published_date ? { published_date: s.published_date } : {}) })),
+      } satisfies ResearchedStory
+    }))
+    const ok = researched.filter((r): r is ResearchedStory => 'newsId' in r)
+    const dropped = researched.filter((r): r is { story: string; error: string } => !('newsId' in r)).map((r) => ({ story: r.story, reason: r.error.slice(0, 300) }))
+    if (!ok.length) return failStyled(service, row, `None of the stories could be researched with dated sources. ${dropped.map((d) => `"${d.story}": ${d.reason}`).join(' ')}`, costRefs, request)
+
+    const reply = await writePages(service, row, request, ok, brandName, write, costRefs, deadline)
+    if (!reply) return failStyled(service, row, 'The pages could not be written. Try again in a minute.', costRefs, request)
+    // A carousel's pasted links go one per story, in order: a dropped story's link goes with it, so
+    // every later link stays on its own story's page.
+    const pastedUrls = request.format === 'carousel'
+      ? request.pastedUrls.filter((_, i) => i >= researched.length || 'newsId' in researched[i])
+      : request.pastedUrls
+    request = { ...request, pastedUrls, plan: { status: 'hunting', pages: planPages(request.format, ok, reply, brandName), dropped } }
+    if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+    await deps.dispatchHunt?.(reelId)
+  } catch (error) {
+    console.error('[styled-video] plan failed', { reelId, error: (error as Error).message })
+    await failStyled(service, row, 'Planning the video failed. Try again in a minute.', costRefs, request)
+  }
+}
+
+/**
+ * V11 — learn the operator's reference link into a one-off look (a chat_reference row waiting to be
+ * saved). Never throws: a link that cannot be learned says why, and the brand's style is used.
+ */
+export async function learnReference(service: SupabaseClient, row: StyledRow, request: StyledRequest, deps: Deps, costRefs: ReelCostRef[] = []): Promise<StyledRequest> {
+  const url = request.referenceUrl!
+  const handle = handleFromPostUrl(url)
+  const started = await startLearningVideoKit(service, row.client_workspace_id, { name: handle ? `Look from ${handle}` : 'Look from your reference', format: request.format, links: [url], origin: 'chat_reference' })
+  if (!started.ok || !started.styleId) return { ...request, referenceNote: 'The reference could not be read just now, so the brand\'s own style is used.' }
+  // Within its slot's budget: a reference too slow to read gives way to the brand's style, never fails the video.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), deps.referenceBudgetMs ?? REFERENCE_BUDGET_MS) })
+  const done = await Promise.race([(deps.learnReference ?? learnVideoKitFromLinks)(service, started.styleId, row.requested_by, {}, 1, costRefs).catch(() => 'failed' as const), late])
+  clearTimeout(timer)
+  if (done === 'ready') return { ...request, referenceStyleId: started.styleId }
+  if (done === 'late') {
+    // Its learner may still finish: its last write needs the row, so it ends with nothing kept.
+    await service.from('brand_reel_styles').delete().eq('id', started.styleId).eq('origin', 'chat_reference').neq('status', 'confirmed')
+    return { ...request, referenceNote: 'The reference took too long to read. This video uses the brand\'s own style.' }
+  }
+  const { data } = await service.from('brand_reel_styles').select('error, examples').eq('id', started.styleId).maybeSingle()
+  const failed = data as { error?: string | null; examples?: Array<{ error?: string }> } | null
+  const why = failed?.examples?.find((e) => e.error)?.error?.replace(/^This example /, 'The reference ') ?? failed?.error ?? 'The reference could not be read.'
+  // Nothing of a one-off look that failed is kept.
+  await service.from('brand_reel_styles').delete().eq('id', started.styleId).eq('origin', 'chat_reference').neq('status', 'confirmed')
+  return { ...request, referenceNote: `${why} This video uses the brand's own style.`.slice(0, 400) }
+}
+
+async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string, format: StyledRequest['format']): Promise<string | null> {
+  const wanted = name.trim().toLowerCase().replace(/\s+style$/, '')
+  if (!wanted) return null
+  // Only a look of the format asked for: "my Evolving style" for a carousel is never the Evolving reel.
+  const saved = await listVideoKits(service, workspaceId).catch(() => [])
+  const match = saved.find((k) => k.status === 'confirmed' && k.format === format && (k.name.toLowerCase().includes(wanted) || wanted.includes(k.name.toLowerCase())))
+  if (match) return match.id
+  const preset = VIDEO_PRESET_IDS.find((id) => videoPreset(id).format === format
+    && (VIDEO_PRESET_NAMES[id].toLowerCase().includes(wanted) || wanted.includes(VIDEO_PRESET_NAMES[id].toLowerCase().replace(/ (reel|carousel)$/, ''))))
+  return preset ? presetRef(preset) : null
+}
+
+async function pickStories(
+  service: SupabaseClient,
+  row: StyledRow,
+  request: StyledRequest,
+  article: { deep_research_article: string; sources: Array<{ url: string; title: string; source_name: string; published_date?: string }> },
+  write: typeof callOpenRouterWithFinishReason,
+  costRefs: ReelCostRef[],
+  deadline: number,
+): Promise<string[]> {
+  const count = request.format === 'reel' ? 1 : request.storyCount ?? 5
+  const weekAgo = Date.now() - 8 * 24 * 3_600_000
+  // Only DATED sources from the last week: an undated one cannot be shown to be this week's.
+  const dated = article.sources.filter((s) => s.published_date && Date.parse(s.published_date) >= weekAgo)
+  if (!dated.length || callTimeout(deadline) < 20_000) return []
+  const completion = await write(
+    [
+      `Pick ${count} DIFFERENT news stories for: "${request.brief}". Each must be one story from the research and its sources below,`,
+      'happening in the last 7 days (never an older story that resurfaced). One sentence each, specific (who did what).',
+      'Prefer stories that will have video footage (launches, events, interviews). Reply with JSON only:',
+      '{"stories": [{"story": "...", "source_url": "<one of the source urls>"}]}',
+    ].join('\n'),
+    `Research:\n${article.deep_research_article.slice(0, 6_000)}\n\nSources:\n${dated.map((s) => `${s.url} | ${s.source_name} | ${s.published_date ?? 'undated'} | ${s.title}`).join('\n')}`,
+    { model: WRITER_TEXT_MODEL, temperature: 0.2, maxTokens: 2_000, responseFormat: { type: 'json_object' }, timeout: callTimeout(deadline), maxRetries: 0, tag: 'styled_video.pick', workspaceId: row.client_workspace_id },
+  )
+  const recorded = await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId: row.requested_by, operation: STYLED_WRITER_OPERATION, completion })
+  costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
+  const parsed = pickedSchema.safeParse(parseAIResponse(completion.content))
+  if (!parsed.success) return []
+  const allowed = new Set(dated.map((s) => s.url))
+  return parsed.data.stories.filter((s) => allowed.has(s.source_url)).map((s) => s.story.trim()).slice(0, count)
+}
+
+async function writePages(
+  service: SupabaseClient,
+  row: StyledRow,
+  request: StyledRequest,
+  stories: readonly ResearchedStory[],
+  brandName: string,
+  write: typeof callOpenRouterWithFinishReason,
+  costRefs: ReelCostRef[],
+  deadline: number,
+): Promise<WriterReply | null> {
+  let feedback = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    // Never a call the slot would kill half-way: the row would sit "making" until the sweep fails it.
+    if (callTimeout(deadline) < 20_000) return null
+    const completion = await write(writerSystem(brandName, request.format), writerUser(stories) + feedback, {
+      model: WRITER_TEXT_MODEL, temperature: 0.4, maxTokens: 3_000, responseFormat: { type: 'json_object' }, timeout: callTimeout(deadline), maxRetries: 0, tag: 'styled_video.writer', workspaceId: row.client_workspace_id,
+    }).catch(() => null)
+    if (!completion) continue
+    const recorded = await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId: row.requested_by, operation: STYLED_WRITER_OPERATION, completion })
+    costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
+    const reply = readWriterReply(parseAIResponse(completion.content))
+    if (!reply || completion.finishReason === 'length') { feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue }
+    // One page per story, in order: a missing page would carry another story's words.
+    if (reply.pages.length < stories.length) { feedback = `\n\nWrite exactly ${stories.length} pages, one per story, in order.`; continue }
+    // Deterministic check: a page states no number its own research does not.
+    // Only pages with a story of their own are used (planPages) and checked against its research.
+    const bad = reply.pages.slice(0, stories.length).flatMap((p, i) => {
+      const research = `${stories[i]?.title ?? ''} ${stories[i]?.summary ?? ''} ${stories[i]?.article ?? ''}`
+      return unsupportedNumbers(`${p.headline} ${p.body} ${p.stat ?? ''}`, research).map((n) => `page ${i + 1}: ${n}`)
+    })
+    if (bad.length && attempt === 0) { feedback = `\n\nThese numbers are not in the research: ${bad.join(', ')}. Remove them or use only figures the research gives.`; continue }
+    if (bad.length) return null
+    return reply
+  }
+  return null
+}
+
+// ── Step 2: hunt ────────────────────────────────────────────────────────────────────────────────
+
+/** The platforms a style-matched video takes clips from: YouTube too (ENG-1272). */
+function isReelPlatform(platform: string): platform is ReelSourcePlatform | 'youtube' {
+  return platform === 'instagram' || platform === 'tiktok' || platform === 'x' || platform === 'youtube'
+}
+
+const SOURCE_RANK = { official: 0, news: 1, fan: 2 } as const
+
+/**
+ * Candidates in the order the decision sets: the story subject's own account first, then news
+ * outlets, then anyone else (whose clip a person is asked to check); found order within each. PURE.
+ */
+export function rankClipCandidates<T extends { account: string }>(candidates: readonly T[], story: string | undefined): T[] {
+  // By handle only, as the clip is labelled: a channel NAME is not unique (any re-upload can be "Muse").
+  const rankOf = (c: T) => SOURCE_RANK[sourceKindOf(c.account, story)]
+  return candidates.map((c, i) => ({ c, i, r: rankOf(c) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.c)
+}
+
+const OFFICIAL_SUFFIXES = ['', 'official', 'hq', 'inc', 'global', 'app', 'corp', 'team']
+/** A company's own team accounts: "@AIatMeta", "@TeamYouTube", "@GetMuse" (staging, 13 Oct: Meta's own clip was flagged "fan"). */
+const OFFICIAL_PREFIXES = ['aiat', 'team', 'get', 'the', 'try', 'use', 'hey']
+/** A news outlet's handle: a known outlet, or a name that says it is one. */
+const NEWS_HANDLE = /news|times|journal|tribune|herald|reuters|bloomberg|cnn|bbc|cnbc|aljazeera|alarabiya|skynews|guardian|theverge|techcrunch|wired|engadget|axios|politico|apnews|euronews|france24|wion|ndtv|khaleej|thenational|arabnews|espn|nytimes|forbes|fortune|businessinsider|macrumors|9to5mac|9to5google|androidauthority|tomshardware|gizmodo|mashable|variety|digitaltrends|cnet|zdnet|venturebeat|arstechnica|theinformation|yahoofinance|marketwatch|barrons|economist/
+/** Outlets with short names are matched whole ("@ft", "@foxnews"), never inside a fan's handle ("@swiftie"). */
+const SHORT_NEWS_HANDLE = /^(ft|dw|abc|fox|cbs|nbc|afp|cbc|wsj|ap|bbc|cnn)(news|tv|world|live|business|sports)?\d*$/
+
+/**
+ * Who made a clip: official when the account IS the story's subject ("@F1", "@openai" for "Open AI"),
+ * news when it is a news outlet, else fan (a person checks it before approving). PURE.
+ */
+export function sourceKindOf(account: string, story: string | undefined): StyledClip['sourceKind'] {
+  const handle = account.replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (!handle) return 'fan'
+  const words = (story ?? '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 2)
+  const names = [...words, ...words.slice(1).map((w, i) => `${words[i]}${w}`)]
+  if (names.some((name) => OFFICIAL_SUFFIXES.some((suffix) => handle === `${name}${suffix}` && (suffix === '' || name.length >= 3)))) return 'official'
+  if (names.some((name) => name.length >= 4 && OFFICIAL_PREFIXES.some((prefix) => handle === `${prefix}${name}`))) return 'official'
+  return NEWS_HANDLE.test(handle) || SHORT_NEWS_HANDLE.test(handle) ? 'news' : 'fan'
+}
+
+/** A watched clip as the plan keeps it. */
+function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea>>, story: string | undefined, operatorChose: boolean): StyledClip {
+  const { width, height } = watched.probed
+  return {
+    postUrl: watched.video.postUrl,
+    platform: watched.video.platform,
+    account: watched.video.account,
+    caption: watched.video.caption,
+    storagePath: watched.kept.source_storage_path,
+    storageProvider: watched.kept.source_storage_provider,
+    storageUrl: watched.kept.source_video_url || undefined,
+    width,
+    height,
+    hasAudio: true,
+    window: { startSeconds: watched.window.startSeconds, endSeconds: watched.window.endSeconds },
+    clean: { x: clean.clean.x / width, y: clean.clean.y / height, width: clean.clean.width / width, height: clean.clean.height / height },
+    focus: { x: clean.focus.x / width, y: clean.focus.y / height },
+    croppedAround: clean.clutter,
+    shows: String((watched.analysis as { story_point?: unknown }).story_point ?? '').slice(0, 200),
+    fitScore: watched.fitScore,
+    sourceKind: operatorChose ? 'news' : sourceKindOf(watched.video.account, story),
+    sensitive: false,
+  }
+}
+
+export async function huntStyledClips(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+  const claimed = await claim(service, reelId)
+  if (!claimed) return
+  const { row } = claimed
+  let request = claimed.request
+  // A brief whose stories were just picked still needs its research and words: that is the plan step.
+  if (request.plan.status === 'researching') {
+    await service.from('editorial_reels').update({ status: 'queued', claimed_at: null }).eq('id', reelId).eq('status', 'making')
+    return planStyledVideo(service, reelId, deps)
+  }
+  const deadline = Date.now() + STEP_BUDGET_MS
+  const timeLeft = () => deadline - Date.now()
+  const costRefs = existingCosts(row)
+  const workDirs: string[] = []
+  // Clips this slot kept: on no saved row until the slot saves, so freed on every way out that does not.
+  const fresh: StyledClip[] = []
+  // Clips a person swapped out on the plan card: still on the saved plan until this slot saves.
+  const replaced: StyledClip[] = []
+  // V7 — pages whose clip a person swapped: on a video already made, they are made again.
+  const swapped = new Set<number>()
+  try {
+    const blocked = await loadNeverRepostKeys(service, row.client_workspace_id).catch(() => null)
+    if (!blocked) {
+      if (await keepPlanAfterSwapSlip(service, row, request, costRefs, fresh, deps.dispatchMake)) return
+      return failStyled(service, row, 'The never-repost list could not be read, so no clip was chosen. Try again in a minute.', costRefs, request)
+    }
+    const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }
+    const ctx: WatchContext = {
+      service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
+      // The operator named the stories: the clip must show its story, never fit the brand's beat.
+      brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true },
+      costRefs, reasons: [], brandRejected: new Set(), tooLarge: new Set(), workDirs, timeLeft,
+      // ENG-1272 — this hunt alone may download a YouTube clip (paid, a few minutes at most).
+      allowYouTube: true,
+    }
+    const watch = deps.watch ?? watchCandidate
+    const pages = request.plan.pages.map((p) => ({ ...p }))
+    // A clip is used once in a plan: two pages hunted side by side never both take the same video.
+    const taken = new Set(pages.flatMap((p) => [p.clip, ...p.moreClips]).filter((c): c is StyledClip => Boolean(c)).map((c) => c.postUrl))
+    const todo = pages
+      .map((page, index) => ({ page, index }))
+      .filter(({ page }) => page.swapTo || (page.kind === 'video' && !page.clip && !page.clipNote && !page.useClipOfPage))
+    const insideIndex = (index: number) => pages.slice(0, index).filter((p) => p.role === 'inside' || p.role === 'reel').length
+
+    // Both pages finish (or fail) before anything is cleaned up: a failed page never pulls the
+    // working files from under the other one.
+    const hunted = await Promise.allSettled(todo.slice(0, PAGES_PER_SLOT).map(async ({ page, index }) => {
+      // Each page keeps its own reasons (the two pages of a slot run side by side).
+      const pageCtx: WatchContext = { ...ctx, reasons: [] }
+      // V7 — the alternate a person picked: watched like any searched clip (the story, the brand's
+      // rules, never-repost). Used, it replaces the page's clip; refused, the page keeps what it had.
+      if (page.swapTo) {
+        const pick = page.swapTo
+        const others = page.alternates.filter((a) => a.postUrl !== pick.postUrl)
+        const onAnother = taken.has(pick.postUrl)
+        const watched = !onAnother && isReelPlatform(pick.platform)
+          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, page.story ?? null, false).catch(() => null)
+          : null
+        if (!watched) {
+          const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'
+          // A refused pick leaves the list: it is not offered again.
+          pages[index] = { ...page, swapTo: undefined, swapNote: `The clip you picked was not used: ${why}`, alternates: onAnother ? page.alternates : others }
+          return
+        }
+        taken.add(pick.postUrl)
+        const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
+        workDirs.push(workDir)
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs })
+        const clip = asClip(watched, clean, page.story, false)
+        fresh.push(clip)
+        swapped.add(index)
+        replaced.push(...[page.clip, ...page.moreClips].filter((c): c is StyledClip => Boolean(c)))
+        // The clip swapped out stays on offer, so the person can change their mind.
+        const back = page.clip ? [{ postUrl: page.clip.postUrl, platform: page.clip.platform, account: page.clip.account, caption: page.clip.caption }] : []
+        pages[index] = { ...page, kind: 'video', clip, moreClips: [], clipNote: undefined, swapTo: undefined, swapNote: undefined, alternates: [...back, ...others].slice(0, 4) }
+        return
+      }
+      // The operator's links first: a reel uses them all (joined), a carousel one per story page, in order.
+      const pasted = request.format === 'reel' ? request.pastedUrls : request.pastedUrls.slice(insideIndex(index), insideIndex(index) + 1)
+      const pastedCandidates: ChatCandidate[] = pasted.map((url): ChatCandidate | null => {
+        const target = classifyReelSourceUrl(url)
+        // A pasted YouTube link is not a clip source (its creator cannot be named from the link).
+        return target.ok && target.platform !== 'youtube' && isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
+      }).filter((c): c is ChatCandidate => Boolean(c))
+      let candidates: ChatCandidate[] = pastedCandidates
+      if (!candidates.length && page.pendingLong) {
+        // ENG-1282 — a long video put off for want of time: this slot is its own, with nothing else to watch.
+        candidates = [{ ...page.pendingLong, platform: 'youtube', long: true }]
+      } else if (!candidates.length && page.story) {
+        const [searched, listed, youtube] = await Promise.all([
+          (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
+          watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: [page.story], blocked, sink }).then((m) => m.get(page.story ?? '') ?? []).catch(() => [] as WatchListVideo[]),
+          // ENG-1272 — recent YouTube Shorts and short videos (official channels' launch clips, mostly).
+          (deps.searchYouTube ?? searchYouTubeClips)({ topic: page.story, sinceHours: SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
+        ])
+        const found = [
+          ...interleave(listed, searched ? chatShortlist(searched.videos, blocked) : [])
+            .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: v.platform as ChatCandidate['platform'], caption: v.caption })),
+          ...youtube
+            // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
+            .filter((v) => !(['instagram', 'tiktok', 'x', 'youtube'] as const).some((p) => blocked.has(neverRepostKey(p, v.account))))
+            .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: 'youtube' as const, caption: v.caption, ...(v.long ? { long: true } : {}) })),
+        ]
+        candidates = rankClipCandidates(found, page.story).map(({ postUrl, account, platform, caption, ...rest }) => ({ postUrl, account, platform, caption, ...('long' in rest && rest.long ? { long: true } : {}) }))
+      }
+      const operatorChose = pastedCandidates.length > 0
+      const chosen: StyledClip[] = []
+      const tried = new Set<string>()
+      // ENG-1282 (staging, 13 Oct) — a long video's moment (transcript, pick, cut) needs ~100 s before
+      // the watch; reached late in a slot it was skipped "for no time" and the reel failed. It is put
+      // off to a slot of its own instead (once), if nothing else on the page is used.
+      let deferred: ChatCandidate | null = null
+      for (const candidate of candidates.slice(0, operatorChose ? 4 : 3)) {
+        if (!operatorChose && chosen.length >= 1) break
+        // Another page's clip is neither watched again nor offered here as an alternate.
+        if (!operatorChose && taken.has(candidate.postUrl)) { tried.add(candidate.postUrl); continue }
+        if (candidate.long && !page.pendingLong && !page.longTried && timeLeft() < LONG_WATCH_NEEDS_MS) { deferred ??= candidate; tried.add(candidate.postUrl); continue }
+        taken.add(candidate.postUrl)
+        tried.add(candidate.postUrl)
+        const watched = await watch(pageCtx, candidate, operatorChose ? null : (page.story ?? null), operatorChose).catch(() => null)
+        if (!watched) continue
+        const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
+        workDirs.push(workDir)
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs })
+        const clip = asClip(watched, clean, page.story, operatorChose)
+        chosen.push(clip)
+        fresh.push(clip)
+      }
+      const longDone = page.pendingLong ? { pendingLong: undefined, longTried: true } : {}
+      // A long video's own slot keeps the alternates the first slot found (its only candidate is that video).
+      const alternates = page.pendingLong ? page.alternates : candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4)
+      if (chosen.length) {
+        pages[index] = { ...page, ...longDone, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
+      } else if (deferred) {
+        // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
+        const { postUrl, platform, account, caption } = deferred
+        pages[index] = { ...page, pendingLong: { postUrl, platform, account, caption }, alternates }
+      } else {
+        const why = pageCtx.reasons.slice(0, 2).join(' ') || (candidates.length ? 'No clip could be used.' : 'No recent video of this story turned up.')
+        pages[index] = { ...page, ...longDone, kind: 'photo', clipNote: why, alternates }
+      }
+    }))
+    const broken = hunted.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+    if (broken) throw broken.reason
+
+    request = { ...request, plan: { ...request.plan, pages } }
+    const remaining = pages.some((p) => p.swapTo || (p.kind === 'video' && !p.clip && !p.clipNote && !p.useClipOfPage))
+    if (remaining) {
+      if (await saveAndQueue(service, reelId, request, costRefs, 'planning')) {
+        await freeClips(service, replaced)
+        await deps.dispatchHunt?.(reelId)
+      // The row moved on without us (the sweep failed it): the clips this slot kept are on no row.
+      } else await freeClips(service, fresh)
+      return
+    }
+    // A video already made: back to its make step, the swapped pages (and a cover borrowing them) made again.
+    if (request.approvedBy) {
+      const again = (i: number) => swapped.has(i) || (pages[i].useClipOfPage != null && swapped.has(pages[i].useClipOfPage! - 1))
+      const remake: StyledRequest = { ...request, made: request.made.filter((m) => !again(m.index)) }
+      // The swapped-out clip stays until the change finishes (it is the video's if the change fails).
+      if (await saveAndQueue(service, reelId, remake, costRefs, 'making')) await deps.dispatchMake?.(reelId)
+      else await freeClips(service, fresh)
+      return
+    }
+    // ENG-1279 — photos still to check and too little of this slot left: the next slot (nothing left
+    // to hunt) goes straight to the check with a whole budget, rather than showing text for want of time.
+    // A reel's top picture counts too (its style may have none: then the extra slot just finishes the plan).
+    const photosToCheck = pages.some((p) => !p.photo && !p.photoNote && ((p.role === 'inside' && p.kind === 'photo') || p.role === 'reel'))
+    // Staging, 13 Oct: with ~60 s left the check ran on the stories' own photos only (no web search)
+    // and two of three pages stayed text. The slot of its own comes whenever the search would not fit.
+    if (photosToCheck && timeLeft() < PHOTO_SEARCH_BUDGET_MS + PHOTO_SAVE_MARGIN_MS && !request.photoSlot) {
+      if (await saveAndQueue(service, reelId, { ...request, photoSlot: true }, costRefs, 'planning')) {
+        await freeClips(service, replaced)
+        await deps.dispatchHunt?.(reelId)
+      } else await freeClips(service, fresh)
+      return
+    }
+    // A clip a person swapped out goes only once the plan holding its replacement is saved.
+    if (await finishPlan(service, row, request, costRefs, fresh, timeLeft)) await freeClips(service, replaced)
+  } catch (error) {
+    console.error('[styled-video] hunt failed', { reelId, error: (error as Error).message })
+    if (await keepPlanAfterSwapSlip(service, row, claimed.request, costRefs, fresh, deps.dispatchMake)) return
+    await failStyled(service, row, 'Finding clips for the video failed. Try again in a minute.', costRefs, request)
+    await freeClips(service, fresh)
+  } finally {
+    for (const dir of workDirs) await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * ENG-1279 — every page that shows a photo gets one checked against its story, picked now so the
+ * person sees it on the plan (a reel's top picture too, when its style has one). A cover with no clip
+ * shows its first story's photo. No photo passing: the page is text, and says why. In place.
+ */
+async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, request: StyledRequest, pages: StyledPage[], timeLeft: () => number): Promise<void> {
+  // Inside its slot: the check gets what the hunt left, less the time to save the plan. Too little
+  // left, or a photo not checked in time: the page shows text and says so (the plan never fails for it).
+  const budget = timeLeft() - PHOTO_SAVE_MARGIN_MS
+  const late = { photo: null, reason: 'The photos could not be checked in time, so this page shows text.' } as const
+  const wantsStill = request.format === 'reel'
+    && Boolean((await resolveVideoKit(service, row.client_workspace_id, 'reel', request.styleRef).catch(() => null))?.kit.pages.reel?.still)
+  const needs = (p: StyledPage) => !p.photo && !p.photoNote && (p.role === 'reel' ? wantsStill : p.role === 'inside' && p.kind === 'photo')
+  await Promise.all(pages.map(async (page, i) => {
+    if (!needs(page)) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const picked = budget < PHOTO_MIN_BUDGET_MS ? late : await Promise.race([
+      // The web and library search only with time for it: an abandoned search keeps spending (review of #1655).
+      pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources, searchOutside: budget >= PHOTO_SEARCH_BUDGET_MS })
+        .catch(() => ({ photo: null, reason: 'The photos could not be checked just now, so this page shows text.' })),
+      new Promise<typeof late>((resolve) => { timer = setTimeout(() => resolve(late), budget) }),
+    ])
+    clearTimeout(timer)
+    pages[i] = picked.photo
+      ? { ...page, photo: picked.photo }
+      : { ...page, ...(page.role === 'reel' ? {} : { kind: 'text' as const }), photoNote: picked.reason }
+  }))
+  for (const [i, page] of pages.entries()) {
+    if (page.role !== 'cover' || page.kind === 'video' || page.photo || page.photoNote) continue
+    const first = pages.find((p) => p.role === 'inside' && p.photo)
+    pages[i] = first?.photo ? { ...page, photo: first.photo } : { ...page, kind: 'text', photoNote: 'No story has a checked photo, so the cover shows text.' }
+  }
+}
+
+/** Every page hunted: the cover takes a clip that exists, the draft piece is made, and the plan waits for a person. */
+async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = [], timeLeft: () => number = () => STEP_BUDGET_MS): Promise<boolean> {
+  const pages = request.plan.pages.map((p) => ({ ...p }))
+  const firstWithClip = pages.findIndex((p) => p.role !== 'cover' && p.clip)
+  for (const [i, page] of pages.entries()) {
+    if (page.role !== 'cover') continue
+    pages[i] = firstWithClip >= 0 ? { ...page, kind: 'video', useClipOfPage: firstWithClip + 1 } : { ...page, kind: 'photo', useClipOfPage: undefined, clipNote: 'No story has a clip, so the cover is a photo.' }
+  }
+  if (request.format === 'reel' && !pages[0]?.clip) {
+    await failStyled(service, row, `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`, costRefs, request)
+    return false
+  }
+  await withCheckedPhotos(service, row, request, pages, timeLeft)
+  const plan = { ...request.plan, status: 'ready' as const, pages, readyAt: new Date().toISOString() }
+  const ready: StyledRequest = { ...request, plan }
+  // V7 — a plan changed on its card (a clip swapped) shows again on the same draft piece.
+  if (request.draftPieceId) {
+    // The piece first: once the row is waiting again a person may approve, and that status must win.
+    await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
+    if (!(await saveAndQueue(service, row.id, ready, costRefs, 'plan_ready'))) {
+      await freeClips(service, fresh)
+      await setDraftContent(service, request.draftPieceId, { plan_status: 'failed' }).catch(() => undefined)
+      return false
+    }
+    return true
+  }
+  const lead = pages.find((p) => p.clip)?.clip
+  const draft = await createClipReelContentOutput(service, {
+    workspaceId: row.client_workspace_id,
+    ownerUserId: row.requested_by,
+    headline: pages[0]?.headline || 'Video plan',
+    caption: '',
+    sources: [],
+    videoUrl: '',
+    durationSeconds: 30,
+    credit: lead ? lead.account : '',
+    footage: { source_post_url: lead?.postUrl ?? '', owner_handle: lead?.account ?? '' } as never,
+    conversationId: row.conversation_id,
+    kind: STYLED_VIDEO_KIND,
+    // A plan is not a piece to review: it stays out of the review queue until the video is made (V6).
+    reviewStatus: 'draft',
+    contentOverride: {
+      kind: STYLED_VIDEO_KIND,
+      format: request.format,
+      plan_status: 'awaiting_approval',
+      styled_reel_id: row.id,
+      style_ref: request.styleRef,
+      text: '',
+      pages: planPieceSummary(pages),
+    },
+  }).catch(() => ({ ok: false as const, reason: 'draft piece failed' }))
+  if (!draft.ok) { await failStyled(service, row, 'The plan could not be shown in the chat. Try again in a minute.', costRefs, request); return false }
+  const withDraft: StyledRequest = { ...ready, draftPieceId: draft.contentOutputId }
+  if (!(await saveAndQueue(service, row.id, withDraft, costRefs, 'plan_ready'))) {
+    // The row moved on without us: the draft, its run and this slot's clips belong to nothing.
+    await service.from('content_outputs').delete().eq('id', draft.contentOutputId)
+    if (draft.runId) await service.from('runs').delete().eq('id', draft.runId)
+    await freeClips(service, fresh)
+    return false
+  }
+  return true
+}
+
+/**
+ * A plan's draft piece whose plan ended (turned down, expired, failed): it says so and leaves the
+ * review queue (rejected, with the reason), so no "Review plan" waits on a plan nobody can decide.
+ */
+export async function closeDraftPiece(service: SupabaseClient, pieceId: string, planStatus: 'failed' | 'expired' | 'rejected', reason: string): Promise<void> {
+  await setDraftContent(service, pieceId, { plan_status: planStatus, plan_error: reason })
+  await service.from('content_outputs').update({ review_status: 'rejected', rejection_reason: reason.slice(0, 500) }).eq('id', pieceId).eq('review_status', 'draft')
+}
+
+/**
+ * V7 — the sweep found a plan that went back to its hunt only to check a picked clip, and that slot
+ * died or never started: the plan shows again as it was (the pick refused with a note), never
+ * failed and refunded over one clip. False when this is not such a plan (the sweep fails it).
+ */
+export async function recoverStalledSwap(service: SupabaseClient, row: { id: string; status: string; updated_at: string; styled?: unknown }): Promise<boolean> {
+  const request = readStyledRequest(row.styled)
+  if (!request?.draftPieceId || request.plan.status !== 'hunting' || !request.plan.pages.some((p) => p.swapTo)) return false
+  const pages = request.plan.pages.map((p) => (p.swapTo ? { ...p, swapTo: undefined, swapNote: 'Checking the clip you picked took too long. Try again.' } : p))
+  // (A video already made never comes here: the sweep puts it back with restoreMadeVideo first.)
+  const kept: StyledRequest = { ...request, plan: { ...request.plan, status: 'ready', pages } }
+  await setDraftContent(service, request.draftPieceId, { plan_status: 'awaiting_approval', pages: planPieceSummary(pages) })
+  const { data } = await service.from('editorial_reels')
+    .update({ status: 'queued', chat_stage: 'plan_ready', claimed_at: null, styled: kept, updated_at: new Date().toISOString() })
+    .eq('id', row.id).eq('status', row.status).eq('updated_at', row.updated_at)
+    .select('id').maybeSingle()
+  return Boolean(data)
+}
+
+/** What the draft piece shows of each plan page. PURE. */
+export function planPieceSummary(pages: readonly StyledPage[]): Array<Record<string, unknown>> {
+  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan' } }))
+}
+
+/**
+ * Merge into a styled piece's content, over the copy it read: each write bumps `plan_rev`, and one
+ * that lost a race (an approve beside a swap's finish, two edits) reads again rather than putting
+ * back a stale status or page list.
+ */
+export async function setDraftContent(service: SupabaseClient, pieceId: string, patch: Record<string, unknown>): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data } = await service.from('content_outputs').select('content').eq('id', pieceId).maybeSingle()
+    const content = (data as { content?: Record<string, unknown> | null } | null)?.content
+    if (!content) return
+    const rev = typeof content.plan_rev === 'number' ? content.plan_rev : null
+    const update = service.from('content_outputs').update({ content: { ...content, ...patch, plan_rev: (rev ?? 0) + 1 } }).eq('id', pieceId)
+    const { data: wrote } = await (rev == null ? update.is('content->>plan_rev', null) : update.eq('content->>plan_rev', String(rev))).select('id').maybeSingle()
+    if (wrote) return
+  }
+  console.error('[styled-video] the piece kept changing; its status was not written', { pieceId, patch: Object.keys(patch) })
+}
+
+/**
+ * A plan no one approved within a day: failed, its kept clips deleted, the hold refunded once, and the
+ * draft piece says it expired. Only while it is still waiting (a person approving at the same moment wins).
+ */
+export async function expireStyledPlan(service: SupabaseClient, reelId: string, olderThan: string = new Date(Date.now() - STYLED_PLAN_TTL_MS).toISOString()): Promise<boolean> {
+  const reason = 'The plan was not approved within a day, so it expired. Nothing was made; the charge was given back.'
+  const { data } = await service
+    .from('editorial_reels')
+    .update({ status: 'failed', error: reason, updated_at: new Date().toISOString() })
+    .eq('id', reelId)
+    .eq('status', 'queued')
+    .eq('chat_stage', 'plan_ready')
+    // Still untouched for a day: a person editing it at this moment keeps it.
+    .lt('updated_at', olderThan)
+    .select(ROW_COLUMNS)
+    .maybeSingle()
+  const row = data as StyledRow | null
+  if (!row) return false
+  const request = readStyledRequest(row.styled)
+  if (request) {
+    await freePlanClips(service, request)
+    if (request.draftPieceId) await closeDraftPiece(service, request.draftPieceId, 'expired', reason)
+  }
+  await refundChatReel(service, row, 'plan expired')
+  return true
+}

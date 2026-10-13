@@ -23,7 +23,7 @@ import {
   boundedParallel,
 } from "@/lib/social/post-helpers"
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
-import { isVideoCarouselContent } from "@/lib/content/agent-media-kinds"
+import { isInstagramOnlyVideoContent } from "@/lib/content/agent-media-kinds"
 
 export const maxDuration = 300
 
@@ -133,8 +133,8 @@ export async function POST(req: NextRequest) {
     }
     // ENG-1179 — a video carousel posts only as an Instagram carousel (video first); here it would
     // lose the video or the slides.
-    if (isVideoCarouselContent(owned.content)) {
-      return NextResponse.json({ error: "A video carousel posts to Instagram only." }, { status: 422 })
+    if (isInstagramOnlyVideoContent(owned.content)) {
+      return NextResponse.json({ error: "This video posts to Instagram only." }, { status: 422 })
     }
 
     // Research-source provenance gate (#provenance / AE9): a research-derived piece must ship its

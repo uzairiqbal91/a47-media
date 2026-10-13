@@ -485,11 +485,20 @@ describe('an origin story, profile, history or journey is a story deck, told in 
     expect(prompt).toContain('Every name, date and figure still comes from the article')
     // ENG-890 follow-up (closing slide) — "what comes next" is the outlook; the story still lands.
     expect(prompt).toContain('end on a one-line takeaway: what it means for the reader, drawn from those facts')
-    expect(prompt).toContain('The final slide completes the story and ends on its takeaway')
+    expect(prompt).toContain('The final slide completes the story with its own new fact and ends on its takeaway')
     expect(prompt).not.toContain('Instagram news carousel')
     expect((deckCopyMock.mock.calls[0][0] as { newsDeck: boolean }).newsDeck).toBe(false)
     // Fix 2's prevention half rides the same prompt.
     expect(prompt).toContain('or on your own hedge about the numbers ("X is not quantified"')
+  })
+
+  it('ENG-1277 — a list deck numbers its items so the cover count can be checked, and no slide recaps another', async () => {
+    writeDeck()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+    const [, prompt] = writerMock.mock.calls[0] as [string, string]
+    expect(prompt).toContain('each item gets its own story slide whose headline starts with its number ("1. …", "2. …"), and the cover\'s count equals the numbered slides')
+    expect(prompt).toContain('the cover says how many it shows ("8 of the 10 tips")')
+    expect(prompt).toContain('Every story slide carries a fact no other slide states. Slide 2 moves on from the cover\'s fact')
   })
 
   it('PR #1254 review, findings 8 and 9 — a set that closes on its CTA closer: the slide before it ends the story; the closer carries none of it', async () => {
@@ -499,7 +508,7 @@ describe('an origin story, profile, history or journey is a story deck, told in 
       await generateContentForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
       const [, prompt] = writerMock.mock.calls[0] as [string, string]
       expect(prompt).toContain("Slide 5 is the style's call-to-action closer: a short follow / save / share line, and NO facts")
-      expect(prompt).toContain('Slide 4 is therefore the LAST story slide and must complete the story on its own, ending on its takeaway')
+      expect(prompt).toContain('Slide 4 is therefore the LAST story slide and must complete the story on its own: its own new fact, then its takeaway')
       expect(prompt).not.toContain('The final slide completes the story')
       expect(prompt).toContain(REFERENCE_CTA_NARRATIVE_JOB)
       // The closer takes no storyboard beat: the deck pass is handed beats for the story slides only.
@@ -528,9 +537,9 @@ describe('an origin story, profile, history or journey is a story deck, told in 
       const metadata = topGloveMetadata(ORIGIN_ASK)
       await generateContentForRun(RUN_ID, fakeClient(fakeRun({ ...metadata, format_intent: { ...metadata.format_intent, slides: 2 } })))
       const [, prompt] = writerMock.mock.calls[0] as [string, string]
-      expect(prompt).toContain('The final slide completes the story and ends on its takeaway')
+      expect(prompt).toContain('The final slide completes the story with its own new fact and ends on its takeaway')
       // PR #1254 review, round 3 finding 9 — a call to action never replaces the final story slide's takeaway.
-      expect(prompt).toContain('never a bare figure and never a call to action.')
+      expect(prompt).toContain('never a bare figure, never a recap of earlier slides and never a call to action.')
       expect(prompt).not.toContain('only make it a call to action')
       expect(prompt).not.toContain("call-to-action closer: a short follow")
       expect(prompt).not.toContain(REFERENCE_CTA_NARRATIVE_JOB)

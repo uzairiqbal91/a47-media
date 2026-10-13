@@ -50,6 +50,11 @@ export async function dispatchChatReel(reelId: string, step: 'find' | 'make'): P
   return dispatch([reelId], (chatReelId) => ({ chatReelId, step }))
 }
 
+/** ENG-1269 — a style-matched video's background steps: plan (research and page words), hunt (clips, a few pages per slot). */
+export async function dispatchStyledVideo(reelId: string, step: 'plan' | 'hunt' | 'make'): Promise<{ started: string[]; failed: string[] }> {
+  return dispatch([reelId], (styledReelId) => ({ styledReelId, step }))
+}
+
 /** ENG-1172 — move a hunt on in a slot of its own (a hunt with no watch-list contender searches first). */
 export async function dispatchHuntAdvance(planId: string): Promise<{ started: string[]; failed: string[] }> {
   return dispatch([planId], (huntPlanId) => ({ huntPlanId }))

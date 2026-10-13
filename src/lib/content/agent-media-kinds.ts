@@ -39,11 +39,27 @@ export const SLIDESHOW_REEL_KIND = 'slideshow_reel'
  */
 export const VIDEO_CAROUSEL_KIND = 'video_carousel'
 
-export type MadeVideoKind = typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND | typeof VIDEO_CAROUSEL_KIND
+/**
+ * ENG-1268 (V4) — a style-matched video (ENG-1264): a reel or a multi-page carousel drawn in a brand's
+ * video style kit, any page a video, a photo or text. Instagram only; approved by a person only.
+ */
+export const STYLED_VIDEO_KIND = 'styled_video'
 
-/** A finished video we MADE (a reposted clip, a slideshow, a video carousel): titled from `content`, posters its own still, approved by a person only. */
+export type MadeVideoKind = typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND | typeof VIDEO_CAROUSEL_KIND | typeof STYLED_VIDEO_KIND
+
+/** A finished video we MADE (a reposted clip, a slideshow, a video carousel, a styled video): titled from `content`, posters its own still, approved by a person only. */
 export function isMadeVideoKind(kind: unknown): kind is MadeVideoKind {
-  return kind === CLIP_REEL_KIND || kind === SLIDESHOW_REEL_KIND || kind === VIDEO_CAROUSEL_KIND
+  return kind === CLIP_REEL_KIND || kind === SLIDESHOW_REEL_KIND || kind === VIDEO_CAROUSEL_KIND || kind === STYLED_VIDEO_KIND
+}
+
+/** ENG-1268 — is this piece's `content` a style-matched video? */
+export function isStyledVideoContent(content: unknown): boolean {
+  return (content as { kind?: unknown } | null | undefined)?.kind === STYLED_VIDEO_KIND
+}
+
+/** ENG-1268 — a piece that posts to Instagram only: every other destination would drop its videos or pages. */
+export function isInstagramOnlyVideoContent(content: unknown): boolean {
+  return isVideoCarouselContent(content) || isStyledVideoContent(content)
 }
 
 /** ENG-1179 — is this piece's `content` a video carousel? */

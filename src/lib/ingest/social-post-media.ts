@@ -1262,7 +1262,8 @@ export async function fetchFacebookVideo(videoUrl: string, sink?: CostSink): Pro
 export type AcquiredSocialVideo =
   | {
       ok: true
-      platform: Exclude<WatchPlatform, 'youtube'>
+      /** YouTube only for a caller that opted in (`allowYouTube`). */
+      platform: WatchPlatform
       /** The downloaded file. The caller reads or shrinks it, then removes the directory. */
       path: string
       bytes: number
@@ -1311,6 +1312,15 @@ export interface AcquireSocialVideoOptions {
   maxBytes: number
   /** Where Apify dollars are recorded. */
   sink?: CostSink
+  /**
+   * ENG-1272 — download a YouTube video (paid, per second; at most a few minutes long). Only the
+   * style-matched clip hunt passes it: every other caller keeps watching YouTube by URL.
+   */
+  allowYouTube?: boolean
+  /** ENG-1272 — the most a YouTube download run may take (the caller's slot outlasts it). */
+  youtubeWaitMs?: number
+  /** ENG-1282 — a LONG YouTube video: the story whose moment is found in its transcript and downloaded alone. */
+  youtubeMomentFor?: string
 }
 
 /**
@@ -1319,10 +1329,24 @@ export interface AcquireSocialVideoOptions {
  * and a streaming byte cap. The caller decides what to do with the bytes (`decideVideoTransport`).
  */
 export async function acquireSocialVideo(target: WatchTarget & { ok: true }, options: AcquireSocialVideoOptions): Promise<AcquiredSocialVideo> {
-  if (target.platform === 'youtube') {
-    return { ok: false, code: 'vendor_error', reason: 'YouTube is watched by URL, not downloaded.' }
-  }
   const destPath = join(options.destDir, 'source.mp4')
+  if (target.platform === 'youtube') {
+    if (!options.allowYouTube) return { ok: false, code: 'vendor_error', reason: 'YouTube is watched by URL, not downloaded.' }
+    const fetched = options.youtubeMomentFor
+      ? await (await import('./youtube-moment')).downloadYouTubeMoment(target.url, options.youtubeMomentFor, { destPath, maxBytes: options.maxBytes, sink: options.sink, waitMs: options.youtubeWaitMs })
+      : await (await import('./youtube-clips')).downloadYouTubeClip(target.url, { destPath, maxBytes: options.maxBytes, sink: options.sink, waitMs: options.youtubeWaitMs })
+    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
+    return {
+      ok: true,
+      platform: 'youtube',
+      path: fetched.path,
+      bytes: fetched.bytes,
+      sourceUrl: target.url,
+      ...(fetched.durationSeconds != null ? { durationSeconds: fetched.durationSeconds } : {}),
+      runId: fetched.runId,
+      costUsd: fetched.costUsd,
+    }
+  }
 
   // ENG-1170 — X: free, no vendor run, so no cost to record.
   if (target.platform === 'x') {

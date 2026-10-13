@@ -12,6 +12,8 @@ import { PieceDecisionRow } from './PieceDecisionRow'
 import { PieceSources } from './PieceSources'
 import { SlideshowButton } from './SlideshowButton'
 import { VideoCarouselButton } from './VideoCarouselButton'
+import { StyledVideoReview } from './StyledVideoReview'
+import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { PieceBrandClaims } from './PieceBrandClaims'
 import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
@@ -487,6 +489,21 @@ export function ContentDetailPanel({
     onReviewChanged?.(contentOutputId, 'approved')
   }
 
+  // ENG-1271 — a style-matched video's plan was decided or its video made: read the piece again, and
+  // tell the feed only what the server says now (a plan approved is still a draft, not "Approved").
+  function refreshDetail() {
+    fetch(`/api/content-feed/${contentOutputId}/detail`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: ContentDetail | null) => {
+        if (!data) return
+        setDetail((prev) => {
+          if (prev && prev.reviewStatus !== data.reviewStatus) onReviewChanged?.(contentOutputId, data.reviewStatus)
+          return data
+        })
+      })
+      .catch(() => undefined)
+  }
+
   useEffect(() => {
     let cancelled = false
     setLoading(true)
@@ -595,7 +612,7 @@ export function ContentDetailPanel({
       <div
         className={cn(
           'flex-1 min-h-0 overflow-y-auto px-5 py-4',
-          detail && reviewAffordances(detail).awaitingDecision && 'phone-decision-bar-clearance lg:pb-4',
+          detail && reviewAffordances(detail).awaitingDecision && !isStyledVideoContent(detail.content) && 'phone-decision-bar-clearance lg:pb-4',
         )}
       >
         {loading && (
@@ -611,6 +628,7 @@ export function ContentDetailPanel({
             onEditDirtyChange={setEditDirty}
             onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
             onApproved={handleApproved}
+            onRefresh={refreshDetail}
             onRequestReject={onRequestReject}
             onApproveBlockedReasonChange={setApproveBlockedReason}
             canReview={canReview}
@@ -646,12 +664,15 @@ function DetailBody({
   onApproveBlockedReasonChange,
   canReview = true,
   viewOnly = false,
+  onRefresh,
 }: {
   detail: ContentDetail
   workspaceId: string
   onEditDirtyChange: (dirty: boolean) => void
   onContentUpdated: (content: unknown) => void
   onApproved: () => void
+  /** Read the piece again (a style-matched plan decided or its video made). */
+  onRefresh?: () => void
   onRequestReject?: (id: string) => void
   /**
    * Lift a reason the pinned bar's Approve should be blocked on, out of a format branch and into
@@ -672,6 +693,21 @@ function DetailBody({
 
   const caption = detail.carouselCopy?.caption?.trim()
   const slides = detail.carouselCopy?.slides ?? []
+
+  // ENG-1271 — a style-matched video (its plan, then the video) is reviewed on its own card.
+  if (isStyledVideoContent(detail.content)) {
+    return (
+      <StyledVideoReview
+        pieceId={detail.id}
+        reviewStatus={detail.reviewStatus}
+        content={detail.content as Parameters<typeof StyledVideoReview>[0]['content']}
+        canReview={canReview && !viewOnly}
+        onApproved={onApproved}
+        onPlanChanged={onRefresh ?? (() => undefined)}
+        onRequestReject={onRequestReject}
+      />
+    )
+  }
 
   // ENG-1179 — a video carousel is reviewed as a video (a person watches it before Approve), then
   // its slides, in posting order. Its slides come from its carousel (ENG-1215: approved with it when still waiting).

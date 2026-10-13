@@ -8,6 +8,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const m = vi.hoisted(() => ({
   rows: {} as Record<string, Record<string, unknown> | null>,
   existing: false,
+  /** ENG-1290 — a morning reel was made (and paid) from the clip. */
+  reelPaid: false,
   create: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, contentOutputId: 'vc-1', runId: 'run-1' })),
   store: vi.fn(async () => ({ videoUrl: 'https://cdn/feed.mp4', thumbnailUrl: 'https://cdn/feed.png', storagePath: 'p', thumbnailPath: 't', storageProvider: 'supabase' })),
   delStored: vi.fn(async () => ({ ok: true })),
@@ -24,6 +26,10 @@ vi.mock('../candidate-store', () => ({ getCandidate: async () => cand.value }))
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: vi.fn(async () => undefined) }))
 vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { groundHex: '#101820', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }) }))
 vi.mock('../reel-style-store', () => ({ resolveReelStyle: async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: null, styleId: null, name: 'H' }) }))
+const kitPage = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ seconds: 20, warnings: [], drawn: {} })))
+vi.mock('../kit-video-page', () => ({ renderKitVideoPage: kitPage }))
+const billing = vi.hoisted(() => ({ gate: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ run: true, billing: { payer: 'client-1' } })), charge: vi.fn(async (..._a: unknown[]) => ({ status: 'ok', cents: 55 })) }))
+vi.mock('@/lib/usage/workspace-billing', () => ({ backgroundWorkGate: billing.gate, chargeBackgroundWork: billing.charge }))
 
 import { feedCropArgs, makeVideoCarousel, makeVideoCarouselFromCandidate, reelCreditLines, videoCarouselCaption, videoCarouselRefusal } from '../video-carousel'
 
@@ -39,7 +45,7 @@ const REEL = {
 
 function service() {
   return {
-    from: () => {
+    from: (table: string) => {
       let id = ''
       const chain: Record<string, unknown> = {}
       chain.select = () => chain
@@ -47,7 +53,7 @@ function service() {
       chain.maybeSingle = async () => ({ data: m.rows[id] ?? null, error: null })
       chain.neq = () => chain
       chain.limit = () => chain
-      chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: m.existing ? [{ id: 'old' }] : [], error: null })
+      chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: (table === 'editorial_reels' ? m.reelPaid : m.existing) ? [{ id: 'old' }] : [], error: null })
       return chain
     },
     storage: { from: () => ({ download: async () => ({ data: new Blob([new Uint8Array([1, 2, 3])]), error: null }) }) },
@@ -58,6 +64,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   m.rows = { 'car-1': { ...CAROUSEL }, 'reel-1': { ...REEL } }
   m.existing = false
+  m.reelPaid = false
 })
 
 describe('pure parts', () => {
@@ -157,6 +164,50 @@ describe('ENG-1198 — from the morning\'s paired clip', () => {
       caption: 'Garden reopens this weekend.\n\n🎥 @lovindubai on Instagram', footage: { source_post_url: 'https://www.instagram.com/reel/x/', owner_handle: 'lovindubai' },
     })
     expect(m.cost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ planItemId: 'item-1', operation: 'morning_video_carousel_compose' }))
+  })
+
+  it('ENG-1290 — with the video styles on: slide 1 drawn as a 4:5 page of the carousel style (no feed cut), charged 55¢ once saved; free when its reel already paid', async () => {
+    m.rows['car-1'] = { ...CAROUSEL, carousel_copy: { caption: 'Garden reopens this weekend.', slides: [{ content: { headline: 'Miracle Garden is back' } }] } }
+    cand.value = {
+      id: 'cand-9', client_workspace_id: 'ws-1', account: '@lovindubai', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/',
+      window_start: 4, window_end: 24, source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4',
+      analysis: { keepClear: [], ownLogoCorners: [], clutter: [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }] },
+    }
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      m.probe.mockResolvedValueOnce({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true }).mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1350, hasAudio: true })
+      const render = vi.fn(async () => ({}))
+      const run = vi.fn(async () => undefined)
+      expect(await makeVideoCarouselFromCandidate(service(), params, { render: render as never, run })).toEqual({ ok: true, contentOutputId: 'vc-1' })
+      expect(render).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+      const page = (kitPage.mock.calls[0] as unknown[])[0] as Record<string, any>
+      expect(page).toMatchObject({ format: 'carousel', text: { headline: 'Miracle Garden is back', page: { index: 1, total: 3 } } })
+      expect(page.clips[0]).toMatchObject({ startSeconds: 4, endSeconds: 24, clean: { x: 0, y: 0, width: 1080, height: 1632 } })
+      expect(billing.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55, kind: 'reel', dedupeKey: 'video-carousel:car-1:cand-9' }))
+
+      // Its reel already paid for this clip: no gate, no charge.
+      billing.charge.mockClear(); billing.gate.mockClear()
+      m.reelPaid = true
+      m.probe.mockResolvedValueOnce({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true }).mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1350, hasAudio: true })
+      expect((await makeVideoCarouselFromCandidate(service(), params, { render: render as never, run })).ok).toBe(true)
+      expect(billing.gate).not.toHaveBeenCalled()
+      expect(billing.charge).not.toHaveBeenCalled()
+
+      // Out of usage: refused before any work; a failed save is never charged.
+      m.reelPaid = false
+      billing.gate.mockResolvedValueOnce({ run: false, message: 'Paused: out of usage.' })
+      m.probe.mockResolvedValueOnce({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+      kitPage.mockClear()
+      expect(await makeVideoCarouselFromCandidate(service(), params, { render: render as never, run })).toEqual({ ok: false, reason: 'Paused: out of usage.' })
+      expect(kitPage).not.toHaveBeenCalled()
+      m.create.mockResolvedValueOnce({ ok: false })
+      m.probe.mockResolvedValueOnce({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true }).mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1350, hasAudio: true })
+      expect((await makeVideoCarouselFromCandidate(service(), params, { render: render as never, run })).ok).toBe(false)
+      expect(billing.charge).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
   })
 
   it('review: no time left in the slot — nothing is rendered past the route\'s limit', async () => {

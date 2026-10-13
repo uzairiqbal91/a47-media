@@ -1,0 +1,265 @@
+/**
+ * ENG-1267 (V3) — put footage into a kit page (`render-kit-page.ts`): one or more clips, each cropped
+ * to its clutter-free area at the media box's shape, joined, laid on a black canvas at the box, the
+ * A47-style still in its box, the page PNG on top, then subtitles in the lower part of the media box.
+ * Photo and text pages become a still image.
+ *
+ * New functions on purpose (devil review, 13 Oct): the morning reel compositor and its crop rules
+ * (ENG-1173 bands) are untouched. Same binary, frame rate, codec settings and size cap as reels.
+ */
+import { execFile } from 'node:child_process'
+import { stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+import sharp from 'sharp'
+
+import { BITRATE_CEILING, LONG_WINDOW_SECONDS } from './compose-brand-reel'
+import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath } from './compose-seventy-thirty'
+import type { ReelBrandColors } from './render-brand-reel-overlay'
+import type { PixelBox } from './render-kit-page'
+import { REEL_MAX_OUTPUT_BYTES } from './reel-geometry'
+import { buildSubtitleTrack, type SpokenWord } from './reel-subtitles'
+import type { RecipeColour, ReelStyleRecipe } from './reel-style-recipe'
+import type { VideoKit } from './video-kit'
+
+const execFileAsync = promisify(execFile)
+/** As reels: the sound fades over the last quarter second, so a cut never ends on a click. */
+const AUDIO_FADE_SECONDS = 0.25
+
+/** A rectangle of the SOURCE frame, in its pixels. */
+export interface SourceRect { x: number; y: number; width: number; height: number }
+
+/**
+ * The crop for a box: the largest rectangle of the box's shape inside the clean area (the part with
+ * no burned-in captions, logos, score bugs or timing towers), centred on the focus point and kept
+ * inside the clean area; `zoom` < 1 tightens it. Even sizes, as the encoder needs. PURE.
+ */
+export function cropForBox(clean: SourceRect, focus: { x: number; y: number }, box: { width: number; height: number }, zoom = 1): SourceRect {
+  const aspect = box.width / box.height
+  const z = Math.min(1, Math.max(0.3, zoom))
+  const width = Math.min(clean.width, clean.height * aspect) * z
+  const height = width / aspect
+  const x = Math.min(Math.max(focus.x - width / 2, clean.x), clean.x + clean.width - width)
+  const y = Math.min(Math.max(focus.y - height / 2, clean.y), clean.y + clean.height - height)
+  const size = (v: number) => Math.max(2, Math.floor(v / 2) * 2)
+  const w = size(width)
+  const h = size(height)
+  // Positions round down to even and are pulled back inside the clean area after rounding.
+  // Even positions never below the clean area's edge (ffmpeg rounds an odd x/y DOWN on yuv420, into the excluded part).
+  const evenUp = (v: number) => Math.ceil(v / 2) * 2
+  const px = Math.max(evenUp(clean.x), Math.min(Math.floor(x / 2) * 2, Math.floor((clean.x + clean.width - w) / 2) * 2))
+  const py = Math.max(evenUp(clean.y), Math.min(Math.floor(y / 2) * 2, Math.floor((clean.y + clean.height - h) / 2) * 2))
+  return { x: Math.max(0, px), y: Math.max(0, py), width: w, height: h }
+}
+
+export interface KitClipSegment {
+  path: string
+  startSeconds: number
+  endSeconds: number
+  crop: SourceRect
+  hasAudio: boolean
+}
+
+export interface KitVideoArgsParams {
+  canvas: { width: number; height: number }
+  mediaBox: PixelBox
+  segments: KitClipSegment[]
+  pagePath: string
+  still?: { path: string; box: PixelBox } | null
+  subtitles?: { listPath: string; y: number } | null
+  outPath: string
+}
+
+/** Total seconds of the joined segments. PURE. */
+export function segmentsSeconds(segments: readonly KitClipSegment[]): number {
+  return segments.reduce((sum, s) => sum + Math.max(0, s.endSeconds - s.startSeconds), 0)
+}
+
+/** The full ffmpeg argv for a video page or a reel. PURE — no filesystem, no process. */
+export function buildKitVideoArgs(params: KitVideoArgsParams): string[] {
+  const { canvas, mediaBox: box, segments } = params
+  if (!segments.length) throw new ComposeError('A video page needs at least one clip.')
+  const bad = segments.findIndex((s) => !(s.endSeconds - s.startSeconds > 0.2))
+  if (bad >= 0) throw new ComposeError(`Clip ${bad + 1} has no length (it ends before it starts).`)
+  const total = segmentsSeconds(segments)
+  const inputs: string[] = []
+  const steps: string[] = []
+  segments.forEach((s, i) => {
+    inputs.push('-ss', s.startSeconds.toFixed(3), '-t', (s.endSeconds - s.startSeconds).toFixed(3), '-i', s.path)
+    const c = s.crop
+    steps.push(`[${i}:v]crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`)
+  })
+  let next = segments.length
+  segments.forEach((s, i) => {
+    if (s.hasAudio) {
+      steps.push(`[${i}:a]aresample=44100,aformat=sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`)
+    } else {
+      // A silent clip still needs a sound track for the join.
+      inputs.push('-f', 'lavfi', '-t', (s.endSeconds - s.startSeconds).toFixed(3), '-i', 'anullsrc=r=44100:cl=stereo')
+      steps.push(`[${next}:a]aformat=sample_rates=44100:channel_layouts=stereo[a${i}]`)
+      next += 1
+    }
+  })
+  steps.push(`${segments.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${segments.length}:v=1:a=1[mv][ma]`)
+  steps.push(`color=c=black:s=${canvas.width}x${canvas.height}:r=${OUTPUT_FPS}:d=${total.toFixed(3)}[bg]`)
+  steps.push(`[bg][mv]overlay=${box.x}:${box.y}:eof_action=pass:format=auto[b0]`)
+  let layer = 'b0'
+  if (params.still) {
+    inputs.push('-loop', '1', '-i', params.still.path)
+    steps.push(`[${layer}][${next}:v]overlay=${params.still.box.x}:${params.still.box.y}:eof_action=repeat:format=auto:shortest=1[b1]`)
+    layer = 'b1'
+    next += 1
+  }
+  inputs.push('-loop', '1', '-i', params.pagePath)
+  steps.push(`[${layer}][${next}:v]overlay=0:0:eof_action=repeat:format=auto:shortest=1[paged]`)
+  layer = 'paged'
+  next += 1
+  if (params.subtitles) {
+    inputs.push('-f', 'concat', '-safe', '0', '-i', params.subtitles.listPath)
+    steps.push(`[${next}:v]format=rgba,setpts=PTS-STARTPTS[subs]`)
+    steps.push(`[${layer}][subs]overlay=0:${Math.round(params.subtitles.y)}:eof_action=pass:format=auto[subbed]`)
+    layer = 'subbed'
+    next += 1
+  }
+  steps.push(`[${layer}]format=yuv420p,setsar=1[v]`)
+  const fadeAt = Math.max(0, total - AUDIO_FADE_SECONDS)
+  steps.push(`[ma]afade=t=out:st=${fadeAt.toFixed(3)}:d=${AUDIO_FADE_SECONDS}[a]`)
+  const ceiling = total > LONG_WINDOW_SECONDS ? BITRATE_CEILING.long : BITRATE_CEILING.normal
+  return [
+    '-hide_banner', '-nostdin', '-y',
+    ...inputs,
+    '-filter_complex', steps.join(';'),
+    '-map', '[v]', '-map', '[a]',
+    '-t', total.toFixed(3),
+    '-r', String(OUTPUT_FPS),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+    '-maxrate', ceiling.max, '-bufsize', ceiling.buf,
+    '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '128k', '-ar', '44100',
+    '-movflags', '+faststart',
+    params.outPath,
+  ]
+}
+
+/** The kit's subtitles in the reel subtitle drawer's terms (colours as brand roles). PURE. */
+export function kitSubtitleRecipe(subs: VideoKit['subtitles']): ReelStyleRecipe['subtitles'] {
+  const role = (c: string, fallback: RecipeColour): RecipeColour => (['accent', 'ground', 'ink', 'white', 'black'] as string[]).includes(c) ? c as RecipeColour : fallback
+  return { show: subs.show, style: subs.style, box: subs.box, highlight: role(subs.highlight, 'accent'), case: subs.case }
+}
+
+/**
+ * What subtitles must stay clear of: everything above and below the media box (so they sit on the
+ * footage), and the page's own words. The reel subtitle band search also keeps them inside the safe
+ * zone (clear of Instagram's caption and buttons). PURE.
+ */
+export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textBoxes: readonly PixelBox[]): { boxes: PixelBox[]; bands: Array<{ top: number; bottom: number }> } {
+  const bands: Array<{ top: number; bottom: number }> = []
+  if (mediaBox.y > 0) bands.push({ top: 0, bottom: mediaBox.y })
+  if (mediaBox.y + mediaBox.height < canvasHeight) bands.push({ top: mediaBox.y + mediaBox.height, bottom: canvasHeight })
+  return { boxes: [...textBoxes], bands }
+}
+
+/**
+ * The subtitle track for what is said in the joined clips (word times from the joined start): the reel
+ * subtitle builder (cues, one-at-a-time drawing, ffconcat track) with the kit's on/off, style, box,
+ * highlight role and case, at the kit's own size and words per cue (ENG-1280). Null when there is
+ * nothing to say, subtitles are off, or no clear band exists.
+ */
+export async function kitSubtitleTrack(params: {
+  words: readonly SpokenWord[]
+  sentenceEnds?: readonly number[]
+  subtitles: VideoKit['subtitles']
+  colours: ReelBrandColors
+  mediaBox: PixelBox
+  canvasHeight: number
+  textBoxes: readonly PixelBox[]
+  durationSeconds: number
+  workDir: string
+}): Promise<{ listPath: string; y: number } | null> {
+  if (!params.subtitles.show || !params.words.length) return null
+  const track = await buildSubtitleTrack({
+    words: params.words,
+    sentenceEnds: params.sentenceEnds,
+    recipe: kitSubtitleRecipe(params.subtitles),
+    colors: params.colours,
+    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes),
+    durationSeconds: params.durationSeconds,
+    workDir: params.workDir,
+    // ENG-1280 — the style's own size and words per cue (canvas px; every canvas is 1080 wide like the reel frame).
+    metrics: { fontPx: params.subtitles.sizePx, maxCueWords: params.subtitles.wordsPerCue },
+  })
+  return track.listPath ? { listPath: track.listPath, y: track.y } : null
+}
+
+export interface ComposeKitVideoParams {
+  canvas: { width: number; height: number }
+  pagePng: Buffer
+  mediaBox: PixelBox
+  segments: KitClipSegment[]
+  /** The still picture and its box (A47 News reel top photo), any size: it is cropped to fill the box. */
+  still?: { image: Buffer; box: PixelBox; focus?: { x: number; y: number } } | null
+  subtitles?: { words: readonly SpokenWord[]; sentenceEnds?: readonly number[]; kit: VideoKit['subtitles']; colours: ReelBrandColors } | null
+  /** The page's word boxes (`renderKitPage().textBoxes`): subtitles never cover them. */
+  textBoxes?: readonly PixelBox[]
+  outPath: string
+  workDir: string
+  timeoutMs?: number
+}
+
+/** Fill a box with a picture, cropped around its focus (fractions of the picture), as a PNG. */
+export async function fillBox(image: Buffer, box: { width: number; height: number }, focus = { x: 0.5, y: 0.45 }): Promise<Buffer> {
+  // Rotate by EXIF FIRST and measure the upright picture (metadata() reports the stored, unrotated size).
+  const upright = await sharp(image).rotate().toBuffer({ resolveWithObject: true })
+  const w = upright.info.width
+  const h = upright.info.height
+  const crop = cropForBox({ x: 0, y: 0, width: w, height: h }, { x: focus.x * w, y: focus.y * h }, box)
+  return sharp(upright.data).extract({ left: crop.x, top: crop.y, width: Math.min(crop.width, w - crop.x), height: Math.min(crop.height, h - crop.y) }).resize(box.width, box.height).png().toBuffer()
+}
+
+/** Make a video page or reel. Throws ComposeError when ffmpeg fails or the file is over the size cap. */
+export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ seconds: number; bytes: number }> {
+  const ffmpeg = ffmpegBinaryPath()
+  if (!ffmpeg) throw new ComposeError('ffmpeg is not available on this server.')
+  const pagePath = join(params.workDir, 'kit-page.png')
+  await writeFile(pagePath, params.pagePng)
+  let still: KitVideoArgsParams['still'] = null
+  if (params.still) {
+    const stillPath = join(params.workDir, 'kit-still.png')
+    await writeFile(stillPath, await fillBox(params.still.image, params.still.box, params.still.focus))
+    still = { path: stillPath, box: params.still.box }
+  }
+  const seconds = segmentsSeconds(params.segments)
+  const subtitles = params.subtitles
+    ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], durationSeconds: seconds, workDir: params.workDir })
+    : null
+  const args = buildKitVideoArgs({ canvas: params.canvas, mediaBox: params.mediaBox, segments: params.segments, pagePath, still, subtitles, outPath: params.outPath })
+  try {
+    await execFileAsync(ffmpeg, args, { timeout: params.timeoutMs ?? FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })
+  } catch (error) {
+    const stderr = (error as { stderr?: string }).stderr ?? ''
+    throw new ComposeError(`The video page could not be made: ${stderr.split('\n').filter(Boolean).slice(-3).join(' ') || (error as Error).message}`)
+  }
+  const { size } = await stat(params.outPath)
+  if (size > REEL_MAX_OUTPUT_BYTES) throw new ComposeError(`The video page is ${(size / 1e6).toFixed(1)} MB, over the ${(REEL_MAX_OUTPUT_BYTES / 1e6).toFixed(0)} MB limit.`)
+  return { seconds, bytes: size }
+}
+
+/** A photo page (picture filling the media box under the page) or a text page, as a JPEG. */
+export async function composeKitStill(params: {
+  canvas: { width: number; height: number }
+  pagePng: Buffer
+  mediaBox?: PixelBox | null
+  photo?: { image: Buffer; focus?: { x: number; y: number } } | null
+}): Promise<Buffer> {
+  if (params.photo && !params.mediaBox) throw new ComposeError('This page has no picture box, so the photo cannot be placed.')
+  const layers: sharp.OverlayOptions[] = []
+  if (params.photo && params.mediaBox) {
+    layers.push({ input: await fillBox(params.photo.image, params.mediaBox, params.photo.focus), left: params.mediaBox.x, top: params.mediaBox.y })
+  }
+  layers.push({ input: params.pagePng, left: 0, top: 0 })
+  return sharp({ create: { width: params.canvas.width, height: params.canvas.height, channels: 3, background: '#000000' } })
+    .composite(layers)
+    .jpeg({ quality: 90, mozjpeg: true })
+    .toBuffer()
+}

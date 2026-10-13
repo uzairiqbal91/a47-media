@@ -8,6 +8,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
+import { styledVideoEnabled } from '@/lib/agent/styled-video-flag'
 import { INTERVIEW_TRANSCRIPT_PREFIX } from '@/lib/agent/clarifying-questions'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
@@ -42,6 +43,11 @@ export async function executeMakeReel(
   deps: { dispatch?: typeof dispatchChatReel } = {},
 ): Promise<ToolResult> {
   if (!chatReelsEnabled()) return { success: false, error: 'Making reels in chat is not switched on yet.' }
+  // ENG-1269 — with style-matched videos switched on, every chat reel is planned and made in the brand's video style.
+  if (styledVideoEnabled()) {
+    const { executeMakeStyledVideo } = await import('./make-styled-video')
+    return executeMakeStyledVideo(args, scope, service, providerIdempotencyKey, conversationId, taskId)
+  }
   // A one-story "roundup" is a single reel about that story.
   const loneStory = Array.isArray(args.stories) && args.stories.length === 1 && typeof args.stories[0] === 'string' ? (args.stories[0] as string).trim() : ''
   const story = typeof args.story === 'string' && args.story.trim() ? args.story.trim() : loneStory
@@ -56,31 +62,9 @@ export async function executeMakeReel(
   const askingRoundup = Array.isArray(args.stories) && args.stories.length >= 2
   // A roundup searches each story itself: no link of this message is pressed on it (review of #1592).
   const turnLinks = turn && !askingRoundup ? pastedVideoLinks(turn.message) : []
-  const offeredKey = offeredUrl ? postKey(offeredUrl) : null
-  const named = turnLinks.find((link) => offeredKey !== null && postKey(link) === offeredKey) ?? null
-  // Each link of this message makes one reel: a second call in the same turn ("a reel from this link,
-  // and another about the Metro story") gets the next unused link, or none and is searched (review of #1592).
-  const unused = !named && !offeredUrl && turnLinks.length > 0 && turn
-    ? await firstUnusedTurnLink(service, conversationId, turn.createdAt, turnLinks)
-    : null
-  let postUrl: string | null
-  if (named || unused) {
-    // A link in this message is the source, whatever the model passed. Never a search.
-    postUrl = named ?? unused
-  } else if (offeredUrl && turnLinks.length > 0) {
-    // The model named a link that is not in this message: the message's own link wins.
-    postUrl = turnLinks[0]
-  } else if (offeredUrl && await operatorPasted(service, conversationId, offeredUrl)) {
-    // A link the operator pasted EARLIER, and none in this message: used only once they answered our
-    // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
-    // An unreadable turn (no task row) asks too: never fails open.
-    const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
-    if (!answered) return { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl) }
-    postUrl = offeredUrl
-  } else {
-    // A link nobody pasted (staging, 9 Oct: an Instagram link nobody gave) is ignored: the story is searched.
-    postUrl = null
-  }
+  const choice = await chooseTurnLink(service, { offeredUrl, turn, turnLinks, conversationId, taskId })
+  if ('refusal' in choice) return choice.refusal
+  const postUrl = choice.postUrl
   const style = typeof args.style === 'string' && args.style.trim() ? args.style.trim() : null
   // ENG-1183 — a roundup: the operator chose "one roundup reel" for several stories.
   const stories = Array.isArray(args.stories) ? (args.stories as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim() !== '').map((s) => s.trim()) : []
@@ -287,20 +271,71 @@ export function choseEarlierVideo(content: unknown): boolean {
   })
 }
 
+/**
+ * ENG-1236 — the video link one make_reel call uses: a link of the operator's own message (the one the
+ * model named, else the first no reel of this turn has taken), or one they pasted EARLIER once they
+ * answered our question about it; never a link nobody pasted. Null = search for a clip.
+ */
+export async function chooseTurnLink(
+  service: SupabaseClient,
+  input: { offeredUrl: string | null; turn: { createdAt: string | null } | null; turnLinks: readonly string[]; conversationId: string | null; taskId?: string | null },
+): Promise<{ postUrl: string | null } | { refusal: ToolResult }> {
+  const { offeredUrl, turn, turnLinks, conversationId, taskId } = input
+  const offeredKey = offeredUrl ? postKey(offeredUrl) : null
+  const named = turnLinks.find((link) => offeredKey !== null && postKey(link) === offeredKey) ?? null
+  // Each link of this message makes one reel: a second call in the same turn ("a reel from this link,
+  // and another about the Metro story") gets the next unused link, or none and is searched (review of #1592).
+  const unused = !named && !offeredUrl && turnLinks.length > 0 && turn
+    ? await firstUnusedTurnLink(service, conversationId, turn.createdAt, turnLinks)
+    : null
+  let postUrl: string | null
+  if (named || unused) {
+    // A link in this message is the source, whatever the model passed. Never a search.
+    postUrl = named ?? unused
+  } else if (offeredUrl && turnLinks.length > 0) {
+    // The model named a link that is not in this message: the message's own link wins.
+    postUrl = turnLinks[0]
+  } else if (offeredUrl && await operatorPasted(service, conversationId, offeredUrl)) {
+    // A link the operator pasted EARLIER, and none in this message: used only once they answered our
+    // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
+    // An unreadable turn (no task row) asks too: never fails open.
+    const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
+    if (!answered) return { refusal: { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl) } }
+    postUrl = offeredUrl
+  } else {
+    // A link nobody pasted (staging, 9 Oct: an Instagram link nobody gave) is ignored: the story is searched.
+    postUrl = null
+  }
+  return { postUrl }
+}
+
 /** ENG-1236 — the first of this message's links no reel of this turn has taken yet, or null. */
 export async function firstUnusedTurnLink(service: SupabaseClient, conversationId: string | null, since: string | null, links: readonly string[]): Promise<string | null> {
-  if (!conversationId || !since) return links[0] ?? null
+  return (await unusedTurnLinks(service, conversationId, since, links))[0] ?? null
+}
+
+/**
+ * This message's links no video of this turn has taken yet, in order (ENG-1269: a style-matched
+ * carousel takes all of them, one per story page). Unreadable: all of them (the operator's own).
+ */
+export async function unusedTurnLinks(service: SupabaseClient, conversationId: string | null, since: string | null, links: readonly string[]): Promise<string[]> {
+  if (!conversationId || !since) return [...links]
   const { data, error } = await service
     .from('editorial_reels')
-    .select('chat_request')
+    .select('chat_request, styled')
     .eq('conversation_id', conversationId)
     .gte('created_at', since)
-  // Unreadable: the first link (the operator's own), never a search.
-  if (error || !Array.isArray(data)) return links[0] ?? null
-  const used = new Set((data as Array<{ chat_request?: { postUrl?: unknown } | null }>)
-    .map((row) => (typeof row.chat_request?.postUrl === 'string' ? postKey(row.chat_request.postUrl) : null))
-    .filter((k): k is string => Boolean(k)))
-  return links.find((link) => !used.has(postKey(link) ?? '')) ?? null
+  if (error || !Array.isArray(data)) return [...links]
+  const used = new Set<string>()
+  for (const row of data as Array<{ chat_request?: { postUrl?: unknown } | null; styled?: { pastedUrls?: unknown; referenceUrl?: unknown } | null }>) {
+    // V11 — a reference (the look to copy) is taken too: never footage for another video of this turn.
+    const taken = [row.chat_request?.postUrl, row.styled?.referenceUrl, ...(Array.isArray(row.styled?.pastedUrls) ? row.styled.pastedUrls : [])]
+    for (const url of taken) {
+      const key = typeof url === 'string' ? postKey(url) : null
+      if (key) used.add(key)
+    }
+  }
+  return links.filter((link) => !used.has(postKey(link) ?? ''))
 }
 
 /** The part of a post link that names the post (its path), lower-cased, for matching what was pasted. PURE. */
@@ -336,6 +371,9 @@ export async function operatorPasted(service: SupabaseClient, conversationId: st
 export function chatReelStep(row: { status: string; chat_stage: string | null }): string {
   if (row.status === 'ready') return 'ready'
   if (row.status === 'failed' || row.status === 'skipped') return 'failed'
+  // ENG-1269 — a style-matched video's plan.
+  if (row.chat_stage === 'planning') return 'planning: researching the stories and finding a clip for each page'
+  if (row.chat_stage === 'plan_ready') return 'waiting for a person to check and approve the plan in this chat'
   return row.chat_stage === 'making' ? 'making the video' : 'finding a clip'
 }
 

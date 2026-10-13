@@ -95,6 +95,13 @@ export interface CreateReelOutputParams {
   /** ENG-1179 — a video carousel: the carousel and the reel it was made from, and the carousel's slide images. */
   videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
   imageUrls?: string[] | null
+  /**
+   * ENG-1269 — a style-matched video's own `content` (`styled-video.ts`), written as given instead of
+   * the clip reel shape; with `videoUrl` empty the piece is a PLAN still being checked, not a video.
+   */
+  contentOverride?: Record<string, unknown> | null
+  /** ENG-1269 — a styled video's plan is a `draft` (out of the review queue) until its video is made. */
+  reviewStatus?: 'draft' | 'pending_review'
   /** ENG-1179 — the carousel's copy, so every carousel publish check runs on a video carousel too. */
   carouselCopy?: unknown
 }
@@ -226,7 +233,7 @@ export async function createClipReelContentOutput(
     console.warn(`[clip-reel] creating a reel output with NO voice pin: ${anchors.lensReason}`)
   }
 
-  const content = buildReelContent(params)
+  const content = params.contentOverride ?? buildReelContent(params)
   const sources = params.sources ?? []
   // Sources exist but are all social → `factual_unverified`, which BLOCKS. Never `creative`: that
   // is the fail-open direction and it is what a bare `hasNonSocialSource` boolean produced.
@@ -275,15 +282,16 @@ export async function createClipReelContentOutput(
       lens_version_id: anchors.lensVersionId,
       content,
       // The registry's Instagram/reel validator reads exactly these two fields.
-      video_url: params.videoUrl,
-      video_status: 'completed',
+      video_url: params.videoUrl || null,
+      // ENG-1269 — a styled video's plan has no video yet: it is not offered anywhere to post.
+      video_status: params.videoUrl ? 'completed' : 'processing',
       // ENG-1179 — a video carousel's slides 2+ (the publisher sends the video first, then these).
       ...(params.imageUrls?.length ? { generated_image_urls: params.imageUrls } : {}),
       ...(params.carouselCopy ? { carousel_copy: params.carouselCopy } : {}),
       sources,
       research_derived: sources.length > 0,
       content_class: contentClass,
-      review_status: 'pending_review',
+      review_status: params.reviewStatus ?? 'pending_review',
       is_current: true,
       ...(params.language ? { language: params.language } : {}),
     })

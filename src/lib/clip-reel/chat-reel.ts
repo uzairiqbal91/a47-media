@@ -26,6 +26,7 @@ import { readGuidelineGuardrails } from '@/lib/editorial/morning-pack-loader'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { credibleTopUp, rankTopUps } from '@/lib/editorial/video-topup'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
 import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
@@ -103,13 +104,156 @@ export function chatShortlist(found: readonly FoundVideo[], blocked: ReadonlySet
   return rankTopUps(found.filter((video) => credibleTopUp(video, blocked))).slice(0, SHORTLIST)
 }
 
-interface Watched {
-  video: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }
+export interface Watched {
+  video: { postUrl: string; account: string; platform: ClipPlatform; caption: string }
   fitScore: number
   kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
   probed: { durationSeconds: number; width: number; height: number }
   window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
   analysis: Record<string, unknown>
+  /** ENG-1269 — the downloaded file (deleted with the job's work dirs) and the window on ITS timeline, for a second look before cleanup. */
+  local: { path: string; window: { startSeconds: number; endSeconds: number } }
+}
+
+/** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
+export type ClipPlatform = ReelSourcePlatform | 'youtube'
+
+export interface ChatCandidate {
+  postUrl: string
+  account: string
+  platform: ClipPlatform
+  caption: string
+  /** ENG-1282 — a long YouTube video: only the moment that tells the story is downloaded. */
+  long?: boolean
+}
+
+/** What watching a candidate needs from its job: the row, the costs and reasons it adds to, and its clock. */
+export interface WatchContext {
+  service: SupabaseClient
+  reelId: string
+  workspaceId: string
+  requestedBy: string
+  sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }
+  blocked: ReadonlySet<string>
+  brief: BrandFitBrief
+  costRefs: ReelCostRef[]
+  reasons: string[]
+  /** ENG-1230 — the clips judged not to fit, and those too large to store: the summary names the true cause. */
+  brandRejected: Set<string>
+  tooLarge: Set<string>
+  workDirs: string[]
+  timeLeft: () => number
+  /** ENG-1272 — a YouTube clip may be downloaded (paid): only the style-matched video's hunt. */
+  allowYouTube?: boolean
+}
+
+/**
+ * Download, probe, check the never-repost list, WATCH (brand fit and clutter plan), look again for
+ * added text, and keep one candidate clip. Null (with the reason in `ctx.reasons`) when it cannot be
+ * used. Shared by the chat reel's find step and the style-matched video's clip hunt (ENG-1269).
+ */
+export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> {
+  const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
+  const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
+  const target = classifyReelSourceUrl(candidate.postUrl)
+  if (!target.ok || !(isReelPlatform(target.platform) || (ctx.allowYouTube && target.platform === 'youtube'))) return null
+  // A clip is only started with room to download, watch and keep it inside the slot. A YouTube run
+  // is paid and waited for: it needs 90 s more, so its wait ends with room left to watch the clip.
+  const youtube = target.platform === 'youtube'
+  // ENG-1282 — a long video's moment (transcript, pick, cut) needs its own time before the watch.
+  const long = youtube && candidate.long
+  if (long && !story) { reasons.push(`${candidate.account || 'A clip'}: a long video is only cut for a story.`); return null }
+  if (timeLeft() < (long ? 120_000 + YOUTUBE_MOMENT_MIN_MS : youtube ? 210_000 : 120_000)) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
+  const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
+  workDirs.push(workDir)
+  const acquired = await acquireSocialVideo(target, {
+    destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, allowYouTube: ctx.allowYouTube,
+    ...(youtube ? { youtubeWaitMs: timeLeft() - 120_000 } : {}),
+    ...(youtube && candidate.long && story ? { youtubeMomentFor: story } : {}),
+  })
+    .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
+  if (target.platform !== 'x') costRefs.push(apifyRef(acquired))
+  // ENG-1282 — a long video's reason says which step failed (its transcript, the pick, the cut).
+  if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: ${long && acquired.reason ? acquired.reason : 'it could not be downloaded.'}`); return null }
+  const probed = await probeMedia(acquired.path)
+  if (probed.durationSeconds == null || probed.width == null || probed.height == null || !probed.hasAudio) { reasons.push(`${candidate.account}: no usable video with sound.`); return null }
+  if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS || probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) { reasons.push(`${candidate.account}: too long or too short.`); return null }
+  // A pasted link is credited to the creator the platform names.
+  const account = candidate.account || acquired.authorHandle || ''
+  if (!account) { reasons.push('The video\'s creator could not be named, so it cannot be credited.'); return null }
+  // A pasted link too: an account on the never-repost list is never reposted — the link's
+  // account (often a reposter) AND the creator the platform names.
+  // A YouTube channel is blocked by its handle on any platform (the never-repost list has no YouTube of its own).
+  const blockedOn = (handle: string) => (candidate.platform === 'youtube'
+    ? ['instagram', 'tiktok', 'x', 'youtube'].some((p) => blocked.has(neverRepostKey(p, handle)))
+    : blocked.has(neverRepostKey(candidate.platform, handle)))
+  const blockedHandle = [candidate.account, acquired.authorHandle ?? ''].find((handle) => handle && blockedOn(handle))
+  if (blockedHandle) { reasons.push(`${blockedHandle} is on your never-repost list.`); return null }
+  const watched = await watchReel({
+    service,
+    workspaceId: reel.client_workspace_id,
+    actorUserId: reel.requested_by,
+    videoPath: acquired.path,
+    durationSeconds: probed.durationSeconds,
+    bytes: acquired.bytes,
+    account,
+    platform: candidate.platform,
+    caption: acquired.caption ?? candidate.caption,
+    seedTranscript: acquired.seedTranscript ?? null,
+    // A searched clip must show the story asked for and fit the brand's beat; a pasted one was
+    // chosen by the operator: only the hard rules and the brand's red lines (Andre, 10 Oct).
+    brandFit: operatorChose ? { ...brief, operatorChose: true } : story ? { ...brief, story } : brief,
+    mayRetry: () => timeLeft() > 100_000,
+    attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
+  })
+  costRefs.push(...watched.costRefs)
+  // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
+  if (watched.held) { reasons.push(`${account}: ${watched.held}`); return null }
+  if (!watched.analysis || !watched.fit) { reasons.push(`${account}: it could not be watched.`); return null }
+  if (!watched.fit.fits) { brandRejected.add(candidate.postUrl); reasons.push(`${account}: ${watched.fit.reason}`); return null }
+  let analysis: Record<string, unknown> = { ...watched.analysis }
+  let window = watched.window
+  // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
+  // the watch missed); what it finds joins the clutter cropped off or dropped for.
+  const clutter = timeLeft() > 90_000
+    ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, videoPath: acquired.path, window, workDir, costRefs, account }))
+    : watched.analysis.clutter ?? []
+  analysis.clutter = clutter
+  const plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
+  if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
+  if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
+  if (plan.kind !== 'clean') analysis.clean_plan = plan
+  // ENG-1230 — a clip over the video bucket's limit is kept as a smaller copy cut to its window; its
+  // times move onto the copy, so the make step and every later change read one timeline.
+  const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
+  const keeping = await keepSource(service, reel.requested_by, keepName, acquired.path, {
+    durationSeconds: probed.durationSeconds,
+    window,
+    budgetMs: () => timeLeft() - 15_000,
+    onCompute: async (seconds) => {
+      costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null }))
+    },
+  })
+  if (!keeping.kept) {
+    if (keeping.why === 'too_large') tooLarge.add(candidate.postUrl)
+    reasons.push(keeping.why === 'too_large' ? `${account}: the clip is too large to store, so it is not used.` : `${account}: the clip could not be kept.`)
+    return null
+  }
+  const local = { path: acquired.path, window: { startSeconds: window.startSeconds, endSeconds: window.endSeconds } }
+  let sourceSeconds = probed.durationSeconds
+  if (keeping.cut) {
+    ({ window, analysis } = rebaseOntoCut(window, analysis, keeping.cut))
+    sourceSeconds = keeping.cut.seconds
+  }
+  return {
+    video: { postUrl: candidate.postUrl, account, platform: candidate.platform, caption: acquired.caption ?? candidate.caption },
+    fitScore: (watched.fit.score ?? 0) * 10 + (watched.fit.viralScore ?? 0),
+    kept: keeping.kept,
+    probed: { durationSeconds: sourceSeconds, width: probed.width, height: probed.height },
+    window,
+    analysis,
+    local,
+  }
 }
 
 /**
@@ -161,91 +305,8 @@ export async function findChatReelClip(
     /** ENG-1230 — the clips judged not to fit, and those too large to store: the summary names the true cause. */
     const brandRejected = new Set<string>()
     const tooLarge = new Set<string>()
-    const watchOne = async (candidate: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }, story: string | null, operatorChose = false): Promise<Watched | null> => {
-      const target = classifyReelSourceUrl(candidate.postUrl)
-      if (!target.ok || !isReelPlatform(target.platform)) return null
-      // A clip is only started with room to download, watch and keep it inside the slot.
-      if (timeLeft() < 120_000) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
-      const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
-      workDirs.push(workDir)
-      const acquired = await acquireSocialVideo(target, { destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
-        .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
-      if (target.platform !== 'x') costRefs.push(apifyRef(acquired))
-      if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: it could not be downloaded.`); return null }
-      const probed = await probeMedia(acquired.path)
-      if (probed.durationSeconds == null || probed.width == null || probed.height == null || !probed.hasAudio) { reasons.push(`${candidate.account}: no usable video with sound.`); return null }
-      if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS || probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) { reasons.push(`${candidate.account}: too long or too short.`); return null }
-      // A pasted link is credited to the creator the platform names.
-      const account = candidate.account || acquired.authorHandle || ''
-      if (!account) { reasons.push('The video\'s creator could not be named, so it cannot be credited.'); return null }
-      // A pasted link too: an account on the never-repost list is never reposted — the link's
-      // account (often a reposter) AND the creator the platform names.
-      const blockedHandle = [candidate.account, acquired.authorHandle ?? ''].find((handle) => handle && blocked.has(neverRepostKey(candidate.platform, handle)))
-      if (blockedHandle) { reasons.push(`${blockedHandle} is on your never-repost list.`); return null }
-      const watched = await watchReel({
-        service,
-        workspaceId: reel.client_workspace_id,
-        actorUserId: reel.requested_by,
-        videoPath: acquired.path,
-        durationSeconds: probed.durationSeconds,
-        bytes: acquired.bytes,
-        account,
-        platform: candidate.platform,
-        caption: acquired.caption ?? candidate.caption,
-        seedTranscript: acquired.seedTranscript ?? null,
-        // A searched clip must show the story asked for and fit the brand's beat; a pasted one was
-        // chosen by the operator: only the hard rules and the brand's red lines (Andre, 10 Oct).
-        brandFit: operatorChose ? { ...brief, operatorChose: true } : story ? { ...brief, story } : brief,
-        mayRetry: () => timeLeft() > 100_000,
-        attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
-      })
-      costRefs.push(...watched.costRefs)
-      // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
-      if (watched.held) { reasons.push(`${account}: ${watched.held}`); return null }
-      if (!watched.analysis || !watched.fit) { reasons.push(`${account}: it could not be watched.`); return null }
-      if (!watched.fit.fits) { brandRejected.add(candidate.postUrl); reasons.push(`${account}: ${watched.fit.reason}`); return null }
-      let analysis: Record<string, unknown> = { ...watched.analysis }
-      let window = watched.window
-      // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
-      // the watch missed); what it finds joins the clutter cropped off or dropped for.
-      const clutter = timeLeft() > 90_000
-        ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, videoPath: acquired.path, window, workDir, costRefs, account }))
-        : watched.analysis.clutter ?? []
-      analysis.clutter = clutter
-      const plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
-      if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
-      if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
-      if (plan.kind !== 'clean') analysis.clean_plan = plan
-      // ENG-1230 — a clip over the video bucket's limit is kept as a smaller copy cut to its window; its
-      // times move onto the copy, so the make step and every later change read one timeline.
-      const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
-      const keeping = await keepSource(service, reel.requested_by, keepName, acquired.path, {
-        durationSeconds: probed.durationSeconds,
-        window,
-        budgetMs: () => timeLeft() - 15_000,
-        onCompute: async (seconds) => {
-          costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null }))
-        },
-      })
-      if (!keeping.kept) {
-        if (keeping.why === 'too_large') tooLarge.add(candidate.postUrl)
-        reasons.push(keeping.why === 'too_large' ? `${account}: the clip is too large to store, so it is not used.` : `${account}: the clip could not be kept.`)
-        return null
-      }
-      let sourceSeconds = probed.durationSeconds
-      if (keeping.cut) {
-        ({ window, analysis } = rebaseOntoCut(window, analysis, keeping.cut))
-        sourceSeconds = keeping.cut.seconds
-      }
-      return {
-        video: { postUrl: candidate.postUrl, account, platform: candidate.platform, caption: acquired.caption ?? candidate.caption },
-        fitScore: (watched.fit.score ?? 0) * 10 + (watched.fit.viralScore ?? 0),
-        kept: keeping.kept,
-        probed: { durationSeconds: sourceSeconds, width: probed.width, height: probed.height },
-        window,
-        analysis,
-      }
-    }
+    const watchCtx: WatchContext = { service, reelId, workspaceId: reel.client_workspace_id, requestedBy: reel.requested_by, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft }
+    const watchOne = (candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> => watchCandidate(watchCtx, candidate, story, operatorChose)
     // ── ENG-1183: a roundup — each story searched at once, its best clip watched, at most 4 ──
     if (Array.isArray(request.stories) && request.stories.length >= 2) {
       const stories = request.stories.slice(0, ROUNDUP_MAX_STORIES)
@@ -280,7 +341,8 @@ export async function findChatReelClip(
           story,
           postUrl: watched.video.postUrl,
           account: watched.video.account,
-          platform: watched.video.platform,
+          // A roundup never takes YouTube (its hunt does not allow it).
+          platform: watched.video.platform as ReelSourcePlatform,
           ...watched.kept,
           width: watched.probed.width,
           height: watched.probed.height,

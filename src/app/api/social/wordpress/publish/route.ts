@@ -19,6 +19,7 @@ import { formatSourceFootnote, normalizeSources } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
+import { isInstagramOnlyVideoContent } from '@/lib/content/agent-media-kinds'
 
 // Headroom over the client's internal timeouts (image 30s + media 120s + post 60s +
 // term lookups) so a slow WordPress host can't get the function killed mid-publish
@@ -139,6 +140,11 @@ export async function executeWordPressPublish(
     // try_claim_post_upload row are writes. Nothing may be claimed for a caller who is then refused.
     const capabilityDenial = await forbidIfExternal(service, actorUserId)
     if (capabilityDenial) return capabilityDenial
+
+    // ENG-1268 — a video carousel or style-matched video would post here without its videos or pages.
+    if (isInstagramOnlyVideoContent((output as { content?: unknown }).content)) {
+      return NextResponse.json({ error: 'This video posts to Instagram only.' }, { status: 422 })
+    }
 
     // Load the workspace's WordPress connection (decrypted, server-only).
     const creds = await getWordPressCredentials(workspaceId)
