@@ -154,6 +154,11 @@ export const styledRequestSchema = z.object({
   storyCount: z.number().int().min(1).max(STYLED_MAX_STORIES).optional(),
   /** Video links the operator pasted in their own message: their clips, never searched for. */
   pastedUrls: z.array(z.string()).default([]),
+  /**
+   * The operator asked for a video ABOUT this post ("a video carousel about this <link>"): it is the
+   * story. Researched with the post pinned as its source (never a search for a paraphrase of it).
+   */
+  storyLink: z.string().optional(),
   subtitles: z.boolean().default(true),
   /** A style the operator named ("my Evolving style"), resolved by the planner; null = the brand default. */
   styleName: z.string().nullable().default(null),

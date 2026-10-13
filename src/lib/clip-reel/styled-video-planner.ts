@@ -87,6 +87,8 @@ type Deps = {
   dispatchMake?: (reelId: string) => Promise<unknown>
   /** Tests inject these. */
   research?: typeof researchTopicToArticle
+  /** Reads a pasted post's own words (tests replace it). */
+  readPost?: (url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }) => Promise<string | null>
   write?: typeof callOpenRouterWithFinishReason
   search?: typeof searchTopicVideos
   watch?: typeof watchCandidate
@@ -359,6 +361,14 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       await deps.dispatchHunt?.(reelId) // the next slot carries on with the plan (see huntStyledClips)
       return
     }
+    // "A video about this <link>": the post is the story. Its own words name the topic (X and Threads
+    // read for free); research then reads it as the pinned source. An unreadable post fails the plan
+    // honestly, never a search for something else.
+    if (!request.stories.length && request.storyLink) {
+      const post = await (deps.readPost ?? readPostText)(request.storyLink, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by })
+      if (!post) return failStyled(service, row, 'The post you linked could not be read (it may be deleted, private or unavailable), so nothing was made. Try another link, or say what the video should be about.', costRefs, request)
+      request = { ...request, stories: [post] }
+    }
     if (!request.stories.length) {
       // A reel made only from pasted links: the words come from the clip (written in the make step).
       request = { ...request, plan: { ...request.plan, status: 'hunting', pages: [{ role: request.format === 'reel' ? 'reel' : 'inside', sources: [], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }] } }
@@ -369,7 +379,8 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
 
     // Each story researched on its own (one survivor list each), in parallel.
     const researched = await Promise.all(request.stories.map(async (story) => {
-      const result = await research({ topic: story, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: request.brief ? briefRecency : storyRecency, posture: 'current_news' })
+      const pinned = request.storyLink && story === request.stories[0] ? { sourceUrls: [request.storyLink] } : {}
+      const result = await research({ topic: story, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: request.brief ? briefRecency : storyRecency, posture: 'current_news', ...pinned })
         .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message }))
       if (!result.ok) return { story, error: 'error' in result ? result.error : 'research failed' }
       const a = result.article
@@ -941,4 +952,15 @@ export async function expireStyledPlan(service: SupabaseClient, reelId: string, 
   }
   await refundChatReel(service, row, 'plan expired')
   return true
+}
+
+/** The post's own words (X and Threads, free), short enough for a research topic; null when unreadable. */
+async function readPostText(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }): Promise<string | null> {
+  // Loaded here: the reader is Node-only, and the planner must stay importable from anywhere.
+  const { executeReadSocialPost } = await import('@/lib/agent/read-social-post')
+  // Its thread lookup is a paid run: recorded on the workspace's ledger (ENG-843).
+  const read = await executeReadSocialPost({ url }, null, sink).catch(() => null)
+  if (!read?.success) return null
+  const text = read.data.text.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim()
+  return text ? text.slice(0, 240) : null
 }

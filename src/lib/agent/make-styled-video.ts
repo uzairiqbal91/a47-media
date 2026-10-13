@@ -47,15 +47,42 @@ const REFERENCE_WORDS = /(?:in the (?:style|look) of|following (?:this|the|my) r
  * their links), else the one link their words introduce as a style. Null = no reference. PURE.
  */
 export function referenceLink(message: string, links: readonly string[], offered: string | null, footage: string | null = null): string | null {
-  const key = offered ? postKey(offered) : null
-  if (key) return links.find((l) => postKey(l) === key) ?? null
-  // The link the model named as footage is footage, whatever the words around it.
-  const footageKey = footage ? postKey(footage) : null
-  const introduced = links.filter((l) => postKey(l) !== footageKey).filter((l) => {
+  const introducedAsStyle = (l: string) => {
     const at = message.indexOf(l)
     return at > 0 && REFERENCE_WORDS.test(message.slice(Math.max(0, at - 80), at))
-  })
+  }
+  // The model's pick counts only when the operator's own words make that link a look to copy
+  // (production, 14 Oct: "a video carousel about this <x.com link>" was filed as a reference, and the
+  // video then had no subject at all).
+  const key = offered ? postKey(offered) : null
+  if (key) {
+    const named = links.find((l) => postKey(l) === key)
+    if (named && introducedAsStyle(named)) return named
+    // Not a look by the words: the operator's words still pick the reference, if they name one.
+  }
+  // The link the model named as footage is footage, whatever the words around it.
+  const footageKey = footage ? postKey(footage) : null
+  const introduced = links.filter((l) => postKey(l) !== footageKey).filter(introducedAsStyle)
   return introduced.length === 1 ? introduced[0] : null
+}
+
+/** Words that only say "make a video of this": with nothing else, the pasted link IS the subject. */
+const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news'])
+
+/**
+ * The operator asked for a video of the link itself ("a video carousel about this <link>"): their
+ * words, links removed, name no topic of their own. The link is then the story (a pasted URL is the
+ * source, never a search for the model's paraphrase of it). PURE.
+ */
+export function linkIsTheSubject(message: string, links: readonly string[]): boolean {
+  // One X post only: several links are one story each (the model names them), and an Instagram or
+  // TikTok post cannot be read for its words (it stays the clip of the story the model named).
+  if (links.length !== 1 || !/^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(links[0])) return false
+  // Only that link is set aside: any other link (an article) is a topic of its own. Any word in any
+  // script that is not an ask word ("make", "about this") is a topic too ("from this clip" is footage).
+  const rest = message.split(links[0]).join(' ').toLowerCase()
+  const words = rest.split(/[^\p{L}\p{N}':\/.]+/u).filter(Boolean)
+  return words.length > 0 && words.every((w) => ASK_WORDS.has(w))
 }
 
 export async function executeMakeStyledVideo(
@@ -112,7 +139,9 @@ export async function executeMakeStyledVideo(
   const offeredReference = offered && turn?.message.includes(offered.replace(/\/+$/, '')) ? offered : null
   // Spotted from the words only when the model named no style of its own (a named style wins).
   const referenceUrl = turn && (offeredReference || !text(args.style)) ? referenceLink(turn.message, messageLinks, offeredReference, text(args.post_url) || null) : null
-  if (offeredReference && !referenceUrl) {
+  // A link of the operator's message that their words do not make a style is footage, not refused.
+  const offeredIsTheirs = offeredReference ? messageLinks.some((l) => postKey(l) === postKey(offeredReference)) : false
+  if (offeredReference && !referenceUrl && !offeredIsTheirs) {
     return { success: false, error: 'Nothing was started or charged: a reference must be ONE Instagram, TikTok or X post (a carousel post for a video carousel), not a profile, a YouTube video or another site. Ask the operator for a post link of the look; do not call make_reel again with this link.' }
   }
   const referenceKey = referenceUrl ? postKey(referenceUrl) : null
@@ -126,11 +155,18 @@ export async function executeMakeStyledVideo(
   } else {
     pastedUrls = turn && turnLinks.length ? await unusedTurnLinks(service, conversationId, turn.createdAt, turnLinks) : []
   }
+  // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
+  // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
+  const storyLink = pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  if (storyLink) {
+    stories = []
+    brief = ''
+  }
   if (!stories.length && !brief && !pastedUrls.length) {
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
   }
   // A reel tells one story, also when it is picked from a brief (no research is paid for stories it drops).
-  const storyCount = format === 'reel' ? 1 : stories.length || Math.max(1, Math.min(STYLED_MAX_STORIES, count ?? 5))
+  const storyCount = format === 'reel' || storyLink ? 1 : stories.length || Math.max(1, Math.min(STYLED_MAX_STORIES, count ?? 5))
   const videoPages = heldVideoPages(format, storyCount)
   const cents = styledVideoCents(videoPages)
 
@@ -152,6 +188,7 @@ export async function executeMakeStyledVideo(
     stories,
     ...(brief && !stories.length ? { brief, storyCount } : {}),
     pastedUrls,
+    ...(storyLink ? { storyLink } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),
