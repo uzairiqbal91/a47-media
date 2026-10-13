@@ -61,7 +61,7 @@ describe('downloading only the moment', () => {
     const sections = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')
     expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['1080', '720'])
     expect(sections[0][1]).toMatchObject({ timeframe: '00:29:56-00:30:29', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
-    expect(sections[0][2]).toMatchObject({ build: '0.0.14' })
+    expect((sections[0] as unknown[])[2]).toMatchObject({ build: '0.0.14' })
   })
 
   it('a transcript that never tells the story downloads nothing', async () => {
@@ -74,8 +74,9 @@ describe('downloading only the moment', () => {
 })
 
 describe('review of #1654', () => {
-  it('times are in seconds, and a long transcript keeps the parts that name the story', () => {
-    const lines = Array.from({ length: 4000 }, (_, i) => ({ start: i * 2, end: i * 2 + 2, text: i === 3000 ? 'Today we are introducing Apple Intelligence for everyone here.' : `Filler sentence number ${i} about nothing in particular at all.` }))
+  it('times are in seconds, and a long transcript keeps the parts that best tell the story, wherever they are', () => {
+    // Staging, 13 Oct: "Apple" and "iPhone" are said all through a keynote; the moment, at 66 min, was cut off.
+    const lines = Array.from({ length: 4000 }, (_, i) => ({ start: i * 2, end: i * 2 + 2, text: i === 3000 ? 'Today we are introducing Apple Intelligence for everyone here.' : `Apple iPhone sentence number ${i} about nothing in particular at all.` }))
     const read = linesToRead(lines, 'Apple Intelligence launch')
     expect(read.some((l) => l.start === 6000)).toBe(true)
     expect(read.every((l) => Math.abs(l.start - 6000) <= 120)).toBe(true)

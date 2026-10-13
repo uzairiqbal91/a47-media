@@ -35,8 +35,16 @@ describe('YouTube search rows', () => {
       { url: 'https://www.youtube.com/watch?v=S6l3aRsecuE', channelUsername: 'DavidSenra', title: 'Podcast', duration: '01:12:17', date: '2026-10-11T00:00:00Z', type: 'video' },
       { url: 'https://www.youtube.com/watch?v=OLDOLDOLD01', channelUsername: 'Old', title: 'Old', duration: '00:01:00', date: '2026-09-01T00:00:00Z', type: 'video' },
     ]
-    const found = await searchYouTubeClips({ topic: 'Muse', sinceHours: 168, sink, now: new Date('2026-10-13T00:00:00Z'), runActor: run() as never, readDataset: async () => items })
-    expect(found.map((c) => [c.postUrl, Boolean(c.long)])).toEqual([['https://www.youtube.com/shorts/yD4hVSRanuY', false], ['https://www.youtube.com/watch?v=S6l3aRsecuE', true]])
+    // Paused (Andre, 13 Oct): a long video is offered only when switched on.
+    const off = await searchYouTubeClips({ topic: 'Muse', sinceHours: 168, sink, now: new Date('2026-10-13T00:00:00Z'), runActor: run() as never, readDataset: async () => items })
+    expect(off.map((c) => c.postUrl)).toEqual(['https://www.youtube.com/shorts/yD4hVSRanuY'])
+    process.env.YOUTUBE_LONG_VIDEOS_ENABLED = 'true'
+    try {
+      const found = await searchYouTubeClips({ topic: 'Muse', sinceHours: 168, sink, now: new Date('2026-10-13T00:00:00Z'), runActor: run() as never, readDataset: async () => items })
+      expect(found.map((c) => [c.postUrl, Boolean(c.long)])).toEqual([['https://www.youtube.com/shorts/yD4hVSRanuY', false], ['https://www.youtube.com/watch?v=S6l3aRsecuE', true]])
+    } finally {
+      delete process.env.YOUTUBE_LONG_VIDEOS_ENABLED
+    }
   })
 
   it('a search that could not run finds nothing', async () => {

@@ -27,6 +27,11 @@ export const YOUTUBE_SEARCH_OPERATION = 'styled_youtube_search'
 export const YOUTUBE_DOWNLOAD_OPERATION = 'styled_youtube_download'
 /** The longest video downloaded: the downloader charges for every second of it. */
 export const YOUTUBE_CLIP_MAX_SECONDS = 180
+/** ENG-1282 — long videos (only their moment downloaded) are offered only when this is switched on. */
+export function longVideosEnabled(): boolean {
+  return process.env.YOUTUBE_LONG_VIDEOS_ENABLED === 'true'
+}
+
 /** ENG-1282 — the longest video a moment is looked for in (only that moment is downloaded). */
 export const YOUTUBE_LONG_MAX_SECONDS = 3 * 60 * 60
 /** The shortest clip the watch step keeps (REEL_MIN_SOURCE_SECONDS): shorter ones are never paid for. */
@@ -128,6 +133,9 @@ export async function searchYouTubeClips(params: {
     .filter((c) => !c.postedAt || Date.parse(c.postedAt) >= since)
     .filter((c) => !seen.has(c.postUrl) && Boolean(seen.add(c.postUrl)))
     .map((c) => (c.durationSeconds! > YOUTUBE_CLIP_MAX_SECONDS ? { ...c, long: true } : c))
+    // Andre, 13 Oct: long videos are paused (the section downloader hands over only 4K, ~18¢ and too
+    // slow to shrink in a slot) until we run the downloader ourselves. Off unless switched on.
+    .filter((c) => !c.long || longVideosEnabled())
   // ENG-1282 — short videos first (whole, cheaper); a long one (an interview, a keynote) after them.
   return [...found.filter((c) => !c.long), ...found.filter((c) => c.long)]
 }

@@ -62,19 +62,44 @@ export function transcriptLines(items: readonly unknown[]): TranscriptLine[] {
 const stamp = (s: number) => `${Math.round(s)}s`
 
 /**
- * The lines the model reads: all of them when they fit; else those within two minutes of a line
- * that names the story (a 1h43m keynote is ~100k characters: the cut would hide its second half). PURE.
+ * The lines the model reads: all of them when they fit; else the parts that best tell the story,
+ * wherever they are. A line scores by the story's words it says, a rare word (and a two-word phrase
+ * of the story, "apple intelligence") far above a common one ("apple", "iphone"); the best lines and
+ * two minutes around each are kept, in time order (staging, 13 Oct: a keynote's first hour filled the
+ * budget and the moment, at 66 min, was never read). PURE.
  */
 export function linesToRead(lines: readonly TranscriptLine[], story: string): TranscriptLine[] {
   const size = (ls: readonly TranscriptLine[]) => ls.reduce((n, l) => n + l.text.length + 10, 0)
   if (size(lines) <= TRANSCRIPT_MAX_CHARS) return [...lines]
-  const words = story.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []
-  const hits = lines.filter((l) => words.some((w) => l.text.toLowerCase().includes(w))).map((l) => l.start)
-  const near = lines.filter((l) => hits.some((t) => Math.abs(l.start - t) <= 120))
+  const norm = (t: string) => ` ${t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+  const words = Array.from(new Set(story.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []))
+  const phrases = words.slice(1).map((w, i) => `${words[i]} ${w}`)
+  const said = lines.map((l) => norm(l.text))
+  // A word said in fewer lines tells more about where the story is.
+  const weight = (term: string) => Math.log((lines.length + 1) / (1 + said.filter((t) => t.includes(` ${term} `)).length))
+  const weights = new Map([...words, ...phrases].map((term) => [term, weight(term) * (term.includes(' ') ? 3 : 1)]))
+  const scored = said.map((text, i) => ({ i, score: [...weights].reduce((sum, [term, w]) => sum + (text.includes(` ${term} `) ? Math.max(0, w) : 0), 0) }))
+    .filter((x) => x.score > 0).sort((a, b) => b.score - a.score)
+  const keep = new Set<number>()
+  let chars = 0
+  for (const { i } of scored) {
+    const around = lines.map((l, k) => ({ l, k })).filter(({ l }) => Math.abs(l.start - lines[i].start) <= 60 && !keep.has(lines.indexOf(l)))
+    const extra = around.reduce((n, { l }) => n + l.text.length + 10, 0)
+    if (chars + extra > TRANSCRIPT_MAX_CHARS) continue
+    for (const { k } of around) keep.add(k)
+    chars += extra
+  }
+  const picked = lines.filter((_, k) => keep.has(k))
+  return picked.length ? picked : linesFromStart(lines)
+}
+
+function linesFromStart(lines: readonly TranscriptLine[]): TranscriptLine[] {
   const picked: TranscriptLine[] = []
-  for (const line of near.length ? near : lines) {
-    if (size(picked) + line.text.length + 10 > TRANSCRIPT_MAX_CHARS) break
+  let chars = 0
+  for (const line of lines) {
+    if (chars + line.text.length + 10 > TRANSCRIPT_MAX_CHARS) break
     picked.push(line)
+    chars += line.text.length + 10
   }
   return picked
 }
