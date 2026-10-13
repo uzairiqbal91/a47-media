@@ -26,6 +26,7 @@ import { readGuidelineGuardrails } from '@/lib/editorial/morning-pack-loader'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { credibleTopUp, rankTopUps } from '@/lib/editorial/video-topup'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
 import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
@@ -117,7 +118,14 @@ export interface Watched {
 /** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
 export type ClipPlatform = ReelSourcePlatform | 'youtube'
 
-export interface ChatCandidate { postUrl: string; account: string; platform: ClipPlatform; caption: string }
+export interface ChatCandidate {
+  postUrl: string
+  account: string
+  platform: ClipPlatform
+  caption: string
+  /** ENG-1282 — a long YouTube video: only the moment that tells the story is downloaded. */
+  long?: boolean
+}
 
 /** What watching a candidate needs from its job: the row, the costs and reasons it adds to, and its clock. */
 export interface WatchContext {
@@ -152,10 +160,17 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // A clip is only started with room to download, watch and keep it inside the slot. A YouTube run
   // is paid and waited for: it needs 90 s more, so its wait ends with room left to watch the clip.
   const youtube = target.platform === 'youtube'
-  if (timeLeft() < (youtube ? 210_000 : 120_000)) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
+  // ENG-1282 — a long video's moment (transcript, pick, cut) needs its own time before the watch.
+  const long = youtube && candidate.long
+  if (long && !story) { reasons.push(`${candidate.account || 'A clip'}: a long video is only cut for a story.`); return null }
+  if (timeLeft() < (long ? 120_000 + YOUTUBE_MOMENT_MIN_MS : youtube ? 210_000 : 120_000)) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
   const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
   workDirs.push(workDir)
-  const acquired = await acquireSocialVideo(target, { destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, allowYouTube: ctx.allowYouTube, ...(youtube ? { youtubeWaitMs: timeLeft() - 120_000 } : {}) })
+  const acquired = await acquireSocialVideo(target, {
+    destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, allowYouTube: ctx.allowYouTube,
+    ...(youtube ? { youtubeWaitMs: timeLeft() - 120_000 } : {}),
+    ...(youtube && candidate.long && story ? { youtubeMomentFor: story } : {}),
+  })
     .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
   if (target.platform !== 'x') costRefs.push(apifyRef(acquired))
   if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: it could not be downloaded.`); return null }

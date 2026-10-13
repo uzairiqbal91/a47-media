@@ -28,7 +28,7 @@ describe('YouTube search rows', () => {
     expect(youtubeDateFilter(720)).toBe('month')
   })
 
-  it('keeps only recent clips short enough to download, once each', async () => {
+  it('keeps recent clips once each; a long one (ENG-1282: only its moment is downloaded) is marked and comes last', async () => {
     const items = [
       { url: 'https://www.youtube.com/shorts/yD4hVSRanuY', channelUsername: 'MuseMeta', title: 'Muse', duration: '00:00:58', date: '2026-10-12T00:00:00Z', type: 'shorts' },
       { url: 'https://www.youtube.com/shorts/yD4hVSRanuY', channelUsername: 'MuseMeta', title: 'Muse again', duration: '00:00:58', date: '2026-10-12T00:00:00Z', type: 'shorts' },
@@ -36,7 +36,7 @@ describe('YouTube search rows', () => {
       { url: 'https://www.youtube.com/watch?v=OLDOLDOLD01', channelUsername: 'Old', title: 'Old', duration: '00:01:00', date: '2026-09-01T00:00:00Z', type: 'video' },
     ]
     const found = await searchYouTubeClips({ topic: 'Muse', sinceHours: 168, sink, now: new Date('2026-10-13T00:00:00Z'), runActor: run() as never, readDataset: async () => items })
-    expect(found.map((c) => c.postUrl)).toEqual(['https://www.youtube.com/shorts/yD4hVSRanuY'])
+    expect(found.map((c) => [c.postUrl, Boolean(c.long)])).toEqual([['https://www.youtube.com/shorts/yD4hVSRanuY', false], ['https://www.youtube.com/watch?v=S6l3aRsecuE', true]])
   })
 
   it('a search that could not run finds nothing', async () => {

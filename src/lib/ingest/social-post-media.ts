@@ -1319,6 +1319,8 @@ export interface AcquireSocialVideoOptions {
   allowYouTube?: boolean
   /** ENG-1272 — the most a YouTube download run may take (the caller's slot outlasts it). */
   youtubeWaitMs?: number
+  /** ENG-1282 — a LONG YouTube video: the story whose moment is found in its transcript and downloaded alone. */
+  youtubeMomentFor?: string
 }
 
 /**
@@ -1330,8 +1332,9 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   const destPath = join(options.destDir, 'source.mp4')
   if (target.platform === 'youtube') {
     if (!options.allowYouTube) return { ok: false, code: 'vendor_error', reason: 'YouTube is watched by URL, not downloaded.' }
-    const { downloadYouTubeClip } = await import('./youtube-clips')
-    const fetched = await downloadYouTubeClip(target.url, { destPath, maxBytes: options.maxBytes, sink: options.sink, waitMs: options.youtubeWaitMs })
+    const fetched = options.youtubeMomentFor
+      ? await (await import('./youtube-moment')).downloadYouTubeMoment(target.url, options.youtubeMomentFor, { destPath, maxBytes: options.maxBytes, sink: options.sink, waitMs: options.youtubeWaitMs })
+      : await (await import('./youtube-clips')).downloadYouTubeClip(target.url, { destPath, maxBytes: options.maxBytes, sink: options.sink, waitMs: options.youtubeWaitMs })
     if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
     return {
       ok: true,

@@ -27,6 +27,8 @@ export const YOUTUBE_SEARCH_OPERATION = 'styled_youtube_search'
 export const YOUTUBE_DOWNLOAD_OPERATION = 'styled_youtube_download'
 /** The longest video downloaded: the downloader charges for every second of it. */
 export const YOUTUBE_CLIP_MAX_SECONDS = 180
+/** ENG-1282 — the longest video a moment is looked for in (only that moment is downloaded). */
+export const YOUTUBE_LONG_MAX_SECONDS = 3 * 60 * 60
 /** The shortest clip the watch step keeps (REEL_MIN_SOURCE_SECONDS): shorter ones are never paid for. */
 export const YOUTUBE_CLIP_MIN_SECONDS = 8
 const DOWNLOAD_QUALITY = '720'
@@ -47,6 +49,8 @@ export interface YouTubeClip {
   durationSeconds: number | null
   views: number | null
   short: boolean
+  /** ENG-1282 — longer than a whole-video download takes: only its moment is downloaded (youtube-moment.ts). */
+  long?: boolean
 }
 
 /** "1:02:03" / "01:36" / "58" → seconds; null when unreadable. PURE. */
@@ -117,12 +121,15 @@ export async function searchYouTubeClips(params: {
   const items = await (params.readDataset ?? fetchDatasetItems)(run.datasetId).catch(() => [] as unknown[])
   const since = (params.now ?? new Date()).getTime() - params.sinceHours * 3_600_000
   const seen = new Set<string>()
-  return items
+  const found = items
     .map(parseYouTubeSearchItem)
     .filter((c): c is YouTubeClip => c !== null)
-    .filter((c) => c.durationSeconds !== null && c.durationSeconds >= YOUTUBE_CLIP_MIN_SECONDS && c.durationSeconds <= YOUTUBE_CLIP_MAX_SECONDS)
+    .filter((c) => c.durationSeconds !== null && c.durationSeconds >= YOUTUBE_CLIP_MIN_SECONDS && c.durationSeconds <= YOUTUBE_LONG_MAX_SECONDS)
     .filter((c) => !c.postedAt || Date.parse(c.postedAt) >= since)
     .filter((c) => !seen.has(c.postUrl) && Boolean(seen.add(c.postUrl)))
+    .map((c) => (c.durationSeconds! > YOUTUBE_CLIP_MAX_SECONDS ? { ...c, long: true } : c))
+  // ENG-1282 — short videos first (whole, cheaper); a long one (an interview, a keynote) after them.
+  return [...found.filter((c) => !c.long), ...found.filter((c) => c.long)]
 }
 
 export type YouTubeDownload =

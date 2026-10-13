@@ -670,9 +670,9 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
           ...youtube
             // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
             .filter((v) => !(['instagram', 'tiktok', 'x', 'youtube'] as const).some((p) => blocked.has(neverRepostKey(p, v.account))))
-            .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: 'youtube' as const, caption: v.caption })),
+            .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: 'youtube' as const, caption: v.caption, ...(v.long ? { long: true } : {}) })),
         ]
-        candidates = rankClipCandidates(found, page.story).map(({ postUrl, account, platform, caption }) => ({ postUrl, account, platform, caption }))
+        candidates = rankClipCandidates(found, page.story).map(({ postUrl, account, platform, caption, ...rest }) => ({ postUrl, account, platform, caption, ...('long' in rest && rest.long ? { long: true } : {}) }))
       }
       const operatorChose = pastedCandidates.length > 0
       const chosen: StyledClip[] = []
