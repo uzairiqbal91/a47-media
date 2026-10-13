@@ -218,11 +218,19 @@ export function writerUser(stories: readonly ResearchedStory[]): string {
   ].join('\n')).join('\n\n')
 }
 
+const NUMBER_WORDS: Record<string, number> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100,
+}
+
 /** Numbers a page states that its story's research never mentions. PURE. */
 export function unsupportedNumbers(text: string, research: string): string[] {
   // "2,599." at a sentence's end is 2599: separators and trailing punctuation are not part of the number.
   const norm = (v: string) => v.replace(/[,\s]/g, '').replace(/\.+$/, '')
   const known = new Set((research.match(/\d[\d,.]*/g) ?? []).map(norm))
+  // Research that spells a number ("a four-week pilot") supports the figure ("4 WEEKS"; staging, 13 Oct).
+  for (const word of research.toLowerCase().match(/[a-z]+/g) ?? []) if (word in NUMBER_WORDS) known.add(String(NUMBER_WORDS[word]))
   return [...new Set((text.match(/\d[\d,.]*/g) ?? []).map(norm))].filter((n) => !known.has(n))
 }
 

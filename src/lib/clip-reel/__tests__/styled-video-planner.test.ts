@@ -38,6 +38,8 @@ describe('checks', () => {
   it('names numbers a page states that its research never mentions', () => {
     expect(unsupportedNumbers('Ships 16 Oct from $2,599', 'It ships on 16 October from $2,599.')).toEqual([])
     expect(unsupportedNumbers('Sold 3 million units', 'It ships on 16 October.')).toEqual(['3'])
+    // Research that spells a number backs the figure (staging, 13 Oct: "4 WEEKS" from "a four-week pilot").
+    expect(unsupportedNumbers('100 PATIENTS · 4 WEEKS', 'At least 100 patients over a four-week pilot.')).toEqual([])
   })
 
   it('calls a clip official when the account is the story\'s subject', () => {
