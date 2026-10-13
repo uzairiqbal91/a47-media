@@ -53,6 +53,8 @@ const STEP_BUDGET_MS = 270_000
 const WRITER_NEEDS_MS = 120_000
 /** ENG-1279 — the photo check stops this long before the slot's budget runs out (the plan must save). */
 const PHOTO_SAVE_MARGIN_MS = 20_000
+/** Less than this left: only the story's own photos are checked, not the web and the libraries. */
+const PHOTO_SEARCH_BUDGET_MS = 100_000
 /** Less than this left for it: no photo is checked (a check needs a download and a vision call). */
 const PHOTO_MIN_BUDGET_MS = 30_000
 /** V11 — reading a reference link (download + vision) gets this long, inside its slot's 300 s. */
@@ -761,7 +763,8 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
     if (!needs(page)) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const picked = budget < PHOTO_MIN_BUDGET_MS ? late : await Promise.race([
-      pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources })
+      // The web and library search only with time for it: an abandoned search keeps spending (review of #1655).
+      pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources, searchOutside: budget >= PHOTO_SEARCH_BUDGET_MS })
         .catch(() => ({ photo: null, reason: 'The photos could not be checked just now, so this page shows text.' })),
       new Promise<typeof late>((resolve) => { timer = setTimeout(() => resolve(late), budget) }),
     ])

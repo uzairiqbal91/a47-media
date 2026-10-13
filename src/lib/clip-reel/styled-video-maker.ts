@@ -204,6 +204,25 @@ export function sourcesLine(pages: readonly StyledPage[]): string | null {
   return names.length ? `Sources: ${names.join(', ')}.` : null
 }
 
+/**
+ * ENG-1279 — "Photos: reuters.com." for the checked photos that came from outside a story's own
+ * sources (the photo desk searches the web and free libraries), once each. PURE.
+ */
+export function photosLine(pages: readonly StyledPage[]): string | null {
+  const names: string[] = []
+  const own = new Set(pages.flatMap((p) => p.sources.map((s) => hostOf(s.url))))
+  for (const page of pages) {
+    // A reel's top picture is a photo too.
+    if (!page.photo || (page.kind !== 'photo' && page.role !== 'reel')) continue
+    const host = hostOf(page.photo.sourceUrl)
+    if (!host || own.has(host)) continue
+    // A library photo's credit is its author and licence (the CC terms); a web photo's, its outlet.
+    const name = (page.photo.sourceName || host).trim()
+    if (name && !names.some((n) => n.toLowerCase() === name.toLowerCase())) names.push(name)
+  }
+  return names.length ? `Photos: ${names.join(', ')}.` : null
+}
+
 /** The clips' makers, once each, as the caption credits them ("FORMULA 1 on YouTube"). PURE. */
 export function videoCredits(pages: readonly StyledPage[]): StyledVideoCredit[] {
   const credits: StyledVideoCredit[] = []
@@ -224,7 +243,7 @@ export function styledCaption(format: StyledRequest['format'], pages: readonly S
     : [pages[0]?.headline, ...pages.filter((p) => p.role === 'inside').map((p, i) => `${i + 1}. ${p.headline}`)].filter(Boolean).join('\n')
   const credits = videoCredits(pages)
   const video = credits.length ? `Video: ${credits.map((c) => `${c.name} on ${PLATFORM_NAMES[c.platform] ?? c.platform}`).join(', ')}.` : null
-  return [lead, sourcesLine(pages), video].filter(Boolean).join('\n\n')
+  return [lead, sourcesLine(pages), video, photosLine(pages)].filter(Boolean).join('\n\n')
 }
 
 function hostOf(url: string): string {

@@ -59,7 +59,7 @@ vi.mock('@/lib/net/safe-fetch', () => ({
 }))
 vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn(async () => undefined) }))
 
-import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, rejectStyledPlan, styledCaption, videoCredits } from '../styled-video-maker'
+import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, rejectStyledPlan, photosLine, styledCaption, videoCredits } from '../styled-video-maker'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
 import { videoPreset } from '../video-kit-presets'
 
@@ -291,4 +291,12 @@ describe.skipIf(!E2E || !existsSync(path.join(E2E ?? '', 'race1080.mp4')))('make
     expect(result.kind).toBe('video')
     expect(result.seconds).toBeCloseTo(13, 0)
   }, 240_000)
+})
+
+describe('ENG-1279 — photos from outside a story\'s sources are credited', () => {
+  it('names the outlet of a photo the desk found, once; never a photo from the story\'s own sources', () => {
+    const page = (photoUrl: string, sourceUrl: string, kind: 'photo' | 'video' = 'photo') => ({ role: 'inside', kind, headline: 'h', body: '', sources: [{ url: sourceUrl, title: 't', source_name: 'Own' }], moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false }, photo: { url: photoUrl, sourceUrl: photoUrl.replace(/\/[^/]+$/, '/a'), shows: '' } }) as never
+    expect(photosLine([page('https://gulfnews.com/p.jpg', 'https://thenational.ae/x'), page('https://gulfnews.com/q.jpg', 'https://reuters.com/y'), page('https://reuters.com/r.jpg', 'https://reuters.com/z')])).toBe('Photos: gulfnews.com.')
+    expect(photosLine([page('https://reuters.com/r.jpg', 'https://reuters.com/z')])).toBeNull()
+  })
 })
