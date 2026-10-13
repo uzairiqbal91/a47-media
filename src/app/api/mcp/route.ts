@@ -151,7 +151,7 @@ const handler = createMcpHandler(
       async ({ id }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        return readText(getSoundSceneLink(actor.publisherId, id))
+        return readMedia(getSoundSceneLink(actor.publisherId, id))
       },
     )
   },
