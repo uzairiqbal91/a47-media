@@ -173,7 +173,8 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   })
     .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
   if (target.platform !== 'x') costRefs.push(apifyRef(acquired))
-  if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: it could not be downloaded.`); return null }
+  // ENG-1282 — a long video's reason says which step failed (its transcript, the pick, the cut).
+  if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: ${long && acquired.reason ? acquired.reason : 'it could not be downloaded.'}`); return null }
   const probed = await probeMedia(acquired.path)
   if (probed.durationSeconds == null || probed.width == null || probed.height == null || !probed.hasAudio) { reasons.push(`${candidate.account}: no usable video with sound.`); return null }
   if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS || probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) { reasons.push(`${candidate.account}: too long or too short.`); return null }

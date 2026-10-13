@@ -170,7 +170,10 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
 
   // 1. The transcript, with its times.
   const transcriptRun = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl, language: 'en' }, { timeoutSecs: 70, waitMs: Math.min(60_000, left() - SECTION_NEEDS_MS - PICK_NEEDS_MS), maxChargeUsd: 0.02, memoryMbytes: 512 })
-    .catch(() => null)
+    .catch((error: unknown) => {
+      console.error('[youtube-moment] transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
+      return null
+    })
   if (transcriptRun) await recordApifyCost(options.sink, transcriptRun, YOUTUBE_TRANSCRIPT_OPERATION)
   if (transcriptRun?.indeterminate) return escalate(options.sink, transcriptRun, 'transcript')
   if (!transcriptRun?.datasetId || transcriptRun.status !== 'SUCCEEDED') return { ok: false, code: 'vendor_error', reason: 'Its transcript could not be read.' }
@@ -194,20 +197,26 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   // 3. Only that part: 1080, then 720 (a format can be missing). Never "best": a 4K section pulled
   // through the residential proxy costs ~$1 and is too large to keep (review of #1654). The actor bills
   // platform usage, which `maxChargeUsd` does not cap: the run's time and the quality bound it.
+  // Why a section could not be had, said plainly (staging, 13 Oct: a start that failed was swallowed).
+  let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
   for (const quality of ['1080', '720'] as const) {
-    if (left() < SECTION_NEEDS_MS) break
+    if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(moment),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
+      why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
+      console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
+      return null
+    })
     if (!run) continue
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).
     if (run.indeterminate) return escalate(options.sink, run, 'section')
-    if (run.status !== 'SUCCEEDED' || !run.datasetId) continue
+    if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the ${quality}p download ${run.status.toLowerCase()}`; continue }
     const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
     const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
-    if (!fileUrl) continue
+    if (!fileUrl) { why = `YouTube had no ${quality}p copy of that part`; continue }
     const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
     const download = await (options.deps?.download ?? downloadBoundedVideo)(fileUrl, {
       destPath: options.destPath,
@@ -221,5 +230,6 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
     const seconds = moment.endSeconds - moment.startSeconds + 2 * SECTION_MARGIN_SECONDS
     return { ok: true, path: options.destPath, bytes: download.bytes, durationSeconds: seconds, runId: run.runId, costUsd: run.costUsd, moment }
   }
-  return { ok: false, code: 'vendor_error', reason: 'Its moment could not be downloaded.' }
+  console.error('[youtube-moment] no section', { url: watchUrl, moment, why })
+  return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why || 'no copy came back'}.` }
 }
