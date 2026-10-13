@@ -42,6 +42,8 @@ interface Plan {
   error: string | null
   subtitles: boolean
   dropped: Array<{ story: string; reason: string }>
+  /** V11 — the link the operator asked to copy the look of. */
+  reference?: { url: string; note: string | null; saved: boolean; savable: boolean; name: string | null } | null
   pages: PlanPage[]
 }
 
@@ -182,6 +184,11 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
         <div>
           <p className="text-[13px] font-semibold">Plan · {plan.format === 'reel' ? 'Reel' : `Video carousel, ${stories} ${stories === 1 ? 'story' : 'stories'}`}</p>
           <p className="text-[12px] text-muted-foreground">Nothing is made or posted until you approve. Subtitles {plan.subtitles ? 'on where someone speaks' : 'off'}.</p>
+          {plan.reference && (
+            <p className="text-[12px] text-muted-foreground">
+              {plan.reference.note ?? <>In the look of <a href={plan.reference.url} target="_blank" rel="noreferrer" className="underline">your reference</a>.</>}
+            </p>
+          )}
         </div>
         <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold', status.tone)}>{status.text}</span>
       </div>
@@ -389,14 +396,15 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   const changeable = canReview && (reviewStatus === 'pending_review' || reviewStatus === 'approved')
 
   useEffect(() => {
-    if (!changeable) return
+    // Read whenever the person can review: a posted video can no longer change, but its look can be saved.
+    if (!canReview) return
     let cancelled = false
     fetch(`/api/content-feed/${pieceId}/styled-plan`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: Plan | null) => { if (!cancelled) setPlan(data) })
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [pieceId, changeable])
+  }, [pieceId, canReview, reviewStatus])
 
   async function change(body: Record<string, unknown>): Promise<boolean> {
     setBusy(true)
@@ -412,6 +420,20 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
     }
   }
   const hasSubtitledVideo = Boolean(plan?.subtitles) && pages.some((p) => p.kind === 'video')
+
+  // V11 — keep the look this video copied from the operator's reference link (nothing is made again).
+  async function saveLook() {
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/content-feed/${pieceId}/styled-plan`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'save_look' }) })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) { toast.error(json.error ?? 'The look could not be saved.'); return }
+      toast.success(json.message ?? 'Saved to your video styles.')
+      setPlan((p) => (p?.reference ? { ...p, reference: { ...p.reference, saved: true, savable: false } } : p))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function approve() {
     setBusy(true)
@@ -429,9 +451,15 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
     <div className="mx-auto max-w-[620px] space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[13px] font-semibold">{content.format === 'reel' ? 'Reel' : `Video carousel · ${pages.length} pages`} <span className="font-normal text-muted-foreground">· posts to Instagram only</span></p>
-        {changeable && hasSubtitledVideo && (
-          <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => void change({ action: 'remove_subtitles' })}>Remove subtitles</Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {plan?.reference?.savable && (
+            <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => void saveLook()}>Save this look</Button>
+          )}
+          {plan?.reference?.saved && <span className="text-[11px] text-muted-foreground">Look saved to your video styles</span>}
+          {changeable && hasSubtitledVideo && (
+            <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => void change({ action: 'remove_subtitles' })}>Remove subtitles</Button>
+          )}
+        </div>
       </div>
       <div className={cn('grid gap-2', content.format === 'reel' ? 'grid-cols-1 justify-items-center' : 'grid-cols-2 sm:grid-cols-3')}>
         {pages.map((page, i) => (

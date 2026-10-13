@@ -39,12 +39,16 @@ export const VIDEO_KIT_COLUMNS = 'id, client_workspace_id, name, status, kit, fo
 /** A brand keeps at most this many saved video styles (apart from the reel recipes' own cap). */
 export const VIDEO_KITS_MAX = 12
 
+/** V11 — a look learned from a chat reference is the brand's only once someone saves it from the card. */
+const SAVED_OR_NOT_CHAT = 'origin.neq.chat_reference,status.eq.confirmed'
+
 export async function listVideoKits(service: SupabaseClient, workspaceId: string): Promise<VideoKitRow[]> {
   const { data, error } = await service
     .from('brand_reel_styles')
     .select(VIDEO_KIT_COLUMNS)
     .eq('client_workspace_id', workspaceId)
     .not('kit', 'is', null)
+    .or(SAVED_OR_NOT_CHAT)
     .order('created_at', { ascending: false })
     .limit(VIDEO_KITS_MAX * 2)
   if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)
@@ -66,8 +70,10 @@ function fromPreset(format: VideoFormat, wantedMissing?: boolean): ResolvedVideo
   return { ref: presetRef(id), kit: videoPreset(id), styleId: null, name: VIDEO_PRESET_NAMES[id], ...(wantedMissing ? { wantedMissing } : {}) }
 }
 
-function usableRow(row: VideoKitRow | null, workspaceId: string, format: VideoFormat): ResolvedVideoKit | null {
-  if (!row || row.client_workspace_id !== workspaceId || row.status !== 'confirmed' || row.format !== format) return null
+function usableRow(row: VideoKitRow | null, workspaceId: string, format: VideoFormat, oneOff = false): ResolvedVideoKit | null {
+  // V11 — the one-off look learned from a chat reference is used for its own video before anyone saves it.
+  const usable = row?.status === 'confirmed' || (oneOff && row?.status === 'ready' && row.origin === 'chat_reference')
+  if (!row || row.client_workspace_id !== workspaceId || !usable || row.format !== format) return null
   const kit = videoKitSchema.safeParse(row.kit)
   if (!kit.success || kit.data.format !== format) return null
   // ENG-1273 — a ready-made look the brand picked is drawn from the code (so later fixes reach it);
@@ -102,7 +108,7 @@ export async function resolveVideoKit(
   if (wanted && !wantedPreset && UUID.test(wanted)) {
     const { data, error } = await service.from('brand_reel_styles').select(VIDEO_KIT_COLUMNS).eq('client_workspace_id', workspaceId).eq('id', wanted).maybeSingle()
     if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)
-    const asked = usableRow(data as unknown as VideoKitRow | null, workspaceId, format)
+    const asked = usableRow(data as unknown as VideoKitRow | null, workspaceId, format, true)
     if (asked) return asked
   }
   const { data, error } = await service
@@ -210,14 +216,21 @@ export async function deleteVideoKit(service: SupabaseClient, workspaceId: strin
   return data ? { ok: true } : { ok: false, status: 404, error: 'That style is not in this brand.' }
 }
 
+/** The brand's saved styles are at the cap (or could not be counted): the refusal, else null. */
+async function kitsFull(service: SupabaseClient, workspaceId: string): Promise<KitChange | null> {
+  const { count, error } = await service.from('brand_reel_styles').select('id', { count: 'exact', head: true })
+    .eq('client_workspace_id', workspaceId).not('kit', 'is', null).neq('origin', 'preset').or(SAVED_OR_NOT_CHAT)
+  if (error) return { ok: false, status: 503, error: 'Your video styles could not be read. Try again.' }
+  return (count ?? 0) >= VIDEO_KITS_MAX ? { ok: false, status: 409, error: `A brand keeps at most ${VIDEO_KITS_MAX} video styles. Delete one first.` } : null
+}
+
 /**
  * ENG-1274 (V10) — a learned style waits for a person's check (status ready) before it can be used:
  * they look at it drawn in their brand and confirm where the video goes.
  */
 export async function saveLearnedVideoKit(service: SupabaseClient, workspaceId: string, input: { name: string; kit: VideoKit; origin: VideoKitOrigin; description: string }): Promise<KitChange> {
-  const { count, error: countError } = await service.from('brand_reel_styles').select('id', { count: 'exact', head: true }).eq('client_workspace_id', workspaceId).not('kit', 'is', null).neq('origin', 'preset')
-  if (countError) return { ok: false, status: 503, error: 'Your video styles could not be read. Try again.' }
-  if ((count ?? 0) >= VIDEO_KITS_MAX) return { ok: false, status: 409, error: `A brand keeps at most ${VIDEO_KITS_MAX} video styles. Delete one first.` }
+  const full = await kitsFull(service, workspaceId)
+  if (full) return full
   const { data, error } = await service.from('brand_reel_styles').insert({
     client_workspace_id: workspaceId,
     name: input.name.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Learned style',
@@ -243,20 +256,37 @@ export async function confirmVideoKit(service: SupabaseClient, workspaceId: stri
  * ENG-1274 part 2 — a style learned from example links starts as a row learning in the background.
  * It carries the ready-made look meanwhile (a kit row always has a kit); the learner replaces it.
  */
-export async function startLearningVideoKit(service: SupabaseClient, workspaceId: string, input: { name: string; format: VideoFormat; links: readonly string[] }): Promise<KitChange> {
-  const { count, error: countError } = await service.from('brand_reel_styles').select('id', { count: 'exact', head: true }).eq('client_workspace_id', workspaceId).not('kit', 'is', null).neq('origin', 'preset')
-  if (countError) return { ok: false, status: 503, error: 'Your video styles could not be read. Try again.' }
-  if ((count ?? 0) >= VIDEO_KITS_MAX) return { ok: false, status: 409, error: `A brand keeps at most ${VIDEO_KITS_MAX} video styles. Delete one first.` }
+export async function startLearningVideoKit(service: SupabaseClient, workspaceId: string, input: { name: string; format: VideoFormat; links: readonly string[]; origin?: 'learned' | 'chat_reference' }): Promise<KitChange> {
+  // V11 — a chat reference is not the brand's yet: it never counts against the cap until saved.
+  if (input.origin !== 'chat_reference') {
+    const full = await kitsFull(service, workspaceId)
+    if (full) return full
+  }
   const { data, error } = await service.from('brand_reel_styles').insert({
     client_workspace_id: workspaceId,
     name: input.name.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Learned style',
     status: 'learning',
     kit: videoPreset(DEFAULT_VIDEO_PRESET[input.format]),
     format: input.format,
-    origin: 'learned',
+    origin: input.origin ?? 'learned',
     examples: input.links.map((url) => ({ url })),
     description: `Learning from ${input.links.length} examples.`,
   }).select('id').single()
   if (error || !data) return { ok: false, status: 503, error: 'The style could not be started. Try again.' }
   return { ok: true, styleId: (data as { id: string }).id }
+}
+
+/**
+ * V11 — "Save this look": the one-off look learned from a chat reference joins the brand's styles
+ * (checked by the person who saw the video made in it), under the name they give it.
+ */
+export async function saveChatReferenceKit(service: SupabaseClient, workspaceId: string, styleId: string, name: string): Promise<KitChange> {
+  const full = await kitsFull(service, workspaceId)
+  if (full) return full
+  const { data, error } = await service.from('brand_reel_styles')
+    .update({ status: 'confirmed', name: name.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Look from a reference', updated_at: new Date().toISOString() })
+    .eq('client_workspace_id', workspaceId).eq('id', styleId).eq('origin', 'chat_reference').eq('status', 'ready').not('kit', 'is', null)
+    .select('id').maybeSingle()
+  if (error) return { ok: false, status: 503, error: 'The look could not be saved. Try again.' }
+  return data ? { ok: true, styleId } : { ok: false, status: 409, error: 'This look is already saved, or is no longer there.' }
 }

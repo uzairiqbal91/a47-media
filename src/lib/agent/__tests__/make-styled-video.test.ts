@@ -116,3 +116,75 @@ describe('make_reel, style-matched', () => {
     expect(m.inserted[0]).toMatchObject({ chat_stage: 'finding' })
   })
 })
+
+describe('V11 — a reference link in the operator\'s message', () => {
+  function withMessage(message: string) {
+    return {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'eq', 'gte', 'order', 'limit', 'like', 'lt']) chain[name] = self
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-13T08:00:00Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: [], error: null })
+        return chain
+      },
+    } as never
+  }
+  const REF = 'https://www.instagram.com/p/DeQN9ovlX1L/'
+  const CLIP = 'https://www.tiktok.com/@nasa/video/7412345678901234567'
+
+  it('keeps the look link out of the footage, and tells the agent the card offers to save it', async () => {
+    const msg = `Make a reel about the Artemis launch using ${CLIP}, following this reference ${REF}`
+    const result = await executeMakeStyledVideo({ story: 'Artemis launch' }, SCOPE, withMessage(msg), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: ['r'], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { referenceUrl: REF, pastedUrls: [CLIP] }, chat_request: { postUrl: CLIP, reference: REF } })
+    expect((result.data as { note: string }).note).toMatch(/copies the LOOK/)
+  })
+
+  it('takes the link the model named as the reference, and searches for footage when no other link is given', async () => {
+    const result = await executeMakeStyledVideo({ story: 'Artemis launch', reference_url: REF, post_url: REF }, SCOPE, withMessage(`A reel on Artemis ${REF}`), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { referenceUrl: REF, pastedUrls: [] } })
+  })
+
+  it('a style the model named wins over words that look like a reference', async () => {
+    await executeMakeStyledVideo({ story: 'Artemis launch', style: 'Evolving' }, SCOPE, withMessage(`Artemis, in the style of ${REF}`), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(m.inserted[0]).toMatchObject({ styled: { styleName: 'Evolving' } })
+    expect((m.inserted[0].styled as { referenceUrl?: string }).referenceUrl).toBeUndefined()
+  })
+
+  it('names the real reason when the reference is a profile, not a post', async () => {
+    const profile = 'https://www.instagram.com/evolving.ai/'
+    const result = await executeMakeStyledVideo({ story: 'Artemis launch', reference_url: profile }, SCOPE, withMessage(`Artemis, make it look like ${profile}`), KEY, 'conv-1', 'task-1')
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/ONE Instagram, TikTok or X post/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('refuses a reference nobody pasted in this message, before charging', async () => {
+    const result = await executeMakeStyledVideo({ story: 'Artemis launch', reference_url: REF }, SCOPE, withMessage('A reel on Artemis'), KEY, 'conv-1', 'task-1')
+    expect(result.success).toBe(false)
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+})
+
+describe('referenceLink (PURE)', () => {
+  it('finds the one link the words introduce as a look, never footage', async () => {
+    const { referenceLink } = await import('@/lib/agent/make-styled-video')
+    const a = 'https://www.instagram.com/p/AAA/'
+    const b = 'https://www.instagram.com/reel/BBB/'
+    expect(referenceLink(`make a carousel in the style of ${a}`, [a], null)).toBe(a)
+    expect(referenceLink(`make it look like ${a} using the clip ${b}`, [a, b], null)).toBe(a)
+    expect(referenceLink(`make a reel from ${b}`, [b], null)).toBeNull()
+    expect(referenceLink(`a reel from ${b}`, [b], 'https://www.instagram.com/p/ZZZ/')).toBeNull()
+    expect(referenceLink(`following this reference: ${a}`, [a], null)).toBe(a)
+    // Footage, whatever the words: a named style, "like this", a format, or the link the model named as footage.
+    expect(referenceLink(`make a reel in our Evolving style from this clip ${b}`, [b], null)).toBeNull()
+    expect(referenceLink(`I like this video, make a reel about it ${b}`, [b], null)).toBeNull()
+    expect(referenceLink(`Make a reel in reel format from ${b}`, [b], null)).toBeNull()
+    expect(referenceLink(`in the style of ${a}`, [a], null, a)).toBeNull()
+  })
+})

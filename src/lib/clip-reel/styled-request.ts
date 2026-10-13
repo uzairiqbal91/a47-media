@@ -135,6 +135,15 @@ export const styledRequestSchema = z.object({
   styleName: z.string().nullable().default(null),
   /** The kit the plan is drawn in, once resolved: `preset:<id>` or a saved style's id. */
   styleRef: z.string().optional(),
+  /**
+   * V11 — a link the operator said to copy the look of ("following this reference <link>"): learned
+   * into a one-off style for this video. It is a style, never a clip or a story source.
+   */
+  referenceUrl: z.string().optional(),
+  /** The one-off style learned from it (a chat_reference row, waiting to be saved from the card). */
+  referenceStyleId: z.string().optional(),
+  /** Why the reference could not be learned: the video is drawn in the brand's style instead. */
+  referenceNote: z.string().optional(),
   /** What was held on the client's usage when the tool started; settled down once at the end. */
   hold: z.object({ videoPages: z.number().int(), cents: z.number().int() }),
   plan: planSchema.default({ status: 'researching', pages: [], dropped: [] }),

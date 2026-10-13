@@ -327,8 +327,9 @@ export async function unusedTurnLinks(service: SupabaseClient, conversationId: s
     .gte('created_at', since)
   if (error || !Array.isArray(data)) return [...links]
   const used = new Set<string>()
-  for (const row of data as Array<{ chat_request?: { postUrl?: unknown } | null; styled?: { pastedUrls?: unknown } | null }>) {
-    const taken = [row.chat_request?.postUrl, ...(Array.isArray(row.styled?.pastedUrls) ? row.styled.pastedUrls : [])]
+  for (const row of data as Array<{ chat_request?: { postUrl?: unknown } | null; styled?: { pastedUrls?: unknown; referenceUrl?: unknown } | null }>) {
+    // V11 — a reference (the look to copy) is taken too: never footage for another video of this turn.
+    const taken = [row.chat_request?.postUrl, row.styled?.referenceUrl, ...(Array.isArray(row.styled?.pastedUrls) ? row.styled.pastedUrls : [])]
     for (const url of taken) {
       const key = typeof url === 'string' ? postKey(url) : null
       if (key) used.add(key)

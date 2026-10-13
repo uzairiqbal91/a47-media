@@ -3,7 +3,8 @@
  * GET: the plan for its card (each page's words, sources, clip with a signed preview, alternates).
  * POST { action: 'approve', checked: true } | { action: 'reject' } | a plan edit (edit_page, remove_page,
  * swap_clip) | a change to the finished video (edit_made_page, swap_made_clip, remove_subtitles: only
- * the touched pages are made again). Approving needs the person's "I've checked this" tick and starts the make step;
+ * the touched pages are made again) | { action: 'save_look', name? } (V11: keep the look learned from
+ * the operator's reference link in the brand's video styles). Approving needs the person's "I've checked this" tick and starts the make step;
  * turning it down refunds the hold. Only a signed-in person with access to the workspace, never an
  * external review-only user and never the agent (it has no session here).
  */
@@ -13,8 +14,9 @@ import { z } from 'zod'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { editStyledPlan } from '@/lib/clip-reel/styled-plan-edit'
 import { editMadeVideo } from '@/lib/clip-reel/styled-video-remake'
-import { readStyledRequest } from '@/lib/clip-reel/styled-request'
+import { readStyledRequest, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { approveStyledPlan, rejectStyledPlan } from '@/lib/clip-reel/styled-video-maker'
+import { saveChatReferenceKit } from '@/lib/clip-reel/video-kit-store'
 import { signAiVideoUrls } from '@/lib/storage/sign-ai-video-urls'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
@@ -33,6 +35,7 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('edit_made_page'), index, headline: z.string().max(400).optional(), body: z.string().max(1_000).optional() }),
   z.object({ action: z.literal('swap_made_clip'), index, postUrl: z.string().url().max(2_048) }),
   z.object({ action: z.literal('remove_subtitles') }),
+  z.object({ action: z.literal('save_look'), name: z.string().max(60).optional() }),
 ])
 
 /** The signed-in person and the piece's workspace, or the response that refuses them. */
@@ -50,11 +53,8 @@ async function personFor(id: string): Promise<{ userId: string; workspaceId: str
   return { userId: user.id, workspaceId, service }
 }
 
-export async function GET(_req: Request, { params }: RouteParams) {
-  const { id } = await params
-  const who = await personFor(id)
-  if (who instanceof Response) return who
-  const { service, workspaceId } = who
+/** The piece's request (its own, in this workspace), or the 404 that refuses it. */
+async function requestFor(service: Awaited<ReturnType<typeof createServiceClient>>, id: string, workspaceId: string) {
   const { data: piece } = await service.from('content_outputs').select('content').eq('id', id).maybeSingle()
   const reelId = (piece as { content?: { styled_reel_id?: unknown } } | null)?.content?.styled_reel_id
   if (typeof reelId !== 'string') return NextResponse.json({ error: 'This is not a video plan.' }, { status: 404 })
@@ -64,6 +64,26 @@ export async function GET(_req: Request, { params }: RouteParams) {
   if (!reel || !request || reel.client_workspace_id !== workspaceId || request.draftPieceId !== id) {
     return NextResponse.json({ error: 'This is not a video plan.' }, { status: 404 })
   }
+  return { reel, request }
+}
+
+/** V11 — the look learned from a reference link: whether it is saved yet, and its suggested name. */
+async function referenceFor(service: Awaited<ReturnType<typeof createServiceClient>>, workspaceId: string, request: StyledRequest) {
+  if (!request.referenceUrl) return null
+  if (!request.referenceStyleId) return { url: request.referenceUrl, note: request.referenceNote ?? null, saved: false, savable: false, name: null }
+  const { data } = await service.from('brand_reel_styles').select('status, name').eq('client_workspace_id', workspaceId).eq('id', request.referenceStyleId).maybeSingle()
+  const style = data as { status: string; name: string } | null
+  return { url: request.referenceUrl, note: request.referenceNote ?? null, saved: style?.status === 'confirmed', savable: style?.status === 'ready', name: style?.name ?? null }
+}
+
+export async function GET(_req: Request, { params }: RouteParams) {
+  const { id } = await params
+  const who = await personFor(id)
+  if (who instanceof Response) return who
+  const { service, workspaceId } = who
+  const found = await requestFor(service, id, workspaceId)
+  if (found instanceof Response) return found
+  const { reel, request } = found
   // The kept clips are in the private bucket: the card plays signed copies.
   const signed = await signAiVideoUrls(service, request.plan.pages.map((p) => p.clip?.storageUrl))
   return NextResponse.json({
@@ -75,6 +95,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
     subtitles: request.subtitles,
     hold: request.hold,
     dropped: request.plan.dropped,
+    reference: await referenceFor(service, workspaceId, request),
     pages: request.plan.pages.map((p, i) => ({
       index: i,
       role: p.role,
@@ -119,6 +140,16 @@ export async function POST(req: Request, { params }: RouteParams) {
   const edit = body.data
   if (edit.action === 'approve' && edit.checked !== true) {
     return NextResponse.json({ error: 'Tick "I\'ve checked this" before approving.' }, { status: 422 })
+  }
+  if (edit.action === 'save_look') {
+    const found = await requestFor(service, id, workspaceId)
+    if (found instanceof Response) return found
+    const styleId = found.request.referenceStyleId
+    if (!styleId) return NextResponse.json({ error: 'This video has no look from a reference to save.' }, { status: 404 })
+    const { data } = await service.from('brand_reel_styles').select('name').eq('client_workspace_id', workspaceId).eq('id', styleId).maybeSingle()
+    const saved = await saveChatReferenceKit(service, workspaceId, styleId, edit.name?.trim() || (data as { name?: string } | null)?.name || 'Look from a reference')
+    if (!saved.ok) return NextResponse.json({ error: saved.error }, { status: saved.status })
+    return NextResponse.json({ ok: true, message: 'Saved to your video styles in Brand setup.' })
   }
   const dispatchMake = (reelId: string) => dispatchStyledVideo(reelId, 'make')
   const dispatchHunt = (reelId: string) => dispatchStyledVideo(reelId, 'hunt')

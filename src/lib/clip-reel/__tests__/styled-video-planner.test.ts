@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { cleanAreaFromReply, wholeFrame } from '../styled-clean-area'
 import { heldVideoPages, readStyledRequest, videoPagesOf } from '../styled-request'
-import { planPages, readWriterReply, sourceKindOf, unsupportedNumbers } from '../styled-video-planner'
+import { learnReference, planPages, readWriterReply, sourceKindOf, unsupportedNumbers } from '../styled-video-planner'
 
 const story = (n: number) => ({ story: `Story ${n}`, newsId: `news-${n}`, title: `Title ${n}`, summary: `Summary ${n}`, article: 'It ships on 16 October from $2,599.', sources: [{ url: `https://s${n}.com`, title: 't', source_name: `s${n}.com` }] })
 const words = (n: number) => ({ headline: `Headline ${n}`, body: `Body ${n}.`, stat: '16 OCT', clip_moment: `Moment ${n}` })
@@ -102,5 +102,52 @@ describe('ENG-1272 — clip order', () => {
       { account: '@meta', postUrl: 'd' },
     ], 'Meta launches Muse')
     expect(ranked.map((c) => c.postUrl)).toEqual(['d', 'b', 'a', 'c'])
+  })
+})
+
+describe('V11 — learning the operator\'s reference link', () => {
+  function db(row: Record<string, unknown> | null) {
+    const deleted: string[] = []
+    const inserted: Array<Record<string, unknown>> = []
+    const service = {
+      from: () => {
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'eq', 'neq', 'not', 'or']) chain[name] = self
+        chain.insert = (r: Record<string, unknown>) => { inserted.push(r); return { select: () => ({ single: async () => ({ data: { id: 'style-1' }, error: null }) }) } }
+        chain.delete = () => { deleted.push('style-1'); return chain }
+        chain.maybeSingle = async () => ({ data: row, error: null })
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null, count: 0 })
+        return chain
+      },
+    }
+    return { service: service as never, deleted, inserted }
+  }
+  const request = readStyledRequest({ version: 1, format: 'carousel', stories: ['A'], hold: { videoPages: 2, cents: 110 }, referenceUrl: 'https://www.instagram.com/evolving.ai/p/AAA/' })!
+  const row = { id: 'r1', client_workspace_id: 'ws', requested_by: 'u1', conversation_id: null, chat_charge: null, cost_refs: [], styled: request }
+
+  it('a learned reference becomes this video\'s one-off look, kept out of the brand\'s list until saved', async () => {
+    const { service, inserted } = db(null)
+    const learn = vi.fn(async () => 'ready' as const)
+    const next = await learnReference(service, row as never, request, { learnReference: learn as never })
+    expect(next.referenceStyleId).toBe('style-1')
+    expect(inserted[0]).toMatchObject({ origin: 'chat_reference', status: 'learning', format: 'carousel', name: 'Look from @evolving.ai', examples: [{ url: request.referenceUrl }] })
+    expect(learn).toHaveBeenCalledWith(service, 'style-1', 'u1', {}, 1)
+  })
+
+  it('a reference that cannot be learned says why, is not kept, and the brand\'s style is used', async () => {
+    const { service, deleted } = db({ error: 'Only 0 of 1', examples: [{ url: 'x', error: 'This example is not a carousel.' }] })
+    const next = await learnReference(service, row as never, request, { learnReference: (async () => 'failed') as never })
+    expect(next.referenceStyleId).toBeUndefined()
+    expect(next.referenceNote).toBe('The reference is not a carousel. This video uses the brand\'s own style.')
+    expect(deleted).toHaveLength(1)
+  })
+
+  it('a reference too slow to read gives way to the brand\'s style, and keeps nothing', async () => {
+    const { service, deleted } = db(null)
+    const next = await learnReference(service, row as never, request, { learnReference: (() => new Promise(() => undefined)) as never, referenceBudgetMs: 20 })
+    expect(next.referenceStyleId).toBeUndefined()
+    expect(next.referenceNote).toMatch(/took too long/)
+    expect(deleted).toHaveLength(1)
   })
 })

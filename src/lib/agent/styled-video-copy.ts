@@ -15,4 +15,6 @@ export const STYLED_MAKE_REEL_DESCRIPTION =
   + 'Charged 55 cents per page that shows a clip (held now, settled to the final pages; refunded in full if nothing is made). '
   + 'Pick the format from the operator\'s words: several stories or "carousel" → format "carousel"; otherwise a reel. A vague ask with no '
   + 'stories named → brief and story_count. Subtitles are on wherever someone speaks unless the operator asked for none (subtitles false). '
-  + 'A style the operator named ("my Evolving style") → style. There is no AI-generated video.'
+  + 'A style the operator named ("my Evolving style") → style. A link to copy the look of ("following this reference <link>") → reference_url: '
+  + 'the video is drawn in that look (it takes a minute or two longer), and when it is made its card offers "Save this look" to keep it. '
+  + 'There is no AI-generated video.'

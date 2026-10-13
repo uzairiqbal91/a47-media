@@ -19,7 +19,7 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 
-import { chooseTurnLink, pastedVideoLinks, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { chooseTurnLink, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
 
 export const STYLED_PLANNING_NOTE = 'The video is being planned: researching each story with dated sources, writing every page and finding a clip for each, '
   + 'in the brand\'s video style. In a few minutes the PLAN appears in this chat for the operator to check — they can swap a clip or change '
@@ -34,6 +34,28 @@ export function countInAsk(ask: string): number | undefined {
   if (!m) return undefined
   const n = COUNT_WORDS[m[1]] ?? Number(m[1])
   return n >= 2 && n <= STYLED_MAX_STORIES ? n : undefined
+}
+
+/**
+ * Words right before a link that make it the look to copy, not footage ("in the style of", "following
+ * this reference"). Narrow on purpose: "in our Evolving style from this clip <link>" is footage.
+ */
+const REFERENCE_WORDS = /(?:in the (?:style|look) of|following (?:this|the|my) reference|reference(?: post| link)?|looks? like|same (?:look|style) as|cop(?:y|ying) the (?:look|style) of)\s*(?:this|that)?\s*(?:one|post|reel|video|carousel)?\s*:?\s*$/i
+
+/**
+ * V11 — the operator's link that names the LOOK to copy: the one the model named (only if it is one of
+ * their links), else the one link their words introduce as a style. Null = no reference. PURE.
+ */
+export function referenceLink(message: string, links: readonly string[], offered: string | null, footage: string | null = null): string | null {
+  const key = offered ? postKey(offered) : null
+  if (key) return links.find((l) => postKey(l) === key) ?? null
+  // The link the model named as footage is footage, whatever the words around it.
+  const footageKey = footage ? postKey(footage) : null
+  const introduced = links.filter((l) => postKey(l) !== footageKey).filter((l) => {
+    const at = message.indexOf(l)
+    return at > 0 && REFERENCE_WORDS.test(message.slice(Math.max(0, at - 80), at))
+  })
+  return introduced.length === 1 ? introduced[0] : null
 }
 
 export async function executeMakeStyledVideo(
@@ -81,10 +103,23 @@ export async function executeMakeStyledVideo(
   // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
   // takes the one the model named or the next unused one; a carousel every unused one, a page each),
   // an earlier link only once the operator answered our question about it, never a link nobody pasted.
-  const turnLinks = turn ? pastedVideoLinks(turn.message) : []
+  const messageLinks = turn ? pastedVideoLinks(turn.message) : []
+  // V11 — a link to copy the look of is a style for this video, never one of its clips or sources.
+  const offeredReference = text(args.reference_url) || null
+  // Spotted from the words only when the model named no style of its own (a named style wins).
+  const referenceUrl = turn && (offeredReference || !text(args.style)) ? referenceLink(turn.message, messageLinks, offeredReference, text(args.post_url) || null) : null
+  if (offeredReference && !referenceUrl) {
+    const pasted = turn?.message.includes(offeredReference.replace(/\/+$/, ''))
+    return { success: false, error: pasted
+      ? 'Nothing was started or charged: a reference must be ONE Instagram, TikTok or X post (a carousel post for a video carousel), not a profile, a YouTube video or another site. Ask the operator for a post link of the look.'
+      : 'Nothing was started or charged: reference_url must be a link the operator pasted in THIS message. Leave reference_url out, or ask them for the reference link.' }
+  }
+  const referenceKey = referenceUrl ? postKey(referenceUrl) : null
+  const turnLinks = messageLinks.filter((l) => postKey(l) !== referenceKey)
+  const offeredClip = text(args.post_url) && postKey(text(args.post_url)) !== referenceKey ? text(args.post_url) : null
   let pastedUrls: string[]
   if (format === 'reel') {
-    const choice = await chooseTurnLink(service, { offeredUrl: text(args.post_url) || null, turn, turnLinks, conversationId, taskId })
+    const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId })
     if ('refusal' in choice) return choice.refusal
     pastedUrls = choice.postUrl ? [choice.postUrl] : []
   } else {
@@ -118,6 +153,7 @@ export async function executeMakeStyledVideo(
     pastedUrls,
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
+    ...(referenceUrl ? { referenceUrl } : {}),
     hold: { videoPages, cents },
     plan: { status: 'researching', pages: [], dropped: [] },
     made: [],
@@ -132,7 +168,7 @@ export async function executeMakeStyledVideo(
       platform: 'x',
       account: '',
       // The link it took is recorded, so another video of this turn takes the next one.
-      chatRequest: { story: stories[0] ?? brief ?? null, postUrl: pastedUrls[0] ?? null, style: request.styleName },
+      chatRequest: { story: stories[0] ?? brief ?? null, postUrl: pastedUrls[0] ?? null, style: request.styleName, ...(referenceUrl ? { reference: referenceUrl } : {}) },
       chatCharge: metered.charge,
       chatStage: 'planning',
       styled: request as unknown as Record<string, unknown>,
@@ -155,7 +191,8 @@ export async function executeMakeStyledVideo(
     }
   }
   const handed = await (deps.dispatch ?? dispatchStyledVideo)(reelId, 'plan').catch(() => ({ started: [], failed: [reelId] }))
-  const from = pastedUrls.length ? ` It uses the ${pastedUrls.length === 1 ? 'video link' : `${pastedUrls.length} video links`} in the operator's message.` : ''
+  const from = (pastedUrls.length ? ` It uses the ${pastedUrls.length === 1 ? 'video link' : `${pastedUrls.length} video links`} in the operator's message as footage.` : '')
+    + (referenceUrl ? ` It copies the LOOK of ${referenceUrl} (a style only, not footage or a source); once the video is made, its card offers "Save this look" to keep it in the brand's video styles.` : '')
   return {
     success: true,
     data: {

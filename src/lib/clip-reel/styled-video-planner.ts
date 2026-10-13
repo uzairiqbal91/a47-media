@@ -41,7 +41,8 @@ import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import type { ReelCostRef } from './reel-watch'
 import { findCleanArea } from './styled-clean-area'
 import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
-import { listVideoKits, resolveVideoKit } from './video-kit-store'
+import { learnVideoKitFromLinks } from './video-kit-learn-links'
+import { listVideoKits, resolveVideoKit, startLearningVideoKit } from './video-kit-store'
 import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from './video-kit-presets'
 
 export const STYLED_SEARCH_OPERATION = 'styled_video_search' as const
@@ -49,6 +50,8 @@ export const STYLED_WRITER_OPERATION = 'styled_video_writer' as const
 const STEP_BUDGET_MS = 270_000
 /** Left for the writer after research: two calls at most, each bounded by what is left of the slot. */
 const WRITER_NEEDS_MS = 120_000
+/** V11 — reading a reference link (download + vision) gets this long, inside its slot's 300 s. */
+const REFERENCE_BUDGET_MS = 180_000
 
 /** A model call's timeout inside the step: what is left of it (less a margin to save), at most a minute. */
 function callTimeout(deadline: number): number {
@@ -77,6 +80,8 @@ type Deps = {
   write?: typeof callOpenRouterWithFinishReason
   search?: typeof searchTopicVideos
   watch?: typeof watchCandidate
+  learnReference?: typeof learnVideoKitFromLinks
+  referenceBudgetMs?: number
   searchYouTube?: typeof searchYouTubeClips
   now?: Date
 }
@@ -142,9 +147,15 @@ async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, re
   return true
 }
 
-/** Delete every clip a plan kept (its pages, extra clips). Best effort. */
+/**
+ * Delete every clip a plan kept (its pages, extra clips), at the end of a video that will not be made.
+ * Its one-off look from a reference goes too, unless someone saved it. Best effort.
+ */
 export async function freePlanClips(service: SupabaseClient, request: StyledRequest): Promise<void> {
   await freeClips(service, request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]).filter((c): c is StyledClip => Boolean(c)))
+  if (request.referenceStyleId) {
+    await service.from('brand_reel_styles').delete().eq('id', request.referenceStyleId).eq('origin', 'chat_reference').neq('status', 'confirmed').then(() => undefined, () => undefined)
+  }
 }
 
 async function freeClips(service: SupabaseClient, clips: readonly StyledClip[]): Promise<void> {
@@ -309,9 +320,20 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     const identity = await loadBrandIdentity(row.client_workspace_id, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null)
     const brandName = identity?.name || 'the brand'
 
-    // The style: the one the operator named (a saved style or a ready-made look), else the brand default.
+    // V11 — a reference link is learned first, in a slot of its own (reading it takes up to a minute or
+    // two); the next slot plans the video in that look.
+    if (request.referenceUrl && !request.referenceStyleId && !request.referenceNote && !request.styleRef) {
+      request = await learnReference(service, row, request, deps)
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId) // the hunt step hands a plan still researching back to this step
+      return
+    }
+
+    // The style: the reference's look, else the one the operator named (a saved style or a ready-made
+    // look), else the brand default.
     if (!request.styleRef) {
-      const wanted = request.styleName ? await styleRefByName(service, row.client_workspace_id, request.styleName, request.format) : null
+      const wanted = request.referenceStyleId
+        ?? (request.styleName ? await styleRefByName(service, row.client_workspace_id, request.styleName, request.format) : null)
       const resolved = await resolveVideoKit(service, row.client_workspace_id, request.format, wanted)
       request = { ...request, styleRef: resolved.ref }
     }
@@ -368,6 +390,34 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     console.error('[styled-video] plan failed', { reelId, error: (error as Error).message })
     await failStyled(service, row, 'Planning the video failed. Try again in a minute.', costRefs, request)
   }
+}
+
+/**
+ * V11 — learn the operator's reference link into a one-off look (a chat_reference row waiting to be
+ * saved). Never throws: a link that cannot be learned says why, and the brand's style is used.
+ */
+export async function learnReference(service: SupabaseClient, row: StyledRow, request: StyledRequest, deps: Deps): Promise<StyledRequest> {
+  const url = request.referenceUrl!
+  const handle = handleFromPostUrl(url)
+  const started = await startLearningVideoKit(service, row.client_workspace_id, { name: handle ? `Look from ${handle}` : 'Look from your reference', format: request.format, links: [url], origin: 'chat_reference' })
+  if (!started.ok || !started.styleId) return { ...request, referenceNote: 'The reference could not be read just now, so the brand\'s own style is used.' }
+  // Within its slot's budget: a reference too slow to read gives way to the brand's style, never fails the video.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), deps.referenceBudgetMs ?? REFERENCE_BUDGET_MS) })
+  const done = await Promise.race([(deps.learnReference ?? learnVideoKitFromLinks)(service, started.styleId, row.requested_by, {}, 1).catch(() => 'failed' as const), late])
+  clearTimeout(timer)
+  if (done === 'ready') return { ...request, referenceStyleId: started.styleId }
+  if (done === 'late') {
+    // Its learner may still finish: its last write needs the row, so it ends with nothing kept.
+    await service.from('brand_reel_styles').delete().eq('id', started.styleId).eq('origin', 'chat_reference').neq('status', 'confirmed')
+    return { ...request, referenceNote: 'The reference took too long to read. This video uses the brand\'s own style.' }
+  }
+  const { data } = await service.from('brand_reel_styles').select('error, examples').eq('id', started.styleId).maybeSingle()
+  const failed = data as { error?: string | null; examples?: Array<{ error?: string }> } | null
+  const why = failed?.examples?.find((e) => e.error)?.error?.replace(/^This example /, 'The reference ') ?? failed?.error ?? 'The reference could not be read.'
+  // Nothing of a one-off look that failed is kept.
+  await service.from('brand_reel_styles').delete().eq('id', started.styleId).eq('origin', 'chat_reference').neq('status', 'confirmed')
+  return { ...request, referenceNote: `${why} This video uses the brand's own style.`.slice(0, 400) }
 }
 
 async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string, format: StyledRequest['format']): Promise<string | null> {

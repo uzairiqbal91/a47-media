@@ -112,7 +112,14 @@ async function readReel(url: string, sink: { service: SupabaseClient; workspaceI
  * Learn the style on row `styleId` (status learning) from its examples. Never throws: the row ends
  * `ready` (waiting for a person) or `failed` with a plain reason, and each example says how it went.
  */
-export async function learnVideoKitFromLinks(service: SupabaseClient, styleId: string, actorUserId: string, deps: Deps = {}): Promise<'ready' | 'failed'> {
+export async function learnVideoKitFromLinks(
+  service: SupabaseClient,
+  styleId: string,
+  actorUserId: string,
+  deps: Deps = {},
+  /** V11 — a reference pasted in chat is one example. */
+  minExamples: number = VIDEO_STYLE_EXAMPLES_MIN,
+): Promise<'ready' | 'failed'> {
   const { data } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status').eq('id', styleId).maybeSingle()
   const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[]; status: string } | null
   if (!row || row.status !== 'learning') return 'failed'
@@ -128,8 +135,8 @@ export async function learnVideoKitFromLinks(service: SupabaseClient, styleId: s
     await service.from('brand_reel_styles').update({ status: 'failed', error: reason.slice(0, 500), examples, updated_at: new Date().toISOString() }).eq('id', styleId).eq('status', 'learning')
     return 'failed' as const
   }
-  if (good.length < VIDEO_STYLE_EXAMPLES_MIN && results.some(({ read }) => 'busy' in read && read.busy)) return fail('The examples could not be read just now. Try again in a minute.')
-  if (good.length < VIDEO_STYLE_EXAMPLES_MIN) return fail(`Only ${good.length} of ${row.examples.length} examples could be read. Add others, or use a picture of the look.`)
+  if (good.length < minExamples && results.some(({ read }) => 'busy' in read && read.busy)) return fail('The examples could not be read just now. Try again in a minute.')
+  if (good.length < minExamples) return fail(`Only ${good.length} of ${row.examples.length} examples could be read. Add others, or use a picture of the look.`)
   const grounds = good.flatMap((g) => g.grounds)
   // The middle page colour by brightness: it decides a light or a dark starting look.
   const ground = [...grounds].sort((a, b) => luminance(a) - luminance(b))[Math.floor(grounds.length / 2)]
