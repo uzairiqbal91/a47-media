@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { dispatchReelPrep } from '@/lib/clip-reel/reel-dispatch'
 import { builtInTemplateOf } from '@/lib/clip-reel/reel-style-recipe'
 import { getReelStyle } from '@/lib/clip-reel/reel-style-store'
+import { isReelKitRef, morningVideoKitsEnabled } from '@/lib/clip-reel/morning-kit'
 import { verifyUploadedClip } from '@/lib/clip-reel/uploaded-clip'
 import {
   VideoReviewRefusedError,
@@ -81,8 +82,10 @@ export async function POST(request: NextRequest, { params }: Params) {
       return NextResponse.json({ approved: false })
     }
     if (body.action === 'style') {
-      // Only one of THIS brand's styles: a built-in, or a learned one a person confirmed.
+      // Only one of THIS brand's styles: a built-in, or a learned one a person confirmed, or (ENG-1288)
+      // one of its reel video styles.
       const ok = builtInTemplateOf(body.ref) !== null
+        || (morningVideoKitsEnabled() && await isReelKitRef(actor.client, workspaceId, body.ref))
         || (z.string().uuid().safeParse(body.ref).success && (await getReelStyle(actor.client, workspaceId, body.ref).catch(() => null))?.status === 'confirmed')
       if (!ok) return NextResponse.json({ error: 'That is not one of your reel styles.', code: 'bad_change' }, { status: 422 })
       const result = await requestVideoChange(service, { workspaceId, itemId, actorUserId: user.id, change: { kind: 'style', ref: body.ref }, now })

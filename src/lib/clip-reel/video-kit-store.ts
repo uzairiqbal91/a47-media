@@ -99,6 +99,31 @@ export async function resolveVideoKit(
   format: VideoFormat,
   wanted?: string | null,
 ): Promise<ResolvedVideoKit> {
+  return withBrandSwitch(service, workspaceId, await chooseVideoKit(service, workspaceId, format, wanted))
+}
+
+/**
+ * ENG-1288 review — a ready-made look used by its code ref (asked for as `preset:<id>`, or the house
+ * fallback) still keeps the brand's own switch for it (subtitles off), saved on its preset row. A
+ * failed read keeps the look as it is.
+ */
+async function withBrandSwitch(service: SupabaseClient, workspaceId: string, resolved: ResolvedVideoKit): Promise<ResolvedVideoKit> {
+  if (!presetIdOf(resolved.ref)) return resolved
+  try {
+    const { data } = await service.from('brand_reel_styles').select('kit').eq('client_workspace_id', workspaceId).eq('origin', 'preset').eq('description', resolved.ref).not('kit', 'is', null).order('created_at', { ascending: true }).limit(1).maybeSingle()
+    const show = (data as { kit?: { subtitles?: { show?: unknown } } } | null)?.kit?.subtitles?.show
+    return typeof show === 'boolean' ? { ...resolved, kit: { ...resolved.kit, subtitles: { ...resolved.kit.subtitles, show } } } : resolved
+  } catch {
+    return resolved
+  }
+}
+
+async function chooseVideoKit(
+  service: SupabaseClient,
+  workspaceId: string,
+  format: VideoFormat,
+  wanted?: string | null,
+): Promise<ResolvedVideoKit> {
   const wantedPreset = presetIdOf(wanted)
   if (wantedPreset) {
     const kit = videoPreset(wantedPreset)

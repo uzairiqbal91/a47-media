@@ -84,6 +84,9 @@ function fakeService(rows: VideoKitRow[], failDefault = false, failAll = false) 
     const q = {
       select: () => q,
       eq: (col: string, value: unknown) => { filters[col] = value; return q },
+      not: () => q,
+      order: () => q,
+      limit: () => q,
       maybeSingle: async () => {
         if (failAll || (failDefault && filters.is_kit_default)) return { data: null, error: { message: 'down' } }
         const row = rows.find((r) => Object.entries(filters).every(([k, v]) => (r as unknown as Record<string, unknown>)[k] === v)) ?? null
@@ -110,6 +113,13 @@ describe('resolveVideoKit', () => {
   it('uses the brand default for the format', async () => {
     const r = await resolveVideoKit(fakeService([row({ is_kit_default: true })]), 'ws', 'carousel')
     expect(r.styleId).toBe('k1')
+  })
+
+  it('ENG-1288 review — a ready-made look keeps the brand\'s own subtitles switch, asked for by its ref or as the house look', async () => {
+    const saved = row({ id: 'p1', origin: 'preset', description: 'preset:evolving_reel', format: 'reel', kit: { ...videoPreset('evolving_reel'), subtitles: { ...videoPreset('evolving_reel').subtitles, show: false } } })
+    expect((await resolveVideoKit(fakeService([saved]), 'ws', 'reel')).kit.subtitles.show).toBe(false)
+    expect((await resolveVideoKit(fakeService([saved]), 'ws', 'reel', 'preset:evolving_reel')).kit.subtitles.show).toBe(false)
+    expect((await resolveVideoKit(fakeService([]), 'ws', 'reel')).kit.subtitles.show).toBe(true)
   })
 
   it('uses a named preset of the right format', async () => {

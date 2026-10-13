@@ -77,6 +77,8 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
+const kitRender = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ seconds: 24, warnings: [], drawn: {} })))
+vi.mock('../kit-video-page', () => ({ renderKitVideoPage: kitRender }))
 const subtitleMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hello', start: 0.4, end: 0.8 }], cost: { provider: 'fal', externalId: 'sub-1', costUsd: 0.002, recorded: true } })))
 vi.mock('../reel-subtitles', async (orig) => ({ ...(await orig<typeof import('../reel-subtitles')>()), transcribeReelWindow: subtitleMock }))
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
@@ -106,7 +108,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: usage.refund,
 }))
 
-import { montageClipsLeftOut, prepareReel, renderLimitMs } from '../prepare-reel'
+import { montageClipsLeftOut, prepareReel, renderLimitMs, wordSpans } from '../prepare-reel'
 import { ComposeError } from '../compose-seventy-thirty'
 
 const REEL = {
@@ -246,6 +248,48 @@ describe('prepareReel', () => {
     subtitleMock.mockClear()
     await prepareReel(service().svc, 'reel-1')
     expect(subtitleMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1288 — with the switch on, a morning reel is drawn in the brand\'s video style (the house reel when none is chosen) and stamped with it', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(mocks.render).not.toHaveBeenCalled()
+      const params = (kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>
+      expect(params).toMatchObject({ format: 'reel', still: null, text: { headline: 'Video shows a rider helping a driver.', brandName: 'Torchlight 10' } })
+      expect(params.clips).toEqual([expect.objectContaining({ path: '/tmp/x.mp4', startSeconds: 10, endSeconds: 34 })])
+      // Subtitles are on in the house style: the window's words are heard once and drawn.
+      expect(subtitleMock).toHaveBeenCalledTimes(1)
+      expect(await params.subtitles.wordsFor()).toEqual([{ text: 'Hello', start: 0.4, end: 0.8 }])
+      // The cover is a frame of the finished video: no clean-up in the old look.
+      expect(mocks.clean).not.toHaveBeenCalled()
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', kit_ref: expect.stringMatching(/^preset:/), template: null, style_id: null, cover_seconds: 3.2 })
+
+      // A headline change re-renders in the stamped style; a reel made before the switch keeps its look.
+      const made = { ...REEL, content_output_id: 'out-1', headline: 'Rain', caption: 'c', window_start: 2, window_end: 30, source_seconds: 60, source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', analysis: okWatch.analysis, edit: { kind: 'headline', headline: 'New words', requested_by: 'u', requested_at: 'now' } }
+      kitRender.mockClear()
+      mocks.claim.mockResolvedValueOnce({ ...made, kit_ref: 'preset:evolving_reel', template: null })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(kitRender).toHaveBeenCalledTimes(1)
+      mocks.claim.mockResolvedValueOnce({ ...made, kit_ref: null, template: 'headline_top' })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(kitRender).toHaveBeenCalledTimes(1)
+      expect(mocks.render).toHaveBeenCalledTimes(1)
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ kit_ref: null, template: 'headline_top' })
+
+      // A change crops around the bands kept for the reel's own frame, inside the window only; a
+      // headline too long for the style's space is refused.
+      kitRender.mockClear()
+      kitRender.mockResolvedValueOnce({ seconds: 24, warnings: ['The headline is longer than its space even at 40px; it is drawn whole.'], drawn: {} })
+      const bands = [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }, { kind: 'graphic', top: 0, bottom: 0.1, from_seconds: 50, to_seconds: 55 }]
+      mocks.claim.mockResolvedValueOnce({ ...made, kit_ref: 'preset:evolving_reel', template: null, analysis: { ...okWatch.analysis, clutter: [{ kind: 'captions', top: 0, bottom: 0.3, from_seconds: null, to_seconds: null }], render_clutter: bands } })
+      expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/too long for this style/) })
+      const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]
+      expect(clip.clean).toEqual({ x: 0, y: 0, width: 1080, height: 1632 })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
   })
 
   it('ENG-1171 — a chosen candidate\'s reel reuses its kept download and its watch: nothing is paid twice', async () => {
@@ -1054,5 +1098,11 @@ describe('downloadFailureSentence', () => {
     expect(downloadFailureSentence('unavailable', 'That post has no downloadable video — it may be a photo, or private.'))
       .toMatch(/private, removed, or not a video/)
     expect(downloadFailureSentence('vendor_error', 'fetch failed')).toBe('The video could not be downloaded from the post.')
+  })
+})
+
+describe('wordSpans (ENG-1288 review)', () => {
+  it('runs words less than a second apart together, so a style reel\'s cover is picked between them', () => {
+    expect(wordSpans([{ text: 'b', start: 1.2, end: 1.5 }, { text: 'a', start: 0.4, end: 0.8 }, { text: 'c', start: 4, end: 4.3 }])).toEqual([{ from: 0.4, to: 1.5 }, { from: 4, to: 4.3 }])
   })
 })

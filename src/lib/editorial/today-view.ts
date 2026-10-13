@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
 import { BUILT_IN_NAMES } from '@/lib/clip-reel/reel-style-store'
+import { VIDEO_PRESET_NAMES, presetIdOf } from '@/lib/clip-reel/video-kit-presets'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import type {
   DailyPlanEventRow,
@@ -134,7 +135,8 @@ export interface TodayReel {
   changeError: string | null
   version: number
   /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
-  style: { ref: string; name: string } | null
+  /** `kit` = a video style (ENG-1288): its "Change style" lists the brand's video styles. */
+  style: { ref: string; name: string; kit?: boolean } | null
   /** ENG-1176 — a montage's OTHER clips (the lead is `account`), each credited in the caption. Empty for one clip. */
   alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; postUrl: string }>
   /** ENG-1177 — about the cover: cleaned of text and logos, or why the plain frame was kept. */
@@ -146,7 +148,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, montage_clips, cover_note')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
@@ -154,7 +156,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   }
   // ENG-1175 — the learned styles' names (a built-in is named from code).
   const rows = (data ?? []) as Array<Record<string, unknown>>
-  const styleIds = [...new Set(rows.map((row) => row.style_id).filter((id): id is string => typeof id === 'string'))]
+  const styleIds = [...new Set(rows.flatMap((row) => [row.style_id, row.kit_ref]).filter((id): id is string => typeof id === 'string' && !id.startsWith('preset:')))]
   const styleNames = new Map<string, string>()
   if (styleIds.length > 0) {
     const { data: styles } = await client.from('brand_reel_styles').select('id, name').in('id', styleIds)
@@ -183,7 +185,9 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       changing: edit?.kind ?? null,
       changeError: (row.edit_error as string | null) ?? null,
       version: (row.version as number | null) ?? 1,
-      style: typeof row.style_id === 'string'
+      style: typeof row.kit_ref === 'string'
+        ? { ref: row.kit_ref, name: kitName(row.kit_ref, styleNames), kit: true }
+        : typeof row.style_id === 'string'
         ? { ref: row.style_id, name: styleNames.get(row.style_id) ?? 'A learned style' }
         : typeof row.template === 'string' && row.template in BUILT_IN_NAMES
           ? { ref: `builtin:${row.template}`, name: BUILT_IN_NAMES[row.template as keyof typeof BUILT_IN_NAMES] }
@@ -558,4 +562,10 @@ async function resolveConfirmers(
     if (name) names.set(row.id, name)
   }
   return names
+}
+
+/** ENG-1288 — a video style's name: a ready-made look's from code, the brand's own from its row. */
+function kitName(ref: string, names: ReadonlyMap<string, string>): string {
+  const preset = presetIdOf(ref)
+  return preset ? VIDEO_PRESET_NAMES[preset] : names.get(ref) ?? 'A video style'
 }

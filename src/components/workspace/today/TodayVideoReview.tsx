@@ -84,6 +84,17 @@ export function TodayVideoReview({
     // Read fresh each time: a style confirmed since the card opened belongs in the list.
     setStyles(null)
     try {
+      // ENG-1288 — a video made in a video style switches between the brand's reel video styles.
+      if (reel?.style?.kit) {
+        const res = await fetch(`/api/w/${workspaceId}/brand-kit/video-styles?previews=0`, { cache: 'no-store' })
+        if (!res.ok) throw new Error('styles')
+        const data = (await res.json()) as { presets?: Array<{ id: string; name: string; format: string; styleId: string | null }>; saved?: Array<{ id: string; name: string; format: string; waiting: boolean; learning: boolean; failed: string | null }> }
+        setStyles([
+          ...(data.saved ?? []).filter((style) => style.format === 'reel' && !style.waiting && !style.learning && !style.failed).map((style) => ({ ref: style.id, name: style.name })),
+          ...(data.presets ?? []).filter((style) => style.format === 'reel').map((style) => ({ ref: style.styleId ?? `preset:${style.id}`, name: style.name })),
+        ])
+        return
+      }
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/reel-styles`, { cache: 'no-store' })
       if (!res.ok) throw new Error('read')
       const data = (await res.json()) as { builtIns?: Array<{ ref: string; name: string }>; styles?: Array<{ id: string; name: string; status: string }> }
