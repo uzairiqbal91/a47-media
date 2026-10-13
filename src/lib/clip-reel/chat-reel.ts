@@ -104,7 +104,7 @@ export function chatShortlist(found: readonly FoundVideo[], blocked: ReadonlySet
 }
 
 export interface Watched {
-  video: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }
+  video: { postUrl: string; account: string; platform: ClipPlatform; caption: string }
   fitScore: number
   kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
   probed: { durationSeconds: number; width: number; height: number }
@@ -114,7 +114,10 @@ export interface Watched {
   local: { path: string; window: { startSeconds: number; endSeconds: number } }
 }
 
-export interface ChatCandidate { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }
+/** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
+export type ClipPlatform = ReelSourcePlatform | 'youtube'
+
+export interface ChatCandidate { postUrl: string; account: string; platform: ClipPlatform; caption: string }
 
 /** What watching a candidate needs from its job: the row, the costs and reasons it adds to, and its clock. */
 export interface WatchContext {
@@ -132,6 +135,8 @@ export interface WatchContext {
   tooLarge: Set<string>
   workDirs: string[]
   timeLeft: () => number
+  /** ENG-1272 — a YouTube clip may be downloaded (paid): only the style-matched video's hunt. */
+  allowYouTube?: boolean
 }
 
 /**
@@ -143,12 +148,14 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
   const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
   const target = classifyReelSourceUrl(candidate.postUrl)
-  if (!target.ok || !isReelPlatform(target.platform)) return null
-  // A clip is only started with room to download, watch and keep it inside the slot.
-  if (timeLeft() < 120_000) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
+  if (!target.ok || !(isReelPlatform(target.platform) || (ctx.allowYouTube && target.platform === 'youtube'))) return null
+  // A clip is only started with room to download, watch and keep it inside the slot. A YouTube run
+  // is paid and waited for: it needs 90 s more, so its wait ends with room left to watch the clip.
+  const youtube = target.platform === 'youtube'
+  if (timeLeft() < (youtube ? 210_000 : 120_000)) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
   const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
   workDirs.push(workDir)
-  const acquired = await acquireSocialVideo(target, { destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
+  const acquired = await acquireSocialVideo(target, { destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, allowYouTube: ctx.allowYouTube, ...(youtube ? { youtubeWaitMs: timeLeft() - 120_000 } : {}) })
     .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
   if (target.platform !== 'x') costRefs.push(apifyRef(acquired))
   if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: it could not be downloaded.`); return null }
@@ -160,7 +167,11 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   if (!account) { reasons.push('The video\'s creator could not be named, so it cannot be credited.'); return null }
   // A pasted link too: an account on the never-repost list is never reposted — the link's
   // account (often a reposter) AND the creator the platform names.
-  const blockedHandle = [candidate.account, acquired.authorHandle ?? ''].find((handle) => handle && blocked.has(neverRepostKey(candidate.platform, handle)))
+  // A YouTube channel is blocked by its handle on any platform (the never-repost list has no YouTube of its own).
+  const blockedOn = (handle: string) => (candidate.platform === 'youtube'
+    ? ['instagram', 'tiktok', 'x', 'youtube'].some((p) => blocked.has(neverRepostKey(p, handle)))
+    : blocked.has(neverRepostKey(candidate.platform, handle)))
+  const blockedHandle = [candidate.account, acquired.authorHandle ?? ''].find((handle) => handle && blockedOn(handle))
   if (blockedHandle) { reasons.push(`${blockedHandle} is on your never-repost list.`); return null }
   const watched = await watchReel({
     service,
@@ -314,7 +325,8 @@ export async function findChatReelClip(
           story,
           postUrl: watched.video.postUrl,
           account: watched.video.account,
-          platform: watched.video.platform,
+          // A roundup never takes YouTube (its hunt does not allow it).
+          platform: watched.video.platform as ReelSourcePlatform,
           ...watched.kept,
           width: watched.probed.width,
           height: watched.probed.height,

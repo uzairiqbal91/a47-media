@@ -86,3 +86,16 @@ describe('the styled request', () => {
     expect(r?.plan.status).toBe('researching')
   })
 })
+
+describe('ENG-1272 — clip order', () => {
+  it('the story subject\'s own account first, then news, then anyone else; found order within each', async () => {
+    const { rankClipCandidates } = await import('../styled-video-planner')
+    const ranked = rankClipCandidates([
+      { account: '@fanpage', postUrl: 'a' },
+      { account: '@cnbc', postUrl: 'b' },
+      { account: '@musefans', postUrl: 'c' },
+      { account: '@meta', postUrl: 'd' },
+    ], 'Meta launches Muse')
+    expect(ranked.map((c) => c.postUrl)).toEqual(['d', 'b', 'a', 'c'])
+  })
+})

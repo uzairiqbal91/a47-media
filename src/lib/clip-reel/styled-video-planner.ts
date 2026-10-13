@@ -27,9 +27,10 @@ import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
-import { loadNeverRepostKeys } from '@/lib/editorial/never-repost'
+import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
+import { searchYouTubeClips } from '@/lib/ingest/youtube-clips'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel } from './chat-reel-store'
@@ -76,6 +77,7 @@ type Deps = {
   write?: typeof callOpenRouterWithFinishReason
   search?: typeof searchTopicVideos
   watch?: typeof watchCandidate
+  searchYouTube?: typeof searchYouTubeClips
   now?: Date
 }
 
@@ -449,8 +451,21 @@ async function writePages(
 
 // ── Step 2: hunt ────────────────────────────────────────────────────────────────────────────────
 
-function isReelPlatform(platform: string): platform is ReelSourcePlatform {
-  return platform === 'instagram' || platform === 'tiktok' || platform === 'x'
+/** The platforms a style-matched video takes clips from: YouTube too (ENG-1272). */
+function isReelPlatform(platform: string): platform is ReelSourcePlatform | 'youtube' {
+  return platform === 'instagram' || platform === 'tiktok' || platform === 'x' || platform === 'youtube'
+}
+
+const SOURCE_RANK = { official: 0, news: 1, fan: 2 } as const
+
+/**
+ * Candidates in the order the decision sets: the story subject's own account first, then news
+ * outlets, then anyone else (whose clip a person is asked to check); found order within each. PURE.
+ */
+export function rankClipCandidates<T extends { account: string }>(candidates: readonly T[], story: string | undefined): T[] {
+  // By handle only, as the clip is labelled: a channel NAME is not unique (any re-upload can be "Muse").
+  const rankOf = (c: T) => SOURCE_RANK[sourceKindOf(c.account, story)]
+  return candidates.map((c, i) => ({ c, i, r: rankOf(c) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.c)
 }
 
 const OFFICIAL_SUFFIXES = ['', 'official', 'hq', 'inc', 'global', 'app', 'corp', 'team']
@@ -529,6 +544,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       // The operator named the stories: the clip must show its story, never fit the brand's beat.
       brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true },
       costRefs, reasons: [], brandRejected: new Set(), tooLarge: new Set(), workDirs, timeLeft,
+      // ENG-1272 — this hunt alone may download a YouTube clip (paid, a few minutes at most).
+      allowYouTube: true,
     }
     const watch = deps.watch ?? watchCandidate
     const pages = request.plan.pages.map((p) => ({ ...p }))
@@ -574,18 +591,28 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       }
       // The operator's links first: a reel uses them all (joined), a carousel one per story page, in order.
       const pasted = request.format === 'reel' ? request.pastedUrls : request.pastedUrls.slice(insideIndex(index), insideIndex(index) + 1)
-      const pastedCandidates: ChatCandidate[] = pasted.map((url) => {
+      const pastedCandidates: ChatCandidate[] = pasted.map((url): ChatCandidate | null => {
         const target = classifyReelSourceUrl(url)
-        return target.ok && isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
+        // A pasted YouTube link is not a clip source (its creator cannot be named from the link).
+        return target.ok && target.platform !== 'youtube' && isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
       }).filter((c): c is ChatCandidate => Boolean(c))
       let candidates: ChatCandidate[] = pastedCandidates
       if (!candidates.length && page.story) {
-        const [searched, listed] = await Promise.all([
+        const [searched, listed, youtube] = await Promise.all([
           (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
           watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: [page.story], blocked, sink }).then((m) => m.get(page.story ?? '') ?? []).catch(() => [] as WatchListVideo[]),
+          // ENG-1272 — recent YouTube Shorts and short videos (official channels' launch clips, mostly).
+          (deps.searchYouTube ?? searchYouTubeClips)({ topic: page.story, sinceHours: SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
         ])
-        candidates = interleave(listed, searched ? chatShortlist(searched.videos, blocked) : [])
-          .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: v.platform, caption: v.caption }))
+        const found = [
+          ...interleave(listed, searched ? chatShortlist(searched.videos, blocked) : [])
+            .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: v.platform as ChatCandidate['platform'], caption: v.caption })),
+          ...youtube
+            // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
+            .filter((v) => !(['instagram', 'tiktok', 'x', 'youtube'] as const).some((p) => blocked.has(neverRepostKey(p, v.account))))
+            .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: 'youtube' as const, caption: v.caption })),
+        ]
+        candidates = rankClipCandidates(found, page.story).map(({ postUrl, account, platform, caption }) => ({ postUrl, account, platform, caption }))
       }
       const operatorChose = pastedCandidates.length > 0
       const chosen: StyledClip[] = []
