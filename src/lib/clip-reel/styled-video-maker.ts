@@ -30,8 +30,9 @@ import { deleteVideoFromStorage, uploadVideoToStorage } from '@/lib/storage/uplo
 import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
 
 import { refundChatReel, settleChatReelCharge } from './chat-reel-store'
-import { composeKitStill, composeKitVideo, cropForBox, type KitClipSegment } from './compose-kit-page'
+import { composeKitStill } from './compose-kit-page'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
+import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
 import { fetchKeptSource } from './prepare-reel'
 import { loadReelBranding } from './reel-brand'
 import { costRefRows } from './reel-store'
@@ -447,73 +448,72 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const kitPage = kitPageOf(kit, page, Boolean(photo))
   // The A47 News reel's top picture is the story's photo (fetched only where the page has a box for it).
   const still = page.kind === 'video' && kitPage.still ? await photoOf() : null
-  const drawn = await renderKitPage({
-    page: still ? kitPage : { ...kitPage, still: undefined },
-    format: request.format,
-    colours: ctx.colours,
-    text: pageText(page, index, pages.length, ctx.brandName),
-    logo: ctx.branding.logo?.png ?? null,
-    brandHeadingFont: ctx.branding.fontFamily,
-  })
+  const text = pageText(page, index, pages.length, ctx.brandName)
   // V7 — a change makes its pages under new names: the video on screen stays whole until it finishes.
   const name = `${row.id}-p${index + 1}${request.remakeRev ? `-r${request.remakeRev}` : ''}`
 
   if (page.kind !== 'video') {
+    const drawn = await renderKitPage({ page: { ...kitPage, still: undefined }, format: request.format, colours: ctx.colours, text, logo: ctx.branding.logo?.png ?? null, brandHeadingFont: ctx.branding.fontFamily })
     const jpeg = await composeKitStill({ canvas, pagePng: drawn.png, mediaBox: drawn.mediaBox, photo: photo ? { image: photo } : null })
     const storagePath = `${row.requested_by}/${name}.jpg`
     const url = await uploadStill(service, storagePath, jpeg)
     return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: drawn.warnings }
   }
 
-  if (!drawn.mediaBox) throw new Error(`the style's page ${index + 1} has no video box`)
-  const clips = clipsOfPage(pages, index)
-  const windows = clipWindows(clips, page.role, kit)
+  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit)
   if (!windows.length) throw new Error(`page ${index + 1} has no clip to show`)
-  const segments: KitClipSegment[] = []
-  const words: SpokenWord[] = []
-  let offset = 0
+  const clips: KitVideoClip[] = []
   for (const [i, { clip, ...window }] of windows.entries()) {
     const local = await fetchKeptSource(service, { source_storage_path: clip.storagePath, source_storage_provider: clip.storageProvider as never, source_video_url: clip.storageUrl ?? null }, join(ctx.workDir, `${name}-c${i}.mp4`))
     if (!local) throw new Error(`the clip for page ${index + 1} could not be read back`)
-    const clean = { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height }
-    const focus = { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height }
-    segments.push({ path: local.path, ...window, crop: cropForBox(clean, focus, drawn.mediaBox), hasAudio: clip.hasAudio })
-    if (request.subtitles && kit.subtitles.show && ctx.timeLeft() - 90_000 >= 10_000) {
-      const heard = await transcribeReelWindow(service, {
-        clipPath: local.path,
-        startSeconds: window.startSeconds,
-        durationSeconds: window.endSeconds - window.startSeconds,
-        workDir: ctx.workDir,
-        workspaceId: row.client_workspace_id,
-        ownerUserId: row.requested_by,
-        planItemId: null,
-        externalId: `${row.id}:styled-subtitles:${index}:${i}`,
-        // Whatever is left after the encode's share; under 10 s the page simply has no subtitles.
-        budgetMs: Math.min(45_000, ctx.timeLeft() - 90_000),
-      })
-      if (heard.cost) ctx.costRefs.push(heard.cost)
-      // No speech, or none heard in time: the page simply has no subtitles.
-      if (heard.ok) words.push(...heard.words.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))
-    }
-    offset += window.endSeconds - window.startSeconds
+    clips.push({
+      path: local.path,
+      ...window,
+      clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
+      focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
+      hasAudio: clip.hasAudio,
+    })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)
-  const { seconds } = await composeKitVideo({
-    canvas,
-    pagePng: drawn.png,
-    mediaBox: drawn.mediaBox,
-    segments,
-    still: still && drawn.stillBox ? { image: still, box: drawn.stillBox } : null,
-    subtitles: words.length ? { words, kit: kit.subtitles, colours: ctx.branding.colors } : null,
-    textBoxes: drawn.textBoxes,
+  const { seconds, warnings } = await renderKitVideoPage({
+    page: kitPage,
+    format: request.format,
+    colours: ctx.colours,
+    text,
+    logo: ctx.branding.logo?.png ?? null,
+    brandHeadingFont: ctx.branding.fontFamily,
+    still,
+    clips,
+    subtitles: request.subtitles && kit.subtitles.show ? {
+      kit: kit.subtitles,
+      colours: ctx.branding.colors,
+      wordsFor: async (clip, i) => {
+        // Whatever is left after the encode's share; under 10 s the page simply has no subtitles.
+        if (ctx.timeLeft() - 90_000 < 10_000) return null
+        const heard = await transcribeReelWindow(service, {
+          clipPath: clip.path,
+          startSeconds: clip.startSeconds,
+          durationSeconds: clip.endSeconds - clip.startSeconds,
+          workDir: ctx.workDir,
+          workspaceId: row.client_workspace_id,
+          ownerUserId: row.requested_by,
+          planItemId: null,
+          externalId: `${row.id}:styled-subtitles:${index}:${i}`,
+          budgetMs: Math.min(45_000, ctx.timeLeft() - 90_000),
+        })
+        if (heard.cost) ctx.costRefs.push(heard.cost)
+        return heard.ok ? heard.words : null
+      },
+    } : null,
     outPath,
     workDir: ctx.workDir,
-    timeoutMs: Math.max(30_000, Math.min(120_000, ctx.timeLeft() - 30_000)),
+    timeoutMs: () => Math.max(30_000, Math.min(120_000, ctx.timeLeft() - 30_000)),
+    label: `page ${index + 1}`,
   })
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
-  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings: drawn.warnings }
+  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings }
 }
 
 async function downloadPhoto(url: string): Promise<Buffer | null> {
