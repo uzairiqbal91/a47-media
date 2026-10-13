@@ -485,7 +485,7 @@ const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editoria
 export function checkPhotoForSlide(params: {
   slidePosition: number
   candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & { pageText?: string }
-  score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch'>
+  score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'>
   analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & { unsafe?: boolean } | undefined
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
@@ -511,7 +511,8 @@ export function checkPhotoForSlide(params: {
     checks.sharpness = { score: sharpness, threshold: PHOTO_DESK_MIN_SHARPNESS, pass: sharp, window: photoWindowKey(window) }
     if (!sharp) failed.push('sharpness')
   }
-  const editorial = params.analysis?.editorialPhoto !== false
+  // A product's own logo or screenshot, on a match that allowed it, counts as the story's photo.
+  const editorial = params.analysis?.editorialPhoto !== false || params.score.ownMaterial === true
   checks.editorial_photo = editorial
   if (!editorial) failed.push('editorial_photo')
   const watermarked = params.analysis?.watermarked === true

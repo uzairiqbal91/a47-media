@@ -124,7 +124,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
       photoNote: p.photoNote ?? null,
       swapNote: p.swapNote ?? null,
       swapping: Boolean(p.swapTo),
-      flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan' },
+      flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo) },
     })),
   })
 }

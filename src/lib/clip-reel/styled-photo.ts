@@ -91,6 +91,8 @@ export async function pickStoryPhoto(params: {
     requirements,
     sourceOutlets: Array.from(new Set(params.sources.map((s) => hostOf(s.url)).filter(Boolean))),
     largestWindow: PHOTO_WINDOW,
+    // Andre, 14 Oct: a product or company story may show the product's own logo, screenshots or images.
+    ownMaterial: true,
     webIdPrefix: 'web-',
     isOperatorCandidate: () => false,
     // The web and the libraries are searched only when the story's own photos pass no check.

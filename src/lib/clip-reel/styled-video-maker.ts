@@ -576,7 +576,7 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
         ...(m.seconds ? { seconds: m.seconds } : {}),
         headline: page.headline,
         credits: clips.map((c) => ({ name: c.account, platform: c.platform, url: c.postUrl })),
-        flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan') },
+        flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan'), promo: clips.some((c) => c.promo) },
       }
     }),
     credits,

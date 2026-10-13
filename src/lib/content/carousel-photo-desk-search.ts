@@ -138,6 +138,8 @@ export async function runPhotoDeskSearch(params: {
   sourceOutlets: string[]
   /** The largest photo window of the deck, in slide pixels: what each candidate is measured against. */
   largestWindow: { width: number; height: number }
+  /** A product story may show the product's own logo, screenshots or images (styled video only). */
+  ownMaterial?: boolean
   /** Every window size of the deck: each candidate's sharpness is measured at each. */
   windows?: Array<{ width: number; height: number }>
   /**
@@ -195,7 +197,7 @@ export async function runPhotoDeskSearch(params: {
   const [initialMatch, verifiedMeasured] = await Promise.all([
     // ENG-982 — the desk scores a representative photo (the airline's plane, the metro's train) as fit
     // for a slide that names no person, the cited photos included.
-    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes, representative: true }),
+    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes, representative: true, ...(params.ownMaterial ? { ownMaterial: true } : {}) }),
     measurePhotoDeskCandidates({ candidates: params.verifiedCandidates, fetchBytes, ...measureWindows }),
   ])
   const covered = params.coveredSlides?.({ match: initialMatch, measured: verifiedMeasured })
@@ -296,6 +298,7 @@ export async function runPhotoDeskSearch(params: {
           fetchPhoto: fetchBytes,
           batchSize: MATCHER_BATCH_SIZE,
           representative: true,
+          ...(params.ownMaterial ? { ownMaterial: true } : {}),
         })
       : Promise.resolve(initialMatch),
     measurePhotoDeskCandidates({ candidates: newCandidates, fetchBytes, ...measureWindows }),

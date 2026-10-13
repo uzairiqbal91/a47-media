@@ -113,6 +113,8 @@ export interface Watched {
   analysis: Record<string, unknown>
   /** ENG-1269 — the downloaded file (deleted with the job's work dirs) and the window on ITS timeline, for a second look before cleanup. */
   local: { path: string; window: { startSeconds: number; endSeconds: number } }
+  /** A pasted company promo, allowed for a style-matched video and flagged for a person to check. */
+  promo?: boolean
 }
 
 /** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
@@ -263,6 +265,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     window,
     analysis,
     local,
+    ...(watched.fit.promo ? { promo: true } : {}),
   }
 }
 

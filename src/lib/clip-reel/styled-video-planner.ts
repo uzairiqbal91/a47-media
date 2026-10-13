@@ -588,6 +588,7 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     fitScore: watched.fitScore,
     sourceKind: operatorChose ? 'news' : sourceKindOf(watched.video.account, story),
     sensitive: false,
+    promo: operatorChose && Boolean(watched.promo),
   }
 }
 
@@ -621,7 +622,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     const ctx: WatchContext = {
       service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
       // The operator named the stories: the clip must show its story, never fit the brand's beat.
-      brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true },
+      brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true, promoAllowed: true },
       costRefs, reasons: [], brandRejected: new Set(), tooLarge: new Set(), workDirs, timeLeft,
       // ENG-1272 — this hunt alone may download a YouTube clip (paid, a few minutes at most).
       allowYouTube: true,
@@ -920,7 +921,7 @@ export async function recoverStalledSwap(service: SupabaseClient, row: { id: str
 
 /** What the draft piece shows of each plan page. PURE. */
 export function planPieceSummary(pages: readonly StyledPage[]): Array<Record<string, unknown>> {
-  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan' } }))
+  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo) } }))
 }
 
 /**

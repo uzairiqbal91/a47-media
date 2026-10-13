@@ -57,6 +57,11 @@ export interface BrandFitBrief {
    * (Andre, 13 Oct) as long as the clip shows no injured or dead people.
    */
   storyChosen?: boolean
+  /**
+   * A style-matched video's PASTED clip (Andre, 14 Oct): a company's own promo or launch video is
+   * used, flagged for a person to check ("promo"). Searched clips still refuse adverts.
+   */
+  promoAllowed?: boolean
 }
 
 export interface BrandFitVerdict {
@@ -68,6 +73,8 @@ export interface BrandFitVerdict {
   hardRule: BrandFitHardRule | null
   /** 0–10: how likely people watch to the end and share. */
   viralScore: number
+  /** A company's own promo or launch video, allowed only because the operator pasted it: a person checks it. */
+  promo: boolean
 }
 
 const score = z.union([z.number(), z.string().trim().regex(/^\d+(\.\d+)?$/).transform(Number)])
@@ -79,6 +86,7 @@ export const brandFitReplySchema = z.object({
   reason: z.string().trim().min(1).transform((s) => s.slice(0, 300)),
   hard_rule: z.union([z.enum(BRAND_FIT_HARD_RULES), z.literal('none'), z.null()]).catch(null).transform((v) => (v === 'none' ? null : v)),
   viral_score: score.catch(0),
+  promo: z.boolean().optional().catch(false).transform((v) => v === true),
 })
 
 export const BRAND_FIT_EXAMPLE = {
@@ -138,14 +146,24 @@ function operatorChoseBlock(brief: BrandFitBrief): string {
     brief.bannedBeats.length > 0 ? `Never covered: ${brief.bannedBeats.join('; ')}` : '',
     brief.redLines.length > 0 ? `Red lines: ${brief.redLines.join('; ')}` : '',
     brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
-    'Hard rules — fits is false whatever else is true: an advert, sponsored post, giveaway or a company promoting',
-    'its own product or event ("advert"); an accident, a crime, a death or a disaster shown or described.',
+    ...(brief.promoAllowed
+      ? [
+          // Staging, 14 Oct: "a video carousel about this <Videoclaw launch post>" refused the
+          // company's own launch video as an advert, so every page came out as text.
+          'Hard rules — fits is false whatever else is true: a sponsored post or a giveaway ("advert"); an accident, a crime, a death or a disaster shown or described.',
+          'A company\'s own promo, launch or product video is allowed here (the operator pasted it): it is NOT an advert. Add "promo": true to brand_fit for such a video, so a person checks it; otherwise "promo": false.',
+        ]
+      : [
+          'Hard rules — fits is false whatever else is true: an advert, sponsored post, giveaway or a company promoting',
+          'its own product or event ("advert"); an accident, a crime, a death or a disaster shown or described.',
+        ]),
     'The "we never" rules are mostly about how we WRITE stories (voice, punctuation, metaphors, sourcing, layout): a reposted clip cannot break those; apply only a "we never" rule the video itself can break.',
     'Never refuse for relevance, newsworthiness, quality, taste or audience: those are the operator\'s call.',
     'fits is true unless the video breaks a hard rule, the off-limits, the never-covered topics, a red line or a "we never" rule.',
     `score is 0–10 brand fit; viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence: the rule it breaks, or that it breaks none.',
-    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
+    // The flag is in the shape the model copies, or it is left out and the promo goes unflagged.
+    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(brief.promoAllowed ? { ...BRAND_FIT_EXAMPLE, promo: false } : BRAND_FIT_EXAMPLE)}`,
     hardRuleChoices(BEAT_HARD_RULES),
   ].filter((line) => line !== '').join('\n')
 }
@@ -191,5 +209,5 @@ export function readBrandFit(raw: unknown, options: { operatorChose?: boolean } 
   // The code enforces what the prompt asks: a hard rule or a low score is never a fit — except that
   // a video the operator chose is not held to the beat's score (its rules still decide `fits`).
   const fits = reply.fits && reply.hard_rule === null && (options.operatorChose || reply.score >= BRAND_FIT_MIN_SCORE)
-  return { fits, score: reply.score, reason: reply.reason, hardRule: reply.hard_rule, viralScore: reply.viral_score }
+  return { fits, score: reply.score, reason: reply.reason, hardRule: reply.hard_rule, viralScore: reply.viral_score, promo: Boolean(options.operatorChose) && reply.promo }
 }

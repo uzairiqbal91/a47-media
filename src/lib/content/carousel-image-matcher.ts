@@ -109,6 +109,11 @@ export interface CarouselSlideImageScore {
    * Absent: the bonus did not apply.
    */
   representative?: boolean
+  /**
+   * The frame is the slide's own company's or product's logo, screenshot or official product image,
+   * on a match that asked (`ownMaterial`): scored and checked as a photo. Absent: not asked, or not.
+   */
+  ownMaterial?: boolean
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -169,6 +174,8 @@ const responseSchema = z.object({
       contradicts_slide: z.boolean().nullish().catch(false),
       // ENG-982 — asked only on the photo desk; omitted or unreadable is false.
       representative: z.boolean().nullish().catch(false),
+      // Asked only when the caller allows a product's own material; omitted or unreadable is false.
+      own_material: z.boolean().nullish().catch(false),
       rationale: z.string().max(300),
     })),
   })),
@@ -216,12 +223,17 @@ Return ONLY JSON matching the requested schema.
  * names the candidate's own outlet or host is a watermark even when the flag was left false.
  */
 function isWatermarked(
-  row: { watermarked: boolean; embedded_text: string },
+  row: { watermarked: boolean; embedded_text: string; entities?: string[] },
   candidate: CarouselImageCandidate,
+  /** The frame is a product's own material: its own name printed on it is the subject, not a mark. */
+  ownMaterial = false,
 ): boolean {
   if (row.watermarked) return true
   const printed = row.embedded_text.trim().toLocaleLowerCase()
   if (printed.length < 3) return false
+  const agency = /\b(?:getty|reuters|afp|ap photo|epa|shutterstock|alamy|bernama|scmp)\b/i.test(printed)
+  const squash = (value: string) => value.toLocaleLowerCase().replace(/[^a-z0-9]/g, '')
+  if (ownMaterial && !agency && (row.entities ?? []).some((name) => squash(name).length >= 3 && squash(name) === squash(printed))) return false
   const host = (() => { try { return new URL(candidate.sourceUrl).hostname.replace(/^www\./, '') } catch { return '' } })()
   const hostStem = host.split('.')[0] ?? ''
   const outlet = (candidate.outlet ?? candidate.sourceName ?? '').toLocaleLowerCase()
@@ -247,6 +259,16 @@ const REPRESENTATIVE_RULE = `- representative (per slide): true when the frame i
   prices, a metro train for a metro line) — although it is not of this exact event. False for a
   logo, screenshot, chart or graphic; for another organisation's or place's things; for a frame
   whose main subject is people; and for anything that only shares the story's broad topic.`
+
+/**
+ * A style-matched video's photo (Andre, 14 Oct): a story about a product or company may show that
+ * product's own logo, screenshots or official images. Staging, 14 Oct: the Videoclaw launch's only
+ * picture was its logo, refused as "not a photo", so every page was text. Asked only on that path.
+ */
+const OWN_MATERIAL_RULE = `- own_material (per slide): true when the slide is about a product, app or company (its launch, an
+  update, a deal) and the frame is THAT product's or company's own logo, its app or website
+  screenshot, or its official product image or render. False for any other organisation's material,
+  a news site's page, a chart, a meme, a generic stock graphic, and on a slide about anything else.`
 
 function reasonCodes(input: {
   semanticRelevance: number
@@ -425,6 +447,8 @@ async function scoreCandidates(
   fetchPhoto: CarouselCandidatePhotoFetcher = fetchCandidatePhoto,
   /** ENG-982 — the photo desk's representative reading: where it counts. Absent: off. */
   representativeFor?: RepresentativeRule,
+  /** A product story may show the product's own logo, screenshots or images ({@link OWN_MATERIAL_RULE}). */
+  ownMaterial = false,
 ): Promise<ScoreOutcome> {
   if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
@@ -462,11 +486,11 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
-      representativeFor ? `${MATCHER_SYSTEM}\n${REPRESENTATIVE_RULE}` : MATCHER_SYSTEM,
+      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : ''].filter(Boolean).join('\n'),
       attached.map((row) => row.image),
       userText,
       {
@@ -500,6 +524,9 @@ Return:
     for (const row of parsed.data.candidates) {
       const candidate = attachedCandidates[row.candidate_index]
       if (!candidate) continue
+      // A company's own logo prints its own name: that is the subject, not a watermark (any other
+      // printed outlet or agency mark, and the model's own flag, still refuse).
+      const ownAny = ownMaterial && !row.unsafe && row.slide_scores.some((s) => s.own_material === true)
       const analysis: CarouselImageAnalysis = {
         candidateId: candidate.id,
         visualSummary: row.visual_summary,
@@ -510,7 +537,7 @@ Return:
         textDensity: row.text_density,
         editorialPhoto: row.editorial_photo,
         cropSuitability: row.crop_suitability,
-        watermarked: isWatermarked(row, candidate),
+        watermarked: isWatermarked(row, candidate, ownAny),
         ...(row.embedded_text.trim() ? { embeddedText: row.embedded_text.trim() } : {}),
         ...(row.unsafe ? { unsafe: true } : {}),
       }
@@ -521,13 +548,16 @@ Return:
         const representative = Boolean(score.representative) && !score.same_event && row.editorial_photo
           && !row.depicts_identifiable_people && (row.prominent_people ?? 0) <= 0
           && representativeFor?.(score.slide_position, score.entity_match) === true
+        const own = ownMaterial && !row.unsafe && score.own_material === true
         const totalScore = calculateImageMatchScore({
           semanticRelevance: score.semantic_relevance,
           entityMatch: score.entity_match,
           sameEvent: score.same_event,
-          editorialPhoto: row.editorial_photo,
+          // A product's own logo or screenshot is scored as a photo of the story: no "not a photo"
+          // or text penalty (a screenshot is mostly text).
+          editorialPhoto: row.editorial_photo || own,
           cropSuitability: row.crop_suitability,
-          textDensity: row.text_density,
+          textDensity: own ? 0 : row.text_density,
           isCover: score.slide_position === 1,
           representative,
         })
@@ -540,6 +570,7 @@ Return:
           ...(score.place_mismatch ? { placeMismatch: true } : {}),
           ...(score.contradicts_slide ? { contradictsSlide: true } : {}),
           ...(representative ? { representative: true } : {}),
+          ...(own ? { ownMaterial: true } : {}),
           totalScore,
           rationale: score.rationale,
         }
@@ -646,9 +677,11 @@ export async function matchCarouselImages(
     fetchPhoto?: CarouselCandidatePhotoFetcher
     /** ENG-982 — the photo desk's representative reading (see {@link REPRESENTATIVE_PHOTO_BONUS}). */
     representative?: boolean
+    /** A product story may show the product's own logo, screenshots or images (styled video only). */
+    ownMaterial?: boolean
   } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements))
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial)
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -700,13 +733,15 @@ export async function extendCarouselImageMatch(params: {
   batchSize?: number
   /** ENG-982 — the photo desk's representative reading (see {@link REPRESENTATIVE_PHOTO_BONUS}). */
   representative?: boolean
+  /** A product story may show the product's own logo, screenshots or images (styled video only). */
+  ownMaterial?: boolean
 }): Promise<CarouselImageMatchResult> {
   const previousIds = new Set(params.previousCandidates.map((candidate) => candidate.id))
   const newCandidates = params.newCandidates.filter((candidate) => !previousIds.has(candidate.id))
   if (params.previous.status !== 'matched') {
     const all = [...params.previousCandidates, ...newCandidates]
     if (!params.batchSize || params.batchSize <= 0 || all.length <= params.batchSize) {
-      return matchCarouselImages(params.slides, all, params.requirements, { fetchPhoto: params.fetchPhoto, representative: params.representative })
+      return matchCarouselImages(params.slides, all, params.requirements, { fetchPhoto: params.fetchPhoto, representative: params.representative, ownMaterial: params.ownMaterial })
     }
     // ENG-891 — call 1 failed: every photo is scored again, in batches too (one call of 16 photos
     // timed out; review, 1 Oct). All batches failing leaves call 1's failure standing.
@@ -725,7 +760,7 @@ export async function extendCarouselImageMatch(params: {
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
   const representativeFor = representativeSlidesFor(params.representative, params.requirements)
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor)))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial)))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

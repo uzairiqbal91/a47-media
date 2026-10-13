@@ -48,7 +48,7 @@ describe('the brand-fit prompt', () => {
 
 describe('the verdict', () => {
   it('a clear fit passes', () => {
-    expect(readBrandFit(BRAND_FIT_EXAMPLE)).toEqual({ fits: true, score: 8, reason: BRAND_FIT_EXAMPLE.reason, hardRule: null, viralScore: 7 })
+    expect(readBrandFit(BRAND_FIT_EXAMPLE)).toEqual({ fits: true, score: 8, reason: BRAND_FIT_EXAMPLE.reason, hardRule: null, viralScore: 7, promo: false })
   })
 
   it('a hard rule or a low score is never a fit, whatever the model said', () => {
@@ -94,6 +94,22 @@ describe('ENG-1182 — a video the operator pasted (Andre, 10 Oct)', () => {
     expect(readBrandFit(offBeat, { operatorChose: true })?.fits).toBe(true)
     expect(readBrandFit({ ...offBeat, hard_rule: 'advert' }, { operatorChose: true })?.fits).toBe(false)
     expect(readBrandFit({ ...offBeat, fits: false, reason: 'party politics' }, { operatorChose: true })?.fits).toBe(false)
+  })
+
+  it('a style-matched video\'s pasted company promo is used and flagged; adverts still refused elsewhere (Andre, 14 Oct)', () => {
+    const styled = brandFitPromptBlock({ ...base, operatorChose: true, storyChosen: true, promoAllowed: true })
+    expect(styled).toMatch(/company's own promo, launch or product video is allowed here/)
+    expect(styled).toMatch(/"promo": true/)
+    expect(styled).toContain('"promo":false}')
+    expect(styled).not.toMatch(/a company promoting/)
+    expect(styled).toMatch(/an accident, a crime, a death or a disaster/)
+    // A chat reel's pasted clip (a repost) keeps refusing a company's own promo.
+    expect(brandFitPromptBlock({ ...base, operatorChose: true })).toMatch(/a company promoting/)
+    const promo = { fits: true, score: 6, reason: 'Videoclaw\'s own launch video', hard_rule: 'none', viral_score: 6, promo: true }
+    expect(readBrandFit(promo, { operatorChose: true })).toMatchObject({ fits: true, promo: true })
+    // Only a pasted clip carries the flag; a missing or odd field is false.
+    expect(readBrandFit({ ...promo, score: 8 })?.promo).toBe(false)
+    expect(readBrandFit({ ...promo, promo: 'yes' }, { operatorChose: true })?.promo).toBe(false)
   })
 })
 
