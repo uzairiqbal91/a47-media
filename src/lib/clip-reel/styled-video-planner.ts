@@ -397,8 +397,13 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     const dropped = researched.filter((r): r is { story: string; error: string } => !('newsId' in r)).map((r) => ({ story: r.story, reason: r.error.slice(0, 300) }))
     if (!ok.length) return failStyled(service, row, `None of the stories could be researched with dated sources. ${dropped.map((d) => `"${d.story}": ${d.reason}`).join(' ')}`, costRefs, request)
 
-    const reply = await writePages(service, row, request, ok, brandName, write, costRefs, deadline)
-    if (!reply) return failStyled(service, row, 'The pages could not be written. Try again in a minute.', costRefs, request)
+    const written = await writePages(service, row, request, ok, brandName, write, costRefs, deadline)
+    if ('failed' in written) {
+      // Production, 14 Oct: "could not be written" with nothing to say why. The card and the log name it.
+      console.warn('[styled-video] pages not written', { reelId, why: written.failed })
+      return failStyled(service, row, `The pages could not be written: ${written.failed} Try again in a minute.`, costRefs, request)
+    }
+    const reply = written
     // A carousel's pasted links go one per story, in order: a dropped story's link goes with it, so
     // every later link stays on its own story's page.
     const pastedUrls = request.format === 'carousel'
@@ -494,21 +499,22 @@ async function writePages(
   write: typeof callOpenRouterWithFinishReason,
   costRefs: ReelCostRef[],
   deadline: number,
-): Promise<WriterReply | null> {
+): Promise<WriterReply | { failed: string }> {
   let feedback = ''
+  let why = 'the writer did not answer.'
   for (let attempt = 0; attempt < 2; attempt++) {
     // Never a call the slot would kill half-way: the row would sit "making" until the sweep fails it.
-    if (callTimeout(deadline) < 20_000) return null
+    if (callTimeout(deadline) < 20_000) return { failed: 'there was no time left to write them.' }
     const completion = await write(writerSystem(brandName, request.format), writerUser(stories) + feedback, {
       model: WRITER_TEXT_MODEL, temperature: 0.4, maxTokens: 3_000, responseFormat: { type: 'json_object' }, timeout: callTimeout(deadline), maxRetries: 0, tag: 'styled_video.writer', workspaceId: row.client_workspace_id,
     }).catch(() => null)
-    if (!completion) continue
+    if (!completion) { why = 'the writer did not answer.'; continue }
     const recorded = await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId: row.requested_by, operation: STYLED_WRITER_OPERATION, completion })
     costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
     const reply = readWriterReply(parseAIResponse(completion.content))
-    if (!reply || completion.finishReason === 'length') { feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue }
+    if (!reply || completion.finishReason === 'length') { why = 'the writer\'s answer was not in the asked shape.'; feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue }
     // One page per story, in order: a missing page would carry another story's words.
-    if (reply.pages.length < stories.length) { feedback = `\n\nWrite exactly ${stories.length} pages, one per story, in order.`; continue }
+    if (reply.pages.length < stories.length) { why = `the writer gave ${reply.pages.length} pages for ${stories.length} stories.`; feedback = `\n\nWrite exactly ${stories.length} pages, one per story, in order.`; continue }
     // Deterministic check: a page states no number its own research does not.
     // Only pages with a story of their own are used (planPages) and checked against its research.
     const bad = reply.pages.slice(0, stories.length).flatMap((p, i) => {
@@ -516,10 +522,10 @@ async function writePages(
       return unsupportedNumbers(`${p.headline} ${p.body} ${p.stat ?? ''}`, research).map((n) => `page ${i + 1}: ${n}`)
     })
     if (bad.length && attempt === 0) { feedback = `\n\nThese numbers are not in the research: ${bad.join(', ')}. Remove them or use only figures the research gives.`; continue }
-    if (bad.length) return null
+    if (bad.length) return { failed: `the pages kept numbers their research does not give (${bad.slice(0, 4).join(', ')}).` }
     return reply
   }
-  return null
+  return { failed: why }
 }
 
 // ── Step 2: hunt ────────────────────────────────────────────────────────────────────────────────
