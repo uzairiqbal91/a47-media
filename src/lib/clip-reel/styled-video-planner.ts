@@ -323,7 +323,7 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     // V11 — a reference link is learned first, in a slot of its own (reading it takes up to a minute or
     // two); the next slot plans the video in that look.
     if (request.referenceUrl && !request.referenceStyleId && !request.referenceNote && !request.styleRef) {
-      request = await learnReference(service, row, request, deps)
+      request = await learnReference(service, row, request, deps, costRefs)
       if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
       await deps.dispatchHunt?.(reelId) // the hunt step hands a plan still researching back to this step
       return
@@ -396,7 +396,7 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
  * V11 — learn the operator's reference link into a one-off look (a chat_reference row waiting to be
  * saved). Never throws: a link that cannot be learned says why, and the brand's style is used.
  */
-export async function learnReference(service: SupabaseClient, row: StyledRow, request: StyledRequest, deps: Deps): Promise<StyledRequest> {
+export async function learnReference(service: SupabaseClient, row: StyledRow, request: StyledRequest, deps: Deps, costRefs: ReelCostRef[] = []): Promise<StyledRequest> {
   const url = request.referenceUrl!
   const handle = handleFromPostUrl(url)
   const started = await startLearningVideoKit(service, row.client_workspace_id, { name: handle ? `Look from ${handle}` : 'Look from your reference', format: request.format, links: [url], origin: 'chat_reference' })
@@ -404,7 +404,7 @@ export async function learnReference(service: SupabaseClient, row: StyledRow, re
   // Within its slot's budget: a reference too slow to read gives way to the brand's style, never fails the video.
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), deps.referenceBudgetMs ?? REFERENCE_BUDGET_MS) })
-  const done = await Promise.race([(deps.learnReference ?? learnVideoKitFromLinks)(service, started.styleId, row.requested_by, {}, 1).catch(() => 'failed' as const), late])
+  const done = await Promise.race([(deps.learnReference ?? learnVideoKitFromLinks)(service, started.styleId, row.requested_by, {}, 1, costRefs).catch(() => 'failed' as const), late])
   clearTimeout(timer)
   if (done === 'ready') return { ...request, referenceStyleId: started.styleId }
   if (done === 'late') {

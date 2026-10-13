@@ -68,6 +68,27 @@ describe('learning from example links', () => {
     expect((row.kit as { pages: { inside: { media: unknown } } }).pages.inside.media).toBeTruthy()
   })
 
+  it('records each vision read in the cost ledger and on the video\'s cost record (ENG-1281)', async () => {
+    const png = (await sharp({ create: { width: 108, height: 135, channels: 3, background: '#000000' } }).png().toBuffer()).toString('base64')
+    const slides = [1, 2, 3].map((index) => ({ index, kind: 'image' as const, url: `https://cdn/x${index}.jpg` }))
+    const row: Row = { id: 's1', client_workspace_id: 'ws', format: 'carousel', status: 'learning', examples: [{ url: 'https://www.instagram.com/p/A/' }] }
+    const ledger: Row[] = []
+    const service = { from: (table: string) => (table === 'workspace_cost_ledger' ? { insert: async (r: Row) => { ledger.push(r); return { error: null } } } : fake(row).from()) }
+    const costRefs: Array<{ externalId: string | null; recorded: boolean }> = []
+    let n = 0
+    await learnVideoKitFromLinks(service as never, 's1', 'u1', {
+      resolvePost: (async () => ({ imageUrl: '', slides })) as never,
+      downloadImage: async () => ({ base64: png, mime: 'image/png' }),
+      analyse: (async ({ position, onCompletion }: { position: number; onCompletion?: (c: unknown) => Promise<void> }) => {
+        await onCompletion?.({ content: '{}', costUsd: 0.002, requestId: `gen-${++n}` })
+        return position === 1 ? cover : position === 3 ? end : page(0.3)
+      }) as never,
+    }, 1, costRefs as never)
+    expect(ledger).toHaveLength(3)
+    expect(ledger[0]).toMatchObject({ client_workspace_id: 'ws', operation: 'video_style_learn', provider: 'openrouter', cost_usd: 0.002 })
+    expect(costRefs.map((c) => c.recorded)).toEqual([true, true, true])
+  })
+
   it('fails plainly when fewer than 2 examples can be read', async () => {
     const row: Row = { id: 's1', client_workspace_id: 'ws', format: 'carousel', status: 'learning', examples: [{ url: 'https://www.instagram.com/p/A/' }, { url: 'https://www.instagram.com/p/B/' }] }
     expect(await learnVideoKitFromLinks(fake(row) as never, 's1', 'u1', { resolvePost: (async () => null) as never })).toBe('failed')

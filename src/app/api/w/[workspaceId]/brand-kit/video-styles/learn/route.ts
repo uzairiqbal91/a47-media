@@ -6,7 +6,8 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import { PICTURE_MAX_PIXELS, formatOfPicture, groundColourOf, kitFromPicture } from '@/lib/clip-reel/video-kit-learn'
 import { VIDEO_CANVAS } from '@/lib/clip-reel/video-kit'
 import { saveLearnedVideoKit, startLearningVideoKit } from '@/lib/clip-reel/video-kit-store'
-import { VIDEO_STYLE_EXAMPLES_MAX, VIDEO_STYLE_EXAMPLES_MIN, learnVideoKitFromLinks } from '@/lib/clip-reel/video-kit-learn-links'
+import { VIDEO_STYLE_EXAMPLES_MAX, VIDEO_STYLE_EXAMPLES_MIN, VIDEO_STYLE_LEARN_OPERATION, learnVideoKitFromLinks } from '@/lib/clip-reel/video-kit-learn-links'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { classifyReelSourceUrl, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 import { analyseReferenceSlide } from '@/lib/content/eval/carousel-reference-analysis'
 import { createClient } from '@/lib/supabase/server'
@@ -111,7 +112,11 @@ export async function POST(req: NextRequest, { params }: Params) {
   if (!limit.allowed) return NextResponse.json({ error: 'Too many styles learned this hour. Try again later.' }, { status: 429 })
 
   const [analysis, ground] = await Promise.all([
-    analyseReferenceSlide({ buffer, position: 1, canvas: VIDEO_CANVAS[format], visionTimeoutMs: 60_000, visionMaxRetries: 1 }).catch(() => null),
+    analyseReferenceSlide({
+      buffer, position: 1, canvas: VIDEO_CANVAS[format], visionTimeoutMs: 60_000, visionMaxRetries: 1,
+      // ENG-1281 — recorded in the cost ledger, never charged (learning a style is free).
+      onCompletion: async (completion) => { await recordOpenRouterCost(actor.client, { workspaceId, actorUserId: user.id, operation: VIDEO_STYLE_LEARN_OPERATION, completion }).catch(() => undefined) },
+    }).catch(() => null),
     groundColourOf(buffer).catch(() => null),
   ])
   if (!ground) return NextResponse.json({ error: 'That picture could not be opened.' }, { status: 422 })

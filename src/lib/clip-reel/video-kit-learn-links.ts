@@ -18,15 +18,22 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import { acquireSocialVideo, classifyReelSourceUrl, resolveSocialPostMedia } from '@/lib/ingest/social-post-media'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { VIDEO_CANVAS, type VideoFormat } from './video-kit'
+import type { ReelCostRef } from './reel-watch'
 import { groundColourOf, kitFromPages, luminance } from './video-kit-learn'
 
 const execFileAsync = promisify(execFile)
+
+/** ENG-1281 — the vision reads of a style's examples, in the cost ledger (recorded, never charged). */
+export const VIDEO_STYLE_LEARN_OPERATION = 'video_style_learn' as const
+type OnCompletion = (completion: OpenRouterCompletion) => Promise<void>
 
 /** The vision model could not be reached: not the example's fault, so the operator is told to try again. */
 function visionDown(a: ReferenceSlideAnalysis): boolean {
@@ -61,7 +68,7 @@ async function frameAt(videoPath: string, workDir: string): Promise<Buffer> {
   return readFile(out)
 }
 
-async function readCarousel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, canvas: { width: number; height: number }, deps: Deps): Promise<Read> {
+async function readCarousel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, canvas: { width: number; height: number }, deps: Deps, onCompletion: OnCompletion): Promise<Read> {
   const media = await (deps.resolvePost ?? resolveSocialPostMedia)(url, sink).catch(() => null)
   if (!media) return { error: 'could not be read (private, removed, or not an Instagram post)' }
   // A video page (Evolving AI's are all video) is read from its cover frame: the page's layout is drawn on it.
@@ -74,7 +81,7 @@ async function readCarousel(url: string, sink: { service: SupabaseClient; worksp
     if (!image) return null
     const buffer = Buffer.from(image.base64, 'base64')
     const [analysis, ground] = await Promise.all([
-      analyse({ buffer, position: slide.index, canvas, visionTimeoutMs: 60_000, visionMaxRetries: 1 }).catch(() => null),
+      analyse({ buffer, position: slide.index, canvas, visionTimeoutMs: 60_000, visionMaxRetries: 1, onCompletion }).catch(() => null),
       groundColourOf(buffer).catch(() => null),
     ])
     return analysis && ground ? { analysis, ground } : null
@@ -87,7 +94,7 @@ async function readCarousel(url: string, sink: { service: SupabaseClient; worksp
   return { analysed: { cover: cover?.analysis, inside: inside.map((r) => r.analysis), end: end?.analysis, grounds: inside.map((r) => r.ground) } }
 }
 
-async function readReel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, deps: Deps): Promise<Read> {
+async function readReel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, deps: Deps, onCompletion: OnCompletion): Promise<Read> {
   const target = classifyReelSourceUrl(url)
   if (!target.ok || target.platform === 'youtube') return { error: 'is not an Instagram, TikTok or X video post' }
   const workDir = await mkdtemp(join(tmpdir(), 'video-style-learn-'))
@@ -97,7 +104,7 @@ async function readReel(url: string, sink: { service: SupabaseClient; workspaceI
     const frame = await (deps.frameOf ?? frameAt)(acquired.path, workDir).catch(() => null)
     if (!frame) return { error: 'could not be opened' }
     const [analysis, ground] = await Promise.all([
-      (deps.analyse ?? analyseReferenceSlide)({ buffer: frame, position: 1, canvas: VIDEO_CANVAS.reel, visionTimeoutMs: 60_000, visionMaxRetries: 1 }).catch(() => null),
+      (deps.analyse ?? analyseReferenceSlide)({ buffer: frame, position: 1, canvas: VIDEO_CANVAS.reel, visionTimeoutMs: 60_000, visionMaxRetries: 1, onCompletion }).catch(() => null),
       groundColourOf(frame).catch(() => null),
     ])
     if (analysis && visionDown(analysis)) return { error: BUSY, busy: true }
@@ -119,14 +126,20 @@ export async function learnVideoKitFromLinks(
   deps: Deps = {},
   /** V11 — a reference pasted in chat is one example. */
   minExamples: number = VIDEO_STYLE_EXAMPLES_MIN,
+  /** ENG-1281 — a chat reference's reads also go on its video's cost record. */
+  costRefs?: ReelCostRef[],
 ): Promise<'ready' | 'failed'> {
   const { data } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status').eq('id', styleId).maybeSingle()
   const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[]; status: string } | null
   if (!row || row.status !== 'learning') return 'failed'
   const sink = { service, workspaceId: row.client_workspace_id, actorUserId }
   const canvas = VIDEO_CANVAS[row.format]
+  const onCompletion: OnCompletion = async (completion) => {
+    const recorded = await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId, operation: VIDEO_STYLE_LEARN_OPERATION, completion }).catch(() => ({ recorded: false as const }))
+    costRefs?.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
+  }
   const results = await Promise.all(row.examples.map(async (example) => {
-    const read = row.format === 'reel' ? await readReel(example.url, sink, deps) : await readCarousel(example.url, sink, canvas, deps)
+    const read = row.format === 'reel' ? await readReel(example.url, sink, deps, onCompletion) : await readCarousel(example.url, sink, canvas, deps, onCompletion)
     return { example, read }
   }))
   const examples: VideoStyleExample[] = results.map(({ example, read }) => ('error' in read ? { url: example.url, error: `This example ${read.error}.` } : { url: example.url }))

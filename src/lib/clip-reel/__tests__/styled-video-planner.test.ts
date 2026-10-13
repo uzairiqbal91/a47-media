@@ -132,7 +132,7 @@ describe('V11 — learning the operator\'s reference link', () => {
     const next = await learnReference(service, row as never, request, { learnReference: learn as never })
     expect(next.referenceStyleId).toBe('style-1')
     expect(inserted[0]).toMatchObject({ origin: 'chat_reference', status: 'learning', format: 'carousel', name: 'Look from @evolving.ai', examples: [{ url: request.referenceUrl }] })
-    expect(learn).toHaveBeenCalledWith(service, 'style-1', 'u1', {}, 1)
+    expect(learn).toHaveBeenCalledWith(service, 'style-1', 'u1', {}, 1, []) // its reads go on the video's cost record
   })
 
   it('a reference that cannot be learned says why, is not kept, and the brand\'s style is used', async () => {
