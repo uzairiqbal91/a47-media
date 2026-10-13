@@ -53,6 +53,7 @@ const FPS = 30
 
 import { MORNING_SLIDESHOW_MIN_PHOTOS, SLIDESHOW_MAX_SLIDES, slidesFromCarousel, tooFewPhotosReason, type SlideshowSlide } from './slideshow-slides'
 import { MORNING_SLIDESHOW_OPERATION } from './video-budget'
+import { morningVideoKitsEnabled } from './morning-kit'
 export { slidesFromCarousel, type SlideshowSlide }
 
 /** Each slide's time on screen, fitting 60 s; a short slideshow is held to the reel minimum. PURE. */
@@ -113,6 +114,8 @@ export async function renderSlideshow(params: {
   workDir: string
   outPath: string
   timeoutMs?: number
+  /** ENG-1291 — finished pages (words drawn on them): shown still, never zoomed. */
+  still?: boolean
 }): Promise<{ path: string; durationSeconds: number }> {
   const binary = ffmpegBinaryPath()
   if (!binary) throw new Error('ffmpeg is not available')
@@ -137,7 +140,8 @@ export async function renderSlideshow(params: {
   params.photoPaths.forEach((path, i) => {
     inputs.push('-loop', '1', '-framerate', String(FPS), '-t', times[i].toFixed(2), '-i', path)
     const photo = next++
-    parts.push(`[${photo}:v]${kenBurns(i, times[i])},setsar=1,format=yuv420p,trim=duration=${times[i].toFixed(2)},setpts=PTS-STARTPTS[p${i}]`)
+    const motion = params.still ? `scale=1080:1920,fps=${FPS}` : kenBurns(i, times[i])
+    parts.push(`[${photo}:v]${motion},setsar=1,format=yuv420p,trim=duration=${times[i].toFixed(2)},setpts=PTS-STARTPTS[p${i}]`)
     const layer = layers[i]
     if (layer) {
       inputs.push('-loop', '1', '-framerate', String(FPS), '-t', times[i].toFixed(2), '-i', layer)
@@ -250,14 +254,27 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
     if (params.planItemId && photos.length < MORNING_SLIDESHOW_MIN_PHOTOS) return { ok: false, reason: tooFewPhotosReason(photos.length) }
     const [branding, { data: ws }] = await Promise.all([
       loadReelBranding(service, params.workspaceId),
-      service.from('client_workspaces').select('brand_kit_id').eq('id', params.workspaceId).maybeSingle(),
+      service.from('client_workspaces').select('brand_kit_id, name').eq('id', params.workspaceId).maybeSingle(),
     ])
     const style = await resolveReelStyle(service, params.workspaceId, (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, null)
     const template = style.recipe ? plannerTemplateFor(style.recipe) : style.template
     const out = join(workDir, 'slideshow.mp4')
     const startedAt = Date.now()
+    // ENG-1291 (V12 M5) — a morning slideshow with the video styles on: each photo drawn as a page of the
+    // brand's reel style (the photo in its picture box, the slide's words in its text space), shown
+    // still. Free: no video pages. Chat slideshows keep the reel look.
+    // A style with no picture box, or a page that cannot be drawn, falls back to the reel look (never
+    // a slideshow without its photos, never a failed one).
+    const kitFrames = Boolean(params.planItemId) && morningVideoKitsEnabled()
+      ? await drawKitSlides(service, params.workspaceId, (ws as { name?: string } | null)?.name ?? '', branding, photos, captions, workDir).catch((error: unknown) => {
+        console.error('[slideshow] style pages could not be drawn; the reel look is used', { carouselId: params.carouselId, error: (error as Error).message })
+        return null
+      })
+      : null
+    const styled = kitFrames !== null
+    const frames = kitFrames ?? photos
     // One render at a time on this server, like a reel's (ENG-1154).
-    const rendered = await withRenderSlot(60_000, () => (deps.render ?? renderSlideshow)({ photoPaths: photos, captions, branding, recipe: style.recipe, template, audioPath: params.audioPath ?? null, workDir, outPath: out, timeoutMs: RENDER_TIMEOUT_MS }))
+    const rendered = await withRenderSlot(60_000, () => (deps.render ?? renderSlideshow)({ photoPaths: frames, captions: styled ? [] : captions, branding, recipe: style.recipe, template, audioPath: params.audioPath ?? null, workDir, outPath: out, timeoutMs: RENDER_TIMEOUT_MS, ...(styled ? { still: true } : {}) }))
     const probed = await probeMedia(rendered.path)
     const cover = await pickCoverFrame(rendered.path, Math.min(rendered.durationSeconds, SLIDE_SECONDS), workDir)
     const stored = await storeClipReel({ serviceClient: service, ownerUserId: params.ownerUserId, reelId: randomUUID(), videoPath: rendered.path, stillBytes: cover?.png ?? null })
@@ -302,4 +319,27 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
+}
+
+/** ENG-1291 — each photo as a finished 9:16 page of the brand's reel style (JPEG paths); null when the style has no picture box. */
+async function drawKitSlides(service: SupabaseClient, workspaceId: string, brandName: string, branding: ReelBranding, photos: readonly string[], captions: readonly string[], workDir: string): Promise<string[] | null> {
+  // Loaded only here: the page renderer is heavy, and every other slideshow never needs it.
+  const [{ composeKitStill }, { renderKitPage }, { VIDEO_CANVAS, kitPageFor }, { resolveVideoKit }] = await Promise.all([
+    import('./compose-kit-page'), import('./render-kit-page'), import('./video-kit'), import('./video-kit-store'),
+  ])
+  const { kit } = await resolveVideoKit(service, workspaceId, 'reel', null)
+  // The style's top picture is not a slideshow's: only the main picture box is filled.
+  const page = { ...kitPageFor(kit, 'reel'), still: undefined }
+  if (!page.media) return null
+  const colours = { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex }
+  const frames: string[] = []
+  for (const [i, photo] of photos.entries()) {
+    const drawn = await renderKitPage({ page, format: 'reel', colours, text: { brandName, headline: captions[i] ?? '', page: { index: i + 1, total: photos.length } }, logo: branding.logo?.png ?? null, brandHeadingFont: branding.fontFamily })
+    if (!drawn.mediaBox) return null
+    const jpeg = await composeKitStill({ canvas: VIDEO_CANVAS.reel, pagePng: drawn.png, mediaBox: drawn.mediaBox, photo: { image: await sharp(photo).toBuffer() } })
+    const path = join(workDir, `page-${i}.jpg`)
+    await writeFile(path, jpeg)
+    frames.push(path)
+  }
+  return frames
 }
