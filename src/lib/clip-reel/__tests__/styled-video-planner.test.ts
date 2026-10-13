@@ -46,6 +46,9 @@ describe('checks', () => {
     expect(sourceKindOf('@Microsoft', 'Microsoft and Nvidia unveil the Surface Laptop Ultra')).toBe('official')
     expect(sourceKindOf('@CNBCTV18', 'Microsoft and Nvidia unveil the Surface Laptop Ultra')).toBe('news')
     expect(sourceKindOf('@openai', 'Open AI ships a new model')).toBe('official')
+    // A company's own team account (staging, 13 Oct: Meta's clip of Wang was flagged a fan upload).
+    expect(sourceKindOf('@AIatMeta', 'Meta Muse, the AI agent launched by Alexandr Wang')).toBe('official')
+    expect(sourceKindOf('@getmuse', 'Meta Muse launches')).toBe('official')
   })
 
   it('flags anyone else as a fan upload, and never calls a fan account official for sharing a word', () => {
@@ -54,6 +57,8 @@ describe('checks', () => {
     expect(sourceKindOf('@techguy_99', 'Apple unveils the iPhone 18')).toBe('fan')
     expect(sourceKindOf('@swiftie', 'Taylor Swift tour')).toBe('fan')
     expect(sourceKindOf('@edwardclips', 'Apple unveils the iPhone 18')).toBe('fan')
+    expect(sourceKindOf('@musefans', 'Meta Muse launches')).toBe('fan')
+    expect(sourceKindOf('@theapplefan', 'Apple unveils the iPhone 18')).toBe('fan')
     expect(sourceKindOf('@FT', 'Apple unveils the iPhone 18')).toBe('news')
     expect(sourceKindOf('@foxnews', 'Apple unveils the iPhone 18')).toBe('news')
     expect(sourceKindOf('@DigitalTrends', 'Apple sets October 13 launch')).toBe('news') // staging, 13 Oct: flagged a fan upload

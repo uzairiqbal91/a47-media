@@ -469,6 +469,8 @@ export function rankClipCandidates<T extends { account: string }>(candidates: re
 }
 
 const OFFICIAL_SUFFIXES = ['', 'official', 'hq', 'inc', 'global', 'app', 'corp', 'team']
+/** A company's own team accounts: "@AIatMeta", "@TeamYouTube", "@GetMuse" (staging, 13 Oct: Meta's own clip was flagged "fan"). */
+const OFFICIAL_PREFIXES = ['aiat', 'team', 'get', 'the', 'try', 'use', 'hey']
 /** A news outlet's handle: a known outlet, or a name that says it is one. */
 const NEWS_HANDLE = /news|times|journal|tribune|herald|reuters|bloomberg|cnn|bbc|cnbc|aljazeera|alarabiya|skynews|guardian|theverge|techcrunch|wired|engadget|axios|politico|apnews|euronews|france24|wion|ndtv|khaleej|thenational|arabnews|espn|nytimes|forbes|fortune|businessinsider|macrumors|9to5mac|9to5google|androidauthority|tomshardware|gizmodo|mashable|variety|digitaltrends|cnet|zdnet|venturebeat|arstechnica|theinformation|yahoofinance|marketwatch|barrons|economist/
 /** Outlets with short names are matched whole ("@ft", "@foxnews"), never inside a fan's handle ("@swiftie"). */
@@ -484,6 +486,7 @@ export function sourceKindOf(account: string, story: string | undefined): Styled
   const words = (story ?? '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 2)
   const names = [...words, ...words.slice(1).map((w, i) => `${words[i]}${w}`)]
   if (names.some((name) => OFFICIAL_SUFFIXES.some((suffix) => handle === `${name}${suffix}` && (suffix === '' || name.length >= 3)))) return 'official'
+  if (names.some((name) => name.length >= 4 && OFFICIAL_PREFIXES.some((prefix) => handle === `${prefix}${name}`))) return 'official'
   return NEWS_HANDLE.test(handle) || SHORT_NEWS_HANDLE.test(handle) ? 'news' : 'fan'
 }
 
