@@ -102,7 +102,7 @@ export const styledPageSchema = z.object({
   clipNote: z.string().optional(),
   /** ENG-1282 — a long YouTube video put off to a hunt slot of its own (its moment needs ~100 s). */
   pendingLong: styledAlternateSchema.optional(),
-  /** Its slot came (used or not): a page gets one such slot, never a loop. */
+  /** The page's waiting is over (a clip used, or none left waiting): no slot of its own again. */
   longTried: z.boolean().optional(),
   /**
    * The video put off is a short YouTube clip, not a long one (production, 14 Oct: the search took a
@@ -112,7 +112,8 @@ export const styledPageSchema = z.object({
   pendingShort: z.boolean().optional(),
   /**
    * The other clips of the page reached too late in the same slot (staging, 14 Oct: a second clip,
-   * @yahoofinance, was still refused "no time left"). Watched in the page's one extra slot, in order.
+   * @yahoofinance, was still refused "no time left"). Watched in the page's own slot, in order; one
+   * still reached too late there waits for the next (each such slot watches at least one, so it ends).
    */
   pendingMore: z.array(styledAlternateSchema.extend({ long: z.boolean().optional() })).max(3).optional(),
   /** ENG-1279 — the checked photo of a photo page (a cover's is its first story's; a reel's is its top picture). */

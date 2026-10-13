@@ -567,6 +567,27 @@ export function sourceKindOf(account: string, story: string | undefined): Styled
 }
 
 /** A watched clip as the plan keeps it. */
+/**
+ * Whether a clip reached too late may wait for a slot of its own: never after the page's waiting is
+ * done, and in such a slot only after its first clip (always watched, so the list shrinks). PURE.
+ */
+export function mayWaitForOwnSlot(page: Pick<StyledPage, 'pendingLong' | 'longTried'>, triedThisSlot: number): boolean {
+  return !page.longTried && (!page.pendingLong || triedThisSlot > 0)
+}
+
+/**
+ * The clips waiting for the page's next slot, in order. They replace whatever was waiting before, so
+ * a clip watched in this slot is never left on the list to be watched again. PURE.
+ */
+export function waitingClips(deferred: readonly ChatCandidate[]): Pick<StyledPage, 'pendingLong' | 'pendingShort' | 'pendingMore'> {
+  const [first, ...rest] = deferred
+  return {
+    pendingLong: { postUrl: first.postUrl, platform: first.platform, account: first.account, caption: first.caption },
+    pendingShort: first.long ? undefined : true,
+    pendingMore: rest.length ? rest.slice(0, 3).map((c) => ({ postUrl: c.postUrl, platform: c.platform, account: c.account, caption: c.caption, ...(c.long ? { long: true } : {}) })) : undefined,
+  }
+}
+
 function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea>>, story: string | undefined, operatorChose: boolean): StyledClip {
   const { width, height } = watched.probed
   return {
@@ -714,8 +735,10 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         // Another page's clip is neither watched again nor offered here as an alternate.
         if (!operatorChose && taken.has(candidate.postUrl)) { tried.add(candidate.postUrl); continue }
         // A clip reached too late in the slot (a long video's moment, a paid YouTube download, any clip's
-        // watch) waits for the page's one slot of its own, never refused "for no time" (production, 14 Oct).
-        if (!page.pendingLong && !page.longTried && timeLeft() < watchNeedsMs(candidate)) { deferred.push(candidate); tried.add(candidate.postUrl); continue }
+        // watch) waits for a slot of its own, never refused "for no time" (production, 14 Oct). In such a
+        // slot the first clip is always watched and any later one waits again (staging, 14 Oct: the second
+        // of two waiting clips ran out of time), so the waiting list shrinks every slot and ends.
+        if (mayWaitForOwnSlot(page, tried.size) && timeLeft() < watchNeedsMs(candidate)) { deferred.push(candidate); tried.add(candidate.postUrl); continue }
         taken.add(candidate.postUrl)
         tried.add(candidate.postUrl)
         const watched = await watch(pageCtx, candidate, operatorChose ? null : (page.story ?? null), operatorChose).catch(() => null)
@@ -734,14 +757,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         pages[index] = { ...page, ...longDone, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
       } else if (deferred.length) {
         // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
-        const [first, ...rest] = deferred
-        pages[index] = {
-          ...page,
-          pendingLong: { postUrl: first.postUrl, platform: first.platform, account: first.account, caption: first.caption },
-          ...(first.long ? {} : { pendingShort: true }),
-          ...(rest.length ? { pendingMore: rest.slice(0, 3).map((c) => ({ postUrl: c.postUrl, platform: c.platform, account: c.account, caption: c.caption, ...(c.long ? { long: true } : {}) })) } : {}),
-          alternates,
-        }
+        pages[index] = { ...page, ...waitingClips(deferred), alternates }
       } else {
         const why = pageCtx.reasons.slice(0, 2).join(' ') || (candidates.length ? 'No clip could be used.' : 'No recent video of this story turned up.')
         pages[index] = { ...page, ...longDone, kind: 'photo', clipNote: why, alternates }
