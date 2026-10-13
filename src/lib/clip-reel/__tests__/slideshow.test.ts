@@ -124,6 +124,8 @@ describe('makeSlideshowFromCarousel', () => {
       expect(params.photoPaths[0]).toMatch(/page-0\.jpg$/)
       // Each page: the style's reel page with the slide's words, the photo in its picture box.
       expect((kitDraw.page.mock.calls[0] as unknown[])[0]).toMatchObject({ format: 'reel', text: { headline: 'Paramount wins', page: { index: 1, total: 3 } } })
+      // The house reel (no top picture spot): the photo fills its main picture box.
+      expect(((kitDraw.page.mock.calls[0] as unknown[])[0] as { page: { media?: unknown; still?: unknown } }).page).toMatchObject({ media: expect.anything(), still: undefined })
       expect((kitDraw.still.mock.calls[0] as unknown[])[0]).toMatchObject({ canvas: { width: 1080, height: 1920 }, photo: { image: expect.any(Buffer) } })
       await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', conversationId: 'conv-1' }, { render: m.render as never })
       const chat = (m.render.mock.calls[1] as unknown[])[0] as { captions: string[]; still?: boolean }

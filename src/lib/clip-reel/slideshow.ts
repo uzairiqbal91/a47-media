@@ -328,8 +328,10 @@ async function drawKitSlides(service: SupabaseClient, workspaceId: string, brand
     import('./compose-kit-page'), import('./render-kit-page'), import('./video-kit'), import('./video-kit-store'),
   ])
   const { kit } = await resolveVideoKit(service, workspaceId, 'reel', null)
-  // The style's top picture is not a slideshow's: only the main picture box is filled.
-  const page = { ...kitPageFor(kit, 'reel'), still: undefined }
+  // A style with a top picture spot (the A47 News reel: the photo behind the headline, the video
+  // below) shows the slide's photo there; otherwise the photo fills the main picture box.
+  const base = kitPageFor(kit, 'reel')
+  const page = base.still ? { ...base, media: base.still, still: undefined } : { ...base, still: undefined }
   if (!page.media) return null
   const colours = { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex }
   const frames: string[] = []
