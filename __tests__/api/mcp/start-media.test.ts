@@ -46,9 +46,19 @@ const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const SCENE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
   process.env.STUDIO_SIGNED_PLAYBACK = '0'
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(TINY_PNG, {
+    status: 200,
+    headers: { 'content-type': 'image/png' },
+  })))
 })
 
 describe('start media', () => {
@@ -70,10 +80,14 @@ describe('start media', () => {
       }),
     } as never)
 
-    const text = await startImage(PUBLISHER_ID, 'a red paper boat')
-    expect(text).toBe(
-      `Started. This used up to ${formatUsageDollars(imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'medium'))} of usage; what it did not use comes back.\nImage ready\nhttps://cdn.example/image.png\nid: ${IMAGE_ID}`,
-    )
+    const result = await startImage(PUBLISHER_ID, 'a red paper boat')
+    expect(result).toEqual({
+      text: `Started. This used up to ${formatUsageDollars(imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'medium'))} of usage; what it did not use comes back.\nImage ready\nhttps://cdn.example/image.png\nid: ${IMAGE_ID}`,
+      image: {
+        data: TINY_PNG.toString('base64'),
+        mimeType: 'image/png',
+      },
+    })
     expect(runPublisherImagePost).toHaveBeenCalledWith(
       expect.anything(),
       PUBLISHER_ID,
@@ -122,7 +136,7 @@ describe('start media', () => {
     }))
 
     const rejected = await startImage(PUBLISHER_ID, { prompt: 'a red paper boat', shape: 'Triangle' })
-    expect(rejected).toMatch(/Shape must be Square/)
+    expect(rejected.text).toMatch(/Shape must be Square/)
     expect(runPublisherImagePost).not.toHaveBeenCalled()
 
     await startImage(PUBLISHER_ID, {

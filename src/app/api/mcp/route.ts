@@ -13,6 +13,7 @@ import {
   listLibraryLinks,
   MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
+  type MediaLinkResult,
 } from '@/lib/mcp/b2c-media-links'
 import {
   CANNOT_SPEND,
@@ -45,7 +46,7 @@ const handler = createMcpHandler(
       async ({ type, limit }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return textResult(LINK_NOT_FOUND)
-        return readText(listLibraryLinks(publisherId, { type, limit }))
+        return readMedia(listLibraryLinks(publisherId, { type, limit }))
       },
     )
 
@@ -63,7 +64,7 @@ const handler = createMcpHandler(
       async ({ kind, id }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return textResult(LINK_NOT_FOUND)
-        return readText(getGenerationLink(publisherId, { kind, id }))
+        return readMedia(getGenerationLink(publisherId, { kind, id }))
       },
     )
 
@@ -80,7 +81,7 @@ const handler = createMcpHandler(
       async ({ id }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return textResult(LINK_NOT_FOUND)
-        return readText(getVideoJobLink(publisherId, id))
+        return readMedia(getVideoJobLink(publisherId, id))
       },
     )
 
@@ -102,7 +103,7 @@ const handler = createMcpHandler(
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
         if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readText(startImage(actor.publisherId, { prompt, model, shape, quality, count }))
+        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count }))
       },
     )
 
@@ -183,9 +184,29 @@ function textResult(text: string) {
   return { content: [{ type: 'text' as const, text }] }
 }
 
+/** Text + optional MCP image block. Never set structuredContent (Claude Code drops/dumps content). */
+function mediaResult(result: MediaLinkResult) {
+  if (!result.image) return textResult(result.text)
+  return {
+    content: [
+      { type: 'text' as const, text: result.text },
+      { type: 'image' as const, data: result.image.data, mimeType: result.image.mimeType },
+    ],
+  }
+}
+
 async function readText(read: Promise<string>) {
   try {
     return textResult(await read)
+  } catch (error) {
+    if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] media link read failed')
+    return { isError: true as const, content: [{ type: 'text' as const, text: LINK_NOT_FOUND }] }
+  }
+}
+
+async function readMedia(read: Promise<MediaLinkResult>) {
+  try {
+    return mediaResult(await read)
   } catch (error) {
     if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] media link read failed')
     return { isError: true as const, content: [{ type: 'text' as const, text: LINK_NOT_FOUND }] }

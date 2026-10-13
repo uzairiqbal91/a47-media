@@ -35,6 +35,7 @@ How to answer the person:
 Lead with one plain sentence.
 Show each file as a clickable link, with its type (Image, Video, or Voice) as the label.
 Put the id on the next line.
+If a picture appears in the tool result, leave it visible; still show the link and id.
 If the text says "Not ready", say the file is still being made and do not invent a link.
 If the text says "Not found", say this account does not have that item.
 If the text says "No ready files", say that in one sentence.
