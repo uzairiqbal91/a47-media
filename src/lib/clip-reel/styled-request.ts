@@ -36,6 +36,8 @@ export const styledClipSchema = z.object({
   caption: z.string().default(''),
   storagePath: z.string(),
   storageProvider: z.string(),
+  /** The kept copy's address: how a non-Supabase store is read back. */
+  storageUrl: z.string().optional(),
   width: z.number(),
   height: z.number(),
   hasAudio: z.boolean().default(true),
@@ -91,6 +93,21 @@ export const styledPageSchema = z.object({
 })
 export type StyledPage = z.infer<typeof styledPageSchema>
 
+/** A page made (V6): its finished media, kept so a later slot carries on where this one stopped. */
+export const styledMadePageSchema = z.object({
+  index: z.number().int().min(0),
+  kind: z.enum(['video', 'photo', 'text']),
+  url: z.string(),
+  storagePath: z.string(),
+  storageProvider: z.string(),
+  seconds: z.number().optional(),
+  /** A video page's poster frame (JPEG). */
+  posterUrl: z.string().optional(),
+  /** What the renderer could not draw as asked (a smaller headline, an italic it cannot draw). */
+  warnings: z.array(z.string()).default([]),
+})
+export type StyledMadePage = z.infer<typeof styledMadePageSchema>
+
 export const styledRequestSchema = z.object({
   version: z.literal(1),
   format: z.enum(STYLED_FORMATS),
@@ -117,6 +134,11 @@ export const styledRequestSchema = z.object({
   }).default({ status: 'researching', pages: [], dropped: [] }),
   /** The draft styled_video piece showing the plan in the conversation (not the finished video). */
   draftPieceId: z.string().optional(),
+  /** The person who approved the plan (never the agent: the approve route needs a signed-in person). */
+  approvedBy: z.string().optional(),
+  approvedAt: z.string().optional(),
+  /** Pages made so far, in any order (V6). */
+  made: z.array(styledMadePageSchema).default([]),
 })
 export type StyledRequest = z.infer<typeof styledRequestSchema>
 

@@ -51,7 +51,7 @@ export async function dispatchChatReel(reelId: string, step: 'find' | 'make'): P
 }
 
 /** ENG-1269 — a style-matched video's background steps: plan (research and page words), hunt (clips, a few pages per slot). */
-export async function dispatchStyledVideo(reelId: string, step: 'plan' | 'hunt'): Promise<{ started: string[]; failed: string[] }> {
+export async function dispatchStyledVideo(reelId: string, step: 'plan' | 'hunt' | 'make'): Promise<{ started: string[]; failed: string[] }> {
   return dispatch([reelId], (styledReelId) => ({ styledReelId, step }))
 }
 

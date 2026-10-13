@@ -55,7 +55,7 @@ const bodySchema = z.union([
   z.object({ candidateId: z.string().uuid() }),
   z.object({ huntPlanId: z.string().uuid() }),
   z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
-  z.object({ styledReelId: z.string().uuid(), step: z.enum(['plan', 'hunt']) }),
+  z.object({ styledReelId: z.string().uuid(), step: z.enum(['plan', 'hunt', 'make']) }),
   z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), conversationId: z.string().uuid().optional(), planItemId: z.string().uuid().optional() }),
   z.object({ videoCarouselOf: z.string().uuid(), reelPieceId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
   z.object({ videoCarouselFromCandidate: z.string().uuid(), candidateId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), planItemId: z.string().uuid() }),
@@ -106,10 +106,16 @@ export async function POST(request: Request) {
   }
   if ('styledReelId' in parsed.data) {
     // ENG-1269 — a style-matched video's plan: research and page words, then the clip hunt (a few pages per slot).
+    // ENG-1270 — once a person approved it, the make step (a few pages per slot).
     const { styledReelId, step } = parsed.data
     after(async () => {
-      const { planStyledVideo, huntStyledClips } = await import('@/lib/clip-reel/styled-video-planner')
       try {
+        if (step === 'make') {
+          const { makeStyledVideo } = await import('@/lib/clip-reel/styled-video-maker')
+          await makeStyledVideo(service, styledReelId, { dispatchMake: (id) => dispatchStyledVideo(id, 'make') })
+          return
+        }
+        const { planStyledVideo, huntStyledClips } = await import('@/lib/clip-reel/styled-video-planner')
         if (step === 'plan') await planStyledVideo(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt') })
         else await huntStyledClips(service, styledReelId, { dispatchHunt: (id) => dispatchStyledVideo(id, 'hunt') })
       } catch (error) {
@@ -126,9 +132,15 @@ export async function POST(request: Request) {
         if (step === 'find') await findChatReelClip(service, chatReelId, { dispatchMake: (id) => dispatchChatReel(id, 'make') })
         else {
           // ENG-1183 — a roundup is joined story by story; a single reel goes through the reel maker.
-          const { data: row, error: readError } = await service.from('editorial_reels').select('chat_request').eq('id', chatReelId).maybeSingle()
+          const { data: row, error: readError } = await service.from('editorial_reels').select('chat_request, styled').eq('id', chatReelId).maybeSingle()
           // A failed read decides nothing (never a roundup made as one reel): the sweep hands it on again.
           if (readError || !row) return
+          // ENG-1270 — a style-matched video is made by its own maker.
+          if ((row as { styled?: unknown }).styled) {
+            const { makeStyledVideo } = await import('@/lib/clip-reel/styled-video-maker')
+            await makeStyledVideo(service, chatReelId, { dispatchMake: (id) => dispatchStyledVideo(id, 'make') })
+            return
+          }
           const roundup = Array.isArray((row as { chat_request?: { roundup_clips?: unknown } } | null)?.chat_request?.roundup_clips)
           if (roundup) await makeChatRoundup(service, chatReelId)
           else await prepareReel(service, chatReelId, new Date(), { chat: true })
@@ -349,15 +361,16 @@ export async function GET(request: Request) {
         // ENG-1183 — a roundup's story clips too.
         const roundupClips = (row as { chat_request?: { roundup_clips?: unknown } }).chat_request?.roundup_clips
         if (!row.content_output_id && Array.isArray(roundupClips)) await freeRoundupClips(service, roundupClips as never).catch(() => undefined)
-        // ENG-1269 — a style-matched video's kept clips too.
+        // ENG-1269/1270 — a style-matched video's clips and made pages, and its draft says why.
         const styled = !row.content_output_id && row.styled ? readStyledRequest(row.styled) : null
         if (styled) {
-          const { freePlanClips } = await import('@/lib/clip-reel/styled-video-planner')
-          await freePlanClips(service, styled).catch(() => undefined)
+          const { abandonStyledVideo } = await import('@/lib/clip-reel/styled-video-maker')
+          await abandonStyledVideo(service, styled, stale ? 'Making this video took too long, so it was stopped.' : 'This video could not be started.').catch(() => undefined)
         }
       }
     } else if (row.status === 'queued' && row.chat_stage && now.getTime() - new Date(row.updated_at).getTime() > QUEUED_GRACE_MS) {
       if (row.chat_stage === 'planning') await dispatchStyledVideo(row.id, 'hunt').catch(() => undefined)
+      else if (row.chat_stage === 'making' && row.styled) await dispatchStyledVideo(row.id, 'make').catch(() => undefined)
       else await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
     }
   }

@@ -301,7 +301,8 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
   const holes = kitHolesSvg(page, format)
   const layers: sharp.OverlayOptions[] = []
   if (holes) layers.push({ input: Buffer.from(holes), left: 0, top: 0, blend: 'dest-out' })
-  layers.push({ input: Buffer.from(kitOverlaySvg(page, format, colours)), left: 0, top: 0 })
+  // No logo, no backing: an empty tile or circle reads as a broken picture.
+  layers.push({ input: Buffer.from(kitOverlaySvg(params.logo ? page : { ...page, logo: undefined }, format, colours)), left: 0, top: 0 })
 
   if (page.logo && params.logo) {
     const b = pixelBox(page.logo.box, W, H)

@@ -102,6 +102,7 @@ export async function executeMakeStyledVideo(
     styleName: text(args.style) || null,
     hold: { videoPages, cents },
     plan: { status: 'researching', pages: [], dropped: [] },
+    made: [],
   }
   try {
     await insertChatReel(service, {

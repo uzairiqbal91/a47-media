@@ -436,6 +436,7 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     caption: watched.video.caption,
     storagePath: watched.kept.source_storage_path,
     storageProvider: watched.kept.source_storage_provider,
+    storageUrl: watched.kept.source_video_url || undefined,
     width,
     height,
     hasAudio: true,
