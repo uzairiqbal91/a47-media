@@ -436,7 +436,8 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
 /** The story's own photo (its research row's scraped image), or null. */
 async function storyPhoto(service: SupabaseClient, newsId: string | undefined): Promise<Buffer | null> {
   if (!newsId) return null
-  const { data } = await service.from('news').select('image_scrape_url').eq('id', newsId).maybeSingle()
+  // The plan keeps research's news_id (a uuid), never the row's numeric id (staging, 13 Oct: every photo page drew as text).
+  const { data } = await service.from('news').select('image_scrape_url').eq('news_id', newsId).maybeSingle()
   const url = (data as { image_scrape_url?: string | null } | null)?.image_scrape_url
   if (!url) return null
   const image = await downloadImageAsBase64(url)

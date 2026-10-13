@@ -96,3 +96,22 @@ describe('ENG-1182 — a video the operator pasted (Andre, 10 Oct)', () => {
     expect(readBrandFit({ ...offBeat, fits: false, reason: 'party politics' }, { operatorChose: true })?.fits).toBe(false)
   })
 })
+
+describe('ENG-1269 — a story the operator named for a style-matched video (staging, 13 Oct)', () => {
+  const base: BrandFitBrief = { brandName: 'Torchlight 10', beat: 'UAE digital economy', profile: null, audience: 'UAE residents', regionLines: [], offLimits: [], bannedBeats: ['party politics'], redLines: [], thingsWeNeverDo: [] }
+
+  it('judges the story, never the beat; the company\'s own footage of its product is the news, not an advert', () => {
+    const block = brandFitPromptBlock({ ...base, story: 'Alexandr Wang and Muse', storyChosen: true })
+    expect(block).toMatch(/The story: "Alexandr Wang and Muse"/)
+    expect(block).toMatch(/do NOT judge whether its topic is on the brand's beat/)
+    expect(block).not.toMatch(/The brand covers: UAE digital economy/)
+    expect(block).toMatch(/does not show this story itself/)
+    expect(block).toMatch(/is NOT an advert: it is the news/)
+    expect(block).toMatch(/Never covered: party politics/)
+    expect(block).toMatch(/SHOWS injured or dead people/)
+  })
+
+  it('a pasted video keeps its own rules', () => {
+    expect(brandFitPromptBlock({ ...base, story: 'x', storyChosen: true, operatorChose: true })).toMatch(/The operator chose this video themselves/)
+  })
+})

@@ -251,7 +251,8 @@ describe.skipIf(!E2E || !existsSync(path.join(E2E ?? '', 'race1080.mp4')))('make
     mkdirSync(workDir, { recursive: true })
     const uploads: string[] = []
     const service = {
-      from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { image_scrape_url: 'https://example.com/a.jpg' }, error: null }) }) }) }),
+      // The plan keeps research's news_id: a lookup by the numeric id finds no photo.
+      from: () => ({ select: () => ({ eq: (column: string) => ({ maybeSingle: async () => ({ data: column === 'news_id' ? { image_scrape_url: 'https://example.com/a.jpg' } : null, error: null }) }) }) }),
       storage: { from: () => ({ upload: async (p: string, bytes: Buffer) => { writeFileSync(path.join(E2E!, 'out', path.basename(p)), bytes); uploads.push(p); return { error: null } } }) },
     }
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co'

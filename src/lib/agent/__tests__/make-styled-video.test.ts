@@ -76,6 +76,8 @@ describe('make_reel, style-matched', () => {
   it('a carousel given one sentence picks its stories from it, counting what was asked', async () => {
     await executeMakeStyledVideo({ format: 'carousel', stories: ['The top five tech stories this week'] }, SCOPE, service(), KEY, null, null, { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
     expect(m.inserted[0]).toMatchObject({ styled: { stories: [], brief: 'The top five tech stories this week', storyCount: 5, hold: { videoPages: 6 } } })
+    await executeMakeStyledVideo({ format: 'carousel', story: 'Top five tech stories this week', brief: 'the top 5 tech stories this week' }, SCOPE, service(), 'key-2', null, null, { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(m.inserted[1]).toMatchObject({ styled: { stories: [], brief: 'the top 5 tech stories this week', storyCount: 5 } })
     expect(countInAsk('top 3 AI stories')).toBe(3)
     expect(countInAsk('tech news of 2026')).toBeUndefined()
   })

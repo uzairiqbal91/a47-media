@@ -48,6 +48,12 @@ export interface BrandFitBrief {
    * brand's beat, only on the hard rules and the brand's own red lines.
    */
   operatorChose?: boolean
+  /**
+   * ENG-1269 — a style-matched video's story, named by the operator in chat: the topic is their call
+   * (never judged on the beat), but the clip must show that story. Sensitive stories are allowed
+   * (Andre, 13 Oct) as long as the clip shows no injured or dead people.
+   */
+  storyChosen?: boolean
 }
 
 export interface BrandFitVerdict {
@@ -82,6 +88,7 @@ export const BRAND_FIT_EXAMPLE = {
 
 export function brandFitPromptBlock(brief: BrandFitBrief): string {
   if (brief.operatorChose) return operatorChoseBlock(brief)
+  if (brief.storyChosen && brief.story) return storyChosenBlock(brief, brief.story)
   const what = brief.beat
     ? `The brand covers: ${brief.beat}`
     : brief.profile
@@ -135,6 +142,35 @@ function operatorChoseBlock(brief: BrandFitBrief): string {
     'fits is true unless the video breaks a hard rule, the off-limits, the never-covered topics, a red line or a "we never" rule.',
     `score is 0–10 brand fit; viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence: the rule it breaks, or that it breaks none.',
+    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
+    'hard_rule is one of "none", ' + BRAND_FIT_HARD_RULES.map((r) => `"${r}"`).join(', ') + '.',
+  ].filter((line) => line !== '').join('\n')
+}
+
+/**
+ * ENG-1269 — a clip searched for a story the operator named for a style-matched video. Staging, 13 Oct:
+ * "a reel about Alexandr Wang and Muse" lost @alexandr_wang's own Muse clips — one as off the brand's
+ * UAE beat, one as "a company promoting its own product". The operator chose the topic, and the
+ * company's own footage of the product the story is about IS the news (clips: official first).
+ */
+function storyChosenBlock(brief: BrandFitBrief, story: string): string {
+  return [
+    `ALSO judge whether this video may be used in ${brief.brandName}'s video about a story the operator chose, credited to its creator.`,
+    `The story: "${story.slice(0, 300)}". The operator chose it: do NOT judge whether its topic is on the brand's beat or for its audience.`,
+    'Judge what the video SHOWS and SAYS, not its caption.',
+    'fits is false, with score 0, when the video does not show this story itself (the same product, place, event or people); the reason then says what it shows instead.',
+    ...brief.regionLines,
+    brief.offLimits.length > 0 ? `Off limits: ${brief.offLimits.join('; ')}` : '',
+    brief.bannedBeats.length > 0 ? `Never covered: ${brief.bannedBeats.join('; ')}` : '',
+    brief.redLines.length > 0 ? `Red lines: ${brief.redLines.join('; ')}` : '',
+    brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
+    'The "we never" rules are mostly about how we WRITE stories: apply only a "we never" rule the video itself can break.',
+    'Hard rules — fits is false whatever else is true: a sponsored post, a giveaway, or an advert for anything other than this story ("advert").',
+    'Footage from the company, person or organisation the story is about, showing the product, launch or event the story reports, is NOT an advert: it is the news.',
+    'A video that SHOWS injured or dead people, or graphic violence ("death", or "accident", "crime", "disaster" for what it shows). A sober video about such a story that shows none of that is allowed.',
+    'Never refuse for newsworthiness, quality, taste or audience: those are the operator\'s call.',
+    `score is 0–10 how clearly the video shows the story; viral_score is 0–10: how likely people watch to the end and share.`,
+    'reason is one plain sentence: what it shows of the story, or the rule it breaks.',
     `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
     'hard_rule is one of "none", ' + BRAND_FIT_HARD_RULES.map((r) => `"${r}"`).join(', ') + '.',
   ].filter((line) => line !== '').join('\n')

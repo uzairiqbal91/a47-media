@@ -483,7 +483,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }
     const ctx: WatchContext = {
       service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
-      brief: await chatBrandFitBrief(service, row.client_workspace_id),
+      // The operator named the stories: the clip must show its story, never fit the brand's beat.
+      brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true },
       costRefs, reasons: [], brandRejected: new Set(), tooLarge: new Set(), workDirs, timeLeft,
     }
     const watch = deps.watch ?? watchCandidate

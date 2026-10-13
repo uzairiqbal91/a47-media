@@ -52,10 +52,11 @@ export async function executeMakeStyledVideo(
   let stories = listed.length ? listed : story ? [story] : []
   let brief = text(args.brief)
   let count = typeof args.story_count === 'number' && Number.isFinite(args.story_count) ? Math.floor(args.story_count) : undefined
-  // A video carousel tells several stories: one sentence alone ("the top five tech stories this week")
-  // is the ask to pick them, never a single story researched for five pages.
-  if (format === 'carousel' && stories.length === 1 && !brief) {
-    brief = stories[0]
+  // A video carousel tells several stories: one sentence alone ("the top five tech stories this week"),
+  // or one beside a brief (staging, 13 Oct: the model sent both), is the ask to pick them — never a
+  // single story researched for five pages.
+  if (format === 'carousel' && stories.length === 1) {
+    brief ||= stories[0]
     count ??= countInAsk(brief)
     stories = []
   }
