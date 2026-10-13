@@ -155,6 +155,13 @@ export interface WatchContext {
 /** A YouTube clip's paid download is waited for: it needs this much of a slot to be watched and kept. */
 export const YOUTUBE_WATCH_NEEDS_MS = 210_000
 
+/** How much of a slot a clip needs to be downloaded, watched and kept: a long YouTube video's moment, a YouTube clip, any other clip. */
+export function watchNeedsMs(candidate: Pick<ChatCandidate, 'postUrl' | 'long'>): number {
+  const target = classifyReelSourceUrl(candidate.postUrl)
+  const youtube = target.ok && target.platform === 'youtube'
+  return youtube && candidate.long ? 120_000 + YOUTUBE_MOMENT_MIN_MS : youtube ? YOUTUBE_WATCH_NEEDS_MS : 120_000
+}
+
 export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> {
   const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
   const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
@@ -166,7 +173,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // ENG-1282 — a long video's moment (transcript, pick, cut) needs its own time before the watch.
   const long = youtube && candidate.long
   if (long && !story) { reasons.push(`${candidate.account || 'A clip'}: a long video is only cut for a story.`); return null }
-  if (timeLeft() < (long ? 120_000 + YOUTUBE_MOMENT_MIN_MS : youtube ? YOUTUBE_WATCH_NEEDS_MS : 120_000)) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
+  if (timeLeft() < watchNeedsMs({ postUrl: candidate.postUrl, long })) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
   const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
   workDirs.push(workDir)
   const acquired = await acquireSocialVideo(target, {
