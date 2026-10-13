@@ -98,6 +98,10 @@ export const styledPageSchema = z.object({
   alternates: z.array(styledAlternateSchema).max(4).default([]),
   /** Why the page has no clip yet (shown on the plan card). */
   clipNote: z.string().optional(),
+  /** ENG-1282 — a long YouTube video put off to a hunt slot of its own (its moment needs ~100 s). */
+  pendingLong: styledAlternateSchema.optional(),
+  /** Its slot came (used or not): a page gets one such slot, never a loop. */
+  longTried: z.boolean().optional(),
   /** ENG-1279 — the checked photo of a photo page (a cover's is its first story's; a reel's is its top picture). */
   photo: styledPhotoSchema.optional(),
   /** Why no photo passed the check: the page is drawn as text. */

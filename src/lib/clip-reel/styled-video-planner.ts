@@ -31,6 +31,7 @@ import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repos
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
 import { searchYouTubeClips } from '@/lib/ingest/youtube-clips'
+import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel } from './chat-reel-store'
@@ -57,6 +58,8 @@ const PHOTO_SAVE_MARGIN_MS = 20_000
 const PHOTO_SEARCH_BUDGET_MS = 100_000
 /** Less than this left for it: no photo is checked (a check needs a download and a vision call). */
 const PHOTO_MIN_BUDGET_MS = 30_000
+/** ENG-1282 — a long video's moment plus the watch: less left than this, it gets a slot of its own. */
+const LONG_WATCH_NEEDS_MS = 120_000 + YOUTUBE_MOMENT_MIN_MS
 /** V11 — reading a reference link (download + vision) gets this long, inside its slot's 300 s. */
 const REFERENCE_BUDGET_MS = 180_000
 
@@ -659,7 +662,10 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         return target.ok && target.platform !== 'youtube' && isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
       }).filter((c): c is ChatCandidate => Boolean(c))
       let candidates: ChatCandidate[] = pastedCandidates
-      if (!candidates.length && page.story) {
+      if (!candidates.length && page.pendingLong) {
+        // ENG-1282 — a long video put off for want of time: this slot is its own, with nothing else to watch.
+        candidates = [{ ...page.pendingLong, platform: 'youtube', long: true }]
+      } else if (!candidates.length && page.story) {
         const [searched, listed, youtube] = await Promise.all([
           (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
           watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: [page.story], blocked, sink }).then((m) => m.get(page.story ?? '') ?? []).catch(() => [] as WatchListVideo[]),
@@ -679,10 +685,15 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       const operatorChose = pastedCandidates.length > 0
       const chosen: StyledClip[] = []
       const tried = new Set<string>()
+      // ENG-1282 (staging, 13 Oct) — a long video's moment (transcript, pick, cut) needs ~100 s before
+      // the watch; reached late in a slot it was skipped "for no time" and the reel failed. It is put
+      // off to a slot of its own instead (once), if nothing else on the page is used.
+      let deferred: ChatCandidate | null = null
       for (const candidate of candidates.slice(0, operatorChose ? 4 : 3)) {
         if (!operatorChose && chosen.length >= 1) break
         // Another page's clip is neither watched again nor offered here as an alternate.
         if (!operatorChose && taken.has(candidate.postUrl)) { tried.add(candidate.postUrl); continue }
+        if (candidate.long && !page.pendingLong && !page.longTried && timeLeft() < LONG_WATCH_NEEDS_MS) { deferred ??= candidate; tried.add(candidate.postUrl); continue }
         taken.add(candidate.postUrl)
         tried.add(candidate.postUrl)
         const watched = await watch(pageCtx, candidate, operatorChose ? null : (page.story ?? null), operatorChose).catch(() => null)
@@ -694,11 +705,18 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         chosen.push(clip)
         fresh.push(clip)
       }
+      const longDone = page.pendingLong ? { pendingLong: undefined, longTried: true } : {}
+      // A long video's own slot keeps the alternates the first slot found (its only candidate is that video).
+      const alternates = page.pendingLong ? page.alternates : candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4)
       if (chosen.length) {
-        pages[index] = { ...page, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates: candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4) }
+        pages[index] = { ...page, ...longDone, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
+      } else if (deferred) {
+        // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
+        const { postUrl, platform, account, caption } = deferred
+        pages[index] = { ...page, pendingLong: { postUrl, platform, account, caption }, alternates }
       } else {
         const why = pageCtx.reasons.slice(0, 2).join(' ') || (candidates.length ? 'No clip could be used.' : 'No recent video of this story turned up.')
-        pages[index] = { ...page, kind: 'photo', clipNote: why, alternates: candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4) }
+        pages[index] = { ...page, ...longDone, kind: 'photo', clipNote: why, alternates }
       }
     }))
     const broken = hunted.find((r): r is PromiseRejectedResult => r.status === 'rejected')
