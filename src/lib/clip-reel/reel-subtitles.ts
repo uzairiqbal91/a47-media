@@ -52,15 +52,25 @@ export interface SubtitleFrame {
 }
 
 export const SUBTITLE_FONT_PX = 54
-const LINE_HEIGHT = Math.round(SUBTITLE_FONT_PX * 1.22)
+const lineHeightOf = (fontPx: number) => Math.round(fontPx * 1.22)
 const PAD = 22
 const MAX_LINES = 2
+/** A band of `lines` lines at `fontPx`, with its padding. */
+const bandHeightOf = (fontPx: number, lines: number) => lines * lineHeightOf(fontPx) + 2 * PAD
 /** The band: two lines and their padding. */
-export const SUBTITLE_BAND_HEIGHT = MAX_LINES * LINE_HEIGHT + 2 * PAD
+export const SUBTITLE_BAND_HEIGHT = bandHeightOf(SUBTITLE_FONT_PX, MAX_LINES)
+/** The smallest a cue is shrunk to, to fit a one-line band. */
+const MIN_FIT_SCALE = 0.7
 const TEXT_WIDTH = REEL_SAFE_RECT.width - 2 * PAD
 const GAP_FROM_OTHERS = 16
 const MAX_CUE_WORDS = 4
 const MAX_CUE_CHARS = 30
+
+/**
+ * ENG-1280 — a video style's own subtitle size and words per cue (`VideoKit['subtitles']`). Without
+ * them: the reel drawer's 54 px and up to 4 words, two lines, as before.
+ */
+export interface SubtitleMetrics { fontPx: number; maxCueWords: number }
 const MAX_CUE_SECONDS = 2.4
 /** A pause this long ends a cue. */
 const PAUSE_SECONDS = 0.7
@@ -117,9 +127,11 @@ export function wordsFromWhisper(chunks: unknown, offsetSeconds: number, duratio
   return words.sort((a, b) => a.start - b.start)
 }
 
-/** Words → cues of up to 4 words, never across a pause or a sentence end. PURE. */
-export function subtitleCues(words: readonly SpokenWord[], sentenceEnds: readonly number[] = []): SubtitleCue[] {
+/** Words → cues of up to 4 words (or `maxCueWords`), never across a pause or a sentence end. PURE. */
+export function subtitleCues(words: readonly SpokenWord[], sentenceEnds: readonly number[] = [], maxCueWords: number = MAX_CUE_WORDS): SubtitleCue[] {
   const cues: SubtitleCue[] = []
+  // A style asking for more words per cue gets room for them; the reel drawer's cap is unchanged.
+  const charCap = maxCueWords > MAX_CUE_WORDS ? maxCueWords * 8 : MAX_CUE_CHARS
   let current: SpokenWord[] = []
   const flush = () => {
     if (current.length) cues.push({ words: current, start: current[0].start, end: current[current.length - 1].end })
@@ -129,7 +141,7 @@ export function subtitleCues(words: readonly SpokenWord[], sentenceEnds: readonl
     const last = current[current.length - 1]
     const chars = [...current, word].map((w) => w.text).join(' ').length
     const sentenceBreak = last && sentenceEnds.some((t) => t >= last.end - 0.15 && t <= word.start + 0.05)
-    if (last && (current.length >= MAX_CUE_WORDS || chars > MAX_CUE_CHARS || word.start - last.end > PAUSE_SECONDS
+    if (last && (current.length >= maxCueWords || chars > charCap || word.start - last.end > PAUSE_SECONDS
       || word.end - current[0].start > MAX_CUE_SECONDS || sentenceBreak || /[.!?]$/.test(last.text))) flush()
     current.push(word)
   }
@@ -178,10 +190,10 @@ export function subtitleBand(layout: ReelLayout, keepClear: readonly KeepClearBa
  * ENG-1199 — the same, given what to avoid directly: boxes drawn on the frame (headlines, a logo)
  * and bands of the frame (faces, on-screen text), in pixels. A roundup has a headline per story. PURE.
  */
-export function clearSubtitleBand(boxes: readonly ReelBox[], bands: ReadonlyArray<{ top: number; bottom: number }>): ReelBox | null {
+export function clearSubtitleBand(boxes: readonly ReelBox[], bands: ReadonlyArray<{ top: number; bottom: number }>, height: number = SUBTITLE_BAND_HEIGHT): ReelBox | null {
   const avoid = boxes.map((box) => ({ x: box.x, y: box.y - GAP_FROM_OTHERS, width: box.width, height: box.height + 2 * GAP_FROM_OTHERS }))
-  for (let y = boxBottom(REEL_SAFE_RECT) - SUBTITLE_BAND_HEIGHT; y >= REEL_SAFE_RECT.y; y -= 8) {
-    const box: ReelBox = { x: REEL_SAFE_RECT.x, y, width: REEL_SAFE_RECT.width, height: SUBTITLE_BAND_HEIGHT }
+  for (let y = boxBottom(REEL_SAFE_RECT) - height; y >= REEL_SAFE_RECT.y; y -= 8) {
+    const box: ReelBox = { x: REEL_SAFE_RECT.x, y, width: REEL_SAFE_RECT.width, height }
     if (avoid.some((other) => boxesOverlap(box, other))) continue
     if (bands.some((band) => verticalOverlap(box, band) > 0)) continue
     return box
@@ -190,12 +202,22 @@ export function clearSubtitleBand(boxes: readonly ReelBox[], bands: ReadonlyArra
 }
 
 /** One cue as a band-sized transparent PNG, the lit word (if any) in the highlight colour. */
-export async function drawSubtitleFrame(cue: SubtitleCue, lit: number | null, recipe: ReelStyleRecipe['subtitles'], colors: ReelBrandColors, band: ReelBox): Promise<Buffer> {
+export async function drawSubtitleFrame(cue: SubtitleCue, lit: number | null, recipe: ReelStyleRecipe['subtitles'], colors: ReelBrandColors, band: ReelBox, fontPx: number = SUBTITLE_FONT_PX): Promise<Buffer> {
   const words = cue.words.map((w) => (recipe.case === 'upper' ? w.text.toUpperCase() : w.text))
-  const lines = wrapTextToWidth(words.join(' '), TEXT_WIDTH, SUBTITLE_FONT_PX, 700).slice(0, MAX_LINES)
+  // As many lines as the band holds (two, or one where only a one-line band is clear); a cue that
+  // needs more is drawn smaller, never cut.
+  const maxLines = Math.max(1, Math.min(MAX_LINES, Math.floor((band.height - 2 * PAD) / lineHeightOf(fontPx))))
+  let size = fontPx
+  let lines = wrapTextToWidth(words.join(' '), TEXT_WIDTH, size, 700)
+  while (lines.length > maxLines && size > Math.round(fontPx * MIN_FIT_SCALE)) {
+    size -= 2
+    lines = wrapTextToWidth(words.join(' '), TEXT_WIDTH, size, 700)
+  }
+  lines = lines.slice(0, maxLines)
+  const LINE_HEIGHT = lineHeightOf(size)
   const highlight = recipeColour(recipe.highlight, colors)
   // Bottom-aligned in the band: one line sits where the second of two would.
-  const firstBaseline = PAD + (MAX_LINES - lines.length) * LINE_HEIGHT + Math.round(0.86 * SUBTITLE_FONT_PX) + Math.round((LINE_HEIGHT - SUBTITLE_FONT_PX) / 2)
+  const firstBaseline = band.height - PAD - lines.length * LINE_HEIGHT + Math.round(0.86 * size) + Math.round((LINE_HEIGHT - size) / 2)
   const centreX = band.x + band.width / 2
   let wordIndex = 0
   const items: AbsoluteTextItem[] = []
@@ -204,7 +226,7 @@ export async function drawSubtitleFrame(cue: SubtitleCue, lit: number | null, re
     const runs = lineWords.map((text, k) => ({ text: k < lineWords.length - 1 ? `${text} ` : text, color: lit !== null && wordIndex + k === lit ? highlight : WHITE }))
     wordIndex += lineWords.length
     const baseline = firstBaseline + i * LINE_HEIGHT
-    const base = { text: line, x: centreX, boxWidth: band.width, align: 'center' as const, baseline, fontSize: SUBTITLE_FONT_PX, fontWeight: 700 }
+    const base = { text: line, x: centreX, boxWidth: band.width, align: 'center' as const, baseline, fontSize: size, fontWeight: 700 }
     // Bare text keeps a dark outline (eight offsets) so it reads over any picture.
     if (recipe.box === 'none') {
       for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, -2], [2, -2], [-2, 2], [2, 2]]) {
@@ -414,14 +436,24 @@ export async function buildSubtitleTrack(params: {
   avoid?: { boxes: readonly ReelBox[]; bands: ReadonlyArray<{ top: number; bottom: number }> }
   durationSeconds: number
   workDir: string
+  /** ENG-1280 — a video style's size and words per cue; it may also fall back to a one-line band. */
+  metrics?: SubtitleMetrics
 }): Promise<{ listPath: string; y: number; cues: number; spans: Array<{ from: number; to: number }> } | { listPath: null; reason: 'no_words' | 'no_clear_band' }> {
-  const cues = subtitleCues(params.words, params.sentenceEnds)
+  const fontPx = params.metrics?.fontPx ?? SUBTITLE_FONT_PX
+  const cues = subtitleCues(params.words, params.sentenceEnds, params.metrics?.maxCueWords)
   if (cues.length === 0) return { listPath: null, reason: 'no_words' }
-  const band = params.layout ? subtitleBand(params.layout, params.keepClear ?? []) : clearSubtitleBand(params.avoid?.boxes ?? [], params.avoid?.bands ?? [])
+  const clear = (height: number) => clearSubtitleBand(params.avoid?.boxes ?? [], params.avoid?.bands ?? [], height)
+  // A style's clip can sit low in the frame (the A47 News reel: y 1100–1920, under Instagram's safe
+  // area's 1248): where two lines are not clear, one line is (staging, 13 Oct: no subtitles at all).
+  const band = params.layout
+    ? subtitleBand(params.layout, params.keepClear ?? [])
+    : params.metrics
+      ? clear(bandHeightOf(fontPx, MAX_LINES)) ?? clear(bandHeightOf(fontPx, 1))
+      : clear(SUBTITLE_BAND_HEIGHT)
   if (!band) return { listPath: null, reason: 'no_clear_band' }
   const frames = subtitleFrames(cues, params.recipe.style)
   const pngs: Buffer[] = []
-  for (const frame of frames) pngs.push(await drawSubtitleFrame(cues[frame.cue], frame.lit, params.recipe, params.colors, band))
+  for (const frame of frames) pngs.push(await drawSubtitleFrame(cues[frame.cue], frame.lit, params.recipe, params.colors, band, fontPx))
   const listPath = await writeSubtitleTrack(frames, pngs, band, params.durationSeconds, params.workDir)
   return { listPath, y: band.y, cues: cues.length, spans: subtitleSpans(cues) }
 }

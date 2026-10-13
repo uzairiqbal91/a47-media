@@ -163,8 +163,8 @@ export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textB
 /**
  * The subtitle track for what is said in the joined clips (word times from the joined start): the reel
  * subtitle builder (cues, one-at-a-time drawing, ffconcat track) with the kit's on/off, style, box,
- * highlight role and case. The kit's own size and words-per-cue are not drawn yet (the reel drawer's
- * 54 px, up to 4 words). Null when there is nothing to say, subtitles are off, or no clear band exists.
+ * highlight role and case, at the kit's own size and words per cue (ENG-1280). Null when there is
+ * nothing to say, subtitles are off, or no clear band exists.
  */
 export async function kitSubtitleTrack(params: {
   words: readonly SpokenWord[]
@@ -186,6 +186,8 @@ export async function kitSubtitleTrack(params: {
     avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes),
     durationSeconds: params.durationSeconds,
     workDir: params.workDir,
+    // ENG-1280 — the style's own size and words per cue (canvas px; every canvas is 1080 wide like the reel frame).
+    metrics: { fontPx: params.subtitles.sizePx, maxCueWords: params.subtitles.wordsPerCue },
   })
   return track.listPath ? { listPath: track.listPath, y: track.y } : null
 }
