@@ -26,6 +26,16 @@ export const STYLED_PLANNING_NOTE = 'The video is being planned: researching eac
   + 'a page, then approve it; only then is the video made (another few minutes). Only a person can approve the plan or the finished video. '
   + 'Call reel_status if the operator asks how it is going.'
 
+const COUNT_WORDS: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 }
+
+/** How many stories an ask names ("top 5", "five stories"), if any. PURE. */
+export function countInAsk(ask: string): number | undefined {
+  const m = ask.toLowerCase().match(/\b(\d{1,2}|two|three|four|five|six|seven|eight)\b/)
+  if (!m) return undefined
+  const n = COUNT_WORDS[m[1]] ?? Number(m[1])
+  return n >= 2 && n <= STYLED_MAX_STORIES ? n : undefined
+}
+
 export async function executeMakeStyledVideo(
   args: Record<string, unknown>,
   scope: { workspaceId: string; actorUserId: string },
@@ -39,9 +49,16 @@ export async function executeMakeStyledVideo(
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
   const listed = Array.isArray(args.stories) ? (args.stories as unknown[]).map(text).filter(Boolean) : []
   const story = text(args.story)
-  const brief = text(args.brief)
-  const count = typeof args.story_count === 'number' && Number.isFinite(args.story_count) ? Math.floor(args.story_count) : undefined
-  const stories = listed.length ? listed : story ? [story] : []
+  let stories = listed.length ? listed : story ? [story] : []
+  let brief = text(args.brief)
+  let count = typeof args.story_count === 'number' && Number.isFinite(args.story_count) ? Math.floor(args.story_count) : undefined
+  // A video carousel tells several stories: one sentence alone ("the top five tech stories this week")
+  // is the ask to pick them, never a single story researched for five pages.
+  if (format === 'carousel' && stories.length === 1 && !brief) {
+    brief = stories[0]
+    count ??= countInAsk(brief)
+    stories = []
+  }
   if (format === 'reel' && stories.length > 1) {
     return { success: false, error: 'A reel tells one story. For several stories make a video carousel (format "carousel"), or one reel per story.' }
   }

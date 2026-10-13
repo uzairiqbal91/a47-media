@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { cleanAreaFromReply, wholeFrame } from '../styled-clean-area'
 import { heldVideoPages, readStyledRequest, videoPagesOf } from '../styled-request'
-import { planPages, sourceKindOf, unsupportedNumbers } from '../styled-video-planner'
+import { planPages, readWriterReply, sourceKindOf, unsupportedNumbers } from '../styled-video-planner'
 
 const story = (n: number) => ({ story: `Story ${n}`, newsId: `news-${n}`, title: `Title ${n}`, summary: `Summary ${n}`, article: 'It ships on 16 October from $2,599.', sources: [{ url: `https://s${n}.com`, title: 't', source_name: `s${n}.com` }] })
 const words = (n: number) => ({ headline: `Headline ${n}`, body: `Body ${n}.`, stat: '16 OCT', clip_moment: `Moment ${n}` })
@@ -15,6 +15,16 @@ describe('planPages', () => {
     expect(pages[0]).toMatchObject({ headline: 'Cover', highlight: 'this week', useClipOfPage: 2, kind: 'video' })
     expect(pages[1]).toMatchObject({ story: 'Story 1', newsId: 'news-1', headline: 'Headline 1', clipMoment: 'Moment 1', kind: 'video' })
     expect(pages[3]).toMatchObject({ role: 'end', kind: 'text' })
+  })
+
+  it('keeps a reel\'s page when the writer adds an empty end card or cover', () => {
+    const reply = readWriterReply({ cover: { headline: '' }, pages: [words(1)], end: {} })
+    expect(reply?.pages).toHaveLength(1)
+    expect(reply?.end).toBeUndefined()
+    expect(reply?.cover).toBeUndefined()
+    expect(readWriterReply({ pages: [] })).toBeNull()
+    // Pages past the stories are never used, so their numbers are never held against empty research.
+    expect(unsupportedNumbers('Sold 3 million units', '')).toEqual(['3'])
   })
 
   it('builds one page for a reel', () => {

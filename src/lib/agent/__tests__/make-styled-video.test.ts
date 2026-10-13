@@ -16,7 +16,7 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () =>
 vi.mock('@/lib/usage/workspace-billing', () => ({ chargeAgentTool: m.charge, refundWorkspaceCharge: m.refund }))
 
 import { executeMakeReel } from '@/lib/agent/make-reel-tool'
-import { executeMakeStyledVideo } from '@/lib/agent/make-styled-video'
+import { countInAsk, executeMakeStyledVideo } from '@/lib/agent/make-styled-video'
 
 function service() {
   return {
@@ -71,6 +71,13 @@ describe('make_reel, style-matched', () => {
   it('records a vague brief with its story count for the planner to pick', async () => {
     await executeMakeStyledVideo({ format: 'carousel', brief: 'the top 5 tech stories this week', story_count: 5 }, SCOPE, service(), KEY, null, null, { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
     expect(m.inserted[0]).toMatchObject({ styled: { stories: [], brief: 'the top 5 tech stories this week', storyCount: 5 } })
+  })
+
+  it('a carousel given one sentence picks its stories from it, counting what was asked', async () => {
+    await executeMakeStyledVideo({ format: 'carousel', stories: ['The top five tech stories this week'] }, SCOPE, service(), KEY, null, null, { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(m.inserted[0]).toMatchObject({ styled: { stories: [], brief: 'The top five tech stories this week', storyCount: 5, hold: { videoPages: 6 } } })
+    expect(countInAsk('top 3 AI stories')).toBe(3)
+    expect(countInAsk('tech news of 2026')).toBeUndefined()
   })
 
   it('refuses before charging: several stories as a reel, too many stories, or nothing to make', async () => {

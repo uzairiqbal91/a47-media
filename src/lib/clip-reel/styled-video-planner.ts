@@ -149,11 +149,18 @@ const pageWordsSchema = z.object({
   clip_moment: z.string().max(160).default(''),
 })
 const writerReplySchema = z.object({
-  cover: z.object({ headline: z.string().min(1).max(160), highlight: z.string().max(60).optional(), dek: z.string().max(120).optional() }).optional(),
+  // A cover or end card that is empty or off-shape is dropped (planPages writes its own), never the whole reply.
+  cover: z.object({ headline: z.string().min(1).max(160), highlight: z.string().max(60).optional(), dek: z.string().max(120).optional() }).optional().catch(undefined),
   pages: z.array(pageWordsSchema).min(1),
-  end: z.object({ cta_title: z.string().max(60), cta_body: z.string().max(160) }).optional(),
+  end: z.object({ cta_title: z.string().max(60), cta_body: z.string().max(160) }).optional().catch(undefined),
 })
 type WriterReply = z.infer<typeof writerReplySchema>
+
+/** The writer's reply, or null when its pages are unusable. PURE. */
+export function readWriterReply(raw: unknown): WriterReply | null {
+  const parsed = writerReplySchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
 
 interface ResearchedStory {
   story: string
@@ -175,7 +182,9 @@ export function writerSystem(brandName: string, format: StyledRequest['format'])
     format === 'carousel'
       ? 'Also a cover: a headline for the whole set (at most 90 characters), the 2-4 word phrase of it to highlight, and a one-line dek; and an end card: cta_title (at most 30 characters) and cta_body (one line inviting people to follow the brand).'
       : 'The reel has one page.',
-    'Reply with JSON only: {"cover": {...}, "pages": [{"headline", "body", "stat", "clip_moment"}], "end": {...}} with pages in the order of the stories.',
+    format === 'carousel'
+      ? 'Reply with JSON only: {"cover": {...}, "pages": [{"headline", "body", "stat", "clip_moment"}], "end": {...}} with pages in the order of the stories.'
+      : 'Reply with JSON only: {"pages": [{"headline", "body", "stat", "clip_moment"}]}.',
   ].join('\n')
 }
 
@@ -385,18 +394,19 @@ async function writePages(
     if (!completion) continue
     const recorded = await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId: row.requested_by, operation: STYLED_WRITER_OPERATION, completion })
     costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
-    const parsed = writerReplySchema.safeParse(parseAIResponse(completion.content))
-    if (!parsed.success || completion.finishReason === 'length') { feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue }
+    const reply = readWriterReply(parseAIResponse(completion.content))
+    if (!reply || completion.finishReason === 'length') { feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue }
     // One page per story, in order: a missing page would carry another story's words.
-    if (parsed.data.pages.length < stories.length) { feedback = `\n\nWrite exactly ${stories.length} pages, one per story, in order.`; continue }
+    if (reply.pages.length < stories.length) { feedback = `\n\nWrite exactly ${stories.length} pages, one per story, in order.`; continue }
     // Deterministic check: a page states no number its own research does not.
-    const bad = parsed.data.pages.flatMap((p, i) => {
+    // Only pages with a story of their own are used (planPages) and checked against its research.
+    const bad = reply.pages.slice(0, stories.length).flatMap((p, i) => {
       const research = `${stories[i]?.title ?? ''} ${stories[i]?.summary ?? ''} ${stories[i]?.article ?? ''}`
       return unsupportedNumbers(`${p.headline} ${p.body} ${p.stat ?? ''}`, research).map((n) => `page ${i + 1}: ${n}`)
     })
     if (bad.length && attempt === 0) { feedback = `\n\nThese numbers are not in the research: ${bad.join(', ')}. Remove them or use only figures the research gives.`; continue }
     if (bad.length) return null
-    return parsed.data
+    return reply
   }
   return null
 }
