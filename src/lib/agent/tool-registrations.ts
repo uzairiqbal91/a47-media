@@ -1191,7 +1191,7 @@ export function createAgentToolRegistry(
           brief: z.string().trim().max(300).optional().describe('ONLY for a vague ask that names no stories ("the top 5 tech stories this week"): the ask in the operator\'s words. The stories are picked from dated sources in the background. Use with story_count.'),
           story_count: z.number().int().min(1).max(STYLED_MAX_STORIES).optional().describe('With brief: how many stories (pages) the operator asked for.'),
           subtitles: z.boolean().optional().describe('false ONLY when the operator asked for no subtitles. Subtitles are on by default wherever someone speaks.'),
-          reference_url: workflowHttpUrl('ONLY when the operator pasted a link to copy the LOOK of ("in the style of <link>", "following this reference <link>", "make it look like <link>"): that link, exactly as they pasted it in THIS message. It is a style, never footage or a source: do not also put it in post_url.').max(2_048).optional(),
+          reference_url: workflowHttpUrl('ONLY when the operator pasted a link to copy the LOOK of ("in the style of <link>", "following this reference <link>", "make it look like <link>"): that link, exactly as they pasted it in THIS message. It is a style, never footage or a source: do not also put it in post_url. A style NAME ("the A47 News style", "my Evolving style") goes in style, never here.').max(2_048).optional(),
         } : {}),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',

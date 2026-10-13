@@ -105,14 +105,15 @@ export async function executeMakeStyledVideo(
   // an earlier link only once the operator answered our question about it, never a link nobody pasted.
   const messageLinks = turn ? pastedVideoLinks(turn.message) : []
   // V11 — a link to copy the look of is a style for this video, never one of its clips or sources.
-  const offeredReference = text(args.reference_url) || null
+  const offered = text(args.reference_url) || null
+  // A reference nobody pasted is ignored, never refused (staging, 13 Oct: "in the A47 News style" was
+  // sent as reference_url and refused 15 times in a row; the model retried the same call each time).
+  // It is still never used: only a link in the operator's own message can be a reference.
+  const offeredReference = offered && turn?.message.includes(offered.replace(/\/+$/, '')) ? offered : null
   // Spotted from the words only when the model named no style of its own (a named style wins).
   const referenceUrl = turn && (offeredReference || !text(args.style)) ? referenceLink(turn.message, messageLinks, offeredReference, text(args.post_url) || null) : null
   if (offeredReference && !referenceUrl) {
-    const pasted = turn?.message.includes(offeredReference.replace(/\/+$/, ''))
-    return { success: false, error: pasted
-      ? 'Nothing was started or charged: a reference must be ONE Instagram, TikTok or X post (a carousel post for a video carousel), not a profile, a YouTube video or another site. Ask the operator for a post link of the look.'
-      : 'Nothing was started or charged: reference_url must be a link the operator pasted in THIS message. Leave reference_url out, or ask them for the reference link.' }
+    return { success: false, error: 'Nothing was started or charged: a reference must be ONE Instagram, TikTok or X post (a carousel post for a video carousel), not a profile, a YouTube video or another site. Ask the operator for a post link of the look; do not call make_reel again with this link.' }
   }
   const referenceKey = referenceUrl ? postKey(referenceUrl) : null
   const turnLinks = messageLinks.filter((l) => postKey(l) !== referenceKey)

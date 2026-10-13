@@ -164,10 +164,11 @@ describe('V11 — a reference link in the operator\'s message', () => {
     expect(m.charge).not.toHaveBeenCalled()
   })
 
-  it('refuses a reference nobody pasted in this message, before charging', async () => {
-    const result = await executeMakeStyledVideo({ story: 'Artemis launch', reference_url: REF }, SCOPE, withMessage('A reel on Artemis'), KEY, 'conv-1', 'task-1')
-    expect(result.success).toBe(false)
-    expect(m.charge).not.toHaveBeenCalled()
+  it('ignores a reference nobody pasted (never refuses it: the model retried that 15 times), and never uses it', async () => {
+    const result = await executeMakeStyledVideo({ story: 'Artemis launch', reference_url: REF, style: 'A47 News' }, SCOPE, withMessage('A reel on Artemis, in the A47 News style'), KEY, 'conv-1', 'task-1', { dispatch: vi.fn(async () => ({ started: [], failed: [] })) })
+    expect(result.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { styleName: 'A47 News', pastedUrls: [] } })
+    expect((m.inserted[0].styled as { referenceUrl?: string }).referenceUrl).toBeUndefined()
   })
 })
 
