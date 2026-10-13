@@ -944,6 +944,13 @@ export async function analyseReferenceSlide(params: {
   buffer: Buffer
   position: number
   ocrWorker?: CarouselOcrWorker
+  /**
+   * ENG-1274 — the canvas the picture is measured against (a 9:16 reel template is 1080x1920), and
+   * a tighter clock for a request a person is waiting on. Absent: the carousel defaults, unchanged.
+   */
+  canvas?: { width: number; height: number }
+  visionTimeoutMs?: number
+  visionMaxRetries?: number
 }): Promise<ReferenceSlideAnalysis> {
   const [measuredMedia, measuredInset] = await Promise.all([
     measureReferenceMediaBox(params.buffer).catch(() => null),
@@ -984,7 +991,7 @@ export async function analyseReferenceSlide(params: {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const raw = await callOpenRouterVision(
-          VISION_SYSTEM,
+          params.canvas ? VISION_SYSTEM.replace('1080x1350', `${params.canvas.width}x${params.canvas.height}`) : VISION_SYSTEM,
           [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
           attempt === 0
             ? `Analyse slide ${params.position}. Return slideType, slideClass, components, and warnings.`
@@ -997,7 +1004,8 @@ export async function analyseReferenceSlide(params: {
             // Semantic relationships plus exact visible copy can exceed the earlier 4.2k cap and
             // truncate JSON. The cap is a ceiling, not a requested output size.
             maxTokens: 6500,
-            timeout: 90_000,
+            timeout: params.visionTimeoutMs ?? 90_000,
+            ...(params.visionMaxRetries !== undefined ? { maxRetries: params.visionMaxRetries } : {}),
             model: GEMINI_FLASH_LATEST_MODEL,
             responseFormat: { type: 'json_object' },
           },

@@ -8,6 +8,7 @@ import { renderVideoKitPreview } from '@/lib/clip-reel/video-kit-preview'
 import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from '@/lib/clip-reel/video-kit-presets'
 import {
   clearVideoKitDefault,
+  confirmVideoKit,
   deleteVideoKit,
   listVideoKits,
   renameVideoKit,
@@ -29,6 +30,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
  *         { action: 'rename', styleId, name }
  *         { action: 'subtitles', styleId | presetId, show }   that look's videos with or without subtitles
  *         { action: 'delete', styleId }
+ *         { action: 'confirm', styleId }              a learned style a person checked can be used (ENG-1274)
  *
  * The workspace's owner or staff; an external reviewer may look, never change. The morning reel
  * styles (reel-styles) are separate and unchanged.
@@ -87,7 +89,8 @@ export async function GET(req: NextRequest, { params }: Params) {
     return drawn
   }
 
-  const saved = rows.filter((r) => r.status === 'confirmed')
+  // ENG-1274 — learned styles waiting for a person's check are listed too (they confirm or discard them).
+  const saved = rows.filter((r) => r.status === 'confirmed' || (r.status === 'ready' && r.origin !== 'preset'))
   const savedOut = await Promise.all(saved.map(async (row) => {
     const kit = videoKitSchema.safeParse(row.kit)
     return {
@@ -98,6 +101,8 @@ export async function GET(req: NextRequest, { params }: Params) {
       // A ready-made look the brand picked is listed with the looks, not as its own style.
       presetRef: row.origin === 'preset' ? row.description : null,
       isDefault: row.is_kit_default,
+      waiting: row.status === 'ready',
+      note: row.status === 'ready' ? row.description : null,
       subtitles: kit.success ? kit.data.subtitles.show : true,
       preview: kit.success && row.origin !== 'preset' ? await preview(kit.data) : null,
     }
@@ -126,6 +131,7 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('rename'), styleId, name: z.string().max(200) }),
   z.object({ action: z.literal('subtitles'), styleId: styleId.optional(), presetId: z.enum(VIDEO_PRESET_IDS).optional(), show: z.boolean() }),
   z.object({ action: z.literal('delete'), styleId }),
+  z.object({ action: z.literal('confirm'), styleId }),
 ])
 
 export async function POST(req: NextRequest, { params }: Params) {
@@ -148,7 +154,9 @@ export async function POST(req: NextRequest, { params }: Params) {
             ? (b.styleId ? await setVideoKitSubtitles(client, workspaceId, { styleId: b.styleId }, b.show)
               : b.presetId ? await setVideoKitSubtitles(client, workspaceId, { presetId: b.presetId }, b.show)
                 : { ok: false as const, status: 400, error: 'Say which style.' })
-            : await deleteVideoKit(client, workspaceId, b.styleId)
+            : b.action === 'confirm'
+              ? await confirmVideoKit(client, workspaceId, b.styleId)
+              : await deleteVideoKit(client, workspaceId, b.styleId)
   if (!done.ok) return NextResponse.json({ error: done.error }, { status: done.status })
   return NextResponse.json({ ok: true, ...(done.styleId ? { styleId: done.styleId } : {}) })
 }

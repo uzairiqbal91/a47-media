@@ -206,3 +206,32 @@ export async function deleteVideoKit(service: SupabaseClient, workspaceId: strin
   if (error) return { ok: false, status: 503, error: 'The style could not be deleted. Try again.' }
   return data ? { ok: true } : { ok: false, status: 404, error: 'That style is not in this brand.' }
 }
+
+/**
+ * ENG-1274 (V10) — a learned style waits for a person's check (status ready) before it can be used:
+ * they look at it drawn in their brand and confirm where the video goes.
+ */
+export async function saveLearnedVideoKit(service: SupabaseClient, workspaceId: string, input: { name: string; kit: VideoKit; origin: VideoKitOrigin; description: string }): Promise<KitChange> {
+  const { count, error: countError } = await service.from('brand_reel_styles').select('id', { count: 'exact', head: true }).eq('client_workspace_id', workspaceId).not('kit', 'is', null).neq('origin', 'preset')
+  if (countError) return { ok: false, status: 503, error: 'Your video styles could not be read. Try again.' }
+  if ((count ?? 0) >= VIDEO_KITS_MAX) return { ok: false, status: 409, error: `A brand keeps at most ${VIDEO_KITS_MAX} video styles. Delete one first.` }
+  const { data, error } = await service.from('brand_reel_styles').insert({
+    client_workspace_id: workspaceId,
+    name: input.name.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Learned style',
+    status: 'ready',
+    kit: input.kit,
+    format: input.kit.format,
+    origin: input.origin,
+    description: input.description.slice(0, 500),
+  }).select('id').single()
+  if (error || !data) return { ok: false, status: 503, error: 'The style could not be saved. Try again.' }
+  return { ok: true, styleId: (data as { id: string }).id }
+}
+
+/** A person checked a learned style: it can now be used (and made a default). */
+export async function confirmVideoKit(service: SupabaseClient, workspaceId: string, styleId: string): Promise<KitChange> {
+  const { data, error } = await service.from('brand_reel_styles').update({ status: 'confirmed', updated_at: new Date().toISOString() })
+    .eq('client_workspace_id', workspaceId).eq('id', styleId).eq('status', 'ready').not('kit', 'is', null).select('id').maybeSingle()
+  if (error) return { ok: false, status: 503, error: 'The style could not be saved. Try again.' }
+  return data ? { ok: true, styleId } : { ok: false, status: 404, error: 'That style is not waiting for a check.' }
+}

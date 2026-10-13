@@ -16,7 +16,7 @@ import { toast } from 'sonner'
 
 type Format = 'carousel' | 'reel'
 interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
-interface SavedCard { id: string; name: string; format: Format; origin: string; isDefault: boolean; subtitles: boolean; preview: string | null }
+interface SavedCard { id: string; name: string; format: Format; origin: string; isDefault: boolean; subtitles: boolean; preview: string | null; waiting?: boolean; note?: string | null }
 interface Styles {
   presets: PresetCard[]
   saved: SavedCard[]
@@ -38,6 +38,26 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
   const [styles, setStyles] = useState<Styles | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [learning, setLearning] = useState(false)
+
+  // ENG-1274 — a template picture becomes a style waiting for the person's check.
+  async function learnFromPicture(file: File) {
+    if (file.size > 4 * 1024 * 1024) { toast.error('The picture is over 4 MB. Save it smaller and try again.'); return }
+    setLearning(true)
+    try {
+      const form = new FormData()
+      form.set('file', file)
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/video-styles/learn`, { method: 'POST', body: form })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) { toast.error(json.error ?? 'That picture could not be learned from.'); return }
+      toast.success('Learned. Check where the video goes, then save it.')
+      await load()
+    } catch {
+      toast.error('The picture could not be sent. Check your connection and try again.')
+    } finally {
+      setLearning(false)
+    }
+  }
 
   // Pictures are drawn once; after a change the list is read again without them, and they are kept.
   const load = useCallback(async (withPreviews = true) => {
@@ -80,6 +100,14 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
         How reels and video carousels made in chat look. Each look uses your logo, colours and font. Pick one for new
         carousels and one for new reels; asking for another look in chat (&ldquo;in my Evolving style&rdquo;) uses it once.
       </p>
+      {canEdit && (
+        <label className="flex w-fit cursor-pointer items-center gap-2 rounded border border-dashed border-foreground/30 px-3 py-2 text-sm hover:border-foreground">
+          {learning ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Film className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
+          <span>{learning ? 'Reading your picture…' : 'Learn a look from a picture (4:5 page or 9:16 reel)'}</span>
+          <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={learning}
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void learnFromPicture(f) }} />
+        </label>
+      )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {!styles && !error && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -127,11 +155,12 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
                   key={s.id}
                   format={format}
                   name={s.name}
-                  line={s.origin === 'learned' ? 'Learned from your examples.' : s.origin === 'chat_reference' ? 'Saved from a reference in chat.' : 'Your saved style.'}
+                  line={s.waiting ? 'Learned from your picture. The grey box is where the video plays: is that right?' : s.origin === 'learned' ? 'Learned from your examples.' : s.origin === 'template_image' ? 'Learned from your picture.' : s.origin === 'chat_reference' ? 'Saved from a reference in chat.' : 'Your saved style.'}
+                  waiting={s.waiting ? { onConfirm: () => void change(`confirm-${s.id}`, { action: 'confirm', styleId: s.id }, 'Saved. You can use it now.') } : undefined}
                   preview={s.preview}
                   active={s.isDefault}
                   canEdit={canEdit}
-                  busy={busy === `use-${s.id}`}
+                  busy={busy === `use-${s.id}` || busy === `confirm-${s.id}`}
                   disabled={busy !== null}
                   useLabel={FORMAT_COPY[format].use}
                   onUse={() => void change(`use-${s.id}`, { action: 'make_default', styleId: s.id }, `New ${format === 'reel' ? 'reels' : 'carousels'} use ${s.name}.`)}
@@ -162,6 +191,8 @@ function StyleCard(props: {
   subtitles: { on: boolean; toggle: () => void } | null
   onRename?: (name: string) => void
   onDelete?: () => void
+  /** A learned style waiting for the person's check: saved, or discarded with Delete. */
+  waiting?: { onConfirm: () => void }
 }) {
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState(props.name)
@@ -190,7 +221,13 @@ function StyleCard(props: {
         </p>
       )}
       <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{props.line}</p>
-      {props.canEdit && (
+      {props.canEdit && props.waiting && (
+        <div className="mt-auto flex flex-wrap gap-1.5 pt-2">
+          <button type="button" disabled={props.disabled} onClick={props.waiting.onConfirm} className="rounded bg-foreground px-2 py-1 text-xs font-medium text-background disabled:opacity-50">Yes, save it</button>
+          {props.onDelete && <button type="button" disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Discard</button>}
+        </div>
+      )}
+      {props.canEdit && !props.waiting && (
         <div className="mt-auto space-y-1.5 pt-2">
           {!props.active && (
             <button type="button" disabled={props.disabled} onClick={props.onUse} className="w-full rounded border border-foreground/30 px-2 py-1 text-xs font-medium hover:border-foreground disabled:opacity-50">

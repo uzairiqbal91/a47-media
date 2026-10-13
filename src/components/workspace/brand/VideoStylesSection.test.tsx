@@ -37,3 +37,18 @@ describe('VideoStylesSection', () => {
     expect(screen.queryByRole('button', { name: /Use for new/ })).toBeNull()
   })
 })
+
+describe('VideoStylesSection — a style learned from a picture', () => {
+  it('waits for the person: Yes, save it confirms; Discard deletes', async () => {
+    const withWaiting = { ...styles, saved: [{ id: 'l-1', name: 'Carousel from your picture', format: 'carousel', origin: 'template_image', isDefault: false, subtitles: true, preview: null, waiting: true, note: null }] }
+    const fetchMock = vi.fn(async (_u: string, init?: RequestInit) => new Response(JSON.stringify(init?.method === 'POST' ? { ok: true } : withWaiting), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<VideoStylesSection workspaceId="ws-1" canEdit />)
+    expect(await screen.findByText(/The grey box is where the video plays/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, save it' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'POST')).toBe(true))
+    const post = fetchMock.mock.calls.find(([, i]) => i?.method === 'POST')!
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ action: 'confirm', styleId: 'l-1' })
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeTruthy()
+  })
+})
