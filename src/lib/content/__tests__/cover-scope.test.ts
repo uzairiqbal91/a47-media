@@ -16,7 +16,7 @@ vi.mock('@/lib/ai/openrouter', () => ({
 import { carouselCoverHeadlineRule, isCarouselMeaningReason, prepareCarouselDeckCopy } from '@/lib/content/carousel-copy-fit'
 import type { CarouselCopyMeaningPolicy } from '@/lib/content/carousel-copy-meaning'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
-import { coverScopeAfterRender, coverScopeClosed, coverScopeGaps, coverScopeInventions, routesIn } from '@/lib/content/cover-scope'
+import { coverScopeAfterRender, coverScopeClosed, coverScopeGaps, coverScopeInventions, numberedItemSlides, promisedListCount, routesIn } from '@/lib/content/cover-scope'
 import { copyPolicyNotes } from '@/components/workspace/ContentDetailPanel'
 
 // The stored Air Canada deck (prod content_outputs 819b07dc), slides 2–4.
@@ -353,5 +353,79 @@ describe('the reviewer sees it', () => {
     expect(copyPolicyNotes({ cover_scope: { status: 'narrowed', gaps: ['Toronto–Dubai'] } }))
       .toContain('The cover was narrowed to match the story (Toronto–Dubai).')
     expect(copyPolicyNotes({ meaning_notes: ['cover_overgeneralises'] })[0]).toMatch(/^The cover may say more than the story/)
+  })
+})
+
+// ENG-1277 — the DHA deck (A47 social posts, 11 Oct 2026): "10 tips" on the cover, eight numbered tips.
+const DHA_COVER = 'Dubai Health Authority shares 10 tips for mental health'
+const DHA_BODY = [
+  'Check in with yourself\nAsk yourself how you feel today.',
+  ...[
+    'Check in with yourself', 'Make time for self-care', 'Take screen breaks', 'Spend time outdoors',
+    'Set healthy boundaries', 'Move your body regularly', 'Connect with others', 'Create a calm space',
+  ].map((tip, index) => `${index + 1}. ${tip}\nDHA recommends it as an everyday step for mental health.`),
+  'Save this for another day\nKeep it handy when you need it.',
+].slice(1)
+
+describe('coverScopeGaps — a promised list count (ENG-1277)', () => {
+  it('flags the DHA cover: it promises 10 tips, the slides number 8', () => {
+    expect(coverScopeGaps(DHA_COVER, DHA_BODY)).toEqual([{ kind: 'count', detail: '10 tips', shown: 8 }])
+  })
+
+  it('reads digits, number words, words between the count and the noun, and the shown share of a longer list', () => {
+    expect(promisedListCount('Five mental health tips from DHA')).toBe(5)
+    expect(promisedListCount('8 of DHA’s 10 mental health tips')).toBe(8)
+    expect(promisedListCount('8 of the 10 tips DHA shared')).toBe(8)
+    expect(promisedListCount('Dubai Safari Park opens its eighth season')).toBeNull()
+    expect(promisedListCount('Al Ain engineer wins $1 million after 11 years of trying')).toBeNull()
+  })
+
+  it('passes a cover whose count matches the slides, or that names the share it shows', () => {
+    expect(coverScopeGaps('Dubai Health Authority shares 8 tips for mental health', DHA_BODY)).toEqual([])
+    expect(coverScopeGaps('8 of the Dubai Health Authority’s 10 mental health tips', DHA_BODY)).toEqual([])
+    expect(coverScopeGaps('Dubai Health Authority shares its mental health tips', DHA_BODY)).toEqual([])
+  })
+
+  it('reads nothing when the slides do not number their items', () => {
+    const body = ['Check in with yourself\nAsk yourself how you feel today.', 'Take screen breaks\nStep away from the screen.']
+    expect(numberedItemSlides(body)).toBe(0)
+    expect(coverScopeGaps(DHA_COVER, body)).toEqual([])
+  })
+})
+
+describe('prepareCarouselDeckCopy — the cover count matches its numbered slides (ENG-1277)', () => {
+  const tips = ['Check in with yourself', 'Take regular screen breaks', 'Spend time outdoors']
+  const sources = [
+    { headline: 'Dubai Health Authority shares 5 tips for mental health', body: 'For World Mental Health Day, the Dubai Health Authority shared everyday steps for looking after yourself.' },
+    ...tips.map((tip, index) => ({ headline: `${index + 1}. ${tip}`, body: 'The Dubai Health Authority recommends this as one of its everyday steps to support your mental health.' })),
+  ]
+  const dha = {
+    ...base,
+    meaning: { totalSlides: 4, painted: true } satisfies CarouselCopyMeaningPolicy,
+    articleTitle: 'DHA shares mental health tips',
+    articleSummary: 'The Dubai Health Authority shared five tips for mental health on World Mental Health Day.',
+  }
+
+  it('rewrites "5 tips" over three numbered tips to the count the slides show, and records it', async () => {
+    openRouterMock.mockImplementation(async (_system: string, prompt: string) => {
+      if (!prompt.includes('cover_overgeneralises')) throw new Error('only the scope rewrite should run')
+      expect(prompt).toContain('The cover promises "5 tips" but the slides show 3')
+      return JSON.stringify({ headline: 'Dubai Health Authority shares 3 of its 5 mental health tips', body: currentBody(prompt), highlightPhrase: 'mental health tips' })
+    })
+
+    const prepared = await prepareCarouselDeckCopy({ ...dha, sources })
+
+    expect(prepared[0].fitted.headline).toBe('Dubai Health Authority shares 3 of its 5 mental health tips')
+    expect(prepared[0].coverScope).toMatchObject({ status: 'narrowed', gaps: ['5 tips'] })
+    expect(prepared[0].reasons).not.toContain('cover_overgeneralises')
+  })
+
+  it('passes a cover whose count already matches — no model call', async () => {
+    const matching = [{ ...sources[0], headline: 'Dubai Health Authority shares 3 tips for mental health' }, ...sources.slice(1)]
+
+    const prepared = await prepareCarouselDeckCopy({ ...dha, sources: matching })
+
+    expect(openRouterMock).not.toHaveBeenCalled()
+    expect(prepared[0].coverScope).toBeUndefined()
   })
 })

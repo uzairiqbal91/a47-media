@@ -273,7 +273,7 @@ async function settleOne(
       eventType: 'format_mismatch',
       actorKind: 'system',
       payload: {
-        expected: formatSentence(expected, slideCountFor(item)),
+        expected: formatSentence(expected),
         got,
         content_output_id: output.id,
         headline: item.headline,
@@ -283,7 +283,7 @@ async function settleOne(
       ctx,
       entry,
       verdict.code,
-      `we asked for ${formatSentence(expected, slideCountFor(item))} and got ${got}`,
+      `we asked for ${formatSentence(expected)} and got ${got}`,
     )
     return failed === 'failed' ? 'format_mismatch' : failed
   }
@@ -308,8 +308,9 @@ async function settleOne(
       eventType: 'slide_count_divergence',
       actorKind: 'system',
       payload: {
-        // `requested` is what the EXECUTOR WAS TOLD — `slideCountFor(item)`, the same defaulted and
-        // clamped number `buildExecutionInstruction` puts in the directive. `plan_slide_count` is
+        // `requested` is the plan's guess, defaulted and clamped (`slideCountFor(item)`). Since
+        // ENG-1277 the executor is not told it and sizes by the article, so a divergence here is the
+        // re-count working, not a shortfall. `plan_slide_count` is
         // the plan's own raw column beside it, so a reader can tell "the plan said nothing and we
         // asked for the default 7" from "the plan said 12 and we clamped it to 10". One without
         // the other is a number nobody can interpret a year from now.

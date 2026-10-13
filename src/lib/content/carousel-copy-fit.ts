@@ -689,15 +689,17 @@ export function carouselStorySlideWordsRule(
 /** ENG-890 (RC4) — the slide before a call-to-action closer finishes the story itself. */
 // PR #1254 review, finding 12 — kept short: beat (≤240) + its framing + the decode job + this stays
 // under the stored job's 600-character cap (`copy_policy.narrative_job`), so the cap never cuts it.
+// ENG-1277 — "its own fact": production ended 4 of the 10 longest decks (6–12 Oct) on a "what this means
+// for you" slide that restated slides 2–5 to meet the takeaway job. Still under the 600-character cap.
 export const CONCLUDING_STORY_SLIDE_JOB =
-  'This is the LAST story slide: end the story on its takeaway, a sentence saying what it means for the reader — never a bare figure. The next slide is a call to action with none of the story.'
+  'This is the LAST story slide: its own new fact, then a short takeaway on what it means for the reader — never a bare figure, never a recap of earlier slides. The next slide is a call to action with none of the story.'
 
 /**
  * ENG-890 follow-up (closing slide) — the close's job when it is the final story slide. Staging
  * 7bd4c0d9 was told only "complete the story with a supported takeaway" and ended on a figure.
  */
 export const CLOSING_TAKEAWAY_JOB =
-  'Complete the story with its takeaway: end on a sentence saying what it means for the reader, from the article — never a bare figure, a hedge or a forecast the article does not make.'
+  'Complete the story with its own new fact from the article, then end on a short takeaway on what it means for the reader — never a bare figure, a recap of earlier slides, a hedge or a forecast the article does not make.'
 
 /**
  * PR #1254 review, findings 8 and 9 — the style's own call-to-action closer, when no brand end card
@@ -1488,10 +1490,13 @@ function carouselMeaningRewriteNotes(
   if (reasons.includes('cover_overgeneralises')) {
     const routes = coverScope.filter((gap) => gap.kind === 'route').map((gap) => gap.detail)
     const universals = coverScope.filter((gap) => gap.kind === 'universal').map((gap) => `"${gap.detail}"`)
+    const counts = coverScope.filter((gap) => gap.kind === 'count')
     notes.push(`- cover_overgeneralises: the cover says more than the story. A reader who sees only the cover must not think more is affected than the slides say.${
       routes.length ? ` The other slides limit it to the ${routes.join(' and ')} route — name that route on the cover.` : ''
     }${
       universals.length ? ` The slides and article never say ${universals.join(' or ')} — drop the word or say exactly which ones.` : ''
+    }${
+      counts.map((gap) => ` The cover promises "${gap.detail}" but the slides show ${gap.shown} — make the cover's count ${gap.shown} (say "${gap.shown} of the …" when the source lists more), or drop the count.`).join('')
     } Put the limiting detail (which route, place, product or date) on the cover itself, and add no fact the other slides do not state.`)
   }
   if (reasons.includes('headline_not_standalone')) {
@@ -2645,7 +2650,9 @@ async function scopeCoverToDeck(params: {
     // Review round 1, findings 1–3 — closed only when the HEADLINE names what the slides say: a cover
     // that drops the place, or pairs it with another end, is not narrower.
     if (!coverScopeClosed(candidate.headline, gaps, bodyTexts, params.article)) {
-      const named = gaps.map((gap) => gap.ends ? `the ${gap.ends.join('–')} route` : `no "${gap.detail}"`).join(', ')
+      const named = gaps.map((gap) => gap.ends
+        ? `the ${gap.ends.join('–')} route`
+        : gap.kind === 'count' ? `the ${gap.shown} items the slides show, not "${gap.detail}"` : `no "${gap.detail}"`).join(', ')
       params.refuse(`the cover headline still says more than the slides: it must name ${named}`)
     }
     else if (invented.length > 0) params.refuse(`it named what no slide or the article says: ${invented.slice(0, 3).join(', ')}`)

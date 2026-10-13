@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { STRIPPED_TAG_NAMES } from '@/lib/ai/prompt-safety'
 import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
 import { parseCreateAgentTurnInput } from '@/lib/agent/durable/contracts'
+import { extractSlideCountFromDescription } from '@/lib/content/format-intent'
 import type { DailyPlanItemRow } from '@/types/database'
 
 import {
@@ -33,23 +34,23 @@ describe('the execution directive (ENG-534)', () => {
     // Mutation that kills this: rewording either branch in one place. The settlement watch's
     // `format_mismatch` message is built from THIS function, so "we asked for X and got Y" can only
     // stay true while there is one X.
-    expect(formatSentence('carousel', 7)).toBe('a carousel with 7 slides')
+    expect(formatSentence('carousel')).toBe('a carousel of five to ten slides, sized by the article')
     // ENG-609 — the SHAPE, not a number: the card, then the brand end card. This string reaches
     // the client's Today card inside a failure reason, so it is a noun phrase, not a tool recipe.
-    expect(formatSentence('single_card', 7)).toBe(
+    expect(formatSentence('single_card')).toBe(
       'a single card (the card, then the brand end card — 2 slides)',
     )
-    expect(formatSentence('single_card', 7)).not.toMatch(/generate_full_pipeline|end_card|target_slides/)
+    expect(formatSentence('single_card')).not.toMatch(/generate_full_pipeline|end_card|target_slides/)
 
     const instruction = buildExecutionInstruction({ item: item(), format: 'carousel' })
-    expect(instruction).toContain(`Format: ${formatSentence('carousel', 7)}`)
+    expect(instruction).toContain(`Format: ${formatSentence('carousel')}`)
   })
 
   it('ENG-609 — a single card carries the tool recipe on its own line, and a carousel does not', () => {
     // Mutation that kills this: dropping the recipe. The model's tool has no "single card"
     // modality; without the recipe it made two story slides six times out of six on prod.
     const single = buildExecutionInstruction({ item: item({ format: 'single_card' }), format: 'single_card' })
-    expect(single).toContain(`Format: ${formatSentence('single_card', 2)}`)
+    expect(single).toContain(`Format: ${formatSentence('single_card')}`)
     expect(single).toContain(SINGLE_CARD_RECIPE)
     expect(SINGLE_CARD_RECIPE).toContain('target_slides 2')
     expect(SINGLE_CARD_RECIPE).toContain('end_card true')
@@ -62,9 +63,19 @@ describe('the execution directive (ENG-534)', () => {
 
   it('ENG-1024 — a carousel is sized against the full article, 5 to 10, with a no-padding clause', () => {
     const carousel = buildExecutionInstruction({ item: item({ slide_count: 8 }), format: 'carousel' })
-    expect(carousel).toContain(carouselSizingRule(8))
-    expect(carouselSizingRule(8)).toMatch(/target_slides = the article's separate facts \+ 2, never fewer than 5 or more than 10/)
-    expect(carouselSizingRule(8)).toMatch(/Never pad/)
+    expect(carousel).toContain(carouselSizingRule())
+    expect(carouselSizingRule()).toMatch(/target_slides = the article's separate facts \+ 2, never fewer than 5 or more than 10/)
+    expect(carouselSizingRule()).toMatch(/Never pad/)
+  })
+
+  it('ENG-1277 — the maker is never handed the plan\'s guess as a number it can copy', () => {
+    const carousel = buildExecutionInstruction({ item: item({ slide_count: 6 }), format: 'carousel' })
+    expect(carousel).not.toMatch(/\b6 slides\b|estimated 6/)
+    // The format line is copied into format_description, whose reader takes "<digits> slides" as the count.
+    expect(extractSlideCountFromDescription(formatSentence('carousel'))).toBeUndefined()
+    // A list is one slide per item, up to the eight a ten-slide deck holds, and the cover says so.
+    expect(carouselSizingRule()).toMatch(/one per item/)
+    expect(carouselSizingRule()).toContain('A list longer than 8 items shows 8, numbered, and the cover says so ("8 of the 10 tips")')
     const single = buildExecutionInstruction({ item: item({ format: 'single_card' }), format: 'single_card' })
     expect(single).not.toContain('Size it by the article')
   })

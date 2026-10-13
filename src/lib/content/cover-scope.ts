@@ -5,7 +5,7 @@
  * Dubai until after March 2027" while slide 2 said the cut was its Toronto–Dubai flights. A reader of
  * the cover alone (Amna, on the call) took it to mean every Air Canada flight to Dubai.
  *
- * Two deterministic signals, read on the cover HEADLINE against the deck's other slides (and, for a
+ * Three deterministic signals, read on the cover HEADLINE against the deck's other slides (and, for a
  * quantifier, the article):
  *
  * - **route**: a travel headline ("won't fly to Dubai") names a place the slides limit to ONE route
@@ -13,6 +13,9 @@
  *   routes or pairings through the same place make the broader cover a fair summary.
  * - **universal**: the headline says "all", "every", "entire", "nationwide"… of something the slides
  *   and the article never quantify that way.
+ * - **count** (ENG-1277): the headline promises a list ("10 tips") and the slides number a different
+ *   count of items ("1." … "8."). DHA's mental-health deck (A47 social posts, 11 Oct) promised 10 and
+ *   showed 8: a 10-slide deck holds the cover, eight items and the closer.
  *
  * No model judges this: a judge asked "is the cover broader than the story?" accepts fluent wording.
  * A cover that names what its slides name passes untouched. Replayed on 800 production decks with
@@ -21,11 +24,13 @@
 import { isFunctionWord } from '@/lib/content/carousel-copy-meaning'
 
 export interface CoverScopeGap {
-  kind: 'route' | 'universal'
-  /** What the rewrite note names and the piece records: "Toronto–Dubai", "all Dubai flights". */
+  kind: 'route' | 'universal' | 'count'
+  /** What the rewrite note names and the piece records: "Toronto–Dubai", "all Dubai flights", "10 tips". */
   detail: string
   /** A route's two ends: a narrowed headline must name both. */
   ends?: readonly [string, string]
+  /** A count gap's numbered item slides: the headline's count must become this one. */
+  shown?: number
 }
 
 /** What the deck pass recorded about the cover's scope (`copy_policy.cover_scope`). */
@@ -282,7 +287,43 @@ export function coverScopeGaps(headline: string, bodyTexts: readonly string[], a
   const universal = quantifiersIn(text, namesIn(evidence))
     .filter((quantifier) => !quantifierSupported(quantifier, evidence))
     .map((quantifier): CoverScopeGap => ({ kind: 'universal', detail: quantifier.phrase }))
-  return [...routeGaps(text, bodyTexts), ...universal]
+  const count = countGap(text, bodyTexts)
+  return [...routeGaps(text, bodyTexts), ...universal, ...(count ? [count] : [])]
+}
+
+const LIST_NUMBER = String.raw`(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)`
+const LIST_NOUN = String.raw`(tips|things|ways|reasons|steps|signs|rules|facts|lessons|ideas|habits|mistakes|questions|myths|secrets|tricks|hacks|places|spots|picks|changes|takeaways)`
+const LIST_NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20,
+}
+
+/**
+ * The list count a headline promises: "10 tips", "five mental health tips", or the shown share of a
+ * longer list, "8 of DHA's 10 tips" (8). Null when the headline promises no list.
+ */
+export function promisedListCount(headline: string): number | null {
+  const share = headline.match(new RegExp(String.raw`\b${LIST_NUMBER}\s+of\s+(?:[\p{L}'’.-]+\s+){0,5}?${LIST_NUMBER}\s+(?:[\p{L}-]+\s+){0,2}?${LIST_NOUN}\b`, 'iu'))
+  const list = share ?? headline.match(new RegExp(String.raw`\b${LIST_NUMBER}\s+(?:[\p{L}-]+\s+){0,2}?${LIST_NOUN}\b`, 'iu'))
+  if (!list) return null
+  const token = list[1].toLowerCase()
+  return /^\d+$/.test(token) ? Number(token) : LIST_NUMBER_WORDS[token] ?? null
+}
+
+/** How many of the slides open on a list number ("1. Check in with yourself", "2) …"). */
+export function numberedItemSlides(bodyTexts: readonly string[]): number {
+  return bodyTexts.filter((body) => /^\s*\d{1,2}\s*[.)]\s/u.test(body)).length
+}
+
+/**
+ * ENG-1277 — the headline promises a list the slides do not show in full. Read only when the slides
+ * number their items: a deck that tells "5 things" without numbering them gives no count to compare.
+ */
+function countGap(headline: string, bodyTexts: readonly string[]): CoverScopeGap | null {
+  const promised = promisedListCount(headline)
+  const shown = numberedItemSlides(bodyTexts)
+  if (promised === null || shown === 0 || promised === shown) return null
+  const detail = headline.match(new RegExp(String.raw`\b${LIST_NUMBER}\s+(?:[\p{L}-]+\s+){0,2}?${LIST_NOUN}\b`, 'iu'))?.[0] ?? String(promised)
+  return { kind: 'count', detail, shown }
 }
 
 /**

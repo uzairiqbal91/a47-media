@@ -10,7 +10,6 @@ import {
   directiveSourceUrls,
   executionClientRequestId,
   formatSentence,
-  slideCountFor,
   type ExecutableFormat,
 } from './execution-directive'
 import {
@@ -436,7 +435,7 @@ async function dispatchAgentTurn(
     payload: {
       agent_task_id: outcome.taskId,
       conversation_id: outcome.conversationId,
-      requested_format: formatSentence(format, slideCountFor(item)),
+      requested_format: formatSentence(format),
       fallback_from: options.fallbackNote ? item.format : null,
       headline: item.headline,
     },
