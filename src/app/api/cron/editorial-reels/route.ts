@@ -199,7 +199,7 @@ export async function GET(request: Request) {
   //     saved stay on the row, plus one UNKNOWN entry for the step it died in — never read as $0.
   const { data: staleRows } = await service
     .from('editorial_reels')
-    .select('id, plan_id, cost_refs, edit, content_output_id, candidate_id, montage_candidate_ids')
+    .select('id, plan_id, cost_refs, edit, content_output_id, candidate_id, montage_candidate_ids, chat_charge')
     // ENG-1181 — chat reels are made and looked after by chat (B1), never by the morning sweep.
     .eq('origin', 'morning')
     .eq('status', 'making')
@@ -207,7 +207,7 @@ export async function GET(request: Request) {
     .limit(20)
   const touchedPlans = new Set<string>()
   let failedStale = 0
-  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown; edit: unknown; content_output_id: string | null; candidate_id: string | null; montage_candidate_ids: string[] | null }>) {
+  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown; edit: unknown; content_output_id: string | null; candidate_id: string | null; montage_candidate_ids: string[] | null; chat_charge: unknown }>) {
     const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
     const costs = [...kept, { provider: 'unknown', external_id: null, cost_usd: null, recorded: false }]
     // ENG-1039 — a reviewer's change that died keeps the previous, finished video.
@@ -228,6 +228,8 @@ export async function GET(request: Request) {
       touchedPlans.add(row.plan_id)
       // ENG-1176 — a first make that died never uses its montage's other clips: their files are freed.
       if (!wasEdit) await freeMontageClips(service, row).catch(() => undefined)
+      // ENG-1289 — no reel came of it: its charge (kept on the row) is given back, at most once.
+      if (!wasEdit) await refundChatReel(service, row, 'stopped', 'Morning video reel').catch(() => undefined)
     }
   }
 

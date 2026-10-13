@@ -51,7 +51,7 @@ import {
 import { UNKNOWN_CALL_ESTIMATE_USD, VIDEO_DAILY_CAP_USD, videoSpendForDay } from '@/lib/clip-reel/video-budget'
 import type { StorageProvider } from '@/lib/storage/upload-video'
 import { backgroundWorkGate } from '@/lib/usage/workspace-billing'
-import { REEL_CENTS } from '@/lib/usage/prices'
+import { morningReelCents } from '@/lib/clip-reel/morning-kit'
 
 import type { MorningPack } from './morning-pack'
 import { morningRegionProfile } from './morning-region'
@@ -108,7 +108,7 @@ export async function startVideoHunt(service: SupabaseClient, input: StartVideoH
   const topics = ((ws as { primary_beats?: unknown } | null)?.primary_beats as unknown[] | null ?? []).filter((t): t is string => typeof t === 'string' && t.trim() !== '').slice(0, 12)
   if (input.contenders.length === 0 && topics.length === 0) return { started: false, reason: 'no_contenders' }
   // A client out of usage would only pay for watching videos whose reels are then skipped.
-  const gate = await backgroundWorkGate(service, { workspaceId, cents: REEL_CENTS, action: 'the morning videos' })
+  const gate = await backgroundWorkGate(service, { workspaceId, cents: morningReelCents(), action: 'the morning videos' })
   if (!gate.run) return { started: false, reason: 'out_of_usage' }
   // The cap, before any spend, at a conservative estimate for every contender (they run at once).
   const spent = (await videoSpendForDay(service, workspaceId, input.plan.date, input.now)).totalUsd

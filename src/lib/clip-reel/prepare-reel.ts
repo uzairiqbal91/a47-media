@@ -17,7 +17,6 @@
  * it is never silently swapped for something else. The item stays pending: confirmation holds it
  * until a person approves the finished video (`decideConfirmation`, ENG-1030).
  */
-import { REEL_CENTS } from '@/lib/usage/prices'
 import {
   backgroundWorkGate,
   chargeBackgroundWork,
@@ -62,7 +61,7 @@ import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { renderKitVideoPage } from './kit-video-page'
-import { cleanFromBands, morningKitFor } from './morning-kit'
+import { cleanFromBands, morningKitFor, morningReelCents } from './morning-kit'
 import { kitPageFor } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
 import type { ResolvedVideoKit } from './video-kit-store'
@@ -314,8 +313,10 @@ export async function prepareReel(
   const costRefs: ReelCostRef[] = [...(edit || rescue ? readCostRefs(reel.cost_refs) : [])]
   let stored: StoredReel | null = null
   let ownerUserId: string | null = null
-  /** ENG-1144 — this attempt's 4-cent charge, given back (same ref) if no reel comes of it. */
+  /** ENG-1144 — this attempt's charge, given back (same ref) if no reel comes of it. */
   let reelCharge: WorkspaceChargeResult | null = null
+  /** ENG-1289 — the charge is on the row (`chat_charge`), so its refund is marked there first (once). */
+  let chargeOnRow = false
   /** ENG-1176 — the clips this reel cut together (null for one clip). */
   let montage: Montage | null = null
   /** ENG-1182 — the piece exists (the chat offers it): a later failure never refunds a chat reel. */
@@ -323,7 +324,8 @@ export async function prepareReel(
   const finish = async (status: 'skipped' | 'failed', reason: string): Promise<PrepareReelOutcome> => {
     if (stored) await removeStored(service, reel.id, stored)
     if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
-      await refundWorkspaceCharge(service, reelCharge, `Morning video reel refund — ${status}`)
+      if (chargeOnRow) await refundChatReel(service, { id: reel.id, chat_charge: reelCharge }, status, 'Morning video reel')
+      else await refundWorkspaceCharge(service, reelCharge, `Morning video reel refund — ${status}`)
       reelCharge = null
     }
     if (edit) {
@@ -356,10 +358,11 @@ export async function prepareReel(
     if (spend && overVideoBudget(spend)) {
       return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
     }
-    // ENG-1144 — the client account pays for the reel (4 cents). Out of usage: this reel is skipped
+    // ENG-1144 — the client account pays for the reel (ENG-1289: 55¢ with the video styles on, else
+    // 4¢). Out of usage: this reel is skipped
     // with the reason on its card; tomorrow's reels run again once the week resets or extra usage
     // is added.
-    const usageGate = chat ? null : await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: REEL_CENTS, action: 'the morning video' })
+    const usageGate = chat ? null : await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: morningReelCents(), action: 'the morning video' })
     if (usageGate && !usageGate.run) return finish('skipped', usageGate.message)
     // Keyed per attempt: a retry after a refunded failure is charged again. A reviewer's edit of a
     // finished reel is the same reel and is not charged.
@@ -368,10 +371,15 @@ export async function prepareReel(
         workspaceId: reel.client_workspace_id,
         billing: usageGate.billing,
         kind: 'reel',
-        cents: REEL_CENTS,
+        cents: morningReelCents(),
         dedupeKey: `reel:${reel.id}:${reel.attempts ?? 1}`,
         description: 'Morning video reel',
       })
+      // ENG-1289 — kept on the row, so a slot that dies mid-make is refunded by the sweep.
+      if (reelCharge.status === 'ok' && !reelCharge.alreadyCharged && reelCharge.cents > 0) {
+        await updateReel(service, reel.id, { chat_charge: reelCharge as unknown as Record<string, unknown> })
+        chargeOnRow = true
+      }
     }
     workDir = await mkdtemp(join(tmpdir(), `reel-${reel.id.slice(0, 8)}-`))
 
@@ -1118,9 +1126,16 @@ export async function prepareReel(
         .eq('id', reel.plan_item_id)
       if (itemError) {
         // The saved video stays (its content row points at it); the reel is failed so nothing offers
-        // it for approval.
+        // it for approval — and (ENG-1289) its charge is given back, as no reel came of it.
+        if (chargeOnRow && reelCharge) await refundChatReel(service, { id: reel.id, chat_charge: reelCharge }, 'failed', 'Morning video reel', { linked: true })
+        reelCharge = null
         return finish('failed', 'The finished video could not be attached to its story.')
       }
+    }
+    // ENG-1289 — the reel is made and on its story: its charge is kept, and no later failure or sweep
+    // gives it back. (A slot that dies before this leaves the row `ready`, which no sweep refunds.)
+    if (chargeOnRow && reelCharge) {
+      await service.from('editorial_reels').update({ chat_charge: { ...reelCharge, status: 'settled' } }).eq('id', reel.id).eq('chat_charge->>status', 'ok')
     }
     // ENG-1176 — a montage that fell back to its lead clip: the other clips' files are no one's now
     // (a no-op for a montage, whose clips were freed once the joined file was kept).

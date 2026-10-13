@@ -121,6 +121,7 @@ const storyStatus: { value: string; decision: string | null } = { value: 'pendin
 const kitStyle: { value: string | null } = { value: null }
 /** Saved styles the database still holds (ENG-1175: a style deleted mid-render is not recorded). */
 const savedStyles = new Set<string>(['style-9'])
+const linkFails = { value: false }
 
 function service() {
   const itemUpdates: unknown[] = []
@@ -141,7 +142,13 @@ function service() {
           }
           return { data: null, error: null }
         },
-        update: (patch: unknown) => { itemUpdates.push({ table, patch }); return { eq: async () => ({ error: null }) } },
+        update: (patch: unknown) => {
+          itemUpdates.push({ table, patch })
+          // Chainable (`.eq().eq()`) and awaitable; a story link can be made to fail (ENG-1289).
+          const failed = table === 'daily_plan_items' && linkFails.value
+          const result = { eq: () => result, then: (resolve: (v: unknown) => void) => resolve({ error: failed ? { message: 'down' } : null }) }
+          return result
+        },
         insert: async (row: unknown) => { ledgerInserts.push(row); return { error: null } },
       }
       return chain
@@ -193,11 +200,41 @@ describe('prepareReel', () => {
     expect(usage.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ workspaceId: 'ws-1', kind: 'reel', cents: 4, dedupeKey: 'reel:reel-1:1' }))
   })
 
-  it('ENG-1144 — a reel that is not made gives its 4 cents back (same charge)', async () => {
+  it('ENG-1144 — a reel that is not made gives its charge back (same charge), marked on the row once (ENG-1289)', async () => {
     mocks.acquire.mockResolvedValue({ ok: false, code: 'vendor_error', reason: 'fetch failed', runId: 'run-0', costUsd: 0.001 })
     const out = await prepareReel(service().svc, 'reel-1')
     expect(out.status).not.toBe('ready')
-    expect(usage.refund).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ usageRef: 'dd:x', cents: 4 }), expect.any(String))
+    // The charge is kept on the row first, so a slot that dies is refunded by the sweep instead.
+    expect(mocks.update).toHaveBeenCalledWith(expect.anything(), 'reel-1', { chat_charge: expect.objectContaining({ usageRef: 'dd:x', cents: 4 }) })
+    expect(chatMocks.refund).toHaveBeenCalledWith(expect.anything(), { id: 'reel-1', chat_charge: expect.objectContaining({ usageRef: 'dd:x', cents: 4 }) }, 'failed', 'Morning video reel')
+    expect(usage.refund).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1289 — with the video styles on, a morning reel is 55¢; the made reel keeps it (settled)', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    usage.charge.mockResolvedValueOnce({ status: 'ok', chargedTo: 'client-1', cents: 55, alreadyCharged: false, usageRef: 'dd:y' })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(usage.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'reel', cents: 55, dedupeKey: 'reel:reel-1:1' }))
+      // Settled only once the reel is on its story.
+      const { svc, itemUpdates } = service()
+      usage.charge.mockResolvedValueOnce({ status: 'ok', chargedTo: 'client-1', cents: 55, alreadyCharged: false, usageRef: 'dd:y' })
+      expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+      expect(itemUpdates.at(-1)).toEqual({ table: 'editorial_reels', patch: { chat_charge: expect.objectContaining({ status: 'settled', cents: 55, usageRef: 'dd:y' }) } })
+      expect(chatMocks.refund).not.toHaveBeenCalled()
+
+      // A finished reel that cannot be attached to its story is failed and its charge given back.
+      linkFails.value = true
+      usage.charge.mockResolvedValueOnce({ status: 'ok', chargedTo: 'client-1', cents: 55, alreadyCharged: false, usageRef: 'dd:z' })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('failed')
+      expect(chatMocks.refund).toHaveBeenCalledTimes(1)
+      expect(chatMocks.refund).toHaveBeenCalledWith(expect.anything(), { id: 'reel-1', chat_charge: expect.objectContaining({ usageRef: 'dd:z' }) }, 'failed', 'Morning video reel', { linked: true })
+      expect(usage.refund).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+      linkFails.value = false
+    }
   })
 
   it('makes the video, attaches it to its story, and names every cost it caused', async () => {
@@ -753,7 +790,8 @@ describe('prepareReel', () => {
     const out = await prepareReel(service().svc, 'reel-1')
     expect(out).toMatchObject({ status: 'skipped', reason: held })
     expect(mocks.render).not.toHaveBeenCalled()
-    expect(usage.refund).toHaveBeenCalledTimes(1)
+    expect(chatMocks.refund).toHaveBeenCalledTimes(1)
+    expect((chatMocks.refund.mock.calls[0] as unknown[])[3]).toBe('Morning video reel')
   })
 
   it('a failed download is retried once, and BOTH runs are on the row', async () => {
@@ -1027,7 +1065,8 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
     expect(out.status).toBe('failed')
     const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
     expect(last).toMatchObject({ status: 'failed', edit: null, edit_error: null })
-    expect(usage.refund).toHaveBeenCalledTimes(1)
+    expect(chatMocks.refund).toHaveBeenCalledTimes(1)
+    expect((chatMocks.refund.mock.calls[0] as unknown[])[3]).toBe('Morning video reel')
   })
 
   it('ENG-569 review — an upload path from another workspace is never read, even though the row says so', async () => {

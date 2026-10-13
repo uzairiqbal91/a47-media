@@ -8,6 +8,7 @@ import type { KitVideoClip } from './kit-video-page'
 import type { ClutterItem } from './reel-watch'
 import type { EditorialReelRow } from './reel-store'
 import { MIN_CLEAN_SHARE } from './styled-clean-area'
+import { PIECE_CENTS, REEL_CENTS } from '@/lib/usage/prices'
 import { presetIdOf, videoPreset } from './video-kit-presets'
 import { resolveVideoKit, type ResolvedVideoKit } from './video-kit-store'
 
@@ -15,6 +16,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function morningVideoKitsEnabled(): boolean {
   return process.env.MORNING_VIDEO_KITS_ENABLED === 'true'
+}
+
+/**
+ * ENG-1289 (V12 M3) — a morning reel's price: with the switch on, a video page like chat's (55¢,
+ * Andre's written OK 13 Oct); off, the old 4¢. A change to a finished reel is never charged.
+ */
+export function morningReelCents(): number {
+  return morningVideoKitsEnabled() ? PIECE_CENTS.video : REEL_CENTS
 }
 
 /** A ref that names a reel video style of this brand (a ready-made reel look, or its own reel kit). */
