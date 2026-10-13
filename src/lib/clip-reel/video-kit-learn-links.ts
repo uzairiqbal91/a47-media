@@ -1,0 +1,154 @@
+/**
+ * ENG-1274 (V10, part 2) — learn a video style from 2 to 6 example links, in the background (the
+ * route answers at once; the card shows "Learning…").
+ *
+ *  - Video carousel: Instagram carousel posts. Each post's slides are read; the cover, the inside
+ *    pages (up to 2 a post) and the last page are analysed, and `kitFromPages` agrees on the look.
+ *  - Reel: reel links (Instagram, TikTok, X). One frame from early in each video is analysed as a
+ *    9:16 page: the publisher layer (headline, logo, the box the footage sits in) is what repeats.
+ *
+ * An example that cannot be read (private, blocked, not a carousel) is named with its reason, never
+ * guessed; fewer than 2 readable examples fail the style plainly. The style is saved waiting for a
+ * person's check (status ready), like one learned from a picture. Every Apify run is recorded.
+ */
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { analyseReferenceSlide, type ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
+import { acquireSocialVideo, classifyReelSourceUrl, resolveSocialPostMedia } from '@/lib/ingest/social-post-media'
+import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+
+import { ffmpegBinaryPath } from './compose-seventy-thirty'
+import { VIDEO_CANVAS, type VideoFormat } from './video-kit'
+import { groundColourOf, kitFromPages, luminance } from './video-kit-learn'
+
+const execFileAsync = promisify(execFile)
+
+/** The vision model could not be reached: not the example's fault, so the operator is told to try again. */
+function visionDown(a: ReferenceSlideAnalysis): boolean {
+  return a.warnings.some((w) => /^vision_(unavailable|failed)/.test(w))
+}
+
+export const VIDEO_STYLE_EXAMPLES_MIN = 2
+export const VIDEO_STYLE_EXAMPLES_MAX = 6
+const INSIDE_PER_POST = 2
+// One frame 1.5 s in is all that is read; six examples download side by side into a 512 MB /tmp.
+const SOURCE_MAX_BYTES = 60 * 1024 * 1024
+const BUSY = 'could not be read just now'
+
+export interface VideoStyleExample { url: string; error?: string }
+
+type Read = { analysed: Analysed } | { error: string; busy?: boolean }
+type Analysed = { cover?: ReferenceSlideAnalysis; inside: ReferenceSlideAnalysis[]; end?: ReferenceSlideAnalysis; grounds: string[] }
+type Deps = {
+  resolvePost?: typeof resolveSocialPostMedia
+  acquire?: typeof acquireSocialVideo
+  analyse?: typeof analyseReferenceSlide
+  downloadImage?: typeof downloadImageAsBase64
+  frameOf?: (videoPath: string, workDir: string) => Promise<Buffer>
+}
+
+async function frameAt(videoPath: string, workDir: string): Promise<Buffer> {
+  const ffmpeg = ffmpegBinaryPath()
+  if (!ffmpeg) throw new Error('ffmpeg is not available')
+  const out = join(workDir, `frame-${Date.now()}.jpg`)
+  // 1.5 s in: past a black first frame, while the headline layer is already on screen.
+  await execFileAsync(ffmpeg, ['-y', '-ss', '1.5', '-i', videoPath, '-frames:v', '1', '-q:v', '2', out], { timeout: 20_000 })
+  return readFile(out)
+}
+
+async function readCarousel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, canvas: { width: number; height: number }, deps: Deps): Promise<Read> {
+  const media = await (deps.resolvePost ?? resolveSocialPostMedia)(url, sink).catch(() => null)
+  if (!media) return { error: 'could not be read (private, removed, or not an Instagram post)' }
+  // A video page (Evolving AI's are all video) is read from its cover frame: the page's layout is drawn on it.
+  const images = media.slides.flatMap((s) => (s.kind === 'image' ? [{ index: s.index, url: s.url }] : s.posterUrl ? [{ index: s.index, url: s.posterUrl }] : []))
+  if (media.slides.length < 2 || images.length < 2) return { error: 'is not a carousel' }
+  const picks = [images[0], ...images.slice(1, -1).slice(0, INSIDE_PER_POST), images[images.length - 1]]
+  const analyse = deps.analyse ?? analyseReferenceSlide
+  const read = await Promise.all(picks.map(async (slide) => {
+    const image = await (deps.downloadImage ?? downloadImageAsBase64)(slide.url).catch(() => null)
+    if (!image) return null
+    const buffer = Buffer.from(image.base64, 'base64')
+    const [analysis, ground] = await Promise.all([
+      analyse({ buffer, position: slide.index, canvas, visionTimeoutMs: 60_000, visionMaxRetries: 1 }).catch(() => null),
+      groundColourOf(buffer).catch(() => null),
+    ])
+    return analysis && ground ? { analysis, ground } : null
+  }))
+  const usable = (r: (typeof read)[number]) => (r && r.analysis.status === 'analysed' ? r : null)
+  const [cover, ...rest] = read.map(usable)
+  const end = rest.length > 1 ? rest[rest.length - 1] : null
+  const inside = (rest.length > 1 ? rest.slice(0, -1) : rest).filter((r): r is { analysis: ReferenceSlideAnalysis; ground: string } => Boolean(r))
+  if (!inside.length) return read.some((r) => r && visionDown(r.analysis)) ? { error: BUSY, busy: true } : { error: 'its pages could not be read' }
+  return { analysed: { cover: cover?.analysis, inside: inside.map((r) => r.analysis), end: end?.analysis, grounds: inside.map((r) => r.ground) } }
+}
+
+async function readReel(url: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, deps: Deps): Promise<Read> {
+  const target = classifyReelSourceUrl(url)
+  if (!target.ok || target.platform === 'youtube') return { error: 'is not an Instagram, TikTok or X video post' }
+  const workDir = await mkdtemp(join(tmpdir(), 'video-style-learn-'))
+  try {
+    const acquired = await (deps.acquire ?? acquireSocialVideo)(target, { destDir: workDir, maxBytes: SOURCE_MAX_BYTES, sink }).catch(() => null)
+    if (!acquired?.ok) return { error: 'could not be downloaded (private or removed)' }
+    const frame = await (deps.frameOf ?? frameAt)(acquired.path, workDir).catch(() => null)
+    if (!frame) return { error: 'could not be opened' }
+    const [analysis, ground] = await Promise.all([
+      (deps.analyse ?? analyseReferenceSlide)({ buffer: frame, position: 1, canvas: VIDEO_CANVAS.reel, visionTimeoutMs: 60_000, visionMaxRetries: 1 }).catch(() => null),
+      groundColourOf(frame).catch(() => null),
+    ])
+    if (analysis && visionDown(analysis)) return { error: BUSY, busy: true }
+    if (!analysis || !ground || analysis.status !== 'analysed') return { error: 'could not be read' }
+    return { analysed: { inside: [analysis], grounds: [ground] } }
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * Learn the style on row `styleId` (status learning) from its examples. Never throws: the row ends
+ * `ready` (waiting for a person) or `failed` with a plain reason, and each example says how it went.
+ */
+export async function learnVideoKitFromLinks(service: SupabaseClient, styleId: string, actorUserId: string, deps: Deps = {}): Promise<'ready' | 'failed'> {
+  const { data } = await service.from('brand_reel_styles').select('id, client_workspace_id, format, examples, status').eq('id', styleId).maybeSingle()
+  const row = data as { id: string; client_workspace_id: string; format: VideoFormat; examples: VideoStyleExample[]; status: string } | null
+  if (!row || row.status !== 'learning') return 'failed'
+  const sink = { service, workspaceId: row.client_workspace_id, actorUserId }
+  const canvas = VIDEO_CANVAS[row.format]
+  const results = await Promise.all(row.examples.map(async (example) => {
+    const read = row.format === 'reel' ? await readReel(example.url, sink, deps) : await readCarousel(example.url, sink, canvas, deps)
+    return { example, read }
+  }))
+  const examples: VideoStyleExample[] = results.map(({ example, read }) => ('error' in read ? { url: example.url, error: `This example ${read.error}.` } : { url: example.url }))
+  const good = results.flatMap(({ read }) => ('analysed' in read ? [read.analysed] : []))
+  const fail = async (reason: string) => {
+    await service.from('brand_reel_styles').update({ status: 'failed', error: reason.slice(0, 500), examples, updated_at: new Date().toISOString() }).eq('id', styleId).eq('status', 'learning')
+    return 'failed' as const
+  }
+  if (good.length < VIDEO_STYLE_EXAMPLES_MIN && results.some(({ read }) => 'busy' in read && read.busy)) return fail('The examples could not be read just now. Try again in a minute.')
+  if (good.length < VIDEO_STYLE_EXAMPLES_MIN) return fail(`Only ${good.length} of ${row.examples.length} examples could be read. Add others, or use a picture of the look.`)
+  const grounds = good.flatMap((g) => g.grounds)
+  // The middle page colour by brightness: it decides a light or a dark starting look.
+  const ground = [...grounds].sort((a, b) => luminance(a) - luminance(b))[Math.floor(grounds.length / 2)]
+  const learned = kitFromPages({
+    format: row.format,
+    ground,
+    inside: good.flatMap((g) => g.inside),
+    cover: good.find((g) => g.cover)?.cover ?? null,
+    end: good.find((g) => g.end)?.end ?? null,
+  })
+  if (!learned.ok) return fail(learned.reason)
+  const { error } = await service.from('brand_reel_styles').update({
+    status: 'ready',
+    kit: learned.kit,
+    description: learned.notes.join(' ').slice(0, 500),
+    examples,
+    error: null,
+    updated_at: new Date().toISOString(),
+  }).eq('id', styleId).eq('status', 'learning')
+  if (error) return fail('The style could not be saved.')
+  return 'ready'
+}

@@ -42,7 +42,7 @@ export async function groundColourOf(image: Buffer): Promise<string> {
   return `#${[0, 1, 2].map((k) => median(k).toString(16).padStart(2, '0')).join('')}`
 }
 
-function luminance(hex: string): number {
+export function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
@@ -54,6 +54,12 @@ function clampBox(b: Box): Box {
 }
 
 const area = (b: Box) => b.width * b.height
+
+/** WCAG contrast ratio of two hex colours. PURE. */
+export function contrastRatio(a: string, b: string): number {
+  const [la, lb] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (la + 0.05) / (lb + 0.05)
+}
 function overlaps(a: Box, b: Box): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
@@ -89,55 +95,98 @@ export type LearnedPicture =
   | { ok: true; kit: VideoKit; base: VideoPresetId; notes: string[] }
   | { ok: false; reason: string }
 
+type PageRole = 'cover' | 'inside' | 'end' | 'reel'
+type LearnedPage = { ok: true; page: KitPage } | { ok: false; reason: string }
+
+function baseFor(format: VideoFormat, ground: string): VideoPresetId {
+  return format === 'reel' ? 'evolving_reel' : luminance(ground) < 0.45 ? 'evolving_carousel' : 'cream_editorial'
+}
+
 /**
- * The analysed picture as a kit. PURE. `ground` is the picture's own page colour. The ready-made
- * look it starts from is the one closest in tone (dark pages: Evolving AI; light pages: cream
- * editorial; a reel: the Evolving AI reel).
+ * One analysed page as a kit page of the given role, over the matching page of the ready-made look.
+ * An inside page (and a reel) must show where the video goes; a cover may be words only; an end
+ * card has no video and takes its title and line from the headline and text it shows. PURE.
  */
-export function kitFromPicture(analysis: ReferenceSlideAnalysis, format: VideoFormat, ground: string): LearnedPicture {
+export function learnedPage(analysis: ReferenceSlideAnalysis, role: PageRole, base: VideoPresetId, ground: string): LearnedPage {
   if (analysis.status !== 'analysed') return { ok: false, reason: 'The picture could not be read. Try a sharper or larger picture.' }
-  const media = largest(analysis.components, ['media', 'screenshot', 'figure'])
-  if (!media || area(media.box) < MIN_MEDIA_AREA) {
+  const template = videoPreset(base).pages[role]
+  if (!template) return { ok: false, reason: 'That page is not part of this look.' }
+  const dark = luminance(ground) < 0.45
+  const inkHex = dark ? '#ffffff' : '#141414'
+  const media = role === 'end' ? null : largest(analysis.components, ['media', 'screenshot', 'figure'])
+  const hasMedia = Boolean(media && area(media.box) >= MIN_MEDIA_AREA)
+  if ((role === 'inside' || role === 'reel') && !hasMedia) {
     return { ok: false, reason: 'No box for the video was found in this picture. Use a picture with a clear empty or photo box where the video should play.' }
   }
-  const dark = luminance(ground) < 0.45
-  const base: VideoPresetId = format === 'reel' ? 'evolving_reel' : dark ? 'evolving_carousel' : 'cream_editorial'
-  const preset = videoPreset(base)
-  const role = format === 'reel' ? 'reel' : 'inside'
-  const template = preset.pages[role]!
-  const inkHex = dark ? '#ffffff' : '#141414'
-  const notes: string[] = [`Started from ${base.replace(/_/g, ' ')}: the parts the picture does not show come from it.`]
-
-  const mediaBox = clampBox(media.box)
+  const mediaBox = hasMedia ? clampBox(media!.box) : null
   const headline = largest(analysis.components, ['headline'])
   const body = largest(analysis.components.filter((c) => c !== headline), ['body'])
   const logo = largest(analysis.components, ['logo'])
+  const [titleRole, lineRole] = role === 'end' ? (['cta_title', 'cta_body'] as const) : role === 'cover' ? (['headline', 'dek'] as const) : (['headline', 'body'] as const)
+  // Words that sit on the page (not over the video) must read against it: a colour taken from text
+  // over a photo can be white on a light page (staging, 13 Oct). Those take the page's ink instead.
+  const readable = (slot: KitTextSlot): KitTextSlot => {
+    const overVideo = mediaBox && overlaps(slot.box, mediaBox)
+    return !overVideo && /^#[0-9a-f]{6}$/i.test(slot.colour) && contrastRatio(slot.colour, ground) < 3 ? { ...slot, colour: inkHex, shadow: false } : slot
+  }
   const learnedTexts: KitTextSlot[] = []
-  if (headline) learnedTexts.push(textSlot(headline, 'headline', template.texts.find((t) => t.content === 'headline'), inkHex))
-  else notes.push('No headline was found: the ready-made look\'s headline is used.')
-  if (body) learnedTexts.push(textSlot(body, 'body', template.texts.find((t) => t.content === 'body'), inkHex))
-  const taken = [mediaBox, ...learnedTexts.map((t) => t.box), ...(logo ? [clampBox(logo.box)] : [])]
-  // The ready-made look's other words (a page count, the brand's name) stay where nothing learned sits.
-  // The ready-made headline stands in only where it sits clear of what was learned.
-  const fallbackHeadline = template.texts.find((t) => t.content === 'headline')
-  if (!headline && (!fallbackHeadline || taken.some((b) => overlaps(b, fallbackHeadline.box)))) {
+  if (headline) learnedTexts.push(readable({ ...textSlot(headline, 'headline', template.texts.find((t) => t.content === titleRole), inkHex), content: titleRole }))
+  if (body) learnedTexts.push(readable({ ...textSlot(body, 'body', template.texts.find((t) => t.content === lineRole), inkHex), content: lineRole }))
+  const taken = [...(mediaBox ? [mediaBox] : []), ...learnedTexts.map((t) => t.box), ...(logo ? [clampBox(logo.box)] : [])]
+  // The ready-made title stands in only where it sits clear of what was learned.
+  const fallbackTitle = template.texts.find((t) => t.content === titleRole)
+  if (!headline && (!fallbackTitle || taken.some((b) => overlaps(b, fallbackTitle.box)))) {
     return { ok: false, reason: 'No headline was found in this picture. Use a page that shows where the headline goes.' }
   }
-  const kept = template.texts.filter((t) => {
-    if (learnedTexts.some((l) => l.content === t.content)) return false
-    return !taken.some((b) => overlaps(b, t.box))
-  })
-
-  const page: KitPage = kitPageSchema.parse({
+  // The ready-made look's other words (a page count, the brand's name) stay where nothing learned sits.
+  const kept = template.texts.filter((t) => !learnedTexts.some((l) => l.content === t.content) && !taken.some((b) => overlaps(b, t.box)))
+  const page = kitPageSchema.safeParse({
     background: { kind: 'solid', colours: [ground] },
-    media: { box: mediaBox, radiusPx: Math.min(80, Math.round(media.cornerRadiusPx ?? 0)) },
-    ...(format === 'reel' && template.still && !overlaps(template.still.box, mediaBox) ? { still: template.still } : {}),
+    ...(mediaBox ? { media: { box: mediaBox, radiusPx: Math.min(80, Math.round(media!.cornerRadiusPx ?? 0)) } } : {}),
+    ...(role === 'reel' && template.still && mediaBox && !overlaps(template.still.box, mediaBox) ? { still: template.still } : {}),
     scrims: [],
     rules: [],
     ...(logo ? { logo: { box: clampBox(logo.box), shape: 'none' } } : template.logo && !taken.some((b) => overlaps(b, template.logo!.box)) ? { logo: template.logo } : {}),
     texts: [...learnedTexts, ...kept].slice(0, 12),
   })
-  const kit = videoKitSchema.safeParse({ ...preset, pages: { ...preset.pages, [role]: page } })
-  if (!kit.success) return { ok: false, reason: 'The picture\'s layout could not be turned into a style.' }
+  return page.success ? { ok: true, page: page.data } : { ok: false, reason: 'The picture\'s layout could not be turned into a style.' }
+}
+
+/**
+ * ENG-1274 part 2 — a look learned from several example pages: the inside pages agree on where the
+ * video goes (the median of their boxes) and the first readable one gives the words' look; a cover
+ * and an end card, when shown, are learned too; the rest stays the ready-made look's. PURE.
+ */
+export function kitFromPages(input: { format: VideoFormat; ground: string; inside: readonly ReferenceSlideAnalysis[]; cover?: ReferenceSlideAnalysis | null; end?: ReferenceSlideAnalysis | null }): LearnedPicture {
+  const base = baseFor(input.format, input.ground)
+  const preset = videoPreset(base)
+  const role = input.format === 'reel' ? 'reel' : 'inside'
+  const insides = input.inside.map((a) => learnedPage(a, role, base, input.ground))
+  const good = insides.filter((p): p is { ok: true; page: KitPage } => p.ok)
+  if (!good.length) return { ok: false, reason: insides.find((p): p is { ok: false; reason: string } => !p.ok)?.reason ?? 'No page could be learned.' }
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+  const boxes = good.map((p) => p.page.media!.box)
+  const agreed = clampBox({ x: median(boxes.map((b) => b.x)), y: median(boxes.map((b) => b.y)), width: median(boxes.map((b) => b.width)), height: median(boxes.map((b) => b.height)) })
+  // The first readable page's words keep their places; only the video box moves to where the pages agree.
+  const inside: KitPage = { ...good[0].page, media: { ...good[0].page.media!, box: agreed } }
+  const notes = [`Started from ${base.replace(/_/g, ' ')}: the parts the examples do not show come from it.`, `Learned from ${good.length} page${good.length === 1 ? '' : 's'}.`]
+  const pages: VideoKit['pages'] = { ...preset.pages, [role]: inside }
+  if (input.format === 'carousel') {
+    for (const [r, analysis] of [['cover', input.cover], ['end', input.end]] as const) {
+      if (!analysis) continue
+      const learned = learnedPage(analysis, r, base, input.ground)
+      if (learned.ok) pages[r] = learned.page
+      else notes.push(`The ${r === 'cover' ? 'cover' : 'last page'} could not be learned, so the ready-made one is used.`)
+    }
+  }
+  const kit = videoKitSchema.safeParse({ ...preset, pages })
+  if (!kit.success) return { ok: false, reason: 'The examples\' layout could not be turned into a style.' }
   return { ok: true, kit: kit.data, base, notes }
+}
+
+/** One template picture as a look: its page is the inside page (or the reel). PURE. */
+export function kitFromPicture(analysis: ReferenceSlideAnalysis, format: VideoFormat, ground: string): LearnedPicture {
+  const learned = kitFromPages({ format, ground, inside: [analysis] })
+  if (!learned.ok) return learned
+  return { ...learned, notes: [`Started from ${learned.base.replace(/_/g, ' ')}: the parts the picture does not show come from it.`] }
 }

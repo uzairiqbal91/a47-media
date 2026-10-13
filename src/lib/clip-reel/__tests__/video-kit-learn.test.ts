@@ -43,6 +43,15 @@ describe('learning a video style from a picture (ENG-1274)', () => {
     expect(light).toMatchObject({ ok: true, base: 'cream_editorial' })
   })
 
+  it('words on the page always read against it: white words on a light page take the dark ink', () => {
+    const learned = kitFromPicture(analysis([
+      { role: 'media', box: { x: 0, y: 0.4, width: 1, height: 0.5 }, evidence: ev },
+      { role: 'headline', box: { x: 0.05, y: 0.08, width: 0.9, height: 0.12 }, evidence: ev, typography: { family: 'sans', sizePx: 60, weight: 800, lineHeight: 1.1, letterSpacingEm: 0, color: '#ffffff' } },
+    ]), 'carousel', '#d8d6d0')
+    if (!learned.ok) throw new Error(learned.reason)
+    expect(learned.kit.pages.inside!.texts.find((t) => t.content === 'headline')!.colour).toBe('#141414')
+  })
+
   it('reads the page colour from the picture\'s edges', async () => {
     const png = await sharp({ create: { width: 200, height: 250, channels: 3, background: '#123456' } })
       .composite([{ input: await sharp({ create: { width: 100, height: 100, channels: 3, background: '#ff0000' } }).png().toBuffer(), left: 50, top: 70 }])

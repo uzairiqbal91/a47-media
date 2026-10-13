@@ -89,8 +89,17 @@ export async function GET(req: NextRequest, { params }: Params) {
     return drawn
   }
 
-  // ENG-1274 — learned styles waiting for a person's check are listed too (they confirm or discard them).
-  const saved = rows.filter((r) => r.status === 'confirmed' || (r.status === 'ready' && r.origin !== 'preset'))
+  // ENG-1274 — learned styles still learning, waiting for a person's check, or failed are listed too.
+  // One that has been learning for 6 minutes died with its function: it is failed, never left spinning.
+  const staleBefore = Date.now() - 6 * 60_000
+  for (const r of rows) {
+    if (r.status === 'learning' && Date.parse(r.updated_at ?? r.created_at) < staleBefore) {
+      await client.from('brand_reel_styles').update({ status: 'failed', error: 'Learning took too long. Try again with fewer examples.' }).eq('id', r.id).eq('status', 'learning')
+      r.status = 'failed'
+      r.error = 'Learning took too long. Try again with fewer examples.'
+    }
+  }
+  const saved = rows.filter((r) => r.status === 'confirmed' || (r.origin !== 'preset' && ['ready', 'learning', 'failed'].includes(r.status)))
   const savedOut = await Promise.all(saved.map(async (row) => {
     const kit = videoKitSchema.safeParse(row.kit)
     return {
@@ -102,9 +111,13 @@ export async function GET(req: NextRequest, { params }: Params) {
       presetRef: row.origin === 'preset' ? row.description : null,
       isDefault: row.is_kit_default,
       waiting: row.status === 'ready',
+      learning: row.status === 'learning',
+      failed: row.status === 'failed' ? [row.error, ...(row.examples ?? []).filter((e) => e.error).map((e) => `${e.url}: ${e.error}`)].filter(Boolean).join(' ') : null,
       note: row.status === 'ready' ? row.description : null,
+      // Examples it could not read, named even when the others were enough to learn from.
+      skipped: row.status === 'ready' ? (row.examples ?? []).filter((e) => e.error).map((e) => `${e.url}: ${e.error}`).join(' ') || null : null,
       subtitles: kit.success ? kit.data.subtitles.show : true,
-      preview: kit.success && row.origin !== 'preset' ? await preview(kit.data) : null,
+      preview: kit.success && row.origin !== 'preset' && row.status !== 'learning' && row.status !== 'failed' ? await preview(kit.data) : null,
     }
   }))
   const presets = await Promise.all(VIDEO_PRESET_IDS.map(async (id) => {

@@ -1,10 +1,13 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { z } from 'zod'
 import sharp from 'sharp'
 
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { PICTURE_MAX_PIXELS, formatOfPicture, groundColourOf, kitFromPicture } from '@/lib/clip-reel/video-kit-learn'
 import { VIDEO_CANVAS } from '@/lib/clip-reel/video-kit'
-import { saveLearnedVideoKit } from '@/lib/clip-reel/video-kit-store'
+import { saveLearnedVideoKit, startLearningVideoKit } from '@/lib/clip-reel/video-kit-store'
+import { VIDEO_STYLE_EXAMPLES_MAX, VIDEO_STYLE_EXAMPLES_MIN, learnVideoKitFromLinks } from '@/lib/clip-reel/video-kit-learn-links'
+import { classifyReelSourceUrl, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 import { analyseReferenceSlide } from '@/lib/content/eval/carousel-reference-analysis'
 import { createClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
@@ -28,6 +31,57 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
 type Params = { params: Promise<{ workspaceId: string }> }
 
+const linksSchema = z.object({
+  format: z.enum(['carousel', 'reel']),
+  links: z.array(z.string().trim().url().max(2_048)).max(20),
+  name: z.string().max(200).optional(),
+})
+
+/**
+ * A link's identity for de-duplication. An Instagram post is its shortcode (case matters), however it
+ * was linked (/p/, /reel/, under a username); anything else is host and path, without tracking.
+ */
+function linkKey(url: string): string {
+  try {
+    const u = new URL(url)
+    const host = u.hostname.toLowerCase().replace(/^(www|m)\./, '')
+    const ig = host.endsWith('instagram.com') ? /\/(?:p|reels?|tv)\/([A-Za-z0-9_-]+)/.exec(u.pathname) : null
+    return ig ? `instagram:${ig[1]}` : `${host}${u.pathname.replace(/\/+$/, '')}`
+  } catch { return url }
+}
+
+const REEL_PLATFORMS = new Set(['instagram', 'tiktok', 'x'])
+
+/**
+ * ENG-1274 part 2 — JSON { format, links[2..6], name? }: learn from example posts in the background.
+ * Carousels: Instagram carousel posts; reels: Instagram, TikTok or X video posts.
+ */
+async function learnFromLinks(req: NextRequest, workspaceId: string, userId: string, client: Parameters<typeof startLearningVideoKit>[0]) {
+  const body = linksSchema.safeParse(await req.json().catch(() => null))
+  if (!body.success) return NextResponse.json({ error: 'Paste 2 to 6 links, one per line.' }, { status: 400 })
+  const seen = new Set<string>()
+  const links = body.data.links.filter((l) => !seen.has(linkKey(l)) && Boolean(seen.add(linkKey(l))))
+  const wrong = links.filter((l) => (body.data.format === 'carousel'
+    ? !(isResolvableSocialPost(l) && /instagram\.com\/p\//i.test(l))
+    : (() => { const t = classifyReelSourceUrl(l); return !t.ok || !REEL_PLATFORMS.has(t.platform) })()))
+  if (wrong.length) {
+    return NextResponse.json({ error: body.data.format === 'carousel'
+      ? `These are not Instagram carousel posts: ${wrong.join(', ')}`
+      : `These are not Instagram, TikTok or X video posts: ${wrong.join(', ')}` }, { status: 422 })
+  }
+  if (links.length < VIDEO_STYLE_EXAMPLES_MIN || links.length > VIDEO_STYLE_EXAMPLES_MAX) {
+    return NextResponse.json({ error: `Use ${VIDEO_STYLE_EXAMPLES_MIN} to ${VIDEO_STYLE_EXAMPLES_MAX} different examples (3 or more works best).` }, { status: 422 })
+  }
+  const limit = checkRateLimit(`video-style-learn:${userId}`, LEARN_PER_HOUR, 3_600_000)
+  if (!limit.allowed) return NextResponse.json({ error: 'Too many styles learned this hour. Try again later.' }, { status: 429 })
+  const name = body.data.name?.trim() || (body.data.format === 'reel' ? 'Reel from your examples' : 'Carousel from your examples')
+  const started = await startLearningVideoKit(client, workspaceId, { name, format: body.data.format, links })
+  if (!started.ok) return NextResponse.json({ error: started.error }, { status: started.status })
+  // In the background: the card shows "Learning…" and picks up the result.
+  after(() => learnVideoKitFromLinks(client, started.styleId!, userId).then(() => undefined, () => undefined))
+  return NextResponse.json({ styleId: started.styleId, format: body.data.format, name }, { status: 202 })
+}
+
 export async function POST(req: NextRequest, { params }: Params) {
   const { workspaceId } = await params
   const supabase = await createClient()
@@ -37,6 +91,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const denial = await forbidIfExternal(actor.client, user.id)
   if (denial) return denial
+  if (req.headers.get('content-type')?.includes('application/json')) return learnFromLinks(req, workspaceId, user.id, actor.client)
   const form = await req.formData().catch(() => null)
   const file = form?.get('file')
   if (!(file instanceof File)) return NextResponse.json({ error: 'Add a picture of the look you want.' }, { status: 400 })

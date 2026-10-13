@@ -27,12 +27,15 @@ export interface VideoKitRow {
   is_kit_default: boolean
   description: string | null
   error: string | null
+  /** ENG-1274 — the links a learned style came from, each with why it could not be read. */
+  examples?: Array<{ url: string; error?: string }> | null
   created_at: string
+  updated_at?: string
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export const VIDEO_KIT_COLUMNS = 'id, client_workspace_id, name, status, kit, format, origin, is_kit_default, description, error, created_at'
+export const VIDEO_KIT_COLUMNS = 'id, client_workspace_id, name, status, kit, format, origin, is_kit_default, description, error, examples, created_at, updated_at'
 /** A brand keeps at most this many saved video styles (apart from the reel recipes' own cap). */
 export const VIDEO_KITS_MAX = 12
 
@@ -234,4 +237,26 @@ export async function confirmVideoKit(service: SupabaseClient, workspaceId: stri
     .eq('client_workspace_id', workspaceId).eq('id', styleId).eq('status', 'ready').not('kit', 'is', null).select('id').maybeSingle()
   if (error) return { ok: false, status: 503, error: 'The style could not be saved. Try again.' }
   return data ? { ok: true, styleId } : { ok: false, status: 404, error: 'That style is not waiting for a check.' }
+}
+
+/**
+ * ENG-1274 part 2 — a style learned from example links starts as a row learning in the background.
+ * It carries the ready-made look meanwhile (a kit row always has a kit); the learner replaces it.
+ */
+export async function startLearningVideoKit(service: SupabaseClient, workspaceId: string, input: { name: string; format: VideoFormat; links: readonly string[] }): Promise<KitChange> {
+  const { count, error: countError } = await service.from('brand_reel_styles').select('id', { count: 'exact', head: true }).eq('client_workspace_id', workspaceId).not('kit', 'is', null).neq('origin', 'preset')
+  if (countError) return { ok: false, status: 503, error: 'Your video styles could not be read. Try again.' }
+  if ((count ?? 0) >= VIDEO_KITS_MAX) return { ok: false, status: 409, error: `A brand keeps at most ${VIDEO_KITS_MAX} video styles. Delete one first.` }
+  const { data, error } = await service.from('brand_reel_styles').insert({
+    client_workspace_id: workspaceId,
+    name: input.name.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Learned style',
+    status: 'learning',
+    kit: videoPreset(DEFAULT_VIDEO_PRESET[input.format]),
+    format: input.format,
+    origin: 'learned',
+    examples: input.links.map((url) => ({ url })),
+    description: `Learning from ${input.links.length} examples.`,
+  }).select('id').single()
+  if (error || !data) return { ok: false, status: 503, error: 'The style could not be started. Try again.' }
+  return { ok: true, styleId: (data as { id: string }).id }
 }

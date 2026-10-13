@@ -10,13 +10,13 @@
  * Mobbin (13 Oct): Teachable's "Active template" above its gallery, Square's outlined pick with a
  * one-line description, Flodesk's per-card menu.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Film, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 type Format = 'carousel' | 'reel'
 interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
-interface SavedCard { id: string; name: string; format: Format; origin: string; isDefault: boolean; subtitles: boolean; preview: string | null; waiting?: boolean; note?: string | null }
+interface SavedCard { id: string; name: string; format: Format; origin: string; isDefault: boolean; subtitles: boolean; preview: string | null; waiting?: boolean; learning?: boolean; failed?: string | null; note?: string | null; skipped?: string | null }
 interface Styles {
   presets: PresetCard[]
   saved: SavedCard[]
@@ -39,6 +39,28 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [learning, setLearning] = useState(false)
+  const [linksOpen, setLinksOpen] = useState(false)
+  const [linkFormat, setLinkFormat] = useState<Format>('carousel')
+  const [linksText, setLinksText] = useState('')
+
+  // ENG-1274 part 2 — 2 to 6 example posts, learned in the background.
+  async function learnFromLinks() {
+    const links = linksText.split(/\s+/).map((l) => l.trim()).filter(Boolean)
+    setLearning(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/video-styles/learn`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: linkFormat, links }) })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) { toast.error(json.error ?? 'Those examples could not be used.'); return }
+      toast.success('Learning from your examples. It shows here in a minute or two.')
+      setLinksText('')
+      setLinksOpen(false)
+      await load()
+    } catch {
+      toast.error('The examples could not be sent. Check your connection and try again.')
+    } finally {
+      setLearning(false)
+    }
+  }
 
   // ENG-1274 — a template picture becomes a style waiting for the person's check.
   async function learnFromPicture(file: File) {
@@ -76,6 +98,20 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
     })
   }, [workspaceId])
   useEffect(() => { void load() }, [load])
+  // While a style is learning, look again every few seconds without drawing pictures (drawing holds the
+  // lock real videos need); once it has finished, draw them once.
+  const anyLearning = Boolean(styles?.saved.some((s) => s.learning))
+  const wasLearning = useRef(false)
+  useEffect(() => {
+    if (!anyLearning) {
+      if (wasLearning.current) void load()
+      wasLearning.current = false
+      return
+    }
+    wasLearning.current = true
+    const timer = setInterval(() => { void load(false) }, 6_000)
+    return () => clearInterval(timer)
+  }, [anyLearning, load])
 
   async function change(key: string, body: Record<string, unknown>, done: string) {
     setBusy(key)
@@ -107,6 +143,29 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
           <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={learning}
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void learnFromPicture(f) }} />
         </label>
+      )}
+      {canEdit && (
+        <div className="space-y-2">
+          <button type="button" className="text-sm underline underline-offset-2" onClick={() => setLinksOpen((v) => !v)}>
+            {linksOpen ? 'Close' : 'Or learn a look from example posts (2 to 6 links)'}
+          </button>
+          {linksOpen && (
+            <div className="space-y-2 rounded-lg border p-3">
+              <div className="flex gap-3 text-sm" role="radiogroup" aria-label="What the examples are">
+                {(['carousel', 'reel'] as const).map((f) => (
+                  <label key={f} className="flex items-center gap-1.5">
+                    <input type="radio" name="video-style-link-format" checked={linkFormat === f} onChange={() => setLinkFormat(f)} />
+                    {f === 'carousel' ? 'Instagram carousels' : 'Reels (Instagram, TikTok or X)'}
+                  </label>
+                ))}
+              </div>
+              <textarea id="video-style-links" className="w-full rounded border px-2 py-1 text-sm" rows={4} placeholder="Paste links, one per line" value={linksText} onChange={(e) => setLinksText(e.target.value)} aria-label="Example links" />
+              <button type="button" disabled={learning || !linksText.trim()} onClick={() => void learnFromLinks()} className="rounded bg-foreground px-3 py-1.5 text-xs font-medium text-background disabled:opacity-50">
+                {learning ? 'Starting…' : 'Learn this look'}
+              </button>
+            </div>
+          )}
+        </div>
       )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {!styles && !error && (
@@ -155,8 +214,9 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
                   key={s.id}
                   format={format}
                   name={s.name}
-                  line={s.waiting ? 'Learned from your picture. The grey box is where the video plays: is that right?' : s.origin === 'learned' ? 'Learned from your examples.' : s.origin === 'template_image' ? 'Learned from your picture.' : s.origin === 'chat_reference' ? 'Saved from a reference in chat.' : 'Your saved style.'}
+                  line={s.learning ? 'Learning from your examples…' : s.failed ? `Could not be learned. ${s.failed}` : s.waiting ? `${s.origin === 'learned' ? 'Learned from your examples.' : 'Learned from your picture.'} The grey box is where the video plays: is that right?${s.skipped ? ` Not used: ${s.skipped}` : ''}` : s.origin === 'learned' ? 'Learned from your examples.' : s.origin === 'template_image' ? 'Learned from your picture.' : s.origin === 'chat_reference' ? 'Saved from a reference in chat.' : 'Your saved style.'}
                   waiting={s.waiting ? { onConfirm: () => void change(`confirm-${s.id}`, { action: 'confirm', styleId: s.id }, 'Saved. You can use it now.') } : undefined}
+                  pending={s.learning ? 'learning' : s.failed ? 'failed' : undefined}
                   preview={s.preview}
                   active={s.isDefault}
                   canEdit={canEdit}
@@ -193,6 +253,8 @@ function StyleCard(props: {
   onDelete?: () => void
   /** A learned style waiting for the person's check: saved, or discarded with Delete. */
   waiting?: { onConfirm: () => void }
+  /** Still learning (no actions yet), or failed (it can only be deleted). */
+  pending?: 'learning' | 'failed'
 }) {
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState(props.name)
@@ -221,13 +283,17 @@ function StyleCard(props: {
         </p>
       )}
       <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{props.line}</p>
-      {props.canEdit && props.waiting && (
+      {props.pending === 'learning' && <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />This takes a minute or two.</p>}
+      {props.canEdit && props.pending === 'failed' && props.onDelete && (
+        <div className="mt-auto pt-2"><button type="button" disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Remove</button></div>
+      )}
+      {props.canEdit && !props.pending && props.waiting && (
         <div className="mt-auto flex flex-wrap gap-1.5 pt-2">
           <button type="button" disabled={props.disabled} onClick={props.waiting.onConfirm} className="rounded bg-foreground px-2 py-1 text-xs font-medium text-background disabled:opacity-50">Yes, save it</button>
           {props.onDelete && <button type="button" disabled={props.disabled} onClick={props.onDelete} className="rounded border px-2 py-1 text-xs">Discard</button>}
         </div>
       )}
-      {props.canEdit && !props.waiting && (
+      {props.canEdit && !props.pending && !props.waiting && (
         <div className="mt-auto space-y-1.5 pt-2">
           {!props.active && (
             <button type="button" disabled={props.disabled} onClick={props.onUse} className="w-full rounded border border-foreground/30 px-2 py-1 text-xs font-medium hover:border-foreground disabled:opacity-50">
