@@ -14,7 +14,8 @@
  *  3. end on a complete sentence            → the end snaps to the nearest reported sentence end
  *  4. carry the story's point, not the hook → prompt + `story_point`, shown on the card
  *  5. clamp to the video's length           → start/end are clamped (6 of 29 ran past the end). A
- *     time FAR past the end (ENG-1229) is not clamped: the watch is re-asked once, then held.
+ *     time FAR past the end (ENG-1229) is not clamped: the watch is re-asked once, then held. An
+ *     end card alone past the end is ignored (the trim never reads it).
  *  6. sources under 15 s                    → DECIDED here: 8–15 s is used whole; under 8 s is
  *     skipped. Instagram reels that short are complete thoughts (4 of 29 in Phase 0, none rated
  *     bad for length); anything shorter is a fragment, not a story.
@@ -475,9 +476,15 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       lastError = `unusable answer: ${parsed.error.issues[0]?.message ?? 'not JSON'}`
       continue
     }
-    const reply = parsed.data
-    const past = timesPastTheEnd(reply, params.durationSeconds)
-    if (past.length > 0) {
+    const parsedReply = parsed.data
+    const past = timesPastTheEnd(parsedReply, params.durationSeconds)
+    // Staging, 14 Oct: a 93 s Videoclaw launch video came back with every time right (start 6.5 s,
+    // the moment 15 s, the sentence ends) but its end card at 127.5 s, twice, so the operator's own
+    // clip was held. An end card past the end alone is ignored: the trim never reads it (it is
+    // already dropped as outside the clip). Any other time past the end still holds the answer.
+    const loneOutro = past.length === 1 && past[0] === parsedReply.outro_starts_seconds && parsedReply.start_seconds < params.durationSeconds
+    const reply = loneOutro ? { ...parsedReply, outro_starts_seconds: null } : parsedReply
+    if (past.length > 0 && !loneOutro) {
       const latest = Math.max(...past)
       held = pastTheEndReason(latest, params.durationSeconds)
       lastError = `the watch's times ran past the end (${Math.round(latest)} s in a ${params.durationSeconds.toFixed(1)} s clip)`
@@ -491,7 +498,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
     // ENG-1232 — a copied answer is asked again ONCE (the same single re-ask as above). Copied again, or
     // no room to ask: its main action is not trusted, and a window that is the example's own is not a trim.
     let mainAction = reply.main_action_seconds ?? null
-    const notes: string[] = []
+    const notes: string[] = loneOutro ? [`end card time ignored (${Math.round(past[0])} s in a ${Math.round(params.durationSeconds)} s clip)`] : []
     if (copiesTheExample(reply)) {
       lastError = 'the watch repeated the example\'s times instead of this clip\'s'
       if (!correction && (!params.mayRetry || params.mayRetry())) {

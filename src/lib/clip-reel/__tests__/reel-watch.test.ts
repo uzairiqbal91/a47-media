@@ -377,6 +377,19 @@ describe('ENG-1229 — a watch whose times run past the clip is re-asked, then h
     expect(out.costRefs).toHaveLength(2)
   })
 
+  it('only the end card past the end (staging, 14 Oct: Videoclaw, 127.5 s in 93 s): used at once, the end card ignored and noted', async () => {
+    const call = vi.fn(async () => reply({ ...IN_RANGE, outro_starts_seconds: 443 }))
+    const out = await watchReel(params(call))
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(out.held).toBeUndefined()
+    expect(out.window).toMatchObject({ trimChecked: true, startSeconds: 218 })
+    expect(out.window.adjustments).toContain('end card time ignored (443 s in a 285 s clip)')
+    expect(out.analysis?.outro_starts_seconds).toBeNull()
+    // With any other time past the end too, the answer is still not trusted.
+    const two = vi.fn(async () => reply({ ...IN_RANGE, outro_starts_seconds: 443, payoff_seconds: 300 }))
+    expect((await watchReel(params(two))).held).toMatch(/past the end/)
+  })
+
   it('no room for the re-ask: held after the one answer', async () => {
     const call = vi.fn(async () => reply(PAST_THE_END))
     const out = await watchReel(params(call, { mayRetry: () => false }))
