@@ -78,9 +78,11 @@ export function carouselCoverHeadline(carouselCopy: unknown): string | null {
  */
 export function madeVideoTitle(content: unknown): string | null {
   if (!content || typeof content !== 'object' || Array.isArray(content)) return null
-  const root = content as { kind?: unknown; title?: unknown; headline?: unknown }
+  const root = content as { kind?: unknown; title?: unknown; headline?: unknown; pages?: unknown }
   if (!isMadeVideoKind(root.kind)) return null
-  return nonEmptyString(root.title) ?? nonEmptyString(root.headline)
+  // ENG-1271 — a style-matched video is named by its first page (its cover, or a reel's one page).
+  const firstPage = Array.isArray(root.pages) ? (root.pages[0] as { headline?: unknown } | undefined) : undefined
+  return nonEmptyString(root.title) ?? nonEmptyString(root.headline) ?? nonEmptyString(firstPage?.headline)
 }
 
 /**

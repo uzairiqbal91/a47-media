@@ -7,7 +7,7 @@ import { AlertTriangle, Check, ChevronLeft, ExternalLink, Info, Loader2, PencilL
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { approvalStartsPaidRender } from '@/lib/content/agent-media-kinds'
+import { approvalStartsPaidRender, isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { variantCanvasAspect } from '@/lib/content/variant-canvas'
 import { reviewAffordances } from '@/components/workspace/review-affordances'
 import { cn } from '@/lib/utils'
@@ -225,7 +225,8 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
   // A client decides only a piece sent to them (pending_review), on a workspace they may review,
   // outside the compliance gate. `canReject` is exactly "pending_review and not regulated".
   const decidable = canReview && affordances.canReject
-  const showApprove = decidable && affordances.canApprove && !paidRender && !approveRefused
+  // ENG-1271 — a style-matched video is approved only by the team, on its review card.
+  const showApprove = decidable && affordances.canApprove && !paidRender && !approveRefused && !isStyledVideoContent(detail.content)
   const showReject = decidable
 
   const whereLine = instagram

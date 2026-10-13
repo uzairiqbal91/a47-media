@@ -172,6 +172,8 @@ export interface FeedItem {
 /** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
  *  so this client component doesn't import the server media-bridge module). */
 const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
+/** ENG-1271 — a style-matched video (mirrors STYLED_VIDEO_KIND in agent-media-kinds). */
+const STYLED_VIDEO_KIND = 'styled_video'
 
 interface ContentFeedItemProps {
   item: FeedItem
@@ -412,8 +414,18 @@ function ItemActions({
   hasConnectedDestination,
   isActioning,
   viewOnly = false,
-}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onRetract' | 'canRetract' | 'onPublish' | 'hasConnectedDestination' | 'isActioning' | 'viewOnly'>) {
+  onOpen,
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onRetract' | 'canRetract' | 'onPublish' | 'hasConnectedDestination' | 'isActioning' | 'viewOnly'> & { onOpen?: (id: string) => void }) {
   if (!onApprove || !onReject) return null
+  // ENG-1271 — a style-matched video is decided on its review card (the plan first, then the video),
+  // with the "I've checked this" tick: the feed opens the card instead of a bare Approve.
+  if (item.kind === STYLED_VIDEO_KIND && onOpen && (item.reviewStatus === 'draft' || item.reviewStatus === 'pending_review')) {
+    return (
+      <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onOpen(item.id)}>
+        {item.reviewStatus === 'draft' ? 'Review plan →' : 'Review video →'}
+      </Button>
+    )
+  }
   // A multi-scene storyboard is reviewed on its own surface (per-scene edit + approve-and-render), not
   // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
   // operator there instead. External users stay on the feed and only approve/reject.
@@ -596,7 +608,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} viewOnly={viewOnly} />
+          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} viewOnly={viewOnly} onOpen={onOpen} />
         </div>
       </div>
     )
@@ -709,6 +721,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           hasConnectedDestination={hasConnectedDestination}
           isActioning={isActioning}
           viewOnly={viewOnly}
+          onOpen={onOpen}
         />
       </div>
       </div>
