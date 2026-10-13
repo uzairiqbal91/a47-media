@@ -745,7 +745,9 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     // to hunt) goes straight to the check with a whole budget, rather than showing text for want of time.
     // A reel's top picture counts too (its style may have none: then the extra slot just finishes the plan).
     const photosToCheck = pages.some((p) => !p.photo && !p.photoNote && ((p.role === 'inside' && p.kind === 'photo') || p.role === 'reel'))
-    if (photosToCheck && timeLeft() < PHOTO_MIN_BUDGET_MS + PHOTO_SAVE_MARGIN_MS && !request.photoSlot) {
+    // Staging, 13 Oct: with ~60 s left the check ran on the stories' own photos only (no web search)
+    // and two of three pages stayed text. The slot of its own comes whenever the search would not fit.
+    if (photosToCheck && timeLeft() < PHOTO_SEARCH_BUDGET_MS + PHOTO_SAVE_MARGIN_MS && !request.photoSlot) {
       if (await saveAndQueue(service, reelId, { ...request, photoSlot: true }, costRefs, 'planning')) {
         await freeClips(service, replaced)
         await deps.dispatchHunt?.(reelId)
