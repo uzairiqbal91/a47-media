@@ -40,6 +40,7 @@ import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import type { ReelCostRef } from './reel-watch'
 import { findCleanArea } from './styled-clean-area'
+import { pickStoryPhoto } from './styled-photo'
 import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
 import { learnVideoKitFromLinks } from './video-kit-learn-links'
 import { listVideoKits, resolveVideoKit, startLearningVideoKit } from './video-kit-store'
@@ -50,6 +51,10 @@ export const STYLED_WRITER_OPERATION = 'styled_video_writer' as const
 const STEP_BUDGET_MS = 270_000
 /** Left for the writer after research: two calls at most, each bounded by what is left of the slot. */
 const WRITER_NEEDS_MS = 120_000
+/** ENG-1279 — the photo check stops this long before the slot's budget runs out (the plan must save). */
+const PHOTO_SAVE_MARGIN_MS = 20_000
+/** Less than this left for it: no photo is checked (a check needs a download and a vision call). */
+const PHOTO_MIN_BUDGET_MS = 30_000
 /** V11 — reading a reference link (download + vision) gets this long, inside its slot's 300 s. */
 const REFERENCE_BUDGET_MS = 180_000
 
@@ -716,8 +721,19 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       else await freeClips(service, fresh)
       return
     }
+    // ENG-1279 — photos still to check and too little of this slot left: the next slot (nothing left
+    // to hunt) goes straight to the check with a whole budget, rather than showing text for want of time.
+    // A reel's top picture counts too (its style may have none: then the extra slot just finishes the plan).
+    const photosToCheck = pages.some((p) => !p.photo && !p.photoNote && ((p.role === 'inside' && p.kind === 'photo') || p.role === 'reel'))
+    if (photosToCheck && timeLeft() < PHOTO_MIN_BUDGET_MS + PHOTO_SAVE_MARGIN_MS && !request.photoSlot) {
+      if (await saveAndQueue(service, reelId, { ...request, photoSlot: true }, costRefs, 'planning')) {
+        await freeClips(service, replaced)
+        await deps.dispatchHunt?.(reelId)
+      } else await freeClips(service, fresh)
+      return
+    }
     // A clip a person swapped out goes only once the plan holding its replacement is saved.
-    if (await finishPlan(service, row, request, costRefs, fresh)) await freeClips(service, replaced)
+    if (await finishPlan(service, row, request, costRefs, fresh, timeLeft)) await freeClips(service, replaced)
   } catch (error) {
     console.error('[styled-video] hunt failed', { reelId, error: (error as Error).message })
     if (await keepPlanAfterSwapSlip(service, row, claimed.request, costRefs, fresh, deps.dispatchMake)) return
@@ -728,8 +744,41 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
   }
 }
 
+/**
+ * ENG-1279 — every page that shows a photo gets one checked against its story, picked now so the
+ * person sees it on the plan (a reel's top picture too, when its style has one). A cover with no clip
+ * shows its first story's photo. No photo passing: the page is text, and says why. In place.
+ */
+async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, request: StyledRequest, pages: StyledPage[], timeLeft: () => number): Promise<void> {
+  // Inside its slot: the check gets what the hunt left, less the time to save the plan. Too little
+  // left, or a photo not checked in time: the page shows text and says so (the plan never fails for it).
+  const budget = timeLeft() - PHOTO_SAVE_MARGIN_MS
+  const late = { photo: null, reason: 'The photos could not be checked in time, so this page shows text.' } as const
+  const wantsStill = request.format === 'reel'
+    && Boolean((await resolveVideoKit(service, row.client_workspace_id, 'reel', request.styleRef).catch(() => null))?.kit.pages.reel?.still)
+  const needs = (p: StyledPage) => !p.photo && !p.photoNote && (p.role === 'reel' ? wantsStill : p.role === 'inside' && p.kind === 'photo')
+  await Promise.all(pages.map(async (page, i) => {
+    if (!needs(page)) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const picked = budget < PHOTO_MIN_BUDGET_MS ? late : await Promise.race([
+      pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources })
+        .catch(() => ({ photo: null, reason: 'The photos could not be checked just now, so this page shows text.' })),
+      new Promise<typeof late>((resolve) => { timer = setTimeout(() => resolve(late), budget) }),
+    ])
+    clearTimeout(timer)
+    pages[i] = picked.photo
+      ? { ...page, photo: picked.photo }
+      : { ...page, ...(page.role === 'reel' ? {} : { kind: 'text' as const }), photoNote: picked.reason }
+  }))
+  for (const [i, page] of pages.entries()) {
+    if (page.role !== 'cover' || page.kind === 'video' || page.photo || page.photoNote) continue
+    const first = pages.find((p) => p.role === 'inside' && p.photo)
+    pages[i] = first?.photo ? { ...page, photo: first.photo } : { ...page, kind: 'text', photoNote: 'No story has a checked photo, so the cover shows text.' }
+  }
+}
+
 /** Every page hunted: the cover takes a clip that exists, the draft piece is made, and the plan waits for a person. */
-async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = []): Promise<boolean> {
+async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = [], timeLeft: () => number = () => STEP_BUDGET_MS): Promise<boolean> {
   const pages = request.plan.pages.map((p) => ({ ...p }))
   const firstWithClip = pages.findIndex((p) => p.role !== 'cover' && p.clip)
   for (const [i, page] of pages.entries()) {
@@ -740,6 +789,7 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
     await failStyled(service, row, `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`, costRefs, request)
     return false
   }
+  await withCheckedPhotos(service, row, request, pages, timeLeft)
   const plan = { ...request.plan, status: 'ready' as const, pages, readyAt: new Date().toISOString() }
   const ready: StyledRequest = { ...request, plan }
   // V7 — a plan changed on its card (a clip swapped) shows again on the same draft piece.

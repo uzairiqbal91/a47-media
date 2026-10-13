@@ -119,6 +119,9 @@ export async function GET(_req: Request, { params }: RouteParams) {
       useClipOfPage: p.useClipOfPage ?? null,
       alternates: p.alternates.map((a) => ({ postUrl: a.postUrl, account: a.account, platform: a.platform, caption: a.caption.slice(0, 160) })),
       clipNote: p.clipNote ?? null,
+      // ENG-1279 — the checked photo the page will show (a public news photo), or why there is none.
+      photo: p.photo ? { url: p.photo.url, shows: p.photo.shows, source: p.photo.sourceName || p.photo.sourceUrl, sourceUrl: p.photo.sourceUrl } : null,
+      photoNote: p.photoNote ?? null,
       swapNote: p.swapNote ?? null,
       swapping: Boolean(p.swapTo),
       flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan' },

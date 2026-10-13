@@ -31,6 +31,8 @@ interface PlanPage {
   useClipOfPage: number | null
   alternates: PlanAlternate[]
   clipNote: string | null
+  photo?: { url: string; shows: string; source: string; sourceUrl: string } | null
+  photoNote?: string | null
   swapNote: string | null
   swapping: boolean
   flags: { sensitive: boolean; fanUpload: boolean }
@@ -262,7 +264,10 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
       <div className="relative h-[120px] w-[96px] shrink-0 overflow-hidden rounded-lg border bg-muted">
         {clip?.previewUrl
           ? <video src={`${clip.previewUrl}#t=${clip.startSeconds},${clip.endSeconds}`} className="h-full w-full object-cover" controls muted playsInline preload="metadata" />
-          : <div className="flex h-full items-center justify-center"><KindIcon kind={page.kind} /></div>}
+          : page.photo && page.kind !== 'video'
+            // eslint-disable-next-line @next/next/no-img-element -- a news photo from its publisher, shown as found
+            ? <img src={page.photo.url} alt={page.photo.shows || 'The photo for this page'} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+            : <div className="flex h-full items-center justify-center"><KindIcon kind={page.kind} /></div>}
       </div>
       <div className="min-w-0 flex-1 space-y-1">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -301,6 +306,13 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
         {page.useClipOfPage && <p className="text-[11px] text-muted-foreground">Shows the clip of page {page.useClipOfPage}.</p>}
         <Flags sensitive={page.flags.sensitive} fanUpload={page.flags.fanUpload} />
         {page.clipNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.clipNote}</p>}
+        {page.photo && (
+          <p className="text-[11px]">
+            Photo: <a href={page.photo.sourceUrl} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2">{page.photo.source}</a>
+            {page.photo.shows && <span className="block text-muted-foreground">Shows: {page.photo.shows}</span>}
+          </p>
+        )}
+        {page.photoNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.photoNote}</p>}
         {page.swapNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.swapNote}</p>}
         {page.swapping && <p className="flex items-center gap-1 text-[11px] text-sky-900"><Loader2 className="h-3 w-3 animate-spin" />Checking the clip you picked…</p>}
 

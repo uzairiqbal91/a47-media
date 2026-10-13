@@ -53,8 +53,14 @@ export function applyPlanEdit(request: StyledRequest, edit: PlanEdit): Applied {
       if (next < 0) return { ...p, kind: 'photo' as const, useClipOfPage: undefined, clipNote: 'No story has a clip, so the cover is a photo.' }
       return { ...p, useClipOfPage: (next > edit.index ? next - 1 : next) + 1 }
     })
+    // ENG-1279 — a cover with no clip shows a remaining story's checked photo, never the removed
+    // story's, and never an unchecked one (a photo page with neither photo nor note fell back to it).
+    const firstPhoto = kept.find((p) => p.role === 'inside' && p.photo)?.photo
+    const covered = kept.map((p) => (p.role !== 'cover' || p.kind === 'video' ? p
+      : firstPhoto ? { ...p, kind: 'photo' as const, photo: firstPhoto, photoNote: undefined }
+        : { ...p, kind: 'text' as const, photo: undefined, photoNote: 'No story has a checked photo, so the cover shows text.' }))
     const freed = [page.clip, ...page.moreClips].filter((c): c is StyledClip => Boolean(c))
-    return { ok: true, request: withPages(kept), freed, rehunt: false }
+    return { ok: true, request: withPages(covered), freed, rehunt: false }
   }
 
   const pick = page.alternates.find((a) => a.postUrl === edit.postUrl)

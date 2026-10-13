@@ -63,6 +63,16 @@ export type StyledClip = z.infer<typeof styledClipSchema>
 export const styledAlternateSchema = z.object({ postUrl: z.string(), platform: z.string(), account: z.string(), caption: z.string().default('') })
 export type StyledAlternate = z.infer<typeof styledAlternateSchema>
 
+/** ENG-1279 — a photo checked against its page's story, picked when the plan is made. */
+export const styledPhotoSchema = z.object({
+  url: z.string(),
+  sourceUrl: z.string(),
+  sourceName: z.string().optional(),
+  /** What the photo shows, in the checker's words (shown on the plan card). */
+  shows: z.string().default(''),
+})
+export type StyledPhoto = z.infer<typeof styledPhotoSchema>
+
 export const styledPageSchema = z.object({
   role: z.enum(['cover', 'inside', 'end', 'reel']),
   /** The story this page tells (none for an end card). */
@@ -88,6 +98,10 @@ export const styledPageSchema = z.object({
   alternates: z.array(styledAlternateSchema).max(4).default([]),
   /** Why the page has no clip yet (shown on the plan card). */
   clipNote: z.string().optional(),
+  /** ENG-1279 — the checked photo of a photo page (a cover's is its first story's; a reel's is its top picture). */
+  photo: styledPhotoSchema.optional(),
+  /** Why no photo passed the check: the page is drawn as text. */
+  photoNote: z.string().optional(),
   /** An alternate a person picked on the plan card, waiting to be watched (V7). */
   swapTo: styledAlternateSchema.optional(),
   /** Why the alternate a person picked was not used (the page kept what it had). */
@@ -147,6 +161,8 @@ export const styledRequestSchema = z.object({
   /** What was held on the client's usage when the tool started; settled down once at the end. */
   hold: z.object({ videoPages: z.number().int(), cents: z.number().int() }),
   plan: planSchema.default({ status: 'researching', pages: [], dropped: [] }),
+  /** ENG-1279 — the photo check was given a slot of its own once (never more: no loop). */
+  photoSlot: z.boolean().optional(),
   /** The draft styled_video piece showing the plan in the conversation (not the finished video). */
   draftPieceId: z.string().optional(),
   /** The person who approved the plan (never the agent: the approve route needs a signed-in person). */

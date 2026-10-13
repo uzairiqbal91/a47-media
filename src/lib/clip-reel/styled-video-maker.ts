@@ -421,10 +421,13 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const canvas = VIDEO_CANVAS[request.format]
   // A cover tells the first story: its photo when the cover has no clip.
   const newsId = page.newsId ?? (page.role === 'cover' ? pages.find((p) => p.newsId)?.newsId : undefined)
-  const photo = page.kind === 'video' || page.role === 'end' ? null : await storyPhoto(service, newsId)
+  // ENG-1279 — the photo checked when the plan was made (the one the person saw); a plan from before
+  // the check (no photo, no note) falls back to the story's own image as it always did.
+  const photoOf = async () => page.photo ? await downloadPhoto(page.photo.url) : page.photoNote ? null : await storyPhoto(service, newsId)
+  const photo = page.kind === 'video' || page.role === 'end' ? null : await photoOf()
   const kitPage = kitPageOf(kit, page, Boolean(photo))
   // The A47 News reel's top picture is the story's photo (fetched only where the page has a box for it).
-  const still = page.kind === 'video' && kitPage.still ? await storyPhoto(service, newsId) : null
+  const still = page.kind === 'video' && kitPage.still ? await photoOf() : null
   const drawn = await renderKitPage({
     page: still ? kitPage : { ...kitPage, still: undefined },
     format: request.format,
@@ -492,6 +495,11 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
   return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings: drawn.warnings }
+}
+
+async function downloadPhoto(url: string): Promise<Buffer | null> {
+  const image = await downloadImageAsBase64(url).catch(() => null)
+  return image ? Buffer.from(image.base64, 'base64') : null
 }
 
 /** The story's own photo (its research row's scraped image), or null. */

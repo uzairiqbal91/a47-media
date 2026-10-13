@@ -27,6 +27,26 @@ function plan(): StyledRequest {
 }
 
 describe('applyPlanEdit', () => {
+  it('ENG-1279 — a photo cover takes a remaining story\'s checked photo, never the removed one\'s or an unchecked one', () => {
+    const photo = (n: number) => ({ url: `https://news/${n}.jpg`, sourceUrl: `https://news/${n}`, shows: `Photo ${n}` })
+    const photos = readStyledRequest({
+      version: 1, format: 'carousel', stories: ['one', 'two', 'three'], hold: { videoPages: 1, cents: 55 }, draftPieceId: 'p1',
+      plan: { status: 'ready', pages: [
+        { role: 'cover', headline: 'Cover', kind: 'photo', photo: photo(1) },
+        { role: 'inside', story: 'one', headline: 'One', kind: 'photo', photo: photo(1) },
+        { role: 'inside', story: 'two', headline: 'Two', kind: 'text', photoNote: 'None shows it.' },
+        { role: 'inside', story: 'three', headline: 'Three', kind: 'photo', photo: photo(3) },
+        { role: 'end', headline: 'Follow us', kind: 'text' },
+      ] },
+    })!
+    const done = applyPlanEdit(photos, { action: 'remove_page', index: 1 })
+    if (!done.ok) throw new Error(done.error)
+    expect(done.request.plan.pages[0]).toMatchObject({ role: 'cover', kind: 'photo', photo: photo(3) })
+    const last = applyPlanEdit(done.request, { action: 'remove_page', index: 2 }) // "Three", now page 2
+    if (!last.ok) throw new Error(last.error)
+    expect(last.request.plan.pages[0]).toMatchObject({ kind: 'text', photo: undefined, photoNote: expect.stringMatching(/no story has a checked photo/i) })
+  })
+
   it('edits a page\'s words, within the limits', () => {
     const done = applyPlanEdit(plan(), { action: 'edit_page', index: 1, headline: '  New one ', body: 'New body' })
     expect(done.ok && done.request.plan.pages[1]).toMatchObject({ headline: 'New one', body: 'New body' })
