@@ -35,8 +35,8 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import { normalizeVoice } from '@/lib/media-library/normalize'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageGrid, StageHeader, StagePanel, SAVED_GRID_CLASS } from '@/components/creation/stage-header'
-import { StudioIntro } from '@/components/creation/studio-intro'
+import { StageHeader, StagePanel, SAVED_GRID_CLASS } from '@/components/creation/stage-header'
+import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { SavedAudioCard } from '@/components/creation/saved-audio-card'
@@ -1136,9 +1136,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
         <StageHeader tab="creations" count={listed.length} noun="voiceover" templatesLabel={null} sort={resultSort} onSortChange={setResultSort} />
         <StagePanel value="creations">
           {listed.length === 0 ? (
-            <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-10 py-6">
-              <StudioIntro as="h1" title="Audio Studio" subtitle="Find your voice. Hear each one before you pick." />
-              <StageGrid label="Starter voices">
+            <StudioEmptyState studio="audio" title="Audio Studio" subtitle="Find your voice. Hear each one before you pick.">
+              <StarterRow label="Starter voices">
                 {starterVoices.map((voice) => {
                   const voiceModelId = stockVoiceModelId(voice)
                   return (
@@ -1153,8 +1152,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
                     />
                   )
                 })}
-              </StageGrid>
-            </div>
+              </StarterRow>
+            </StudioEmptyState>
           ) : (
             <ul role="list" aria-label="Voiceover library" className={SAVED_GRID_CLASS}>
               {listed.map((generation) => {

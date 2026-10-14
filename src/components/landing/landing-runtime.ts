@@ -57,8 +57,8 @@ const opening = (it: StudioItem) => {
 }
 
 // The wall, calm-first (R5). At rest: Gallery walk, Podcast intro and Lemon and salt left of centre, Sneaker
-// pivot in the middle, then Palm ride, Terrace door and Unboxing reveal; the louder clips wait round the back.
-const WALL = ['sneakerpivot', 'palmride', 'terracedoor', 'unboxing', 'launch', 'camptea', 'tealeaves', 'polostrike', 'goldgown', 'gallerywalk', 'podcast', 'lemonsalt']
+// pivot in the middle, then Palm ride, Terrace door and Sneaker reveal; the louder clips wait round the back.
+const WALL = ['sneakerpivot', 'palmride', 'terracedoor', 'sneakerreveal', 'launch', 'camptea', 'tealeaves', 'polostrike', 'goldgown', 'gallerywalk', 'podcast', 'lemonsalt']
   .map((id) => BY_ID[id])
   .filter((ex): ex is Example => !!ex && hasMedia(ex))
 
@@ -70,7 +70,7 @@ const CUE: Record<string, string[]> = {
   'product shot': ['sneakerpivot', 'tealeaves'],
   reel: ['palmride', 'polostrike'],
   story: ['terracedoor', 'goldgown'],
-  ad: ['unboxing', 'gallerywalk'],
+  ad: ['sneakerreveal', 'gallerywalk'],
   post: ['lemonsalt', 'camptea'],
   voiceover: ['launch', 'podcast'],
 }
@@ -92,13 +92,17 @@ const ICON_MUTED = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stro
 const ICON_SOUND = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.4 6.2h2.3L7.8 3.4v9.2L4.7 9.8H2.4z" fill="currentColor" stroke-linejoin="round"/><path d="M10.4 6c.8.8.8 3.2 0 4M12.6 4.2c1.6 1.7 1.6 5.9 0 7.6"/></svg>'
 
 // Still + (optional) clip. Clips never autoplay: they play on hover (mouse only) or when picked.
-// A voice has no picture: a charcoal card with still strokes, drawn from the file's 16 peaks.
+// A voice shows its cover (what it's about: the mic for Podcast intro, the bottle for Drop-day voiceover;
+// Fish, 12 Oct, ENG-1244) under a dark wash, with still strokes drawn from the file's 16 peaks on top.
+// No cover: a charcoal card with the strokes.
 function posterLayers(ex: Example, { clip = true } = {}): string {
   if (ex.type === 'Voice') {
     const i = EXAMPLES.indexOf(ex)
-    const pk = EXAMPLE_MEDIA[ex.id]?.peaks
+    const m = EXAMPLE_MEDIA[ex.id]
+    const pk = m?.peaks
     const h = (k: number) => 18 + Math.round((pk && pk.length === 16 ? pk[k] : Math.abs(Math.sin(k * 1.7 + i))) * 70)
-    return `<span class="poster voice" aria-hidden="true"></span><span class="wave" aria-hidden="true">${Array.from({ length: 16 }, (_, k) => `<b style="height:${h(k)}%"></b>`).join('')}</span>`
+    const cover = m?.poster ? `<img class="photo" src="${m.poster}" alt="" decoding="async" draggable="false">` : ''
+    return `${cover}<span class="poster voice${cover ? ' on-photo' : ''}" aria-hidden="true"></span><span class="wave" aria-hidden="true">${Array.from({ length: 16 }, (_, k) => `<b style="height:${h(k)}%"></b>`).join('')}</span>`
   }
   const m = EXAMPLE_MEDIA[ex.id]
   if (!m?.poster) return '<span class="poster" aria-hidden="true"></span>'
@@ -204,8 +208,9 @@ function audioPanel(id: StudioSlotId, slot: StudioSlot): string {
 
 // ── Use cases: the scroll-driven showcase (Fish, v24; four use cases from R3, 30 Sep) ──
 // Product launch · Cinematic vlogs · UGC videos · Commentaries. Wide outputs fill the card; the rest play
-// uncropped in a frame. A use case that speaks gets the speaker button (muted until pressed). A start-picture
-// recipe gets no "Use this recipe": "Needs a start picture" stands in its place.
+// uncropped in a frame. A use case that speaks gets the speaker button (muted until pressed). Every use case
+// offers "Use this recipe" (Fish, 12 Oct, ENG-1244); for a start-picture recipe the prompt chip then says
+// "needs a start picture", so the box still tells the truth.
 interface Feature extends UseCase {
   ex: Example
   cta: boolean
@@ -221,7 +226,7 @@ const FEATURES: Feature[] = USE_CASES.flatMap((u) => {
   return [{
     ...u,
     ex,
-    cta: !ex.fromPicture,
+    cta: true,
     clip: m?.clip ?? null,
     still: m?.poster ?? null,
     fit: m && m.w / m.h > 1.2 ? 'cover' : 'frame',

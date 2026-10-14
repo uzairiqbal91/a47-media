@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Tabs } from '@/components/ui/tabs'
-import { StudioIntro } from '@/components/creation/studio-intro'
+import { STARTER_COVER_RATIO, StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { TemplateCard } from '@/components/creation/template-card'
 import { CreationCard } from '@/components/creation/creation-card'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
@@ -84,14 +84,17 @@ export function NewDirectionImageStage({
       />
       <StagePanel value="creations">
         {creations.length === 0 ? (
-          <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-10 py-6">
-            <StudioIntro
-              as="h1"
-              title="Image Studio"
-              subtitle="Start with an idea, or make one your own."
-              illustrationSrc="/studio/image-studio-illustration.png"
-            />
-            <TemplateMasonry label="Starter templates" ratios={STARTER_TEMPLATES.map(item => item.width / item.height)} className="w-full">
+          <StudioEmptyState
+            studio="image"
+            title="Image Studio"
+            subtitle="Start with an idea, or make one your own."
+            action={
+              <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setTab('templates')}>
+                Browse all templates
+              </Button>
+            }
+          >
+            <StarterRow label="Starter templates">
               {STARTER_TEMPLATES.map((item) => (
                 <TemplateCard
                   key={item.id}
@@ -100,17 +103,14 @@ export function NewDirectionImageStage({
                   detail={item.prompt}
                   coverSrc={item.previewSrc}
                   templateId={item.id}
-                  aspectRatio={item.width / item.height}
+                  aspectRatio={STARTER_COVER_RATIO}
                   paused={paused || Boolean(preview)}
                   onOpen={() => setPreview(item)}
                   onRecreate={() => applyTemplate(item)}
                 />
               ))}
-            </TemplateMasonry>
-            <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setTab('templates')}>
-              Browse all templates
-            </Button>
-          </div>
+            </StarterRow>
+          </StudioEmptyState>
         ) : (
           <StageGrid label="Creations" compact={view === 'grid'} className={view === 'list' ? 'grid-cols-1' : undefined}>
             {creations.map((image) => (

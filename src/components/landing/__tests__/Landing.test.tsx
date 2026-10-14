@@ -18,7 +18,7 @@ import { LANDING_DRAFT_KEY } from '../landing-runtime'
 import { EXAMPLES, FAQS, STUDIO, USE_CASES } from '../landing-data'
 
 const title = (id: string) => EXAMPLES.find((e) => e.id === id)?.title
-const WALL_IDS = ['sneakerpivot', 'palmride', 'terracedoor', 'unboxing', 'launch', 'camptea', 'tealeaves', 'polostrike', 'goldgown', 'gallerywalk', 'podcast', 'lemonsalt']
+const WALL_IDS = ['sneakerpivot', 'palmride', 'terracedoor', 'sneakerreveal', 'launch', 'camptea', 'tealeaves', 'polostrike', 'goldgown', 'gallerywalk', 'podcast', 'lemonsalt']
 
 // jsdom doesn't implement media playback; the spy also shows when the page asks for sound.
 let play: MockInstance<HTMLMediaElement['play']>
@@ -71,10 +71,11 @@ describe('Landing — signed-out homepage', () => {
     expect(pills.map((b) => b.textContent)).toEqual(USE_CASES.map((u) => u.title))
     expect(pills[0]).toHaveAttribute('aria-current', 'true')
     expect(container.querySelector('#fsCount')).toHaveTextContent('01 / 04')
-    // Gold gown leads, and a start-picture recipe offers no one-click remake.
+    // Gold gown leads. Every use case offers the recipe, start-picture ones included (ENG-1244).
     expect(container.querySelector('.fs-layer.on .fs-cap')).toHaveTextContent('Gold gown · Made on Kling 3.0')
-    expect(container.querySelector('.fs-item.on .fs-need')).toHaveTextContent('Needs a start picture')
-    expect(container.querySelector('.fs-item.on .fs-cta')).toBeNull()
+    expect(container.querySelector('.fs-item.on .fs-cta')).toHaveTextContent('Use this recipe')
+    expect(container.querySelectorAll('#fsList .fs-cta')).toHaveLength(USE_CASES.length)
+    expect(container.querySelector('#fsList .fs-need')).toBeNull()
 
     expect(container.querySelectorAll('#qs details')).toHaveLength(FAQS.length)
   })

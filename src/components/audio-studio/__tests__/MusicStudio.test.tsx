@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PublicMusicGeneration } from '@/lib/ai/music-model'
@@ -194,4 +194,19 @@ it('restores supplied lyrics and full-track choices without generating', async (
   expect(screen.getByPlaceholderText('Mood, genre, instruments, and musical direction')).toHaveValue('Original song')
   expect(screen.getByRole('textbox', { name: /lyrics/i })).toHaveValue('Original lyrics')
   expect(fetcher).not.toHaveBeenCalled()
+})
+
+it('fills the panel from a starter track on the empty new-direction stage, without generating', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  render(<MusicStudio {...props} newDirection />)
+  const starters = screen.getByRole('list', { name: 'Starter tracks' })
+  expect(within(starters).getAllByRole('button')).toHaveLength(3)
+  await userEvent.click(screen.getByRole('button', { name: /Use the Red carpet brief/ }))
+  const brief = screen.getByRole('textbox', { name: /^Describe your music/ })
+  expect(brief).toHaveValue('Slow cinematic strings that build to a confident swell, for a fashion film.')
+  expect(screen.getByRole('radio', { name: 'Background music' })).toHaveAttribute('aria-checked', 'true')
+  expect(screen.getByRole('radio', { name: /Longer track/ })).toHaveAttribute('aria-checked', 'true')
+  await waitFor(() => expect(brief).toHaveFocus())
+  expect(fetcher).not.toHaveBeenCalledWith(expect.stringContaining('/api/v1/music'), expect.objectContaining({ method: 'POST' }))
 })

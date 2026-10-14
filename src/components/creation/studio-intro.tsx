@@ -8,8 +8,10 @@
  * Screen 05 follows it with three Starter template cards and "Browse all templates" (Button › Outline pill);
  * that composition is in CODE.md › Image studio.
  *
- * Assets: one illustration per studio. Image: public/studio/image-studio-illustration.png, cut from the
- * screenshots (stand-in; final art is README open question 6). Video / Audio: TBC (next batch).
+ * Assets: one illustration per studio, public/studio/{image,video,audio}-studio-illustration.png: 2× (240px
+ * tall) transparent PNGs exported from the illustration set (A47 folder:
+ * 04_Design/prototypes/media/step/studio-states-v1/, 1448 × 1086 RGBA). Re-export from there, never crop
+ * a screenshot (the old Image crop carried a black box, ENG-1244).
  */
 
 import { cn } from '@/lib/utils'

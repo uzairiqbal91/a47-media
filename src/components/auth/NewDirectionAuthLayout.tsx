@@ -8,8 +8,8 @@ import type { ReactNode } from 'react'
  *
  * Left (≥1024): the charcoal stage with a wall of real A47 outputs (decorative: aria-hidden, alt="";
  *   public/studio/outputs, from the landing's real examples: no stock, no brand-book photos) and one
- *   line of copy on a raised card. Right: the white form panel, logo top-left, "Need help?" top-right,
- *   form centred at 400 wide. Phone: the wall is hidden (phone layouts are ENG-879).
+ *   line of copy on a raised card. Right: the white form panel, logo top-left (no "Need help?" line:
+ *   Fish, 12 Oct, ENG-1244), form centred at 400 wide. Phone: the wall is hidden (phone layouts are ENG-879).
  */
 
 const WALL = [
@@ -40,16 +40,10 @@ export function NewDirectionAuthLayout({ children, tagline }: { children: ReactN
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between px-6 py-6 lg:px-12">
+        <header className="flex items-center px-6 py-6 lg:px-12">
           <Link href="/" className="rounded-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <Image src="/brand/a47-media-horizontal-two-tone.svg" alt="A47 Media" width={132} height={28} priority />
           </Link>
-          <p className="type-body-sm text-muted-foreground">
-            Need help?{' '}
-            <a href="mailto:shiwei@a47.ae" className="type-label-md text-primary underline-offset-4 hover:underline">
-              Contact us
-            </a>
-          </p>
         </header>
         <main className="flex flex-1 items-center justify-center px-6 pb-12 lg:px-12">
           <div className="w-full max-w-[400px]">{children}</div>

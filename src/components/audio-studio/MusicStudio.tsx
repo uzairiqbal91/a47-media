@@ -19,7 +19,9 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { Tabs } from '@/components/ui/tabs'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { StageHeader, StagePanel, SAVED_GRID_CLASS } from '@/components/creation/stage-header'
-import { StudioIntro } from '@/components/creation/studio-intro'
+import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
+import { MusicStarterCard } from '@/components/creation/audio-cards'
+import { MUSIC_STARTERS, type MusicStarter } from '@/lib/dashboard/music-starters'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { Segmented } from '@/components/creation/segmented'
 import { SavedAudioCard } from '@/components/creation/saved-audio-card'
@@ -59,6 +61,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [musicMetadata, setMusicMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const submitLock = useRef(false)
+  const briefRef = useRef<HTMLTextAreaElement>(null)
   const { download: downloadTrack, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
   const cost = musicCredits(length)
   const canGenerate = active && !submitting && !!brief.trim() && brief.trim().length <= 2000
@@ -77,6 +80,16 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     setLyricMode(prefill.lyricMode ?? 'generated')
     setProvidedLyrics(prefill.providedLyrics ?? '')
   }, [initialRecreation])
+
+  /** A starter fills the panel (type, length, brief) and puts the cursor in the brief. It never generates. */
+  const applyStarter = (starter: MusicStarter) => {
+    setTrackType(starter.trackType)
+    setLength(starter.length)
+    setBrief(starter.brief)
+    setLyricMode('generated')
+    setProvidedLyrics('')
+    requestAnimationFrame(() => briefRef.current?.focus())
+  }
 
   useEffect(() => {
     if (!active || !pendingIds) return
@@ -223,7 +236,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       </div>
       <label className="flex flex-col gap-2">
         <span className="type-label-md text-foreground">Describe your music</span>
-        <Textarea value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5} placeholder="Mood, genre, instruments, and musical direction" className={fieldClass} />
+        <Textarea ref={briefRef} value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5} placeholder="Mood, genre, instruments, and musical direction" className={fieldClass} />
         <span className="type-caption flex justify-between gap-3 text-muted-foreground">
           <a href="https://ai.google.dev/gemini-api/docs/lyria-prompt-guide" target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">Google’s Lyria prompt guide ↗</a>
           <span>{brief.length.toLocaleString()} / 2,000 characters</span>
@@ -249,9 +262,12 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     const stage = musicGallery(<Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
       <StageHeader tab="creations" count={generations.length} noun="track" templatesLabel={null} />
       <StagePanel value="creations">
-        {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center py-6">
-          <StudioIntro as="h1" title="Audio Studio" subtitle="Make a song or a background track, then download its MP3." />
-        </div> : <ul role="list" aria-label="Music creations" className={SAVED_GRID_CLASS}>
+        {generations.length === 0 ? <StudioEmptyState studio="audio" title="Audio Studio" subtitle="Make a song or a background track, then download its MP3.">
+          <StarterRow label="Starter tracks">
+            {MUSIC_STARTERS.map(starter => <MusicStarterCard key={starter.id} title={starter.title} coverSrc={starter.coverSrc}
+              tags={[starter.trackType === 'song' ? 'Song' : 'Background', starter.length === 'clip' ? '30 s' : 'Longer']} onUse={() => applyStarter(starter)} />)}
+          </StarterRow>
+        </StudioEmptyState> : <ul role="list" aria-label="Music creations" className={SAVED_GRID_CLASS}>
           {generations.map(generation => {
             const working = pending(generation)
             const deletable = generation.status === 'completed' || (generation.status === 'failed' && generation.creditsRefunded)

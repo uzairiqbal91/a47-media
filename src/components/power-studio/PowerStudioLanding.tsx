@@ -495,17 +495,10 @@ export function PowerStudioLanding({
               <h1 className="type-heading-md mt-2 text-stage-foreground">
                 Start from a template, or a blank canvas.
               </h1>
-              <p className="type-body-md mt-2 max-w-3xl text-stage-muted">
-                A template opens a canvas that’s already wired. Add your photos, then run each block. Nothing runs until you press Run.
-              </p>
             </div>
 
             <div>
-              <p className="type-body-sm text-stage-muted">
-                <span className="text-stage-foreground">Templates</span>
-                {' '}· Image and video. More are coming.
-              </p>
-              <TemplateMasonry label="Power Studio templates" ratios={TEMPLATES.map(template => template.ratio)} className="mt-4">
+              <TemplateMasonry label="Power Studio templates" ratios={TEMPLATES.map(template => template.ratio)}>
                 {TEMPLATES.map(template => (
                   <TemplateCard
                     key={template.id}

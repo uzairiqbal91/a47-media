@@ -25,7 +25,9 @@ describe('auth pages · Creator New Direction (look only)', () => {
     expect(screen.getByText(`Start creating with $${PLAN_WEEKLY_LIMIT_CENTS.free / 100} of free usage every week after you confirm your email.`)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toHaveClass('rounded-control')
     expect(screen.getByLabelText('Email address')).toHaveClass('rounded-control', 'border-input')
-    expect(screen.getByRole('link', { name: 'Contact us' })).toHaveAttribute('href', 'mailto:shiwei@a47.ae')
+    // ENG-1244: no "Need help? Contact us" in the header.
+    expect(screen.queryByRole('link', { name: 'Contact us' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Need help\?/)).not.toBeInTheDocument()
     // No magic link or saved-idea chip in this pass (look only, Fish 28 Sep).
     expect(screen.queryByRole('button', { name: /sign-in link/i })).not.toBeInTheDocument()
     // The eye toggle is reachable by keyboard in the new look.

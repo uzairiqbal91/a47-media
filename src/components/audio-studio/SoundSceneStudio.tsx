@@ -21,7 +21,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { Button } from '@/components/ui/button'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { StageGrid, StageHeader, StagePanel, SAVED_GRID_CLASS, type StageTab } from '@/components/creation/stage-header'
-import { StudioIntro } from '@/components/creation/studio-intro'
+import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { SliderRow } from '@/components/creation/slider-row'
 import { Segmented } from '@/components/creation/segmented'
@@ -418,11 +418,14 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     const stage = sceneGallery(<Tabs value={stageTab} onValueChange={value => setLibraryTab(value === 'templates' ? 'inspirations' : 'creations')} className="flex min-h-0 flex-1 flex-col">
       <StageHeader tab={stageTab} count={generations.length} noun="sound scene" templatesLabel="Inspirations" />
       <StagePanel value="creations">
-        {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-10 py-6">
-          <StudioIntro as="h1" title="Audio Studio" subtitle="Start with a sound. Pick a scene, or describe your own." />
-          <StageGrid label="Starter sounds">{soundCards(starterSounds)}</StageGrid>
-          <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>
-        </div> : <ul role="list" aria-label="Sound scene library" className={SAVED_GRID_CLASS}>
+        {generations.length === 0 ? <StudioEmptyState
+          studio="audio"
+          title="Audio Studio"
+          subtitle="Start with a sound. Pick a scene, or describe your own."
+          action={<Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
+        >
+          <StarterRow label="Starter sounds">{soundCards(starterSounds)}</StarterRow>
+        </StudioEmptyState> : <ul role="list" aria-label="Sound scene library" className={SAVED_GRID_CLASS}>
           {generations.map(scene => {
             const working = ['queued', 'generating', 'indeterminate'].includes(scene.status)
             const deletable = scene.status === 'completed' || (scene.status === 'failed' && scene.creditsRefunded)

@@ -22,6 +22,9 @@ describe('PowerStudioLanding', () => {
     render(<PowerStudioLanding />)
 
     expect(screen.getByRole('heading', { name: 'Start from a template, or a blank canvas.' })).toBeInTheDocument()
+    // ENG-1244: the headline stands alone, with no description or "More are coming" line under it.
+    expect(screen.queryByText(/already wired/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/More are coming/)).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Power Studio' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getAllByRole('button', { name: /^Open template:/ })).toHaveLength(3)
     expect(screen.queryByText(/s video/)).not.toBeInTheDocument()
