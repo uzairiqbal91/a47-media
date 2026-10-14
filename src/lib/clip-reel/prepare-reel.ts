@@ -165,7 +165,7 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
     text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 } },
     logo: params.branding.logo?.png ?? null,
     brandHeadingFont: params.branding.fontFamily,
-    // The style's top picture needs a checked story photo; a morning reel has none, so its box is dropped.
+    // The style's top picture needs a checked story photo; a morning reel has none, so the clip fills the page.
     still: null,
     clips: [{
       path: params.clipPath,

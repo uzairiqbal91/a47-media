@@ -27,7 +27,8 @@ vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: (url: string, init: RequestI
 
 import sharp from 'sharp'
 
-import { kenBurns, makeSlideshowFromCarousel, slideTimings, slideshowKitPage, slidesFromCarousel } from '../slideshow'
+import { kenBurns, makeSlideshowFromCarousel, slideTimings, slidesFromCarousel } from '../slideshow'
+import { fullFrameKitPage } from '../video-kit'
 import { videoPreset } from '../video-kit-presets'
 
 const CAROUSEL = {
@@ -146,7 +147,7 @@ describe('makeSlideshowFromCarousel', () => {
 
   it('ENG-1291 — a style with a top picture spot: the photo fills the whole page and the headline moves to its foot; one picture box is kept', () => {
     const a47 = videoPreset('a47_reel').pages.reel!
-    const page = slideshowKitPage(a47)
+    const page = fullFrameKitPage(a47)
     expect(page.still).toBeUndefined()
     expect(page.media?.box).toEqual({ x: 0, y: 0, width: 1, height: 1 })
     const headline = page.texts.find((t) => t.content === 'headline')!
@@ -156,7 +157,7 @@ describe('makeSlideshowFromCarousel', () => {
     // The logo sits high in the top spot: it stays where the style puts it.
     expect(page.logo).toEqual(a47.logo)
     const house = videoPreset('evolving_reel').pages.reel!
-    expect(slideshowKitPage(house)).toMatchObject({ media: house.media, still: undefined, texts: house.texts })
+    expect(fullFrameKitPage(house)).toMatchObject({ media: house.media, still: undefined, texts: house.texts })
   })
 
   it('ENG-1233 — a morning slideshow of a carousel with 1 real photo is not made (nothing rendered); one made by hand still is', async () => {

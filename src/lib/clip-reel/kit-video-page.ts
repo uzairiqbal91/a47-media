@@ -12,7 +12,7 @@ import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { SpokenWord } from './reel-subtitles'
 import { composeKitVideo, cropForBox, type KitClipSegment } from './compose-kit-page'
 import { renderKitPage, type KitPageText, type RenderKitPageResult } from './render-kit-page'
-import { VIDEO_CANVAS, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
+import { VIDEO_CANVAS, fullFrameKitPage, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
 
 /** A clip on disk, the part of it the page shows, and where it is clean (source pixels). */
 export interface KitVideoClip {
@@ -35,7 +35,7 @@ export interface KitVideoPageParams {
   text: KitPageText
   logo: Buffer | null
   brandHeadingFont?: string | null
-  /** The page's still photo (the A47 News reel's top picture); null drops its box. */
+  /** The page's still photo (the A47 News reel's top picture); null: the clip fills the whole page (ENG-1291). */
   still: Buffer | null
   clips: readonly KitVideoClip[]
   /**
@@ -58,7 +58,7 @@ export interface KitVideoPageParams {
 /** Draw, fill and compose one video page. Returns its length and the drawing's warnings. */
 export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ seconds: number; warnings: string[]; drawn: RenderKitPageResult }> {
   const drawn = await renderKitPage({
-    page: params.still ? params.page : { ...params.page, still: undefined },
+    page: params.still ? params.page : fullFrameKitPage(params.page),
     format: params.format,
     colours: params.colours,
     text: params.text,

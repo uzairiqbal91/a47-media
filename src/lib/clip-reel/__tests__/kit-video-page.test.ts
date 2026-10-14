@@ -14,7 +14,7 @@ import { renderKitVideoPage } from '../kit-video-page'
 
 const box = { x: 0, y: 600, width: 1080, height: 600 }
 const clip = (path: string, start: number, end: number) => ({ path, startSeconds: start, endSeconds: end, clean: { x: 0, y: 0, width: 1920, height: 1080 }, focus: { x: 960, y: 540 }, hasAudio: true })
-const base = { page: { still: { box: { x: 0, y: 0, width: 1, height: 0.3 } } } as never, format: 'reel' as const, colours: { accent: '#c00', ground: '#000', ink: '#fff' }, text: {} as never, logo: null, outPath: '/tmp/o.mp4', workDir: '/tmp', timeoutMs: () => 60_000 }
+const base = { page: { still: { box: { x: 0, y: 0, width: 1, height: 0.3 } }, media: { box: { x: 0, y: 0.3, width: 1, height: 0.7 } }, scrims: [], rules: [], texts: [] } as never, format: 'reel' as const, colours: { accent: '#c00', ground: '#000', ink: '#fff' }, text: {} as never, logo: null, outPath: '/tmp/o.mp4', workDir: '/tmp', timeoutMs: () => 60_000 }
 
 describe('renderKitVideoPage', () => {
   it('crops each clip into the video box, lays the words end to end, and keeps the still only with a photo', async () => {
@@ -28,8 +28,9 @@ describe('renderKitVideoPage', () => {
       subtitles: { kit: { show: true } as never, colours: {} as never, wordsFor: async (_c, i) => { heard = i === 2; return i === 1 ? null : words } },
     })
     expect(got).toMatchObject({ seconds: 12, warnings: ['w'] })
-    // No photo: the page is drawn without its still box.
+    // No photo: the page is drawn without its still box, and the clip fills the page (ENG-1291).
     expect(m.render.mock.calls[0][0].page.still).toBeUndefined()
+    expect(m.render.mock.calls[0][0].page.media.box).toEqual({ x: 0, y: 0, width: 1, height: 1 })
     const params = m.compose.mock.calls[0][0]
     expect(params.segments.map((s: { path: string; startSeconds: number; endSeconds: number }) => [s.path, s.startSeconds, s.endSeconds])).toEqual([['/a.mp4', 10, 16], ['/b.mp4', 0, 6], ['/c.mp4', 2, 4]])
     // The encode's time limit is read only after every clip's words are heard.
