@@ -130,6 +130,11 @@ export function portraitAccountCandidates(accountCount: number): number[] {
   return candidates.length > 0 ? candidates : [0]
 }
 
+/** Last day (exclusive, UTC) this position's written stop applies, or null when it has no end date. */
+export function accountStopUntil(index: number): string | null {
+  return ACCOUNT_STOPS[index]?.until ?? null
+}
+
 let loggedExpiredOriginalStop = false
 
 /** Written stop for this position. null means the account cannot take a new video. */
