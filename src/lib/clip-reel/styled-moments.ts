@@ -231,7 +231,22 @@ export async function pickStoryMoments(params: {
       params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
       if (completion.finishReason !== 'stop') { lastError = `the answer was cut short (${completion.finishReason ?? 'no reason'})`; continue }
       const reply = parseAIResponse(completion.content)
-      const moments = readMoments(reply, params.slides, params.seconds, await breaksFor(reply))
+      // Clean edges never cost a slide: if placing them on clean breaks leaves fewer moments than the
+      // model's own times, the model's times are used (staging, 15 Oct: 0 of 7 after cleaning).
+      const asked = readMoments(reply, params.slides, params.seconds)
+      const breaks = await breaksFor(reply)
+      const cleaned = breaks ? readMoments(reply, params.slides, params.seconds, breaks) : asked
+      if (cleaned.length < asked.length) {
+        console.warn('[styled-moments] clean edges lost moments; the model\'s times are kept', {
+          asked: asked.length, cleaned: cleaned.length, seconds: params.seconds, words: params.spoken?.length ?? 0, cuts: breaks?.cuts.length ?? 0,
+          sentences: breaks?.sentences.slice(0, 12).map((s) => [Math.round(s.start * 10) / 10, Math.round(s.end * 10) / 10]),
+          moments: asked.map((m) => [m.startSeconds, m.endSeconds]),
+        })
+      }
+      if (!asked.length) {
+        console.warn('[styled-moments] no moment read from the storyboard', { seconds: params.seconds, reply: completion.content.slice(0, 600) })
+      }
+      const moments = cleaned.length >= asked.length ? cleaned : asked
       if (moments.length > best.length) best = moments
       // The full count first; one short is accepted only once the re-ask is used (staging, 14 Oct: 6 of 7, never asked again).
       if (best.length >= params.slides || (attempt > 0 && best.length >= enoughMoments(params.slides))) return { moments: best }
