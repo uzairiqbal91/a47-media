@@ -59,7 +59,10 @@ export function applyPlanEdit(request: StyledRequest, edit: PlanEdit): Applied {
     const covered = kept.map((p) => (p.role !== 'cover' || p.kind === 'video' ? p
       : firstPhoto ? { ...p, kind: 'photo' as const, photo: firstPhoto, photoNote: undefined }
         : { ...p, kind: 'text' as const, photo: undefined, photoNote: 'No story has a checked photo, so the cover shows text.' }))
-    const freed = [page.clip, ...page.moreClips].filter((c): c is StyledClip => Boolean(c))
+    // ENG-1297 — a one-video carousel's slides share one kept file: a removed slide frees only a file
+    // no slide left (nor the request's whole video) still uses.
+    const stillUsed = new Set([...covered.flatMap((p) => [p.clip, ...p.moreClips]), request.moments?.base].filter((c): c is StyledClip => Boolean(c)).map((c) => c.storagePath))
+    const freed = [page.clip, ...page.moreClips].filter((c): c is StyledClip => Boolean(c) && !stillUsed.has(c!.storagePath))
     return { ok: true, request: withPages(covered), freed, rehunt: false }
   }
 

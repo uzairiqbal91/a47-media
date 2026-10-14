@@ -156,6 +156,9 @@ const planSchema = z.object({
   readyAt: z.string().optional(),
 })
 
+/** ENG-1297 — how many slides a one-video carousel may have (Andre, 14 Oct: 6–8 asked; 2–8 allowed). */
+export const STYLED_MOMENT_SLIDES = { min: 2, max: 8 } as const
+
 export const styledRequestSchema = z.object({
   version: z.literal(1),
   format: z.enum(STYLED_FORMATS),
@@ -171,6 +174,23 @@ export const styledRequestSchema = z.object({
    * story. Researched with the post pinned as its source (never a search for a paraphrase of it).
    */
   storyLink: z.string().optional(),
+  /**
+   * ENG-1297 (Andre, 14 Oct) — a carousel of `slides` slides from ONE video: every slide a different
+   * moment of it, in story order (the cover is the hook), no end card. The video is watched and kept
+   * once (`base`, the whole file); one storyboard call then picks the moments and writes the slides.
+   */
+  moments: z.object({
+    url: z.string(),
+    slides: z.number().int().min(STYLED_MOMENT_SLIDES.min).max(STYLED_MOMENT_SLIDES.max),
+    /** The post's own words, when it could be read (X, Threads): context for the storyboard. */
+    postText: z.string().optional(),
+    /** The whole video, watched and kept: every slide's clip is this file with its own window. */
+    base: styledClipSchema.optional(),
+    /** Where and when the video shows its own subtitles (ours are left off those slides). */
+    subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable() })).default([]),
+    /** The video's length in seconds. */
+    seconds: z.number().optional(),
+  }).optional(),
   subtitles: z.boolean().default(true),
   /** A style the operator named ("my Evolving style"), resolved by the planner; null = the brand default. */
   styleName: z.string().nullable().default(null),
@@ -212,8 +232,10 @@ export const styledRequestSchema = z.object({
 export type StyledRequest = z.infer<typeof styledRequestSchema>
 
 /** The most video pages a request could end with: the hold. A reel is one; a carousel its stories plus a cover. PURE. */
-export function heldVideoPages(format: (typeof STYLED_FORMATS)[number], stories: number): number {
+export function heldVideoPages(format: (typeof STYLED_FORMATS)[number], stories: number, momentSlides?: number): number {
   if (format === 'reel') return 1
+  // ENG-1297 — every slide of a one-video carousel is a clip (no end card).
+  if (momentSlides) return Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, momentSlides)
   return Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, Math.max(1, stories) + 1)
 }
 

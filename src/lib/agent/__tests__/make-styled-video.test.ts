@@ -241,3 +241,52 @@ describe('referenceLink — a misnamed reference', () => {
     expect(referenceLink(`make a reel about ${a} in the style of ${b}`, [a, b], a)).toBe(b)
   })
 })
+
+describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
+  const x = 'https://x.com/videoclaw/status/2100262282878202360'
+  function chat(message: string, earlier: Array<Record<string, unknown>> = []) {
+    return {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'eq', 'gte', 'order', 'limit', 'like', 'lt']) chain[name] = self
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-14T05:00:00Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: table === 'editorial_reels' ? earlier : [], error: null })
+        return chain
+      },
+    } as never
+  }
+  const dispatch = () => vi.fn(async () => ({ started: ['r'], failed: [] }))
+
+  it('the video in the message: every slide a clip of it, so a 7-slide carousel holds 7 pages (no end card)', async () => {
+    const result = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, post_url: x }, SCOPE, chat(`make a 7 slide video carousel from ${x}, each slide a different clip`), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(result.success).toBe(true)
+    expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 7 * 55 }))
+    const styled = m.inserted[0].styled as Record<string, unknown>
+    expect(styled).toMatchObject({ format: 'carousel', stories: [], pastedUrls: [x], moments: { url: x, slides: 7 }, hold: { videoPages: 7 } })
+    expect(styled.storyLink).toBeUndefined()
+    expect(styled.brief).toBeUndefined()
+  })
+
+  it('"make it longer" with no link: the link an earlier video of this chat was made from; never one nobody pasted', async () => {
+    const earlier = [{ source_post_url: x, styled: { pastedUrls: [x], storyLink: x } }]
+    const longer = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, post_url: x }, SCOPE, chat('make it longer', earlier), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(longer.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { moments: { url: x, slides: 7 }, pastedUrls: [x] } })
+    vi.clearAllMocks()
+    m.inserted = []
+    const guessed = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, post_url: 'https://x.com/someone/status/1' }, SCOPE, chat('make it longer', earlier), 'key-2', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(guessed).toMatchObject({ success: false, error: expect.stringMatching(/say which video/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('refused before charging: a reel, or a slide count out of range', async () => {
+    expect(await executeMakeStyledVideo({ slides_from_video: 7, post_url: x }, SCOPE, chat(x), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).toMatchObject({ success: false, error: expect.stringMatching(/format "carousel"/) })
+    expect(await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 9, post_url: x }, SCOPE, chat(x), 'key-3', 'conv-1', 'task-1', { dispatch: dispatch() })).toMatchObject({ success: false, error: expect.stringMatching(/2 to 8 slides/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+})

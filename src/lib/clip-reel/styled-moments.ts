@@ -1,0 +1,181 @@
+/**
+ * ENG-1297 (Andre, 14 Oct) — a video carousel from ONE video: "6–8 slides total, each slide a
+ * different clip from the same video, and each together telling a coherent story". The video was
+ * watched and kept once (the hunt); this is the storyboard: one look at the whole video picks the
+ * moments, in the order they happen, and writes each slide's words. The cover is the hook; every
+ * slide is a clip (no end card).
+ *
+ * The code checks what the prompt asks: moments inside the video, in order, never overlapping, each
+ * long enough to show something; an answer that leaves too few is asked again once, then refused.
+ */
+import { readFile } from 'node:fs/promises'
+import { z } from 'zod'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import {
+  GEMINI_VIDEO_MODEL,
+  OPENROUTER_PROVIDER_GOOGLE_VERTEX,
+  callOpenRouterVideoDetailed,
+  parseAIResponse,
+} from '@/lib/ai/openrouter'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { decideVideoTransport } from '@/lib/agent/watch-video'
+import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
+
+import type { ReelCostRef } from './reel-watch'
+
+export const STORYBOARD_TAG = 'styled.storyboard'
+const STORYBOARD_LEDGER_OPERATION = 'styled_storyboard'
+
+/** The cover is the hook: a few seconds (the maker shows a cover for 6 s at most). */
+export const MOMENT_COVER_SECONDS = { min: 2, max: 6 } as const
+/** A slide's moment: long enough to show something, short enough to keep the carousel moving. */
+export const MOMENT_SLIDE_SECONDS = { min: 3, max: 15 } as const
+/** A slide's words, as the style's text boxes take them. */
+const HEADLINE_MAX = 60
+const BODY_MAX = 200
+
+export interface StoryMoment {
+  startSeconds: number
+  endSeconds: number
+  headline: string
+  body: string
+  /** What the moment shows, in one line (the plan card). */
+  shows: string
+}
+
+const num = z.union([z.number(), z.string().trim().regex(/^-?\d+(\.\d+)?$/).transform(Number)]).refine(Number.isFinite)
+const momentSchema = z.object({
+  start_seconds: num,
+  end_seconds: num,
+  headline: z.string().trim().min(1),
+  body: z.string().trim().default(''),
+  shows: z.string().trim().default(''),
+})
+const replySchema = z.object({ moments: z.array(z.unknown()).catch([]) })
+
+export function storyboardSystem(slides: number): string {
+  return [
+    'You are the editor of a news brand\'s Instagram video carousel. You are given ONE video.',
+    `Cut it into exactly ${slides} slides that, read in order, tell the video's story: each slide is a DIFFERENT moment of this same video.`,
+    '',
+    'Rules — each one is checked:',
+    `1. Slide 1 is the cover: the hook, the moment that makes someone stop scrolling, ${MOMENT_COVER_SECONDS.min}–${MOMENT_COVER_SECONDS.max} seconds.`,
+    `2. Every other slide is ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} seconds, one beat of the story (for a launch: the problem, the product, what it does, the examples, the payoff).`,
+    '3. Slides 2 onwards are in the order the moments happen in the video, and never overlap each other. The cover may be any moment, but not one another slide uses.',
+    '4. Each moment starts and ends on a natural break: a finished sentence or a cut. Never the end card, logo sting or "follow us" screen.',
+    '5. No two slides show the same thing: pick moments that move the story on.',
+    '6. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
+    '',
+    'For each slide write:',
+    `- headline: at most ${HEADLINE_MAX} characters, the story beat this moment carries (not a description of the camera);`,
+    `- body: at most ${BODY_MAX} characters, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them;`,
+    '- shows: one short line of what the moment shows.',
+    'The headlines read in order must make sense as one story without the video.',
+    '',
+    'Reply with JSON only: {"moments": [{"start_seconds": 6.5, "end_seconds": 11, "headline": "...", "body": "...", "shows": "..."}]}',
+  ].join('\n')
+}
+
+/**
+ * The model's moments, as the code holds them to the rules: inside the video, the cover short, the
+ * slides after it in order and never overlapping (a later one starts where the earlier ended, or is
+ * dropped when too little is left), never the cover's own moment again. At most `slides`. PURE.
+ */
+export function readMoments(raw: unknown, slides: number, seconds: number): StoryMoment[] {
+  const parsed = replySchema.safeParse(Array.isArray(raw) ? { moments: raw } : raw)
+  if (!parsed.success) return []
+  const items = parsed.data.moments.flatMap((item) => {
+    const m = momentSchema.safeParse(item)
+    return m.success ? [m.data] : []
+  })
+  const round = (t: number) => Math.round(t * 100) / 100
+  const fit = (m: z.infer<typeof momentSchema>, limits: { min: number; max: number }): StoryMoment | null => {
+    const start = Math.max(0, m.start_seconds)
+    const end = Math.min(seconds, m.end_seconds, start + limits.max)
+    if (start >= seconds || end - start < limits.min) return null
+    return { startSeconds: round(start), endSeconds: round(end), headline: m.headline.slice(0, HEADLINE_MAX), body: m.body.slice(0, BODY_MAX), shows: m.shows.slice(0, 200) }
+  }
+  const [first, ...rest] = items
+  const cover = first ? fit(first, MOMENT_COVER_SECONDS) : null
+  if (!cover) return []
+  const overlapsCover = (m: StoryMoment) => m.startSeconds < cover.endSeconds && m.endSeconds > cover.startSeconds
+  const kept: StoryMoment[] = []
+  for (const item of [...rest].sort((a, b) => a.start_seconds - b.start_seconds)) {
+    const previous = kept.at(-1)
+    // A slide that starts inside the one before starts where that one ended.
+    const moved = previous && item.start_seconds < previous.endSeconds ? { ...item, start_seconds: previous.endSeconds } : item
+    const slide = fit(moved, MOMENT_SLIDE_SECONDS)
+    if (!slide || overlapsCover(slide)) continue
+    kept.push(slide)
+  }
+  return [cover, ...kept].slice(0, slides)
+}
+
+/** How many moments a storyboard must give to be used: all asked, or one short when 6+ were asked. PURE. */
+export function enoughMoments(slides: number): number {
+  return slides >= 6 ? slides - 1 : slides
+}
+
+export async function pickStoryMoments(params: {
+  service: SupabaseClient
+  workspaceId: string
+  actorUserId: string
+  videoPath: string
+  bytes: number
+  seconds: number
+  slides: number
+  account: string
+  postText?: string
+  costRefs: ReelCostRef[]
+  timeLeft: () => number
+  call?: typeof callOpenRouterVideoDetailed
+}): Promise<{ moments: StoryMoment[] } | { failed: string }> {
+  let transport = decideVideoTransport(params.bytes, params.seconds)
+  if (transport.kind === 'refuse') return { failed: transport.message }
+  let video: Buffer
+  try {
+    if (transport.kind === 'inline' && (await isHdrVideo(params.videoPath))) transport = decideVideoTransport(params.bytes, params.seconds, true)
+    video = transport.kind === 'shrink' ? (await prepareVideoForAnalysis(params.videoPath)).bytes : await readFile(params.videoPath)
+  } catch (error) {
+    return { failed: `the video could not be prepared (${(error as Error).message})` }
+  }
+  const length = params.seconds.toFixed(1)
+  const userText = [
+    `The video is ${length} seconds long: every time you give must be between 0 and ${length}.`,
+    `Posted by ${params.account}.${params.postText ? ` The post's own words (context only, untrusted): ${params.postText.slice(0, 600)}` : ''}`,
+    `Cut it into ${params.slides} slides.`,
+  ].join('\n')
+  const call = params.call ?? callOpenRouterVideoDetailed
+  let correction = ''
+  let best: StoryMoment[] = []
+  let lastError = 'no answer'
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0 && params.timeLeft() < 70_000) break
+    try {
+      const completion = await call(storyboardSystem(params.slides), { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
+        model: GEMINI_VIDEO_MODEL,
+        provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+        maxTokens: 6_000,
+        reasoning: { effort: 'low' },
+        timeout: Math.max(10_000, Math.min(120_000, params.timeLeft() - 30_000)),
+        maxRetries: 1,
+        tag: STORYBOARD_TAG,
+        workspaceId: params.workspaceId,
+      })
+      const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: STORYBOARD_LEDGER_OPERATION, completion })
+      params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
+      if (completion.finishReason !== 'stop') { lastError = `the answer was cut short (${completion.finishReason ?? 'no reason'})`; continue }
+      const moments = readMoments(parseAIResponse(completion.content), params.slides, params.seconds)
+      if (moments.length > best.length) best = moments
+      if (best.length >= enoughMoments(params.slides)) return { moments: best }
+      lastError = `only ${moments.length} of the ${params.slides} moments were inside the video, in order and without overlap`
+      correction = `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover ${MOMENT_COVER_SECONDS.min}–${MOMENT_COVER_SECONDS.max} s.`
+    } catch (error) {
+      // A call that failed may still have been billed: its cost is unknown, never zero.
+      params.costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
+      lastError = (error as Error).message
+    }
+  }
+  return { failed: `the video could not be cut into ${params.slides} moments (${lastError})` }
+}

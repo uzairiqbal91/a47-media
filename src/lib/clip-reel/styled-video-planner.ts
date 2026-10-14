@@ -15,7 +15,7 @@
  * once. The draft piece is not the finished video: the row's `content_output_id` stays empty until
  * the video exists, so a plan that is rejected or expires can still be refunded.
  */
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -40,6 +40,7 @@ import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { findCleanArea } from './styled-clean-area'
+import { pickStoryMoments } from './styled-moments'
 import { pickPastedPostPhoto, pickStoryPhoto } from './styled-photo'
 import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
 import { learnVideoKitFromLinks } from './video-kit-learn-links'
@@ -161,7 +162,7 @@ async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, re
  * Its one-off look from a reference goes too, unless someone saved it. Best effort.
  */
 export async function freePlanClips(service: SupabaseClient, request: StyledRequest): Promise<void> {
-  await freeClips(service, request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]).filter((c): c is StyledClip => Boolean(c)))
+  await freeClips(service, [...request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]), request.moments?.base].filter((c): c is StyledClip => Boolean(c)))
   if (request.referenceStyleId) {
     await service.from('brand_reel_styles').delete().eq('id', request.referenceStyleId).eq('origin', 'chat_reference').neq('status', 'confirmed').then(() => undefined, () => undefined)
   }
@@ -169,7 +170,13 @@ export async function freePlanClips(service: SupabaseClient, request: StyledRequ
 
 async function freeClips(service: SupabaseClient, clips: readonly StyledClip[]): Promise<void> {
   const { deleteVideoFromStorage } = await import('@/lib/storage/upload-video')
-  for (const clip of clips) await deleteVideoFromStorage(clip.storagePath, clip.storageProvider as never, service).catch(() => undefined)
+  // ENG-1297 — a one-video carousel's slides share one kept file: each file is deleted once.
+  const seen = new Set<string>()
+  for (const clip of clips) {
+    if (seen.has(clip.storagePath)) continue
+    seen.add(clip.storagePath)
+    await deleteVideoFromStorage(clip.storagePath, clip.storageProvider as never, service).catch(() => undefined)
+  }
 }
 
 /** Save the request and hand the row to its next step (or leave it waiting). */
@@ -345,6 +352,23 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
         ?? (request.styleName ? await styleRefByName(service, row.client_workspace_id, request.styleName, request.format) : null)
       const resolved = await resolveVideoKit(service, row.client_workspace_id, request.format, wanted)
       request = { ...request, styleRef: resolved.ref }
+    }
+
+    // ENG-1297 — slides from one video: no research and no writer. The hunt watches and keeps the
+    // video once; its storyboard picks the moments and writes the slides.
+    if (request.moments) {
+      const m = request.moments
+      const postText = await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
+      const handle = handleFromPostUrl(m.url) ?? ''
+      const slide = (role: 'cover' | 'inside'): StyledPage => ({ role, sources: [{ url: m.url, title: '', source_name: handle }], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } })
+      request = {
+        ...request,
+        moments: { ...m, ...(postText ? { postText } : {}) },
+        plan: { ...request.plan, status: 'hunting', pages: [slide('cover'), ...Array.from({ length: m.slides - 1 }, () => slide('inside'))] },
+      }
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId)
+      return
     }
 
     // A brief picks its stories first, in a slot of its own.
@@ -651,6 +675,10 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       allowYouTube: true,
     }
     const watch = deps.watch ?? watchCandidate
+    if (request.moments) {
+      await huntMoments({ service, row, request, ctx, watch, costRefs, fresh, timeLeft, deps })
+      return
+    }
     const pages = request.plan.pages.map((p) => ({ ...p }))
     // A clip is used once in a plan: two pages hunted side by side never both take the same video.
     const taken = new Set(pages.flatMap((p) => [p.clip, ...p.moreClips]).filter((c): c is StyledClip => Boolean(c)).map((c) => c.postUrl))
@@ -863,12 +891,98 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
   }
 }
 
+/** ENG-1297 — a storyboard needs this much of a slot: one look at the whole video, maybe asked again. */
+const STORYBOARD_NEEDS_MS = 130_000
+
+/**
+ * ENG-1297 — the hunt of a one-video carousel. Slot 1 watches the operator's video (their clip:
+ * judged as pasted) and keeps the WHOLE file; then, in this slot when there is time, else the next,
+ * the storyboard picks its moments. Every slide is that file with its own window; the plan is finished
+ * as any other. Never throws past its caller's catch: every way out saves, fails (refunded) or frees.
+ */
+async function huntMoments(p: {
+  service: SupabaseClient
+  row: StyledRow
+  request: StyledRequest
+  ctx: WatchContext
+  watch: typeof watchCandidate
+  costRefs: ReelCostRef[]
+  fresh: StyledClip[]
+  timeLeft: () => number
+  deps: Deps
+}): Promise<void> {
+  const { service, row, ctx, costRefs, fresh, timeLeft, deps } = p
+  let request = p.request
+  const m = request.moments!
+  let local: { path: string; bytes: number } | null = null
+  if (!m.base) {
+    const target = classifyReelSourceUrl(m.url)
+    if (!target.ok || target.platform === 'youtube' || !isReelPlatform(target.platform)) {
+      return failStyled(service, row, 'That link is not a video post the slides can be cut from (an Instagram, TikTok or X post).', costRefs, request)
+    }
+    const watched = await p.watch({ ...ctx, keepWhole: true }, { postUrl: m.url, account: handleFromPostUrl(m.url) ?? '', platform: target.platform, caption: '' }, null, true).catch(() => null)
+    if (!watched) return failStyled(service, row, `The video could not be used: ${ctx.reasons.slice(0, 2).join(' ') || 'it could not be watched.'}`, costRefs, request)
+    const seconds = watched.probed.durationSeconds
+    const workDir = await mkdtemp(join(tmpdir(), `styled-moments-${row.id.slice(0, 8)}-`))
+    ctx.workDirs.push(workDir)
+    // Where the picture is clean, looked at across the whole video (every slide is a different part of it).
+    const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: { startSeconds: 0, endSeconds: seconds }, costRefs, keepGraphics: true })
+    const base = asClip(watched, clean, undefined, true)
+    fresh.push(base)
+    const subtitles = ((watched.analysis as { subtitles?: TimedBand[] }).subtitles ?? []).map((band) => ({ from_seconds: band.from_seconds ?? null, to_seconds: band.to_seconds ?? null }))
+    request = { ...request, moments: { ...m, base, subtitles, seconds } }
+    local = { path: watched.local.path, bytes: (await stat(watched.local.path)).size }
+    if (timeLeft() < STORYBOARD_NEEDS_MS) {
+      // The storyboard gets a slot of its own: the kept video is on the row once this saves.
+      if (await saveAndQueue(service, row.id, request, costRefs, 'planning')) await deps.dispatchHunt?.(row.id)
+      else await freeClips(service, fresh)
+      return
+    }
+  }
+  const moments = request.moments!
+  const base = moments.base!
+  if (!local) {
+    const workDir = await mkdtemp(join(tmpdir(), `styled-moments-${row.id.slice(0, 8)}-`))
+    ctx.workDirs.push(workDir)
+    const { fetchKeptSource } = await import('./prepare-reel')
+    const got = await fetchKeptSource(service, { source_storage_path: base.storagePath, source_storage_provider: base.storageProvider as never, source_video_url: base.storageUrl ?? null }, join(workDir, 'whole.mp4')).catch(() => null)
+    if (!got) return failStyled(service, row, 'The kept video could not be read back to cut its slides. Try again in a minute.', costRefs, request)
+    local = { path: got.path, bytes: (await stat(got.path)).size }
+  }
+  const picked = await pickStoryMoments({
+    service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by,
+    videoPath: local.path, bytes: local.bytes, seconds: moments.seconds ?? base.window.endSeconds, slides: moments.slides,
+    account: base.account, ...(moments.postText ? { postText: moments.postText } : {}), costRefs, timeLeft,
+  })
+  if ('failed' in picked) return failStyled(service, row, `The video could not be cut into slides: ${picked.failed}.`, costRefs, request)
+  const { ownSubtitles: _whole, ...clip } = base
+  const template = request.plan.pages[0]
+  const pages: StyledPage[] = picked.moments.map((moment, i) => {
+    const window = { startSeconds: moment.startSeconds, endSeconds: moment.endSeconds }
+    return {
+      ...template,
+      role: i === 0 ? 'cover' : 'inside',
+      kind: 'video',
+      headline: moment.headline,
+      body: moment.body,
+      clipMoment: moment.shows,
+      // Their own subtitles in this moment: ours stay off this slide (ENG-1294).
+      clip: { ...clip, window, shows: moment.shows, ...(hasOwnSubtitles({ subtitles: moments.subtitles }, window) ? { ownSubtitles: true } : {}) },
+      moreClips: [],
+      alternates: [],
+      useClipOfPage: undefined,
+    }
+  })
+  await finishPlan(service, row, { ...request, plan: { ...request.plan, pages } }, costRefs, fresh, timeLeft)
+}
+
 /** Every page hunted: the cover takes a clip that exists, the draft piece is made, and the plan waits for a person. */
 async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = [], timeLeft: () => number = () => STEP_BUDGET_MS): Promise<boolean> {
   const pages = request.plan.pages.map((p) => ({ ...p }))
   const firstWithClip = pages.findIndex((p) => p.role !== 'cover' && p.clip)
   for (const [i, page] of pages.entries()) {
-    if (page.role !== 'cover') continue
+    // ENG-1297 — a one-video carousel's cover has a moment of its own.
+    if (page.role !== 'cover' || page.clip) continue
     pages[i] = firstWithClip >= 0 ? { ...page, kind: 'video', useClipOfPage: firstWithClip + 1 } : { ...page, kind: 'photo', useClipOfPage: undefined, clipNote: 'No story has a clip, so the cover is a photo.' }
   }
   if (request.format === 'reel' && !pages[0]?.clip) {

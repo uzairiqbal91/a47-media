@@ -14,7 +14,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
-import { STYLED_MAX_STORIES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
+import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
@@ -155,10 +155,21 @@ export async function executeMakeStyledVideo(
   } else {
     pastedUrls = turn && turnLinks.length ? await unusedTurnLinks(service, conversationId, turn.createdAt, turnLinks) : []
   }
+  // ENG-1297 — slides cut from ONE video: the link is this message's, or (a follow-up such as "make
+  // it longer") the one an earlier video of this conversation was made from — never one nobody pasted.
+  const slides = typeof args.slides_from_video === 'number' && Number.isFinite(args.slides_from_video) ? Math.floor(args.slides_from_video) : null
+  if (slides !== null) {
+    if (format !== 'carousel') return { success: false, error: 'Slides from one video are a video carousel: call make_reel with format "carousel".' }
+    if (slides < STYLED_MOMENT_SLIDES.min || slides > STYLED_MOMENT_SLIDES.max) return { success: false, error: `A carousel from one video has ${STYLED_MOMENT_SLIDES.min} to ${STYLED_MOMENT_SLIDES.max} slides.` }
+    const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
+    const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
+    if (!url) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (Instagram, TikTok or X), or pass in post_url the link an earlier video in this chat was made from.' }
+    pastedUrls = [url]
+  }
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
-  const storyLink = pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
-  if (storyLink) {
+  const storyLink = slides === null && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  if (storyLink || slides !== null) {
     stories = []
     brief = ''
   }
@@ -166,8 +177,8 @@ export async function executeMakeStyledVideo(
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
   }
   // A reel tells one story, also when it is picked from a brief (no research is paid for stories it drops).
-  const storyCount = format === 'reel' || storyLink ? 1 : stories.length || Math.max(1, Math.min(STYLED_MAX_STORIES, count ?? 5))
-  const videoPages = heldVideoPages(format, storyCount)
+  const storyCount = format === 'reel' || storyLink || slides !== null ? 1 : stories.length || Math.max(1, Math.min(STYLED_MAX_STORIES, count ?? 5))
+  const videoPages = heldVideoPages(format, storyCount, slides ?? undefined)
   const cents = styledVideoCents(videoPages)
 
   // Held BEFORE any vendor spend; settled down or refunded later, once.
@@ -189,6 +200,7 @@ export async function executeMakeStyledVideo(
     ...(brief && !stories.length ? { brief, storyCount } : {}),
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
+    ...(slides !== null ? { moments: { url: pastedUrls[0], slides, subtitles: [] } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),
@@ -241,4 +253,21 @@ export async function executeMakeStyledVideo(
       note: `${STYLED_PLANNING_NOTE}${from}${handed.started.length > 0 ? '' : ' (It starts within a couple of minutes.)'}`,
     },
   }
+}
+
+/**
+ * ENG-1297 — the link of a video already made in this conversation (a follow-up such as "make it
+ * longer" names no link of its own): it was the operator's, pasted earlier. Null when no earlier
+ * video of this conversation was made from it.
+ */
+async function earlierVideoLink(service: SupabaseClient, conversationId: string | null, offered: string): Promise<string | null> {
+  if (!conversationId) return null
+  const { data } = await service.from('editorial_reels').select('source_post_url, styled').eq('conversation_id', conversationId).limit(50)
+  const key = postKey(offered)
+  for (const row of (data ?? []) as Array<{ source_post_url?: string | null; styled?: { pastedUrls?: unknown; storyLink?: unknown } | null }>) {
+    const used = [row.source_post_url, row.styled?.storyLink, ...(Array.isArray(row.styled?.pastedUrls) ? row.styled.pastedUrls : [])]
+    const match = used.find((u): u is string => typeof u === 'string' && u !== '' && postKey(u) === key)
+    if (match) return match
+  }
+  return null
 }

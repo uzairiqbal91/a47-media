@@ -145,3 +145,24 @@ describe('a plan that stopped', () => {
     expect(t.content_outputs[0]).toMatchObject({ review_status: 'rejected', rejection_reason: 'It expired.', content: { plan_status: 'expired', plan_error: 'It expired.', plan_rev: 1 } })
   })
 })
+
+describe('ENG-1297 — a slide removed from a one-video carousel (review of #1686)', () => {
+  it('never frees the video file the other slides (and the whole-video record) still use', () => {
+    const shared = (start: number) => ({ ...clip(1), window: { startSeconds: start, endSeconds: start + 8 } })
+    const request = readStyledRequest({
+      version: 1, format: 'carousel', stories: [], hold: { videoPages: 3, cents: 165 }, draftPieceId: 'p1',
+      moments: { url: 'https://x.com/a/status/1', slides: 3, base: shared(0), subtitles: [] },
+      plan: { status: 'ready', pages: [
+        { role: 'cover', headline: 'Hook', kind: 'video', clip: shared(2) },
+        { role: 'inside', headline: 'Two', kind: 'video', clip: shared(10) },
+        { role: 'inside', headline: 'Three', kind: 'video', clip: shared(20) },
+      ] },
+    })!
+    const done = applyPlanEdit(request, { action: 'remove_page', index: 2 })
+    expect(done.ok && done.freed).toEqual([])
+    expect(done.ok && done.request.plan.pages).toHaveLength(2)
+    // A page with a file of its own still frees it.
+    const own = applyPlanEdit(plan(), { action: 'remove_page', index: 1 })
+    expect(own.ok && own.freed.map((c) => c.storagePath)).toEqual(['clips/1.mp4'])
+  })
+})

@@ -149,6 +149,8 @@ export interface WatchContext {
   timeLeft: () => number
   /** ENG-1272 — a YouTube clip may be downloaded (paid): only the style-matched video's hunt. */
   allowYouTube?: boolean
+  /** ENG-1297 — keep the whole video, not just around the watch's window: its slides use many moments. */
+  keepWhole?: boolean
 }
 
 /**
@@ -247,7 +249,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
   const keeping = await keepSource(service, reel.requested_by, keepName, acquired.path, {
     durationSeconds: probed.durationSeconds,
-    window,
+    window: ctx.keepWhole ? { ...window, startSeconds: 0, endSeconds: probed.durationSeconds } : window,
     budgetMs: () => timeLeft() - 15_000,
     onCompute: async (seconds) => {
       costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null }))

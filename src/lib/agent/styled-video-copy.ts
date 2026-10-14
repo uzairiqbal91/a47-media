@@ -17,4 +17,8 @@ export const STYLED_MAKE_REEL_DESCRIPTION =
   + 'stories named → brief and story_count. Subtitles are on wherever someone speaks unless the operator asked for none (subtitles false). '
   + 'A style the operator named ("my Evolving style") → style. A link to copy the look of ("following this reference <link>") → reference_url: '
   + 'the video is drawn in that look (it takes a minute or two longer), and when it is made its card offers "Save this look" to keep it. '
+  + 'SLIDES FROM ONE VIDEO: when the operator wants several slides or clips cut from ONE video ("a 7-slide carousel from this video, '
+  + 'each slide a different clip", or "make it longer" about a video carousel made in this chat) → format "carousel", slides_from_video '
+  + '(the number of slides, 2–8; for "longer" with no number, 7), and post_url: the video link (from their message, or the link the earlier '
+  + 'video in this chat was made from). Every slide is a different moment of that video, in story order, the cover its hook; no end card. '
   + 'There is no AI-generated video.'
