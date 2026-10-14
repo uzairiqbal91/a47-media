@@ -8,6 +8,8 @@ vi.mock('./ClientViewProvider', () => ({
   useClientView: () => ({ workspaceId: 'ws-1', workspaceName: 'Pandan Lane', canReview: true, refreshCounts: vi.fn() }),
 }))
 
+import { workbenchTitle } from '@/lib/workspace/workbench-title'
+import { approvalsDocumentTitle, approvalsPageTitle } from './approvals-page-title'
 import { ClientApprovals, itemTimeLine, type FeedItemLite } from './ClientApprovals'
 import { formatSlot } from './post-slot'
 
@@ -74,6 +76,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('approvals page titles', () => {
+  it('uses one name for the heading and the browser tab, and unknown tabs stay on waiting', () => {
+    expect(approvalsPageTitle(null)).toBe('Awaiting your approval')
+    expect(approvalsPageTitle('changes')).toBe('Changes requested')
+    expect(approvalsPageTitle('approved')).toBe('Approved')
+    expect(approvalsPageTitle('nope')).toBe('Awaiting your approval')
+    expect(approvalsPageTitle(['approved', 'changes'])).toBe('Approved')
+    expect(approvalsDocumentTitle('changes')).toBe(workbenchTitle('Changes requested'))
+    expect(approvalsDocumentTitle('approved')).toBe(workbenchTitle('Approved'))
+    expect(approvalsDocumentTitle(null)).toBe(workbenchTitle('Awaiting your approval'))
+  })
+})
+
 describe('ClientApprovals', () => {
   it('shows the three tabs with counts, 50+ when there are more', async () => {
     routes({
@@ -84,6 +99,7 @@ describe('ClientApprovals', () => {
     render(<ClientApprovals />)
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Awaiting your approval')
+    expect(document.title).toBe(approvalsDocumentTitle('waiting'))
     await waitFor(() => expect(tab(/^Waiting/)).toHaveTextContent(/·\s2$/))
     expect(tab(/^Changes requested/)).toHaveTextContent(/·\s1$/)
     expect(tab(/^Changes requested/)).toHaveTextContent('Changes') // phone label
@@ -143,6 +159,7 @@ describe('ClientApprovals', () => {
     })
     render(<ClientApprovals />)
     await screen.findByRole('link', { name: 'Review: Cans are here' })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Awaiting your approval')
 
     fireEvent.click(tab(/^Changes requested/))
     expect(routerReplace).toHaveBeenCalledWith('/w/ws-1/approvals?tab=changes', { scroll: false })
@@ -150,12 +167,31 @@ describe('ClientApprovals', () => {
     const row = viewLink.closest('li') as HTMLElement
     expect(within(row).getByText('Changes requested')).toBeInTheDocument()
     expect(within(row).getByText('You asked Wed 7 Oct')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Changes requested')
+    expect(document.title).toBe(approvalsDocumentTitle('changes'))
 
     fireEvent.keyDown(tab(/^Changes requested/), { key: 'ArrowRight' })
     expect(await screen.findByRole('link', { name: 'View: Approved one' })).toBeInTheDocument()
     expect(screen.getByText('Approved Wed 7 Oct')).toBeInTheDocument()
     expect(screen.getByText('Scheduled')).toBeInTheDocument()
     expect(tab(/^Approved/)).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Approved')
+    expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Awaiting your approval')
+    expect(document.title).toBe(approvalsDocumentTitle('approved'))
+  })
+
+  it('opens a deep link on that tab title', async () => {
+    routerReplace('/w/ws-1/approvals?tab=changes')
+    routes({
+      pending_review: { items: [item()] },
+      rejected: { items: [item({ id: 'p3', title: 'Reworked', reviewStatus: 'rejected' })] },
+      approved: { items: [] },
+    })
+    render(<ClientApprovals />)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Changes requested')
+    expect(document.title).toBe(approvalsDocumentTitle('changes'))
+    expect(tab(/^Changes requested/)).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByRole('link', { name: 'View: Reworked' })).toBeInTheDocument()
   })
 
   it('shows the caught-up state when nothing is waiting', async () => {
