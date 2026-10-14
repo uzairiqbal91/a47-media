@@ -507,10 +507,13 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         const is429 = message.includes('429')
 
         if (is429) {
-          const holdsPortrait = portraitAssetIds(opts).length > 0 || opts.virtualPortraitRelease === 'pending'
+          // A 1080p final can only run on the account that holds its draft.
+          const keepAccount = draftRole === 'final'
+            || portraitAssetIds(opts).length > 0
+            || opts.virtualPortraitRelease === 'pending'
           await client
             .from('ai_video_generations')
-            .update({ status: 'pending', account_index: holdsPortrait ? accountIndex : null })
+            .update({ status: 'pending', account_index: keepAccount ? accountIndex : null })
             .eq('id', row.id)
           accountCounts.set(accountIndex, Infinity)
           result.skipped++

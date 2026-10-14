@@ -90,6 +90,17 @@ describe('account stops', () => {
     })).toBe(0)
   })
 
+  it('keeps a pinned 1080p on its account even when position 0 has room', () => {
+    const counts = new Map([[0, 0], [1, 3]])
+    expect(accountForSeedanceJob({
+      counts,
+      hasPortrait: false,
+      pinnedAccount: 1,
+      now: beforeStopEnds,
+    })).toBe(1)
+    expect(pickFillFirstAccount(counts, { only: [1], now: beforeStopEnds })).toBe(1)
+  })
+
   it('keeps a portrait that already exists on position 1 there, even when position 0 has room', () => {
     const counts = new Map([[0, 0], [1, 4]])
     expect(accountForSeedanceJob({
