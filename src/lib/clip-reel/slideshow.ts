@@ -324,14 +324,11 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
 /** ENG-1291 — each photo as a finished 9:16 page of the brand's reel style (JPEG paths); null when the style has no picture box. */
 async function drawKitSlides(service: SupabaseClient, workspaceId: string, brandName: string, branding: ReelBranding, photos: readonly string[], captions: readonly string[], workDir: string): Promise<string[] | null> {
   // Loaded only here: the page renderer is heavy, and every other slideshow never needs it.
-  const [{ composeKitStill }, { renderKitPage }, { VIDEO_CANVAS, kitPageFor }, { resolveVideoKit }] = await Promise.all([
+  const [{ composeKitStill }, { renderKitPage }, { VIDEO_CANVAS, fullFrameKitPage, kitPageFor }, { resolveVideoKit }] = await Promise.all([
     import('./compose-kit-page'), import('./render-kit-page'), import('./video-kit'), import('./video-kit-store'),
   ])
   const { kit } = await resolveVideoKit(service, workspaceId, 'reel', null)
-  // A style with a top picture spot (the A47 News reel: the photo behind the headline, the video
-  // below) shows the slide's photo there; otherwise the photo fills the main picture box.
-  const base = kitPageFor(kit, 'reel')
-  const page = base.still ? { ...base, media: base.still, still: undefined } : { ...base, still: undefined }
+  const page = fullFrameKitPage(kitPageFor(kit, 'reel'))
   if (!page.media) return null
   const colours = { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex }
   const frames: string[] = []

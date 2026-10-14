@@ -13,7 +13,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { MIN_IMAGE_MATCH_SCORE, type CarouselImageCandidate, type CarouselImageMatchResult, type CarouselImageMatchSlide } from '@/lib/content/carousel-image-matcher'
+import { MIN_IMAGE_MATCH_SCORE, matchCarouselImages, type CarouselImageCandidate, type CarouselImageMatchResult, type CarouselImageMatchSlide } from '@/lib/content/carousel-image-matcher'
 import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandidate } from '@/lib/content/carousel-photo-desk'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
 import { deriveCarouselSubjectRequirements } from '@/lib/content/carousel-subject-requirement'
@@ -27,7 +27,25 @@ const MAX_CANDIDATES = 5
 
 export type PickedPhoto = { photo: StyledPhoto } | { photo: null; reason: string }
 
-type Deps = { desk?: typeof runPhotoDeskSearch; resolveSources?: typeof resolveSourceImageUrls }
+type PostRead = { signal?: AbortSignal; sink?: { service: SupabaseClient; workspaceId: string; actorUserId: string } }
+type Deps = { desk?: typeof runPhotoDeskSearch; resolveSources?: typeof resolveSourceImageUrls; match?: typeof matchCarouselImages; postImages?: (url: string, read: PostRead) => Promise<string[]> }
+
+const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[^/]+\/status\/\d+/i
+
+/**
+ * The images a pasted post shows, best first: an X post's own photos, else its video's first frame or
+ * its card (X pages give no og:image to a plain fetch; staging, 14 Oct); any other link, its page photo.
+ */
+async function postImagesOf(url: string, how: PostRead): Promise<string[]> {
+  if (X_POST.test(url)) {
+    // Loaded here: the planner that imports this file must stay importable from anywhere.
+    const { fetchXPost } = await import('@/lib/ai/x-post')
+    // A paid fallback read is recorded on the workspace's ledger and stops when the page's time is up.
+    const read = await fetchXPost(url, { allowMediaOnly: true, ...how })
+    return read.ok ? [...read.post.photos, ...read.post.otherPictures] : []
+  }
+  return (await resolveSourceImageUrls([{ url }], 1)).map((found) => found.imageUrl)
+}
 
 /** A style's photo box: a wide panel on a 1080-wide page (what size and sharpness are checked at). */
 const PHOTO_WINDOW = { width: 1080, height: 720 }
@@ -91,6 +109,8 @@ export async function pickStoryPhoto(params: {
     requirements,
     sourceOutlets: Array.from(new Set(params.sources.map((s) => hostOf(s.url)).filter(Boolean))),
     largestWindow: PHOTO_WINDOW,
+    // Andre, 14 Oct: a product or company story may show the product's own logo, screenshots or images.
+    ownMaterial: true,
     webIdPrefix: 'web-',
     isOperatorCandidate: () => false,
     // The web and the libraries are searched only when the story's own photos pass no check.
@@ -125,4 +145,22 @@ export async function pickStoryPhoto(params: {
       shows: (analysis.get(best.candidateId)?.visualSummary ?? '').slice(0, 300),
     },
   }
+}
+
+/**
+ * ENG-1294 (Andre, 14 Oct) — the post the operator pasted as the story: its own image (the picture the
+ * platform shows for it) is the page's photo, without the relevance and "is it a photograph" checks
+ * that refused the Videoclaw logo one run in two. Still refused when it is unsafe or carries a mark;
+ * the post's own name printed on it is not a mark. Null: no usable image, or refused (the desk runs).
+ */
+export async function pickPastedPostPhoto(params: { postUrl: string; headline: string; body: string } & PostRead & { deps?: Deps }): Promise<StyledPhoto | null> {
+  const read = { ...(params.signal ? { signal: params.signal } : {}), ...(params.sink ? { sink: params.sink } : {}) }
+  const imageUrl = (await (params.deps?.postImages ?? postImagesOf)(params.postUrl, read).catch(() => [] as string[])).find((u) => /^https:\/\//i.test(u))
+  if (!imageUrl) return null
+  // No outlet name on the candidate: the account's own name printed on its image is not a watermark.
+  const slide = { position: 1, headline: params.headline, body: params.body }
+  const match = await (params.deps?.match ?? matchCarouselImages)([slide], [{ id: 'post', imageUrl, sourceUrl: params.postUrl }], [], { ownMaterial: true }).catch(() => null)
+  const analysis = match?.status === 'matched' ? match.analyses.find((a) => a.candidateId === 'post') : undefined
+  if (!analysis || analysis.unsafe || analysis.watermarked) return null
+  return { url: imageUrl, sourceUrl: params.postUrl, shows: analysis.visualSummary.slice(0, 300) }
 }

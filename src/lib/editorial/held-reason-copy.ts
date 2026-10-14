@@ -160,6 +160,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'the weekly usage is used up, so it waits until usage is back',
     phrase: 'the weekly usage was used up',
   },
+  // ENG-1292 — never re-dispatched by the sweep; the team resolves the stuck agent task.
+  [HELD_REASONS.agentTaskNeedsAttention]: {
+    card: 'Held: making this piece could not start, and our team has been alerted to look at it. It will not go out until then.',
+    note: 'making it could not start, so it waits for our team',
+    phrase: 'making them could not start, so they waited for our team',
+  },
 }
 
 /**

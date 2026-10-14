@@ -88,12 +88,13 @@ vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getAccountCount: vi.fn(() => 1),
   portraitAccountCandidates: vi.fn(() => [0]),
   accountForSeedanceJob: vi.fn(() => 0),
-  pickLeastLoadedAccount: vi.fn(() => 0),
+  pickFillFirstAccount: vi.fn(() => 0),
   getKeyForAccount: vi.fn(() => 'bp-key'),
   getMaxGlobalConcurrent: vi.fn(() => 200),
 }))
 
 import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
+import { getKeyForAccount, pickFillFirstAccount } from '@/lib/ai/byteplus-accounts'
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
 import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
 
@@ -342,6 +343,42 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
       expect.objectContaining({ safetyIdentifier: '123e4567e89b12d3a456426614174000' }),
       'bp-key',
     )
+  })
+
+  // ENG-1263: BytePlus keeps a draft on the account that made it.
+  const finalRow = (id: string) => ({
+    ...seedanceRow(id),
+    model: 'seedance-2-5',
+    seedance_draft_role: 'final',
+    seedance_draft_task_id: 'cgt-preview-1',
+    account_index: 1,
+    options: { duration: 5, resolution: '1080p', ratio: '16:9' },
+  })
+
+  it('sends a draft final on the account that made its preview', async () => {
+    vi.mocked(pickFillFirstAccount).mockImplementationOnce((_counts, options) => options?.only?.[0] ?? 0)
+    vi.mocked(getKeyForAccount).mockImplementation(index => (index === 1 ? 'bp-key-1' : 'bp-key'))
+    submitSeedance25DraftFinal.mockResolvedValue('final-task-1')
+    const { client, updates } = makeClient({ pending: [finalRow('final-acct')] })
+
+    await drainPendingJobs(client)
+
+    expect(vi.mocked(pickFillFirstAccount).mock.lastCall?.[1]).toEqual({ only: [1] })
+    expect(submitSeedance25DraftFinal.mock.calls[0][3]).toBe('bp-key-1')
+    expect(updates[0].payload).toMatchObject({ status: 'processing', account_index: 1 })
+    vi.mocked(getKeyForAccount).mockImplementation(() => 'bp-key')
+  })
+
+  it('keeps a draft final on its account when BytePlus is busy', async () => {
+    vi.mocked(pickFillFirstAccount).mockImplementationOnce((_counts, options) => options?.only?.[0] ?? 0)
+    submitSeedance25DraftFinal.mockRejectedValue(new Error('Seedance 2.5 draft final failed: 429 busy'))
+    const { client, updates } = makeClient({ pending: [finalRow('final-busy')] })
+
+    const result = await drainPendingJobs(client)
+
+    expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+    expect(updates.at(-1)?.payload).toEqual({ status: 'pending', account_index: 1 })
+    expect(refundVideoCredits).not.toHaveBeenCalled()
   })
 
   it('does not submit a Kling row when Kling is at its cap, even with BytePlus idle', async () => {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { studioPublicObjectUrl } from '@/lib/storage/studio-signed-playback'
+import { copyOwnVideoToUploads } from '@/lib/ai/copy-own-video-reference'
+import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
@@ -59,7 +60,23 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
-    const { fileSize, contentType } = body as Record<string, unknown>
+    const { fileSize, contentType, sourceVideoId } = body as Record<string, unknown>
+
+    // ENG-1245: a clip made on the board, copied into uploads so it can be a reference video.
+    if (typeof sourceVideoId === 'string') {
+      const serviceClient = await createServiceClient()
+      const copied = await copyOwnVideoToUploads({
+        supabase,
+        service: serviceClient,
+        userId: user.id,
+        generationId: sourceVideoId,
+      })
+      if (!copied.ok) return NextResponse.json({ error: copied.error }, { status: copied.status })
+      return NextResponse.json({
+        url: await studioSignedResponseUrl(serviceClient, BUCKET, copied.path, VIDEO_SIGNED_TTL_SECONDS),
+        durationSec: copied.durationSec,
+      })
+    }
 
     if (!contentType || typeof contentType !== 'string' || !ALLOWED_VIDEO_TYPES.includes(contentType)) {
       return NextResponse.json({ error: 'File must be MP4 or MOV' }, { status: 400 })

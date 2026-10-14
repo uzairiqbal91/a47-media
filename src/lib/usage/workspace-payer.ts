@@ -39,13 +39,16 @@ export interface WorkspaceBilling {
   /** The client account that pays for this workspace (picked, or a personal workspace's owner). */
   billingPublisherId: string | null
   /**
-   * Who `deduct_credits` is called against: the client; or, when A47 pays, the staff member who
-   * started the work (never decremented — the cost stays on the ledger); or null (nothing to charge).
+   * Who `deduct_credits` is called against: the client; or, when A47 pays, the person who started
+   * the work if they have unlimited usage (never decremented — the cost stays on their ledger); or
+   * null (nothing to charge). A47-paid work never touches a limited person's usage.
    */
   chargeTo: string | null
   /** The acting human, when there is one. */
   actorUserId: string | null
   actorIsStaff: boolean
+  /** The acting human has `publishers.unlimited_usage` (separate from staff since 14 Oct 2026). */
+  actorHasUnlimitedUsage: boolean
 }
 
 export class WorkspaceBillingLookupError extends Error {
@@ -72,7 +75,10 @@ export function staffConfirmedTurnKey(taskId: string): string {
   return `a47-confirm:turn:${taskId}`
 }
 
-/** Pure: who pays, from the workspace row and who among the people involved is staff. */
+/**
+ * Pure: who pays, from the workspace row and who among the people involved is staff (admin) and
+ * who has unlimited usage. Leaving `unlimitedIds` out means nobody does: A47-paid work charges no one.
+ */
 export function decideWorkspaceBilling(
   row: WorkspaceBillingRow,
   staffIds: ReadonlySet<string>,
@@ -83,17 +89,19 @@ export function decideWorkspaceBilling(
    * automation runs as its owner).
    */
   staffConfirmedRun = false,
+  unlimitedIds: ReadonlySet<string> = new Set(),
 ): WorkspaceBilling {
   const actorIsStaff = actorUserId ? staffIds.has(actorUserId) : false
+  const actorHasUnlimitedUsage = actorUserId ? unlimitedIds.has(actorUserId) : false
   const ownerIsStaff = staffIds.has(row.created_by)
-  const base = { workspaceId: row.id, actorUserId, actorIsStaff }
+  const base = { workspaceId: row.id, actorUserId, actorIsStaff, actorHasUnlimitedUsage }
 
   const a47 = (reason: A47PaysReason, billingPublisherId: string | null): WorkspaceBilling => ({
     ...base,
     paidBy: 'a47',
     a47Reason: reason,
     billingPublisherId,
-    chargeTo: actorIsStaff ? actorUserId : null,
+    chargeTo: actorHasUnlimitedUsage ? actorUserId : null,
   })
   const client = (publisherId: string): WorkspaceBilling => ({
     ...base,
@@ -124,7 +132,7 @@ export function decideWorkspaceBilling(
 
 /**
  * The same workspace, with A47 paying for this one action (the free first brand setup, or staff
- * choosing "run anyway on A47"). The client is not charged; a staff actor's ledger keeps the cost.
+ * choosing "run anyway on A47"). The client is not charged; an unlimited actor's ledger keeps the cost.
  */
 export function asA47Paid(billing: WorkspaceBilling, reason: A47PaysReason): WorkspaceBilling {
   if (billing.paidBy === 'a47') return billing
@@ -132,7 +140,7 @@ export function asA47Paid(billing: WorkspaceBilling, reason: A47PaysReason): Wor
     ...billing,
     paidBy: 'a47',
     a47Reason: reason,
-    chargeTo: billing.actorIsStaff ? billing.actorUserId : null,
+    chargeTo: billing.actorHasUnlimitedUsage ? billing.actorUserId : null,
   }
 }
 
@@ -161,6 +169,22 @@ export async function loadStaffIds(
   return new Set(((data ?? []) as Array<{ id: string; is_staff: boolean | null }>).filter((r) => r.is_staff === true).map((r) => r.id))
 }
 
+/** Staff (admin) and unlimited-usage people among `ids`, in one read. */
+export async function loadStaffAndUnlimitedIds(
+  service: SupabaseClient,
+  ids: ReadonlyArray<string | null | undefined>,
+): Promise<{ staff: Set<string>; unlimited: Set<string> }> {
+  const unique = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+  if (unique.length === 0) return { staff: new Set(), unlimited: new Set() }
+  const { data, error } = await service.from('publishers').select('id, is_staff, unlimited_usage').in('id', unique)
+  if (error) throw new WorkspaceBillingLookupError(`Staff lookup failed: ${error.message}`)
+  const rows = (data ?? []) as Array<{ id: string; is_staff: boolean | null; unlimited_usage: boolean | null }>
+  return {
+    staff: new Set(rows.filter((r) => r.is_staff === true).map((r) => r.id)),
+    unlimited: new Set(rows.filter((r) => r.unlimited_usage === true).map((r) => r.id)),
+  }
+}
+
 async function hasStaffConfirmation(service: SupabaseClient, workspaceId: string, taskId: string): Promise<boolean> {
   const { data, error } = await service
     .from('workspace_usage_events')
@@ -179,7 +203,7 @@ export async function resolveWorkspaceBilling(
 ): Promise<WorkspaceBilling> {
   const row = await loadWorkspaceBillingRow(service, input.workspaceId)
   const actor = input.actorUserId ?? null
-  const staffIds = await loadStaffIds(service, [row.created_by, row.billing_publisher_id, actor])
+  const people = await loadStaffAndUnlimitedIds(service, [row.created_by, row.billing_publisher_id, actor])
   const confirmed = input.taskId ? await hasStaffConfirmation(service, row.id, input.taskId) : false
-  return decideWorkspaceBilling(row, staffIds, actor, confirmed)
+  return decideWorkspaceBilling(row, people.staff, actor, confirmed, people.unlimited)
 }

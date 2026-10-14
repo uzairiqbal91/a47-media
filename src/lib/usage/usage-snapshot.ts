@@ -14,6 +14,10 @@ export interface UsageSnapshot {
   /** ISO time the weekly allowance resets. */
   resetsAt: string | null
   extraCents: number
+  /**
+   * Never blocked or charged: `publishers.unlimited_usage` (usage_summary's `is_staff` column). Since
+   * 14 Oct 2026 this is NOT every staff member — admin access is separate.
+   */
   isStaff: boolean
   /**
    * ENG-1142 (b): whether the account's email is confirmed, when the server knows. Plan 'none'

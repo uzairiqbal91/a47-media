@@ -349,7 +349,28 @@ describe('readMonidWallet (ENG-1159)', () => {
     else process.env.MONID_LAST_TOPUP_AT = originalTopupAt
   })
 
-  it('reads balance.value and scores remaining against the last Stripe top-up', async () => {
+  const provenBalance = {
+    balance: { value: 2.85, currency: 'USD' },
+    held: { value: 0.10, currency: 'USD' },
+  }
+
+  it('reads balance.value from the proven 200 (held is extra, not remaining)', async () => {
+    process.env.MONID_API_KEY = 'monid-key'
+    delete process.env.MONID_LAST_TOPUP_USD
+    delete process.env.MONID_LAST_TOPUP_AT
+    const read = await readMonidWallet(async (url, headers) => {
+      expect(headers.Authorization).toBe('Bearer monid-key')
+      if (url.endsWith('/v1/wallet/balance')) {
+        expect(url).toBe('https://api.monid.ai/v1/wallet/balance')
+        return { status: 200, json: provenBalance }
+      }
+      return { status: 404, json: { code: 404, message: 'Not found' } }
+    })
+    expect(read).toMatchObject({ ok: true, provider: 'monid', remaining: 2.85, lastTopup: null, dailyBurn: null })
+    expect(evaluatePrepaid({ remaining: 2.85, lastTopup: null, dailyBurn: null }).level).toBe('ok')
+  })
+
+  it('reads a string balance.value and scores remaining against the last Stripe top-up', async () => {
     process.env.MONID_API_KEY = 'monid-key'
     delete process.env.MONID_LAST_TOPUP_USD
     delete process.env.MONID_LAST_TOPUP_AT
@@ -358,7 +379,7 @@ describe('readMonidWallet (ENG-1159)', () => {
       expect(headers['X-Monid-Client']).toBe('a47-newsroom')
       if (url.endsWith('/v1/wallet/balance')) {
         expect(url).toBe('https://api.monid.ai/v1/wallet/balance')
-        return { status: 200, json: { balance: { value: 2, currency: 'USD' } } }
+        return { status: 200, json: { balance: { value: '2', currency: 'USD' }, held: { value: '0.10', currency: 'USD' } } }
       }
       expect(url).toBe('https://api.monid.ai/v1/wallet/activities?limit=25')
       return {
@@ -373,6 +394,36 @@ describe('readMonidWallet (ENG-1159)', () => {
     expect((read as { dailyBurn: number }).dailyBurn).toBeCloseTo(0.2, 2)
     const ok = read as { remaining: number; lastTopup: number; dailyBurn: number }
     expect(evaluatePrepaid(ok).level).toBe('warn')
+  })
+
+  it('unwraps a data envelope so balance.value still reads', async () => {
+    process.env.MONID_API_KEY = 'monid-key'
+    delete process.env.MONID_LAST_TOPUP_USD
+    delete process.env.MONID_LAST_TOPUP_AT
+    const read = await readMonidWallet(async (url) => {
+      if (url.includes('/balance')) return { status: 200, json: { data: provenBalance } }
+      return { status: 200, json: { items: [] } }
+    })
+    expect(read).toMatchObject({ ok: true, provider: 'monid', remaining: 2.85 })
+  })
+
+  it('reads amount.value on a top-up activity without treating a burn as last top-up', async () => {
+    process.env.MONID_API_KEY = 'monid-key'
+    delete process.env.MONID_LAST_TOPUP_USD
+    delete process.env.MONID_LAST_TOPUP_AT
+    const read = await readMonidWallet(async (url) => {
+      if (url.includes('/balance')) return { status: 200, json: provenBalance }
+      return {
+        status: 200,
+        json: {
+          items: [
+            { type: 'run_charge', amount: { value: 0.05, currency: 'USD' }, createdAt: '2026-10-07T00:00:00.000Z' },
+            { type: 'top_up', amount: { value: 10, currency: 'USD' }, createdAt: '2026-08-29T00:00:00.000Z' },
+          ],
+        },
+      }
+    }, new Date('2026-10-08T00:00:00.000Z'))
+    expect(read).toMatchObject({ ok: true, remaining: 2.85, lastTopup: 10 })
   })
 
   it('a same-day top-up with a small spend stays healthy on percent, not a false critical', async () => {

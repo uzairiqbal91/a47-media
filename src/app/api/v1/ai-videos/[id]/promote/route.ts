@@ -35,7 +35,7 @@ export async function POST(
   const serviceClient = await createServiceClient()
   const { data: parent } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, negative_prompt, model, options, status, external_task_id, credit_cost, created_at, duration_sec, billing_input_tier, seedance_draft_role')
+    .select('id, publisher_id, prompt, negative_prompt, model, options, status, external_task_id, credit_cost, created_at, duration_sec, billing_input_tier, seedance_draft_role, account_index')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .maybeSingle()
@@ -141,6 +141,8 @@ export async function POST(
       parent_video_id: parent.id,
       seedance_draft_role: 'final',
       seedance_draft_task_id: parent.external_task_id,
+      // BytePlus keeps a draft on the account that made it. A preview with no account ran on the first key.
+      account_index: typeof parent.account_index === 'number' ? parent.account_index : 0,
       billing_input_tier: parent.billing_input_tier,
       billing_policy_version: SEEDANCE_25_1080P_POLICY_VERSION,
       usage_reconciliation_status: 'pending',

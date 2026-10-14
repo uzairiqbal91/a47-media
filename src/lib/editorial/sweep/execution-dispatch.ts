@@ -19,6 +19,7 @@ import {
   type SweepItem,
 } from './sweep-context'
 import { formatFallbackMessage, madeFailedMessage, videoBriefMessage } from './sweep-copy'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 /**
  * ENG-534 (ENG-529 U4) — the execution run: turn a confirmed pick into a made piece.
@@ -399,6 +400,9 @@ async function dispatchAgentTurn(
     // ENG-1144 — the client account has no usage left: hold with the reason on the card, not back
     // onto the queue (where it would be re-claimed every minute and crowd the scan window).
     if (outcome.reason === 'out_of_usage') return holdForUsage(ctx, entry)
+    // ENG-1292 — its task waits for a person: held (never requeued, never blocking the workspace's
+    // other pieces), the task left as it is for the team.
+    if (outcome.reason === 'task_needs_attention') return holdForAttention(ctx, entry, outcome.message, outcome.taskId ?? null)
     if (TERMINAL_TURN_REFUSALS.has(outcome.reason)) {
       return failItem(ctx, entry, FAILURE_REASONS.agentFailed, outcome.message)
     }
@@ -510,6 +514,35 @@ async function holdForUsage(ctx: SweepContext, entry: SweepItem): Promise<Dispat
     eventType: 'held',
     actorKind: 'system',
     payload: { held_reason: HELD_REASONS.clientOutOfUsage, headline: held.headline },
+  })
+  return 'held'
+}
+
+async function holdForAttention(ctx: SweepContext, entry: SweepItem, message: string, taskId: string | null): Promise<DispatchOutcome> {
+  const held = await transitionItemExecution(ctx.service, {
+    itemId: entry.item.id,
+    from: ['making'],
+    to: 'held',
+    // The task is named on the piece, so a person can go from either one to the other.
+    patch: { held_reason: HELD_REASONS.agentTaskNeedsAttention, ...(taskId ? { agent_task_id: taskId } : {}), updated_at: ctx.now.toISOString() },
+  })
+  if (!held) return 'lost_claim'
+  console.warn('[editorial-sweep] held: its agent task needs a person', { itemId: held.id, message })
+  // The card says the team was alerted: true for every status, not only the reconciler's
+  // (a stopped or finished task with no run raises nothing there).
+  await reportOpsAlert(ctx.service, {
+    kind: 'editorial_piece_task_stuck',
+    dedupeKey: held.id,
+    message: `A morning piece is held: its agent task cannot be started. ${message}`,
+    context: { itemId: held.id, planId: entry.plan.id, workspaceId: entry.plan.client_workspace_id, taskId },
+  }).catch(() => undefined)
+  await recordEvent(ctx.service, {
+    planId: entry.plan.id,
+    itemId: held.id,
+    workspaceId: entry.plan.client_workspace_id,
+    eventType: 'held',
+    actorKind: 'system',
+    payload: { held_reason: HELD_REASONS.agentTaskNeedsAttention, headline: held.headline, message },
   })
   return 'held'
 }

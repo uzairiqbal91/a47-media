@@ -169,9 +169,12 @@ export function seedWorkspace(db: BillingFakeDb, over: Partial<Row> = {}): Row {
   }
   db.rows('client_workspaces').push(workspace)
   for (const id of ['staff-owner', 'staff-am', 'staff-actor']) {
-    db.rows('publishers').push({ id, is_staff: true })
+    db.rows('publishers').push({ id, is_staff: true, unlimited_usage: true })
     db.staff.add(id)
   }
+  // Staff (admin) without unlimited usage, since 14 Oct 2026.
+  db.rows('publishers').push({ id: 'staff-limited', is_staff: true, unlimited_usage: false })
+  db.staff.add('staff-limited')
   db.rows('publishers').push({ id: 'client-1', is_staff: false })
   db.rows('publishers').push({ id: 'someone-else', is_staff: false })
   db.emails['client-1'] = 'client@example.com'

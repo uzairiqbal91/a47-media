@@ -23,7 +23,7 @@ import { fetchKeptSource, recordComposeCost } from './prepare-reel'
 import { loadReelBranding } from './reel-brand'
 import { reelCaption, type ReelPlatform } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
-import { buildSubtitleTrack, transcribeReelWindow } from './reel-subtitles'
+import { buildSubtitleTrack, ownSubtitleSpans, transcribeReelWindow, wordsOutside } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { opaqueBounds, type ReelBrandColors } from './render-brand-reel-overlay'
 import { costRefRows, updateReel, type ReelSourcePlatform } from './reel-store'
@@ -65,6 +65,8 @@ export interface RoundupClip {
   crop: { top: number; bottom: number } | null
   /** Faces and burned-in text in the clip (its own frame), kept clear by its headline card. */
   keepClear?: KeepClearBand[]
+  /** ENG-1294 — the clip shows its own subtitles: ours are left off over it. */
+  ownSubtitles?: boolean
 }
 
 /** Every story clip's kept file, freed (the roundup has no edit that needs them). Best effort. */
@@ -223,6 +225,7 @@ export async function makeChatRoundup(
       const subtitled = await subtitleRoundup({
         service, reel: { id: reel.id, client_workspace_id: reel.client_workspace_id, requested_by: reel.requested_by as string }, video: out, seconds: probed.durationSeconds, workDir, recipe: subtitleStyle, colors: branding.colors,
         headlinePaths: layers, clips: local, timeLeft, costs: subtitleCosts, run: deps.run,
+        ownSpans: ownSubtitleSpans(local.map((clip, i) => ({ seconds: cuts[i].end - cuts[i].start, ownSubtitles: Boolean(clip.ownSubtitles) })), OPENING_SECONDS),
       }).catch((error: unknown) => {
         console.warn('[roundup] subtitles left out', { reelId, error: (error as Error).message })
         return null
@@ -314,6 +317,8 @@ async function subtitleRoundup(params: {
   colors: ReelBrandColors
   headlinePaths: readonly string[]
   clips: ReadonlyArray<Pick<RoundupClip, 'width' | 'height' | 'crop' | 'keepClear'>>
+  /** ENG-1294 — where a story's clip shows its own subtitles, on the roundup's timeline. */
+  ownSpans: ReadonlyArray<{ from: number; to: number }>
   timeLeft: () => number
   costs: ReelCostRef[]
   run?: (args: string[], timeoutMs: number) => Promise<unknown>
@@ -331,11 +336,12 @@ async function subtitleRoundup(params: {
     budgetMs: Math.min(90_000, params.timeLeft() - SUBTITLE_PASS_NEEDS_MS / 2 - AFTER_RENDER_MS),
   })
   if (heard.cost) params.costs.push(heard.cost)
-  if (!heard.ok || heard.words.length === 0) return null
+  const words = heard.ok ? wordsOutside(heard.words, params.ownSpans) : []
+  if (words.length === 0) return null
   const boxes = (await Promise.all(params.headlinePaths.map(async (path) => opaqueBounds(await readFile(path))))).filter((box): box is NonNullable<typeof box> => Boolean(box))
   const bands = montageKeepClear(params.clips.map((c) => ({ width: c.width, height: c.height, crop: c.crop, keepClear: c.keepClear ?? [] })), CANVAS)
     .map((band) => ({ top: band.top * CANVAS.height, bottom: band.bottom * CANVAS.height }))
-  const track = await buildSubtitleTrack({ words: heard.words, recipe: params.recipe, colors: params.colors, avoid: { boxes, bands }, durationSeconds: params.seconds, workDir: params.workDir })
+  const track = await buildSubtitleTrack({ words, recipe: params.recipe, colors: params.colors, avoid: { boxes, bands }, durationSeconds: params.seconds, workDir: params.workDir })
   if (!('spans' in track)) return null
   // The overlay pass only with room for itself AND the store after it (review, 9 Oct).
   if (params.timeLeft() < AFTER_RENDER_MS + OVERLAY_PASS_MIN_MS) return null

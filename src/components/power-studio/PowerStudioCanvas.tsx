@@ -96,6 +96,8 @@ import {
   runVideoGeneration,
   pollVideoGenerationIds,
   bridgeSeedanceImageReferences,
+  copyBoardClipsForReference,
+  swapReferenceClipUrls,
   canvasCanEditClip,
   isSeedanceEditRefusal,
   referenceVideoLimitMessage,
@@ -106,7 +108,6 @@ import {
   hideCanvasVideoSetting,
   readVideoDurationSecFromFile,
   readVideoDurationSecFromUrl,
-  requestedClipDurationSec,
   SEEDANCE_25_CANVAS_RESOLUTIONS,
   videoBlockShowsCamera,
   videoRunErrorMessage,
@@ -2927,13 +2928,21 @@ export function PowerStudioCanvas({
       let workingNodes = nodes.map(node =>
         node.id === nodeId ? { ...node, data: { ...node.data, status: 'running' as const } } : node,
       )
+      const clipCopies = await copyBoardClipsForReference(nodeId, workingNodes, edges)
+      if (!clipCopies.ok) {
+        patchNode(nodeId, { status: 'idle', runStartedAt: null })
+        toast.error(clipCopies.message)
+        return
+      }
       const durationPatches = new Map<string, number>()
       for (const source of wiredMediaSources(nodeId, workingNodes, edges, 'video')) {
-        if (source.durationSec != null) continue
-        if (source.url.startsWith('blob:')) continue
-        const sourceNode = workingNodes.find(node => node.id === source.sourceId)
-        const measured =
-          (await readVideoDurationSecFromUrl(source.url)) ?? (sourceNode ? requestedClipDurationSec(sourceNode.data) : null)
+        // A board clip is measured on every Run from its fresh uploads copy: its block may have
+        // made a new take since, and an expired board link can't block it.
+        const copy = clipCopies.copies.get(source.url)
+        if (source.durationSec != null && !copy) continue
+        const url = copy?.url ?? source.url
+        if (url.startsWith('blob:')) continue
+        const measured = (await readVideoDurationSecFromUrl(url)) ?? copy?.durationSec ?? null
         if (measured == null) continue
         durationPatches.set(source.sourceId, measured)
         patchNode(source.sourceId, { durationSec: measured })
@@ -2954,7 +2963,10 @@ export function PowerStudioCanvas({
       }
 
       const imageSources = wiredMediaSources(nodeId, workingNodes, edges, 'image')
-      const bridged = await bridgeSeedanceImageReferences(resolved.request, imageSources)
+      const bridged = await bridgeSeedanceImageReferences(
+        swapReferenceClipUrls(resolved.request, clipCopies.copies),
+        imageSources,
+      )
       if (!bridged.ok) {
         patchNode(nodeId, { status: 'idle', runStartedAt: null })
         toast.error(bridged.message)

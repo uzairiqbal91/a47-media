@@ -27,7 +27,10 @@ const subs = vi.hoisted(() => ({
   transcribe: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hi', start: 3, end: 3.4 }], cost: { provider: 'fal', externalId: 'reel-1:roundup-subtitles', costUsd: 0.003, recorded: true } })),
   track: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ listPath: '/tmp/subs.ffconcat', y: 1000, cues: 1, spans: [{ from: 3, to: 3.6 }] })),
 }))
-vi.mock('../reel-subtitles', () => ({ transcribeReelWindow: subs.transcribe, buildSubtitleTrack: subs.track }))
+vi.mock('../reel-subtitles', async (orig) => {
+  const { ownSubtitleSpans, wordsOutside } = await orig<typeof import('../reel-subtitles')>()
+  return { transcribeReelWindow: subs.transcribe, buildSubtitleTrack: subs.track, ownSubtitleSpans, wordsOutside }
+})
 vi.mock('../render-brand-reel-overlay', async (orig) => ({ ...(await orig<typeof import('../render-brand-reel-overlay')>()), opaqueBounds: async () => ({ x: 65, y: 420, width: 950, height: 200 }) }))
 vi.mock('../slideshow', () => ({ captionLayer: async () => Buffer.from('png') }))
 vi.mock('../reel-cover', () => ({ pickCoverFrame: async () => null }))
@@ -104,6 +107,25 @@ describe('makeChatRoundup', () => {
       const tight = Date.now() + 90_000 + 40_000 + 76_000
       expect(await makeChatRoundup(service, 'reel-1', new Date(), { run: run3, deadlineMs: tight })).toMatchObject({ status: 'ready' })
       expect(run3.mock.calls.length).toBeLessThanOrEqual(2)
+    } finally {
+      styleRecipe.value = null
+    }
+  })
+
+  it('ENG-1294 — ours are left off over a story clip with its own subtitles (review of #1680)', async () => {
+    styleRecipe.value = { ...(await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top, subtitles: { show: true, style: 'lines', box: 'none', highlight: 'accent', case: 'as_written' } }
+    try {
+      // The one word heard (3–3.4 s) is in the first story's clip, right after the 2 s opening.
+      m.claim.mockResolvedValueOnce({ ...reel, chat_request: { roundup_clips: [{ ...clip(1), ownSubtitles: true }, clip(2)] } })
+      const run = vi.fn(async () => undefined)
+      expect(await makeChatRoundup(service, 'reel-1', new Date(), { run })).toMatchObject({ status: 'ready' })
+      expect(subs.track).not.toHaveBeenCalled()
+      expect(run).toHaveBeenCalledTimes(1)
+      // Without it, the same word is ours to draw.
+      vi.clearAllMocks()
+      m.claim.mockResolvedValueOnce(reel)
+      await makeChatRoundup(service, 'reel-1', new Date(), { run: vi.fn(async () => undefined) })
+      expect((subs.track.mock.calls[0] as unknown[])[0]).toMatchObject({ words: [{ text: 'Hi', start: 3, end: 3.4 }] })
     } finally {
       styleRecipe.value = null
     }

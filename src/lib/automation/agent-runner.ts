@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { createServiceClient } from '@/lib/supabase/server'
-import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
+import { TaskNotDispatchableError, dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
 import { createTaskStore } from '@/lib/agent/durable/task-store'
 import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -48,7 +48,14 @@ export type AgentTurnOutcome =
         | 'concurrency_limit'
         /** ENG-1144 — the client account is out of usage; the next scheduled run asks again. */
         | 'out_of_usage'
+        /**
+         * ENG-1292 — the turn's task waits for a person (`needs_reconciliation`) or is already over:
+         * retrying can never start it, so the caller sets the work aside instead of looping.
+         */
+        | 'task_needs_attention'
       message: string
+      /** ENG-1292 — the task that needs a person (`task_needs_attention` only). */
+      taskId?: string
     }
 
 export interface RunWorkspaceAgentTurnParams {
@@ -229,6 +236,9 @@ export async function runWorkspaceAgentTurn(
       conversationId: task.conversationId,
     }
   } catch (error) {
+    if (error instanceof TaskNotDispatchableError) {
+      return { ok: false, reason: 'task_needs_attention', message: `Its agent task (${error.taskId}) needs a person: ${error.status}.`, taskId: error.taskId }
+    }
     return {
       ok: false,
       reason: 'infra_error',

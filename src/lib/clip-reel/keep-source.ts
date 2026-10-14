@@ -20,7 +20,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import { FFMPEG_TIMEOUT_MS, ffmpegBinaryPath } from './compose-seventy-thirty'
-import type { ClutterItem } from './reel-watch'
+import type { ClutterItem, SubtitleBand } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -134,15 +134,15 @@ export function rebaseOntoCut<W extends { startSeconds: number; endSeconds: numb
       .map(shift)
       .filter((t) => t > 0 && t <= cut.seconds)
   }
-  if (Array.isArray(source.clutter)) {
-    // Null times mean "the whole video", which the copy still is.
-    moved.clutter = (source.clutter as ClutterItem[]).flatMap((item) => {
-      const from = item.from_seconds == null ? null : shift(item.from_seconds)
-      const to = item.to_seconds == null ? null : shift(item.to_seconds)
-      if ((to !== null && to < 0) || (from !== null && from > cut.seconds)) return []
-      return [{ ...item, from_seconds: from === null ? null : Math.max(0, from), to_seconds: to === null ? null : Math.min(cut.seconds, to) }]
-    })
+  // Null times mean "the whole video", which the copy still is.
+  const moveBand = <T extends { from_seconds: number | null; to_seconds: number | null }>(item: T): T[] => {
+    const from = item.from_seconds == null ? null : shift(item.from_seconds)
+    const to = item.to_seconds == null ? null : shift(item.to_seconds)
+    if ((to !== null && to < 0) || (from !== null && from > cut.seconds)) return []
+    return [{ ...item, from_seconds: from === null ? null : Math.max(0, from), to_seconds: to === null ? null : Math.min(cut.seconds, to) }]
   }
+  if (Array.isArray(source.clutter)) moved.clutter = (source.clutter as ClutterItem[]).flatMap(moveBand)
+  if (Array.isArray(source.subtitles)) moved.subtitles = (source.subtitles as SubtitleBand[]).flatMap(moveBand)
   const plan = source.clean_plan as { kind?: unknown; startSeconds?: unknown } | undefined
   if (plan?.kind === 'trim' && typeof plan.startSeconds === 'number') {
     moved.clean_plan = { ...plan, startSeconds: Math.max(0, shift(plan.startSeconds)) }

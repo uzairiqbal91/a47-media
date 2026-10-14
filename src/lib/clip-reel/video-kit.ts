@@ -175,6 +175,32 @@ export function kitPageFor(kit: VideoKit, role: KitPageRole): KitPage {
   return kit.pages[role] ?? kit.pages.inside as KitPage
 }
 
+/**
+ * ENG-1291 — a style's page with nothing for its top picture spot. PURE. A style with a top picture
+ * spot and a video box below (the A47 News reel) showed a black half on production (14 Oct) whenever
+ * that spot had no picture (a slideshow photo; a morning reel's clip). The one picture fills the whole
+ * page instead (Andre, 14 Oct), and what sat at the foot of the top spot (the headline and its shade)
+ * moves to the foot of the page. A style with one picture box keeps it.
+ */
+export function fullFrameKitPage(base: KitPage): KitPage {
+  const still = base.still
+  if (!still) return { ...base, still: undefined }
+  const gap = 1 - (still.box.y + still.box.height)
+  const atFootOfStill = (box: KitPage['texts'][number]['box']) =>
+    box.x >= still.box.x - 0.001 && box.x + box.width <= still.box.x + still.box.width + 0.001
+    && box.y >= still.box.y - 0.001 && box.y + box.height <= still.box.y + still.box.height + 0.001
+    && box.y + box.height / 2 > still.box.y + still.box.height / 2
+  const lower = <T extends { box: KitPage['texts'][number]['box'] }>(item: T): T => gap > 0 && atFootOfStill(item.box) ? { ...item, box: { ...item.box, y: Math.min(item.box.y + gap, 1 - item.box.height) } } : item
+  return {
+    ...base,
+    media: { ...still, box: { x: 0, y: 0, width: 1, height: 1 } },
+    still: undefined,
+    scrims: base.scrims.map(lower),
+    rules: base.rules.map(lower),
+    texts: base.texts.map(lower),
+  }
+}
+
 export interface KitBrandColours {
   accent: string
   ground: string

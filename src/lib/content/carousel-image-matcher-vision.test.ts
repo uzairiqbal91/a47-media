@@ -453,3 +453,69 @@ describe('ENG-982 — the photo desk\'s representative reading', () => {
     }
   })
 })
+
+describe('a product story may show the product\'s own logo or screenshots (Andre, 14 Oct)', () => {
+  // Staging, 14 Oct: the Videoclaw launch's only picture was its logo, refused as "not a photo".
+  const logo = (own: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0,
+      visual_summary: 'A sketched bird with the word VIDEOCLAW underneath on a cream background',
+      subjects: ['logo'],
+      entities: ['Videoclaw'],
+      depicts_identifiable_people: false,
+      text_density: 0.3,
+      editorial_photo: false,
+      crop_suitability: 0.8,
+      watermarked: false,
+      embedded_text: 'VIDEOCLAW',
+      slide_scores: [{ slide_position: 1, semantic_relevance: 0.8, entity_match: 0.9, same_event: false, own_material: own, rationale: 'The product\'s own logo.' }],
+      ...extra,
+    }],
+  })
+  const slides = [{ position: 1, headline: 'Videoclaw launches an AI video agent' }]
+  const candidates = [{ id: 'own', imageUrl: 'https://videoclaw.ai/logo.png', sourceUrl: 'https://videoclaw.ai/' }]
+  const requirement = { position: 1, kind: 'generic' as const, protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] }
+
+  it('asked for: the product\'s own logo is scored as a photo, and its own name is not read as a watermark', async () => {
+    visionMock.mockResolvedValue(logo(true))
+    const result = await matchCarouselImages(slides, candidates, [requirement as never], { ownMaterial: true })
+    // 0.8×0.52 + 0.9×0.2 + 0.8×0.12 = 0.692: no "not a photo" or text penalty.
+    expect(result.scores[0]).toMatchObject({ ownMaterial: true, totalScore: 0.692 })
+    expect(result.analyses[0].watermarked).toBe(false)
+    expect(result.assignments.map((a) => a.candidateId)).toEqual(['own'])
+    const [system, , user] = visionMock.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('own_material (per slide)')
+    expect(user).toContain('"own_material":false')
+  })
+
+  it('another outlet\'s or an agency\'s printed mark is still a watermark on own material', async () => {
+    visionMock.mockResolvedValue(logo(true, { embedded_text: 'techcrunch.com' }))
+    const outlet = await matchCarouselImages(slides, [{ id: 'tc', imageUrl: 'https://techcrunch.com/shot.png', sourceUrl: 'https://techcrunch.com/videoclaw' }], [requirement as never], { ownMaterial: true })
+    expect(outlet.analyses[0].watermarked).toBe(true)
+    visionMock.mockResolvedValue(logo(true, { embedded_text: 'Getty Images' }))
+    expect((await matchCarouselImages(slides, candidates, [requirement as never], { ownMaterial: true })).analyses[0].watermarked).toBe(true)
+  })
+
+  it('the model\'s own watermark flag and the unsafe flag still refuse it', async () => {
+    visionMock.mockResolvedValue(logo(true, { watermarked: true }))
+    expect((await matchCarouselImages(slides, candidates, [requirement as never], { ownMaterial: true })).assignments).toEqual([])
+    visionMock.mockResolvedValue(logo(true, { unsafe: true }))
+    const unsafe = await matchCarouselImages(slides, candidates, [requirement as never], { ownMaterial: true })
+    expect(unsafe.assignments).toEqual([])
+    expect(unsafe.scores[0]).not.toHaveProperty('ownMaterial')
+  })
+
+  it('off by default, or not the product\'s own: the shared prompt and scoring are unchanged', async () => {
+    visionMock.mockResolvedValue(logo(true))
+    const off = await matchCarouselImages(slides, candidates, [requirement as never])
+    expect(off.scores[0]).not.toHaveProperty('ownMaterial')
+    expect(off.analyses[0].watermarked).toBe(true)
+    const [system, , user] = visionMock.mock.calls[0] as [string, unknown, string]
+    expect(system).not.toContain('own_material')
+    expect(user).not.toContain('own_material')
+    visionMock.mockResolvedValue(logo(false))
+    const notOwn = await matchCarouselImages(slides, candidates, [requirement as never], { ownMaterial: true })
+    expect(notOwn.scores[0]).not.toHaveProperty('ownMaterial')
+    expect(notOwn.scores[0].reasonCodes).toContain('not_editorial_photo')
+  })
+})

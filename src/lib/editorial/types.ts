@@ -525,6 +525,12 @@ export const HELD_REASONS = {
    * of being made late.
    */
   clientOutOfUsage: 'client_out_of_usage',
+  /**
+   * ENG-1292. The piece's agent task could not be started and waits for a person
+   * (`needs_reconciliation`, with an ops alert and a Mission Control exception). The sweep never
+   * re-dispatches it (that once blocked a client's morning for 4 days); a person resolves the task.
+   */
+  agentTaskNeedsAttention: 'agent_task_needs_attention',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 

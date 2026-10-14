@@ -48,6 +48,10 @@ function request(auth = `Bearer ${SECRET}`) {
   })
 }
 
+function alertMessages(): string[] {
+  return reportOpsAlertMock.mock.calls.map((call) => (call[1] as { message: string }).message)
+}
+
 beforeEach(() => {
   process.env.CRON_SECRET = SECRET
   alertUpdates.length = 0
@@ -220,15 +224,41 @@ describe('ENG-1148 — the Apify cap', () => {
     const body = await res.json()
     expect(body.apify).toMatchObject({ provider: 'apify', remaining: 1 })
     expect(body.alarms).toContain('apify:critical')
+    expect(alertMessages().some((message) => message.startsWith('Critical: apify wallet $1.00 remaining'))).toBe(true)
+    expect(alertMessages().join('\n')).not.toMatch(/apify remaining cannot be read/)
   })
 })
 
 describe('ENG-1159 — the Monid wallet', () => {
+  function healthyFal() {
+    readFalWalletMock.mockResolvedValue({
+      ok: true,
+      provider: 'fal',
+      remaining: 195,
+      dailyBurn: 1,
+      lastTopup: 200,
+      source: 'billing',
+    })
+  }
+
   it('raises a warn alarm when the backup social reader is at 20% of its last top-up', async () => {
+    healthyFal()
     readMonidWalletMock.mockResolvedValue({ ok: true, provider: 'monid', remaining: 2, lastTopup: 10, dailyBurn: 0.2, source: 'test' })
     const res = await GET(request())
     const body = await res.json()
     expect(body.monid).toMatchObject({ provider: 'monid', remaining: 2 })
     expect(body.alarms).toContain('monid:warn')
+    expect(alertMessages().some((message) => message.startsWith('Warn: monid wallet $2.00 remaining'))).toBe(true)
+    expect(alertMessages().join('\n')).not.toContain('cannot be read')
+  })
+
+  it('pages Critical with $ remaining at zero, not cannot be read', async () => {
+    healthyFal()
+    readMonidWalletMock.mockResolvedValue({ ok: true, provider: 'monid', remaining: 0, lastTopup: null, dailyBurn: null, source: 'test' })
+    const res = await GET(request())
+    const body = await res.json()
+    expect(body.alarms).toContain('monid:critical')
+    expect(alertMessages().some((message) => message.startsWith('Critical: monid wallet $0.00 remaining'))).toBe(true)
+    expect(alertMessages().join('\n')).not.toContain('Vendor wallet monid remaining cannot be read')
   })
 })

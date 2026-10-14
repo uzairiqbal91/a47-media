@@ -93,6 +93,10 @@ export async function GET(_req: Request, { params }: RouteParams) {
     editable: reel.status === 'queued' && reel.chat_stage === 'plan_ready',
     error: reel.status === 'failed' ? reel.error : null,
     subtitles: request.subtitles,
+    // ENG-1297 — slides cut from one video: the card counts slides, not stories.
+    oneVideo: Boolean(request.moments),
+    // ENG-1303 — the only source is the company's own post the operator pasted: flagged for a person.
+    ownPostSource: Boolean(request.ownPostSource),
     hold: request.hold,
     dropped: request.plan.dropped,
     reference: await referenceFor(service, workspaceId, request),
@@ -124,7 +128,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
       photoNote: p.photoNote ?? null,
       swapNote: p.swapNote ?? null,
       swapping: Boolean(p.swapTo),
-      flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan' },
+      flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics) },
     })),
   })
 }

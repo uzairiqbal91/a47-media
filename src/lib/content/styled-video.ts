@@ -28,7 +28,7 @@ export interface StyledVideoPage {
   headline?: string
   credits?: StyledVideoCredit[]
   /** A person must tick these before approving (V7). */
-  flags?: { sensitive?: boolean; fan_upload?: boolean }
+  flags?: { sensitive?: boolean; fan_upload?: boolean; promo?: boolean; graphics?: boolean }
 }
 
 export interface StyledVideoContent {

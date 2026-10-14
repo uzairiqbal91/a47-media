@@ -233,10 +233,10 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
   const generic = (position: number): CarouselSubjectRequirement => ({ position, kind: 'generic', protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] })
 
   it('names every check a photo failed: blurry, too small, a logo, watermarked, unsafe, paid stock, off-topic', () => {
-    const verdict = (over: { m?: Partial<CandidatePhotoMeasurement>; a?: Partial<CarouselImageAnalysis> & { unsafe?: boolean }; c?: Partial<CarouselImageCandidate>; total?: number }) => checkPhotoForSlide({
+    const verdict = (over: { m?: Partial<CandidatePhotoMeasurement>; a?: Partial<CarouselImageAnalysis> & { unsafe?: boolean }; c?: Partial<CarouselImageCandidate>; total?: number; own?: boolean }) => checkPhotoForSlide({
       slidePosition: 2,
       candidate: candidate('p', over.c),
-      score: { totalScore: over.total ?? 0.8, entityMatch: 0.3 },
+      score: { totalScore: over.total ?? 0.8, entityMatch: 0.3, ...(over.own ? { ownMaterial: true } : {}) },
       analysis: { ...analysis('p'), ...over.a },
       measurement: measurement(over.m),
       window: WINDOW,
@@ -247,6 +247,9 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
     expect(verdict({ m: { sharpness: 40 } }).failed).toEqual(['sharpness'])
     expect(verdict({ m: { width: 600, height: 600 } }).failed).toEqual(['size'])
     expect(verdict({ a: { editorialPhoto: false } }).failed).toEqual(['editorial_photo'])
+    // A product story's own logo or screenshot, read as such by the matcher, is the story's picture (Andre, 14 Oct).
+    expect(verdict({ a: { editorialPhoto: false }, own: true })).toMatchObject({ pass: true, failed: [] })
+    expect(verdict({ a: { editorialPhoto: false, watermarked: true }, own: true }).failed).toEqual(['watermark'])
     expect(verdict({ a: { watermarked: true } }).failed).toEqual(['watermark'])
     expect(verdict({ a: { unsafe: true } }).failed).toEqual(['unsafe'])
     expect(verdict({ c: { imageUrl: 'https://media.gettyimages.com/x.jpg' } }).failed).toEqual(['paid_stock'])

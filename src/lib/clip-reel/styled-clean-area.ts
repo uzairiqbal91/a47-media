@@ -43,17 +43,20 @@ export interface CleanArea {
   checked: boolean
 }
 
-export function cleanAreaPrompt(): string {
+export function cleanAreaPrompt(options: { keepGraphics?: boolean } = {}): string {
   return [
     'You see three frames of one video clip, in order. It will be cropped to fill a box on a news page.',
     'Find the LARGEST rectangle that is clean in ALL three frames: no text or marks an editor added on top of the picture.',
-    'Added marks are: captions or subtitles, a title, another outlet\'s or channel\'s logo or watermark, a broadcast\'s timing',
+    'Added marks are: a caption bar, a title, another outlet\'s or channel\'s logo or watermark, a broadcast\'s timing',
     'tower or leaderboard, a score bug, a name banner (lower third), a news ticker, a picture-in-picture box, a "LIVE" bug.',
     'NOT added: signs, shop fronts, clothing, screens and banners that are part of the filmed scene.',
+    'NOT cropped around: subtitles of the words being spoken. They stay in the picture: keep the rectangle wide and tall enough to hold them.',
+    // ENG-1294 (Andre, 14 Oct) — a clip the operator pasted keeps its own graphics.
+    options.keepGraphics ? 'NOT cropped around either: name banners, tickers, score bugs, on-screen boxes and other graphics. The operator chose this clip with them; only another outlet\'s or channel\'s logo or watermark is cropped around.' : '',
     'Give the rectangle\'s edges as fractions of the frame (0 = left/top edge, 1 = right/bottom edge), and the point where the',
     'main subject (a face, the car, the product) is, as fractions too. List what you cropped around in a few words each.',
     'Reply with JSON only: {"clean": {"left": 0.17, "top": 0.05, "right": 1, "bottom": 0.86}, "subject": {"x": 0.58, "y": 0.45}, "clutter": ["timing tower, left", "name banner, bottom"]}.',
-  ].join('\n')
+  ].filter(Boolean).join('\n')
 }
 
 /** The model's answer as source pixels, or null when it is unusable (inverted, tiny, off the frame). PURE. */
@@ -87,6 +90,8 @@ export async function findCleanArea(params: {
   height: number
   window: { startSeconds: number; endSeconds: number }
   costRefs: ReelCostRef[]
+  /** ENG-1294 — a clip the operator pasted: its graphics stay in the picture. */
+  keepGraphics?: boolean
   call?: typeof callOpenRouterVisionWithFinishReason
 }): Promise<CleanArea> {
   const fallback = wholeFrame(params.width, params.height)
@@ -102,7 +107,7 @@ export async function findCleanArea(params: {
   if (frames.length !== 3) return fallback
   try {
     const completion = await (params.call ?? callOpenRouterVisionWithFinishReason)(
-      cleanAreaPrompt(),
+      cleanAreaPrompt({ keepGraphics: params.keepGraphics }),
       frames.map((b, i) => ({ base64: b.toString('base64'), mimeType: 'image/jpeg', label: `Frame ${i + 1}:` })),
       'Where is this clip clean, and where is its subject?',
       // Gemini Flash spends small token caps on reasoning (ENG-1201): 2,000 keeps the answer whole.

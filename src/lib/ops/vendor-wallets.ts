@@ -129,6 +129,27 @@ function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+function moneyValue(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function monidRemainingFromJson(json: unknown): number | null {
+  if (!json || typeof json !== 'object') return null
+  const root = json as Record<string, unknown>
+  const payload =
+    root.balance == null && root.data != null && typeof root.data === 'object' && !Array.isArray(root.data)
+      ? (root.data as Record<string, unknown>)
+      : root
+  const balance = payload.balance
+  if (!balance || typeof balance !== 'object' || Array.isArray(balance)) return null
+  return moneyValue((balance as { value?: unknown }).value)
+}
+
 function envFloat(name: string): number | null {
   const raw = process.env[name]?.trim()
   if (!raw) return null
@@ -209,9 +230,10 @@ export async function readApifyWallet(fetchJson: JsonFetch = defaultJsonFetch, n
 
 /**
  * ENG-1159 — Monid is the backup social reader (Facebook / Instagram / TikTok after Apify).
- * Prepaid USD wallet: remaining is `GET /v1/wallet/balance`. Last top-up comes from
- * `GET /v1/wallet/activities` (or optional `MONID_LAST_TOPUP_USD` / `MONID_LAST_TOPUP_AT`).
- * HTTP 402 on this GET means the wallet is already empty — remaining 0, not a read failure.
+ * Prepaid USD wallet: remaining is `GET /v1/wallet/balance` (`balance.value`). Last top-up
+ * comes from `GET /v1/wallet/activities` when that schema is a clear top-up, else null
+ * (`evaluatePrepaid` is still critical at remaining <= 0). Optional env:
+ * `MONID_LAST_TOPUP_USD` / `MONID_LAST_TOPUP_AT`. HTTP 402 on this GET is remaining 0.
  */
 export async function readMonidWallet(fetchJson: JsonFetch = defaultJsonFetch, now = new Date()): Promise<WalletRead> {
   const key = process.env.MONID_API_KEY?.trim()
@@ -229,21 +251,35 @@ export async function readMonidWallet(fetchJson: JsonFetch = defaultJsonFetch, n
   if (status !== 200 && status !== 402) {
     return { ok: false, provider: 'monid', reason: 'http', detail: `Monid wallet HTTP ${status}` }
   }
-  const remaining = status === 402 ? 0 : num((json as { balance?: { value?: unknown } } | null)?.balance?.value)
+  const remaining = status === 402 ? 0 : monidRemainingFromJson(json)
   if (remaining == null) {
     return { ok: false, provider: 'monid', reason: 'parse', detail: 'Monid wallet JSON had no balance.value' }
   }
   const last = await readMonidLastTopup(fetchJson, base, headers)
   const lastTopup = envFloat('MONID_LAST_TOPUP_USD') ?? last.amount
   const topupAt = process.env.MONID_LAST_TOPUP_AT?.trim() || last.at
+  const usedActivities = last.amount != null || last.at != null
   return {
     ok: true,
     provider: 'monid',
     remaining,
     lastTopup,
     dailyBurn: lastTopup != null && topupAt ? dailyBurnFromTopup(remaining, lastTopup, topupAt, now) : null,
-    source: status === 402 ? 'GET /v1/wallet/balance (HTTP 402)' : 'GET /v1/wallet/balance + /v1/wallet/activities',
+    source: status === 402
+      ? 'GET /v1/wallet/balance (HTTP 402)'
+      : usedActivities
+        ? 'GET /v1/wallet/balance + /v1/wallet/activities'
+        : 'GET /v1/wallet/balance',
   }
+}
+
+function monidActivityAmount(value: unknown): number | null {
+  const direct = moneyValue(value)
+  if (direct != null) return direct
+  if (value && typeof value === 'object' && !Array.isArray(value) && 'value' in value) {
+    return moneyValue((value as { value?: unknown }).value)
+  }
+  return null
 }
 
 async function readMonidLastTopup(
@@ -254,16 +290,17 @@ async function readMonidLastTopup(
   try {
     const { status, json } = await fetchJson(`${base}/v1/wallet/activities?limit=25`, headers)
     if (status !== 200) return { amount: null, at: null }
-    const items = (json as { items?: unknown } | null)?.items
+    const items = json && typeof json === 'object' ? (json as { items?: unknown }).items : null
     if (!Array.isArray(items) || items.length === 0) return { amount: null, at: null }
     const match = items.find((item) => {
       const type = item && typeof item === 'object' && 'type' in item && typeof item.type === 'string' ? item.type : ''
-      return /top-?up|credit/i.test(type)
-    }) ?? items[0]
+      return /top[-_]?up|credit|deposit/i.test(type)
+    })
     if (!match || typeof match !== 'object') return { amount: null, at: null }
-    const row = match as { amount?: unknown; createdAt?: unknown }
-    const amount = num(row.amount)
-    const at = typeof row.createdAt === 'string' && Number.isFinite(Date.parse(row.createdAt)) ? row.createdAt : null
+    const row = match as { amount?: unknown; createdAt?: unknown; created_at?: unknown }
+    const amount = monidActivityAmount(row.amount)
+    const atRaw = typeof row.createdAt === 'string' ? row.createdAt : typeof row.created_at === 'string' ? row.created_at : null
+    const at = atRaw && Number.isFinite(Date.parse(atRaw)) ? atRaw : null
     return { amount: amount != null && amount > 0 ? amount : null, at }
   } catch {
     return { amount: null, at: null }

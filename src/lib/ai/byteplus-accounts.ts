@@ -5,7 +5,8 @@
  * One key falls back to ARK_API_KEY / BYTEPLUS_MODELARK_API_KEY.
  *
  * Seedance stops are per account, not an even split of MAX_GLOBAL_CONCURRENT_JOBS.
- * Position 0 stops at 20 until 23 Oct 2026. Position 1 stops at 10.
+ * Position 0 stops at 20 until 23 Oct 2026 (Malaysia time), then at 10. Position 1 stops at 10.
+ * New videos fill position 0 first and overflow to position 1 only when position 0 is full.
  * The global number stays the queue ceiling (git default 200). A missing env
  * must not be read as permission to ignore those stops.
  */
@@ -14,11 +15,11 @@ import { SupabaseClient } from '@supabase/supabase-js'
 
 const DEFAULT_MAX_PER_ACCOUNT = 200
 
-/** First day the original account's temporary 20 no longer applies (UTC). */
-export const ORIGINAL_ACCOUNT_STOP_UNTIL = '2026-10-23'
+/** Moment the original account's temporary 20 drops to 10: midnight 23 Oct 2026, Malaysia time. */
+export const ORIGINAL_ACCOUNT_STOP_UNTIL = '2026-10-23T00:00:00+08:00'
 
-const ACCOUNT_STOPS: ReadonlyArray<{ max: number; until?: string }> = [
-  { max: 20, until: ORIGINAL_ACCOUNT_STOP_UNTIL },
+const ACCOUNT_STOPS: ReadonlyArray<{ max: number; until?: string; after?: number }> = [
+  { max: 20, until: ORIGINAL_ACCOUNT_STOP_UNTIL, after: 10 },
   { max: 10 },
 ]
 
@@ -130,19 +131,22 @@ export function portraitAccountCandidates(accountCount: number): number[] {
   return candidates.length > 0 ? candidates : [0]
 }
 
-let loggedExpiredOriginalStop = false
+/**
+ * Calendar day (YYYY-MM-DD) this position's temporary stop ends, or null when it has no end date.
+ * The capacity page prints this day. The limit itself changes at the stored instant
+ * (midnight in Malaysia for Account 1), then stays at `after` instead of closing.
+ */
+export function accountStopUntil(index: number): string | null {
+  const until = ACCOUNT_STOPS[index]?.until
+  if (!until) return null
+  return until.slice(0, 10)
+}
 
 /** Written stop for this position. null means the account cannot take a new video. */
 export function accountConcurrencyLimit(index: number, now = new Date()): number | null {
   const stop = ACCOUNT_STOPS[index]
   if (!stop) return null
-  if (stop.until && now.toISOString().slice(0, 10) >= stop.until) {
-    if (index === 0 && !loggedExpiredOriginalStop) {
-      loggedExpiredOriginalStop = true
-      console.error(`[byteplus-accounts] Position 0 stop of ${stop.max} ended on ${stop.until}. Paste the new limit before sending videos to that account.`)
-    }
-    return null
-  }
+  if (stop.until && now.getTime() >= Date.parse(stop.until)) return stop.after ?? null
   return stop.max
 }
 
@@ -182,39 +186,27 @@ export async function getAccountCounts(client: SupabaseClient): Promise<Map<numb
 }
 
 /**
- * Account that still has room and has the fewest videos running.
+ * Lowest position that still has room. Position 1 only takes a video when position 0 is full.
  * Returns null when every candidate is at its own stop.
- * Tie-breaking: random among tied accounts.
  *
  * `only` pins the choice (an existing portrait, or a privacy retry).
  */
-export function pickLeastLoadedAccount(
+export function pickFillFirstAccount(
   counts: Map<number, number>,
   options?: { now?: Date; only?: readonly number[] },
 ): number | null {
-  let minCount = Infinity
-  let candidates: number[] = []
-
-  for (const [index, count] of counts.entries()) {
+  const indexes = [...counts.keys()].sort((a, b) => a - b)
+  for (const index of indexes) {
     if (options?.only && !options.only.includes(index)) continue
     const limit = accountConcurrencyLimit(index, options?.now)
-    if (limit === null || count >= limit) continue
-
-    if (count < minCount) {
-      minCount = count
-      candidates = [index]
-    } else if (count === minCount) {
-      candidates.push(index)
-    }
+    if (limit !== null && (counts.get(index) ?? 0) < limit) return index
   }
-
-  if (candidates.length === 0) return null
-  return candidates[Math.floor(Math.random() * candidates.length)]
+  return null
 }
 
 /**
  * Where the next Seedance video goes.
- * A portrait that already exists stays on that account, even when another account has fewer videos.
+ * A portrait that already exists stays on that account, even when another account has room.
  */
 export function accountForSeedanceJob(input: {
   counts: Map<number, number>
@@ -226,10 +218,10 @@ export function accountForSeedanceJob(input: {
 }): number | null {
   const pinned = input.pinnedAccount ?? input.existingPortraitAccount
   if (typeof pinned === 'number') {
-    return pickLeastLoadedAccount(input.counts, { now: input.now, only: [pinned] })
+    return pickFillFirstAccount(input.counts, { now: input.now, only: [pinned] })
   }
-  if (!input.hasPortrait) return pickLeastLoadedAccount(input.counts, { now: input.now })
-  return pickLeastLoadedAccount(input.counts, {
+  if (!input.hasPortrait) return pickFillFirstAccount(input.counts, { now: input.now })
+  return pickFillFirstAccount(input.counts, {
     now: input.now,
     only: input.portraitCandidates ?? [0],
   })

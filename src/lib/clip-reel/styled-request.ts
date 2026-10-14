@@ -54,6 +54,12 @@ export const styledClipSchema = z.object({
   /** official: the subject's own account; news: a news outlet; fan: anyone else (a person decides). */
   sourceKind: z.enum(['official', 'news', 'fan']).default('news'),
   sensitive: z.boolean().default(false),
+  /** ENG-1294 — the clip shows its own subtitles in its window: ours are switched off for it. */
+  ownSubtitles: z.boolean().optional(),
+  /** A company's own promo the operator pasted: used, but a person checks it (Andre, 14 Oct). */
+  promo: z.boolean().optional(),
+  /** ENG-1294 — a pasted clip shows its own graphics, kept: a person checks it (Andre, 14 Oct). */
+  graphics: z.boolean().optional(),
   /** Seconds since the clip was posted, when known — a "this week" story needs a recent clip. */
   postedAt: z.string().optional(),
 })
@@ -100,8 +106,20 @@ export const styledPageSchema = z.object({
   clipNote: z.string().optional(),
   /** ENG-1282 — a long YouTube video put off to a hunt slot of its own (its moment needs ~100 s). */
   pendingLong: styledAlternateSchema.optional(),
-  /** Its slot came (used or not): a page gets one such slot, never a loop. */
+  /** The page's waiting is over (a clip used, or none left waiting): no slot of its own again. */
   longTried: z.boolean().optional(),
+  /**
+   * The video put off is a short YouTube clip, not a long one (production, 14 Oct: the search took a
+   * minute and both YouTube clips found were refused "for no time"; the reel failed). It gets the same
+   * one slot of its own, and is watched whole (no moment to cut).
+   */
+  pendingShort: z.boolean().optional(),
+  /**
+   * The other clips of the page reached too late in the same slot (staging, 14 Oct: a second clip,
+   * @yahoofinance, was still refused "no time left"). Watched in the page's own slot, in order; one
+   * still reached too late there waits for the next (each such slot watches at least one, so it ends).
+   */
+  pendingMore: z.array(styledAlternateSchema.extend({ long: z.boolean().optional() })).max(3).optional(),
   /** ENG-1279 — the checked photo of a photo page (a cover's is its first story's; a reel's is its top picture). */
   photo: styledPhotoSchema.optional(),
   /** Why no photo passed the check: the page is drawn as text. */
@@ -138,6 +156,9 @@ const planSchema = z.object({
   readyAt: z.string().optional(),
 })
 
+/** ENG-1297 — how many slides a one-video carousel may have (Andre, 14 Oct: 6–8 asked; 2–8 allowed). */
+export const STYLED_MOMENT_SLIDES = { min: 2, max: 8 } as const
+
 export const styledRequestSchema = z.object({
   version: z.literal(1),
   format: z.enum(STYLED_FORMATS),
@@ -148,6 +169,33 @@ export const styledRequestSchema = z.object({
   storyCount: z.number().int().min(1).max(STYLED_MAX_STORIES).optional(),
   /** Video links the operator pasted in their own message: their clips, never searched for. */
   pastedUrls: z.array(z.string()).default([]),
+  /**
+   * The operator asked for a video ABOUT this post ("a video carousel about this <link>"): it is the
+   * story. Researched with the post pinned as its source (never a search for a paraphrase of it).
+   */
+  storyLink: z.string().optional(),
+  /**
+   * ENG-1297 (Andre, 14 Oct) — a carousel of `slides` slides from ONE video: every slide a different
+   * moment of it, in story order (the cover is the hook), no end card. The video is watched and kept
+   * once (`base`, the whole file); one storyboard call then picks the moments and writes the slides.
+   */
+  moments: z.object({
+    url: z.string(),
+    slides: z.number().int().min(STYLED_MOMENT_SLIDES.min).max(STYLED_MOMENT_SLIDES.max),
+    /** The post's own words, when it could be read (X, Threads): context for the storyboard. */
+    postText: z.string().optional(),
+    /** The whole video, watched and kept: every slide's clip is this file with its own window. */
+    base: styledClipSchema.optional(),
+    /** Where and when the video shows its own subtitles (ours are left off those slides). */
+    subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable() })).default([]),
+    /** The video's length in seconds. */
+    seconds: z.number().optional(),
+  }).optional(),
+  /**
+   * ENG-1303 (Andre, 14 Oct) — the only source left is the company's own post the operator pasted,
+   * and the video is about that company: it is the source (a person checks it: flagged on the card).
+   */
+  ownPostSource: z.boolean().optional(),
   subtitles: z.boolean().default(true),
   /** A style the operator named ("my Evolving style"), resolved by the planner; null = the brand default. */
   styleName: z.string().nullable().default(null),
@@ -189,8 +237,10 @@ export const styledRequestSchema = z.object({
 export type StyledRequest = z.infer<typeof styledRequestSchema>
 
 /** The most video pages a request could end with: the hold. A reel is one; a carousel its stories plus a cover. PURE. */
-export function heldVideoPages(format: (typeof STYLED_FORMATS)[number], stories: number): number {
+export function heldVideoPages(format: (typeof STYLED_FORMATS)[number], stories: number, momentSlides?: number): number {
   if (format === 'reel') return 1
+  // ENG-1297 — every slide of a one-video carousel is a clip (no end card).
+  if (momentSlides) return Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, momentSlides)
   return Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, Math.max(1, stories) + 1)
 }
 

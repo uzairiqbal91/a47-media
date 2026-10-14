@@ -4,15 +4,16 @@ import {
   bridgeSeedanceImageReferences,
   canvasCanEditClip,
   canvasRatioLockedAdaptive,
+  copyBoardClipsForReference,
   isSeedanceEditRefusal,
   seedanceEditState,
   ensureAiVideoReferenceImageUrl,
   hideCanvasVideoSetting,
   looksLikeAiVideoUploadUrl,
   referenceVideoLimitMessage,
-  requestedClipDurationSec,
   resolveVideoRunRequest,
   runVideoGeneration,
+  swapReferenceClipUrls,
   videoBlockShowsCamera,
   videoRunErrorMessage,
 } from './power-studio-run-video'
@@ -976,14 +977,61 @@ describe('MiniMax H3 blocks', () => {
   })
 })
 
-describe('requestedClipDurationSec (ENG-1166)', () => {
-  it('uses the length a board-made clip asked for', () => {
-    const casting = createDataFromCatalogEntry(findCatalogEntry('tool-cyber-casting')!)
-    expect(requestedClipDurationSec(casting)).toBe(6)
+describe('board clips as reference videos (ENG-1245)', () => {
+  const BOARD = 'https://project.supabase.co/storage/v1/object/sign/ai_videos/u1/job-1.mp4?token=old'
+  const COPY = 'https://project.supabase.co/storage/v1/object/sign/ai_videos/u1/uploads/from-job-1.mp4?token=new'
+  const UPLOAD = 'https://project.supabase.co/storage/v1/object/sign/ai_videos/u1/uploads/video-1.mp4?token=x'
+
+  function board(sources: Array<{ id: string; data: Partial<PowerNodeData> & Pick<PowerNodeData, 'kind'> }>) {
+    const target = createDataFromCatalogEntry(findCatalogEntry('video-seedance-2-5')!)
+    target.text = 'She walks in.'
+    target.referenceSlotCount = sources.length
+    return {
+      nodes: [node('v', target), ...sources.map(source => node(source.id, { status: 'done', ...source.data }))],
+      edges: sources.map((source, index) => ({
+        id: `e${index}`,
+        source: source.id,
+        target: 'v',
+        targetHandle: `ref-${index + 1}`,
+      })),
+    }
+  }
+
+  it('copies a board-made clip into uploads and keeps the copy’s length', async () => {
+    const { nodes, edges } = board([{ id: 'cast', data: { kind: 'videoGen', previewUrl: BOARD, generationId: 'job-1' } }])
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ url: COPY, durationSec: 6 }), { status: 200 }))
+    const result = await copyBoardClipsForReference('v', nodes, edges, fetchImpl as unknown as typeof fetch)
+    expect(result).toEqual({ ok: true, copies: new Map([[BOARD, { url: COPY, durationSec: 6 }]]) })
+    expect(fetchImpl).toHaveBeenCalledWith('/api/v1/ai-videos/upload-video', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ sourceVideoId: 'job-1' }),
+    }))
   })
 
-  it('has no fallback for an upload', () => {
-    const upload = createDataFromCatalogEntry(findCatalogEntry('tool-upload-video')!)
-    expect(requestedClipDurationSec(upload)).toBeNull()
+  it('leaves an uploaded clip alone', async () => {
+    const { nodes, edges } = board([{ id: 'up', data: { kind: 'uploadVideo', previewUrl: UPLOAD, durationSec: 5 } }])
+    const fetchImpl = vi.fn()
+    const result = await copyBoardClipsForReference('v', nodes, edges, fetchImpl as unknown as typeof fetch)
+    expect(result).toEqual({ ok: true, copies: new Map() })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('stops the Run with the server’s reason when the copy is refused', async () => {
+    const { nodes, edges } = board([{ id: 'cast', data: { kind: 'videoGen', previewUrl: BOARD, generationId: 'job-1' } }])
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: 'Source video not found' }), { status: 404 }))
+    const result = await copyBoardClipsForReference('v', nodes, edges, fetchImpl as unknown as typeof fetch)
+    expect(result).toEqual({ ok: false, message: 'Source video not found' })
+  })
+
+  it('sends the uploads copy, not the board link, to the video route', () => {
+    const { nodes, edges } = board([{ id: 'cast', data: { kind: 'videoGen', previewUrl: BOARD, generationId: 'job-1', durationSec: 6 } }])
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    const swapped = swapReferenceClipUrls(resolved.request, new Map([[BOARD, { url: COPY }]]))
+    expect(JSON.stringify(swapped.options)).not.toContain(BOARD)
+    expect(swapped.options.references).toEqual([
+      expect.objectContaining({ type: 'video', url: COPY, role: 'reference_video', durationSec: 6 }),
+    ])
   })
 })

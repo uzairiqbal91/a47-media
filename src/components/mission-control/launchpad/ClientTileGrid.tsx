@@ -98,6 +98,13 @@ export function ClientTileGrid({
           >
             Vendor costs
           </Link>
+          {/* ENG-1262 — staff only, no dollars: the page gates on `is_staff` itself. */}
+          <Link
+            href="/mission-control/capacity"
+            className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Capacity
+          </Link>
         </div>
       )}
 

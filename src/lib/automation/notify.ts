@@ -48,7 +48,7 @@ export async function notifyAutomationOutcome(
     message = outcome.failureReason
       ? `"${name}" ran but did not produce a draft: ${outcome.failureReason}`
       : `"${name}" ran but did not produce a draft (${outcome.status}). Review its instruction and try again.`
-  } else if (!outcome.ok && outcome.reason === 'infra_error') {
+  } else if (!outcome.ok && (outcome.reason === 'infra_error' || outcome.reason === 'task_needs_attention')) {
     type = 'automation_failed'
     title = 'Automation run failed'
     message = `"${name}" could not run: ${outcome.message}`

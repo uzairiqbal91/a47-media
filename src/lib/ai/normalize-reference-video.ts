@@ -36,13 +36,15 @@ async function downloadTo(service: StorageClient, storagePath: string, dest: str
 async function probeFile(path: string) {
   const probed = await probeMedia(path)
   if (!probed.width || !probed.height) return null
-  return { width: probed.width, height: probed.height, videoCodec: probed.videoCodec, hdr: hdrSource(probed) }
+  return { width: probed.width, height: probed.height, videoCodec: probed.videoCodec, hdr: hdrSource(probed), durationSec: probed.durationSeconds }
 }
 
 export async function normalizeOwnedReferenceVideo(storagePath: string): Promise<{
   url: string
   width: number
   height: number
+  /** Measured length of the stored clip. Null when ffmpeg could not read it. */
+  durationSec: number | null
   normalized: boolean
 }> {
   const service = await createServiceClient() as StorageClient
@@ -63,6 +65,7 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
             url: studioPublicObjectUrl(BUCKET, sibling),
             width: existing.width,
             height: existing.height,
+            durationSec: existing.durationSec,
             normalized: false,
           }
         }
@@ -77,6 +80,7 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
         url: studioPublicObjectUrl(BUCKET, storagePath),
         width: probed.width,
         height: probed.height,
+        durationSec: probed.durationSec,
         normalized: false,
       }
     }
@@ -105,6 +109,7 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
       url: studioPublicObjectUrl(BUCKET, sibling),
       width: target.width,
       height: target.height,
+      durationSec: probed.durationSec,
       normalized: true,
     }
   } finally {

@@ -24,7 +24,6 @@ import {
   isReferenceHandle,
   LAST_FRAME_HANDLE,
   NODE_OUTPUT_KIND,
-  type PowerNodeData,
   type PowerNodeKind,
 } from './power-studio-graph'
 import { resolvePromptForNode, type PowerStudioImageNode } from './power-studio-run-image'
@@ -412,6 +411,62 @@ export async function bridgeSeedanceImageReferences(
   return { ok: true, request: { ...request, options: nextOptions } }
 }
 
+/**
+ * ENG-1245 — a clip made on the board lives outside `{uid}/uploads/`, which is the only place the
+ * video route takes reference clips from. Copy each wired one there (the server reuses one copy
+ * per job) and map its board link to the copy's link and length.
+ */
+export async function copyBoardClipsForReference(
+  nodeId: string,
+  nodes: PowerStudioVideoNode[],
+  edges: Edge[],
+  fetchImpl: typeof fetch = fetch,
+): Promise<
+  | { ok: true; copies: Map<string, { url: string; durationSec: number | null }> }
+  | { ok: false; message: string }
+> {
+  const copies = new Map<string, { url: string; durationSec: number | null }>()
+  for (const source of wiredMediaSources(nodeId, nodes, edges, 'video')) {
+    const node = nodes.find(item => item.id === source.sourceId)
+    if (node?.data.kind !== 'videoGen' || !source.generationId || looksLikeAiVideoUploadUrl(source.url)) continue
+    try {
+      const res = await fetchImpl('/api/v1/ai-videos/upload-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceVideoId: source.generationId }),
+      })
+      const body = (await res.json().catch(() => null)) as { url?: unknown; durationSec?: unknown; error?: unknown } | null
+      if (!res.ok || typeof body?.url !== 'string' || !body.url) {
+        return { ok: false, message: typeof body?.error === 'string' ? body.error : 'Could not prepare the reference clip' }
+      }
+      copies.set(source.url, {
+        url: body.url,
+        durationSec: typeof body.durationSec === 'number' && body.durationSec > 0 ? body.durationSec : null,
+      })
+    } catch {
+      return { ok: false, message: 'Could not prepare the reference clip' }
+    }
+  }
+  return { ok: true, copies }
+}
+
+/** Swap board clip links for their uploads copies anywhere in the request options. */
+export function swapReferenceClipUrls(
+  request: ResolvedVideoRun,
+  copies: Map<string, { url: string }>,
+): ResolvedVideoRun {
+  if (copies.size === 0) return request
+  const swap = (value: unknown): unknown => {
+    if (typeof value === 'string') return copies.get(value)?.url ?? value
+    if (Array.isArray(value)) return value.map(swap)
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, swap(item)]))
+    }
+    return value
+  }
+  return { ...request, options: swap(request.options) as Record<string, unknown> }
+}
+
 /** A reference clip's length when the model accepts it (Seedance 2.0: 2–15 s, 2.5: 2–30 s; ENG-1193). */
 export function seedanceVideoReferenceDurationSec(
   raw: number | null | undefined,
@@ -460,16 +515,6 @@ export function readVideoDurationSecFromUrl(url: string): Promise<number | null>
     }
     video.src = url
   })
-}
-
-/**
- * A clip made on the board (e.g. a Cyber casting clip, ENG-1166) has no measured length.
- * When reading it from the file fails, use the length its block asked for.
- */
-export function requestedClipDurationSec(data: Pick<PowerNodeData, 'kind' | 'options'>): number | null {
-  if (data.kind !== 'videoGen') return null
-  const requested = data.options.duration
-  return typeof requested === 'number' && Number.isFinite(requested) && requested > 0 ? requested : null
 }
 
 /** Browser helper: read duration from a local File before upload. */

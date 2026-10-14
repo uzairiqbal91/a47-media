@@ -13,6 +13,21 @@ export type DispatchAgentTaskResult = Readonly<{
   won: boolean | null
 }>
 
+/**
+ * ENG-1292 — the task is waiting for a person (`needs_reconciliation`) or already finished, and no
+ * run is bound to it: starting one would only make a run its own first step refuses to bind. Thrown
+ * BEFORE `start()`, so no orphan run is ever created; the caller sets its work aside for a person.
+ */
+export class TaskNotDispatchableError extends Error {
+  constructor(readonly taskId: string, readonly status: string) {
+    super(`Agent task ${taskId} cannot be started from status ${status}`)
+    this.name = 'TaskNotDispatchableError'
+  }
+}
+
+/** The statuses a task with no bound run may be started from (`bind_agent_workflow_run` accepts only these). */
+const DISPATCHABLE_STATUSES = new Set(['queued', 'dispatching'])
+
 function assertUuid(value: string): void {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
     throw new Error('taskId must be a UUID')
@@ -24,16 +39,16 @@ function safeErrorMessage(error: unknown): string {
   return message.slice(0, 1000)
 }
 
-async function loadBoundRunId(taskId: string): Promise<string | null> {
+async function loadTaskForDispatch(taskId: string): Promise<{ runId: string | null; status: string }> {
   const service = await createServiceClient()
   const { data, error } = await service
     .from('agent_tasks')
-    .select('id, external_run_id')
+    .select('id, external_run_id, status')
     .eq('id', taskId)
     .maybeSingle()
   if (error) throw new Error(`load agent task: ${error.message}`)
   if (!data) throw new Error('Agent task not found')
-  return data.external_run_id ?? null
+  return { runId: data.external_run_id ?? null, status: String(data.status) }
 }
 
 async function markStartFailureRepairable(taskId: string, error: unknown): Promise<void> {
@@ -90,10 +105,11 @@ async function cancelCandidateRun(runId: string): Promise<void> {
 export async function dispatchAgentTask(taskId: string): Promise<DispatchAgentTaskResult> {
   assertUuid(taskId)
 
-  const existingRunId = await loadBoundRunId(taskId)
-  if (existingRunId) {
-    return { taskId, runId: existingRunId, started: false, won: null }
+  const task = await loadTaskForDispatch(taskId)
+  if (task.runId) {
+    return { taskId, runId: task.runId, started: false, won: null }
   }
+  if (!DISPATCHABLE_STATUSES.has(task.status)) throw new TaskNotDispatchableError(taskId, task.status)
 
   await stampOriginEnv(taskId).catch(() => undefined)
 

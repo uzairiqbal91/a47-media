@@ -65,3 +65,10 @@ describe('checkOverlayText', () => {
     expect(await checkOverlayText({ ...base, costRefs: [], call: vi.fn(async () => { throw new Error('down') }) as never })).toEqual([])
   })
 })
+
+describe('ENG-1294 — subtitles of the speech are not clutter (Andre, 14 Oct)', () => {
+  it('the overlay check never lists them', () => {
+    expect(overlayCheckPrompt('videoclaw')).toMatch(/NOT subtitles: the words being SPOKEN/)
+    expect(overlayCheckPrompt(null)).not.toMatch(/captions or subtitles/)
+  })
+})

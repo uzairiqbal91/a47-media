@@ -7,13 +7,14 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, Clock, Copy, Ima
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { approvalsDocumentTitle, approvalsPageTitle, approvalsTabFromQuery, type ApprovalsTab } from './approvals-page-title'
 import { ClientPageTitle } from './ClientPageTitle'
 import { useClientView } from './ClientViewProvider'
 import { StatusChip } from './StatusChip'
 import { CLIENT_STATUS, statusFromReview, type ClientPostStatus } from './client-status'
 import { fetchCalendarEntries, formatDay, formatSlot, slotFor, type CalendarEntryLite } from './post-slot'
 
-export type ApprovalsTab = 'waiting' | 'changes' | 'approved'
+export type { ApprovalsTab }
 
 const TABS: Array<{ id: ApprovalsTab; label: string; short: string; reviewStatus: string }> = [
   { id: 'waiting', label: 'Waiting', short: 'Waiting', reviewStatus: 'pending_review' },
@@ -47,10 +48,6 @@ type LoadState =
   | { status: 'loading' }
   | { status: 'error' }
   | { status: 'ready'; pages: Record<ApprovalsTab, FeedPage> }
-
-function parseTab(value: string | null): ApprovalsTab {
-  return value === 'changes' || value === 'approved' ? value : 'waiting'
-}
 
 function isCarouselItem(item: FeedItemLite): boolean {
   return (item.imageCount ?? 0) >= 2
@@ -94,7 +91,7 @@ export function ClientApprovals() {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const tab = parseTab(searchParams.get('tab'))
+  const tab = approvalsTabFromQuery(searchParams.get('tab'))
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [calendar, setCalendar] = useState<CalendarEntryLite[] | null>(null)
   const tabRefs = useRef<Record<ApprovalsTab, HTMLButtonElement | null>>({ waiting: null, changes: null, approved: null })
@@ -114,6 +111,10 @@ export function ClientApprovals() {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    document.title = approvalsDocumentTitle(tab)
+  }, [tab])
 
   useEffect(() => {
     let cancelled = false
@@ -254,7 +255,7 @@ export function ClientApprovals() {
 
   return (
     <div>
-      <ClientPageTitle actions={tabList}>Awaiting your approval</ClientPageTitle>
+      <ClientPageTitle actions={tabList}>{approvalsPageTitle(tab)}</ClientPageTitle>
       <div className={cn('grid gap-8', upcoming.length > 0 && 'lg:grid-cols-[minmax(0,1fr)_344px]')}>
         <div className="min-w-0">
           {regulated ? (

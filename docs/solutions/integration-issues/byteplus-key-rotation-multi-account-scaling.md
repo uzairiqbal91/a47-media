@@ -37,7 +37,7 @@ Implemented multi-account key rotation with least-loaded selection, distributing
 ```
 User Request → POST /api/ai-videos
   → getAccountCounts() — query DB for per-account active jobs
-  → pickLeastLoadedAccount() — select account with fewest active jobs
+  → pickFillFirstAccount() — lowest account with a free slot (ENG-1241)
   → submitSeedanceJob(prompt, opts, negPrompt, apiKey) — submit with selected key
   → Store account_index in DB row
 
@@ -66,7 +66,7 @@ ALTER TABLE ai_video_generations ADD COLUMN account_index INTEGER;
 parseApiKeys()              // ARK_API_KEYS (comma-sep) → string[], fallback to BYTEPLUS_API_KEY
 getAccountCount()           // Number of configured accounts
 getKeyForAccount(index)     // API key for specific account index
-pickLeastLoadedAccount(counts) // Least-loaded with random tie-breaking
+pickFillFirstAccount(counts)   // Fill account 0 first, overflow to 1 when full (ENG-1241)
 getAccountCounts(client)    // Query DB for per-account active job counts
 ```
 
@@ -92,7 +92,7 @@ BYTEPLUS_API_KEY=single-key
 const accountCounts = await getAccountCounts(serviceClient)
 
 // For each job in batch:
-const accountIndex = pickLeastLoadedAccount(accountCounts)
+const accountIndex = pickFillFirstAccount(accountCounts)
 const apiKey = getKeyForAccount(accountIndex)
 const taskId = await submitSeedanceJob(prompt, opts, negPrompt, apiKey)
 
@@ -123,7 +123,7 @@ No manual `MAX_GLOBAL_CONCURRENT_JOBS` needed — auto-derives from account coun
 
 #### 7. Queue Drain: Per-Account Selection
 
-`drain-pending-jobs.ts` uses the same `pickLeastLoadedAccount()` algorithm when submitting queued jobs.
+`drain-pending-jobs.ts` uses the same `pickFillFirstAccount()` algorithm when submitting queued jobs.
 
 ## Verification
 

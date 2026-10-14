@@ -105,6 +105,7 @@ import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { writerSearchRung } from '@/lib/ai/writer-search-rung'
 import { MAX_BACKGROUND_TOPICS } from '@/lib/agent/research-source-limits'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
+import { sameSubjectPages } from '@/lib/ai/same-subject'
 import type { BackgroundNotResearched } from '@/lib/agent/research-result-notes'
 
 // ENG-513 — the floor and the timeout live with the rung they belong to; re-exported so every
@@ -2879,6 +2880,22 @@ export async function researchTopicToArticle(params: {
         declaredOutlets,
       }
       rankedSearched = rankSearchedSurvivors(searchResult.verified, rankingOptions)
+      // ENG-1303 — corroboration of a social post must be about the post's own subject (the same
+      // company, product, person or event), never just its general topic (staging, 14 Oct: a generic
+      // AI-video page "corroborated" Videoclaw's launch post). Dropped before the cut and the writer.
+      let notSameSubject: DroppedSourceRecord[] = []
+      if (pinnedSocialOnly && rankedSearched.length > 0) {
+        // Every pasted post: a page backing any of them stays (review of #1696). Inside the run's own
+        // deadline, leaving the writer its time.
+        const verdict = await sameSubjectPages(
+          pinned.map((post) => ({ author: post.candidate.source_name || post.candidate.title || '', text: pinnedLeadText(post).slice(0, 600) })),
+          rankedSearched.map((sv) => ({ url: sv.finalUrl || sv.candidate.url, title: sv.candidate.title || '', excerpt: (sv.excerpt || '').slice(0, 600) })),
+          undefined,
+          params.deadlineAt ? Math.min(30_000, params.deadlineAt - Date.now() - 60_000) : 30_000,
+        )
+        notSameSubject = rankedSearched.filter((_, index) => !verdict.same[index]).map((sv) => ({ url: sv.finalUrl || sv.candidate.url, provider: sv.provider, reason: 'off_topic' as const }))
+        rankedSearched = rankedSearched.filter((_, index) => verdict.same[index])
+      }
       // ENG-276 KTD8 — R9's undated drop has always been silent. It removes a survivor INSIDE the
       // ranker, so nothing downstream could tell an article that cited three sources because only three
       // existed from one that cited three because two were dropped for being undated. Recording it here
@@ -2887,6 +2904,7 @@ export async function researchTopicToArticle(params: {
         dropped: [
           ...searchResult.quality.dropped,
           ...undatedDropRecords(searchResult.verified, rankingOptions),
+          ...notSameSubject,
         ],
         refillRan: searchResult.quality.refillRan,
         refillSkippedNoBudget: searchResult.quality.refillSkippedNoBudget,

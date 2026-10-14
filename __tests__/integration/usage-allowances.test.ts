@@ -13,10 +13,11 @@ async function seedPublisher(opts: {
   extra?: number
   confirmed?: boolean
   isStaff?: boolean
+  unlimitedUsage?: boolean
   plan?: 'none' | 'free' | 'creator' | 'editor' | 'producer' | 'publisher'
 } = {}): Promise<string> {
   return asAdmin(async (db) => {
-    const id = await seedUser(db, { isStaff: opts.isStaff })
+    const id = await seedUser(db, { isStaff: opts.isStaff, unlimitedUsage: opts.unlimitedUsage })
     if (opts.confirmed) await db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [id])
     await db.query('INSERT INTO credits (publisher_id, balance) VALUES ($1, $2)', [id, opts.extra ?? 0])
     if (opts.plan) {
@@ -348,5 +349,73 @@ describe('old-credit conversion (usage_convert_old_credits, run by migration 202
     const byId = Object.fromEntries(outcome.balances.map(row => [row.publisher_id, row.balance]))
     expect(byId[user]).toBe(300)
     expect(byId[staff]).toBe(50)
+  })
+})
+
+describe('unlimited usage is its own switch, not staff (20261014_01/_02)', () => {
+  it('blocks and charges a staff member without unlimited usage like anyone else', async () => {
+    const id = await seedPublisher({ isStaff: true, unlimitedUsage: false, confirmed: true, extra: 50 })
+    expect(await call('SELECT usage_take($1, 120)', [id])).toBe(30)
+    expect(await state(id)).toMatchObject({ plan: 'free', used_cents: 100, extra: 30 })
+    expect(await call('SELECT usage_take($1, 31)', [id])).toBe(-2)
+    expect(await call('SELECT (usage_summary($1)).is_staff', [id])).toBe(false)
+  })
+
+  it('never blocks or charges someone with unlimited usage', async () => {
+    const id = await seedPublisher({ isStaff: true, unlimitedUsage: true, extra: 0 })
+    expect(await call('SELECT usage_take($1, 5000)', [id])).toBeGreaterThanOrEqual(0)
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 0 })
+    expect(await call('SELECT (usage_summary($1)).is_staff', [id])).toBe(true)
+  })
+
+  it('a user cannot give themselves unlimited usage', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    const error = await asRole('authenticated', id, (db) =>
+      db.query('UPDATE publishers SET unlimited_usage = true WHERE id = $1', [id]).then(() => null, (e: Error) => e),
+    )
+    expect(error?.message).toMatch(/unlimited_usage is not user-mutable|permission denied/)
+    expect(await call('SELECT unlimited_usage FROM publishers WHERE id = $1', [id])).toBe(false)
+    const read = await asRole('authenticated', id, (db) =>
+      db.query('SELECT has_unlimited_usage($1)', [id]).then(() => null, (e: Error) => e),
+    )
+    expect(read?.message).toMatch(/permission denied/)
+  })
+
+  it('converts the old balance of staff without unlimited usage once: ×15 less $1,000, never below 0', async () => {
+    const losing = await seedPublisher({ isStaff: true, unlimitedUsage: false, confirmed: true, extra: 9_822 })
+    const small = await seedPublisher({ isStaff: true, unlimitedUsage: false, confirmed: true, extra: 3_000 })
+    const keeping = await seedPublisher({ isStaff: true, unlimitedUsage: true, extra: 7_225 })
+    const customer = await seedPublisher({ confirmed: true, extra: 400 })
+    const outcome = await asAdmin(async (db) => {
+      await db.query('BEGIN')
+      try {
+        await db.query(`DELETE FROM usage_conversions WHERE id = 'staff-unlimited-off-x15-less-1000'`)
+        const refused = await db.query('SELECT usage_convert_staff_without_unlimited()').then(() => null, (e: Error) => e)
+        await db.query('ROLLBACK')
+        await db.query('BEGIN')
+        await db.query(`DELETE FROM usage_conversions WHERE id = 'staff-unlimited-off-x15-less-1000'`)
+        await db.query(`SET LOCAL a47.staff_unlimited_switch = 'on'`)
+        const first = await db.query<{ r: string }>('SELECT usage_convert_staff_without_unlimited() AS r')
+        const second = await db.query<{ r: string }>('SELECT usage_convert_staff_without_unlimited() AS r')
+        const balances = await db.query<{ publisher_id: string; balance: number }>(
+          'SELECT publisher_id, balance FROM credits WHERE publisher_id = ANY($1)', [[losing, small, keeping, customer]],
+        )
+        const audit = await db.query<{ amount: number; description: string }>(
+          `SELECT amount, description FROM credit_transactions WHERE publisher_id = $1 AND type = 'bonus'`, [losing],
+        )
+        return { refused, first: first.rows[0].r, second: second.rows[0].r, balances: balances.rows, audit: audit.rows }
+      } finally {
+        await db.query('ROLLBACK')
+      }
+    })
+    expect(outcome.refused?.message).toContain('Staff unlimited switch')
+    expect(outcome.first).toMatch(/^converted/)
+    expect(outcome.second).toBe('already converted')
+    const byId = Object.fromEntries(outcome.balances.map(row => [row.publisher_id, row.balance]))
+    expect(byId[losing]).toBe(47_330)
+    expect(byId[small]).toBe(0)
+    expect(byId[keeping]).toBe(7_225)
+    expect(byId[customer]).toBe(400)
+    expect(outcome.audit).toEqual([{ amount: 37_508, description: expect.stringContaining('$473.30 of extra usage') }])
   })
 })

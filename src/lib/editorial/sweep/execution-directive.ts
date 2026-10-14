@@ -210,6 +210,9 @@ export const EXECUTION_REQUEST_NAMESPACE = '0f6bd1a0-2e4b-4f0e-9a8d-1c6b7e4a5d31
  * derivable from the row instead of stored beside it — the stored copy is the thing that would be
  * missing in exactly the crash this protects against.
  */
+/** The routine's own request opens with this line: a link in it was picked by the morning, not pasted by a person. */
+export const EXECUTION_INSTRUCTION_LEAD = "Make today's scheduled piece for this client. It is already planned; nothing here is a suggestion."
+
 export function executionClientRequestId(itemId: string): string {
   return uuidv5(itemId, EXECUTION_REQUEST_NAMESPACE)
 }
@@ -258,7 +261,7 @@ export function buildExecutionInstruction(input: ExecutionInstructionInput): str
     .join('\n')
 
   const lines: string[] = [
-    "Make today's scheduled piece for this client. It is already planned; nothing here is a suggestion.",
+    EXECUTION_INSTRUCTION_LEAD,
     '',
     `Format: ${formatSentence(format)}`,
   ]

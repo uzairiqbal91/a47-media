@@ -47,3 +47,59 @@ export function readsAsSeedanceEdit(prompt: string): boolean {
 /** Stored when Seedance read the prompt as an edit and refused the length. Under the 200-character column. */
 export const SEEDANCE_EDIT_REFUSAL_MESSAGE =
   "Seedance read this prompt as an edit of the clip, so the new video must keep the clip's own length. Use Edit, or reword the prompt to ask for a new video."
+
+/** The new seconds the video side card offers, at the resolution it charges for. */
+export const SIDE_CARD_EXTEND_RESOLUTION = '720p' as const
+
+/** Why a video in the side card cannot be extended, or null when it can. */
+export function extendBlockedReason(video: { status: string; mediaUrl?: string | null; durationSeconds?: number | null }): string | null {
+  if ((video.status !== 'completed' && video.status !== 'ready') || !video.mediaUrl) {
+    return 'Only a finished video can be extended.'
+  }
+  const seconds = video.durationSeconds
+  if (typeof seconds === 'number' && seconds > 0 && (seconds < 4 || seconds > 30)) {
+    return 'Seedance can extend a clip between 4 and 30 seconds.'
+  }
+  return null
+}
+
+/** Sequel continues after the clip's last frame; Prequel builds what came before its first. */
+export type ExtendDirection = 'sequel' | 'prequel'
+
+export const EXTEND_DIRECTIONS: { value: ExtendDirection; label: string; hint: string; defaultPrompt: string }[] = [
+  { value: 'sequel', label: 'Sequel', hint: 'Continue after the end', defaultPrompt: 'What happens next' },
+  { value: 'prequel', label: 'Prequel', hint: 'Build before the start', defaultPrompt: 'What happened just before' },
+]
+
+/**
+ * BytePlus has no direction setting: the prompt says it. A sequel keeps the plain "Extend @Video 1:"
+ * opening measured on production; a prequel asks for the seconds before the clip's first frame.
+ */
+export function directedExtendPrompt(prompt: string, direction: ExtendDirection): string {
+  const trimmed = prompt.trim()
+  return direction === 'prequel'
+    ? `Extend @Video 1 backwards, ending on its first frame: ${trimmed}`
+    : seedanceExtendPrompt(trimmed)
+}
+
+/** The POST /api/v1/ai-videos body for a side-card extend of a clip already in the caller's uploads. */
+export function extendVideoRequest(input: { prompt: string; direction: ExtendDirection; newSeconds: number; clipUrl: string; clipSeconds: number }) {
+  return {
+    prompt: directedExtendPrompt(input.prompt, input.direction),
+    model: 'seedance-2-5',
+    options: {
+      duration: input.newSeconds,
+      resolution: SIDE_CARD_EXTEND_RESOLUTION,
+      ratio: 'adaptive',
+      omniReferenceTaskType: 'extend',
+      quantity: 1,
+      references: [{
+        type: 'video',
+        role: 'reference_video',
+        url: input.clipUrl,
+        fileName: 'extend_source.mp4',
+        durationSec: input.clipSeconds,
+      }],
+    },
+  }
+}

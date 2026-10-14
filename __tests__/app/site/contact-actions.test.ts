@@ -15,7 +15,7 @@ function form(fields: Record<string, string>): FormData {
   return fd
 }
 
-const good = { email: 'maya@example.com', about: 'My account', message: 'Hi Ali, my credits did not show up.' }
+const good = { email: 'maya@example.com', about: 'My account', message: 'Hi Andre, my credits did not show up.' }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -53,7 +53,7 @@ describe('contact form action (ENG-1186)', () => {
     vi.mocked(sendContactMessage).mockResolvedValue('failed')
     const res = await sendContactForm(form(good))
     expect(res).toMatchObject({ ok: false })
-    expect(!res.ok && res.error).toContain('ali@a47.ae')
+    expect(!res.ok && res.error).toContain('andre@a47.ae')
   })
 
   it('never pretends to send on a deployed site without a mail key', async () => {
