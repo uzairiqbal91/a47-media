@@ -11,9 +11,10 @@ import { AudioDetailView, AudioDetailMetadata } from './AudioDetailView'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/VideoPreviewDialog'
 import { NewDirectionAudioPreview, NewDirectionImagePreview } from './NewDirectionMediaPreview'
+import { canRecreateLibraryItem } from '@/lib/dashboard/saved-recreation'
 
 type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
-type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCancelVideo?: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void; appearance?: 'live' | 'new-direction' }
+type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCancelVideo?: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void; onRecreate?: (item: MediaLibraryItem) => void; appearance?: 'live' | 'new-direction' }
 function filename(item: MediaLibraryItem) { return `${item.audioSourceKind === 'music' ? 'music' : item.type}-${item.id.slice(0, 8)}.${item.type === 'video' ? 'mp4' : 'mp3'}` }
 
 export function MediaDetailDialog(props: Props) {
@@ -26,7 +27,7 @@ export function MediaDetailDialog(props: Props) {
   // Creator New Direction: images and audio open in the batch 1 PreviewDialog (08 / AU11). Video is unchanged.
   if (props.appearance === 'new-direction' && item && (item.type === 'image' || item.type === 'voice')) {
     const Preview = item.type === 'image' ? NewDirectionImagePreview : NewDirectionAudioPreview
-    return <Preview open={props.open} item={item} items={props.items} onOpenChange={props.onOpenChange} onOpenItem={props.onOpenItem} onUpdate={props.onUpdate} onDelete={props.onDelete} onCreate={props.onCreate} />
+    return <Preview open={props.open} item={item} items={props.items} onOpenChange={props.onOpenChange} onOpenItem={props.onOpenItem} onUpdate={props.onUpdate} onDelete={props.onDelete} onCreate={props.onCreate} onRecreate={props.onRecreate} />
   }
   if (item?.type === 'image') return <LibraryImagePreview {...props} item={item} focusReturnKey={focusReturnKeyRef.current} />
   if (item?.type === 'video') {
@@ -46,6 +47,7 @@ export function MediaDetailDialog(props: Props) {
       onDelete={props.onDelete}
       onCancel={props.onCancelVideo ?? props.onDelete}
       onPrefill={(item) => props.onCreate(item, 'video')}
+      onRecreate={props.onRecreate && canRecreateLibraryItem(item) ? props.onRecreate : undefined}
       onCloseAutoFocus={(event) => {
         const origin = document.querySelector<HTMLButtonElement>(`[data-media-key="${focusReturnKeyRef.current}"]`)
         if (origin) { event.preventDefault(); origin.focus() }

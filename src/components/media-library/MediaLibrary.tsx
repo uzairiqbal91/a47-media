@@ -228,9 +228,9 @@ export function MediaLibrary({
       items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
       onRetry={retry} onLoadMore={() => void load(requestFilters, nextCursor)} onClearFilters={clearFilters}
       onStartCreating={() => router.push('/dashboard/create')}
-      onRecreate={recreate} previewOpen={Boolean(openItem)}
+      previewOpen={Boolean(openItem)}
       onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
-      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />}
+      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} />}
     />
   }
 

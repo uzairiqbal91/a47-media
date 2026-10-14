@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download, Loader2, Pencil, RefreshCw, SquarePlay } from 'lucide-react'
+import { Download, Loader2, Pencil, RefreshCw, Sparkles, SquarePlay } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   SeedreamTargetedEditDialog,
@@ -22,6 +22,8 @@ interface Props {
   onClose: () => void
   onDelete: (id: string) => Promise<void>
   onCreateVariation: (image: AiImageGeneration) => void
+  /** New Direction: opens the studio with this image's saved settings (ENG-1309: moved here from the card). */
+  onRecreate?: (image: AiImageGeneration) => void
   onRegenerate: (image: AiImageGeneration) => void
   onAnimate: (image: AiImageGeneration) => void
   onUpdate: (image: AiImageGeneration, update: { title?: string; isFavorite?: boolean }) => Promise<void>
@@ -93,6 +95,7 @@ export function ImageLightbox({
   onClose,
   onDelete,
   onCreateVariation,
+  onRecreate,
   onRegenerate,
   onAnimate,
   onUpdate,
@@ -224,6 +227,7 @@ export function ImageLightbox({
             { label: 'Regenerate', icon: RefreshCw, onSelect: () => onRegenerate(image) },
             { label: 'Download', icon: Download, onSelect: () => { if (image.image_url) void downloadFile(image.image_url, `ai-image-${image.id.slice(0, 8)}.png`) } },
             { label: 'Animate in Video', icon: SquarePlay, onSelect: () => onAnimate(image) },
+            ...(onRecreate && image.status === 'completed' ? [{ label: 'Recreate', icon: Sparkles, onSelect: () => onRecreate(image) }] : []),
           ]}
           toolActions={[
             { label: editActionLabel, icon: Pencil, onSelect: () => { setShowExistingEdit(Boolean(savedEdit)); setShowEditor(true) } },

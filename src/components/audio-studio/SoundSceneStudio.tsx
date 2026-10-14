@@ -97,7 +97,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const [error, setError] = useState('')
   const [visible, setVisible] = useState(true)
   const [expiredScenes, setExpiredScenes] = useState<Record<string, boolean>>({})
-  const { download: downloadScene, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
+  const { download: downloadScene, busyKeys: downloadingKeys } = useBlobDownload()
   const pollStarted = useRef(new Map<string, number>())
   const pollAttempts = useRef(new Map<string, number>())
   const pendingIds = generations.filter(isPending).map(scene => scene.id).join(',')
@@ -433,7 +433,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
             const expired = scene.status === 'completed' && (!scene.outputUrl || expiredScenes[scene.id])
             const key = `voice:sound-scene:${scene.id}`
             return <li key={scene.id}><SavedAudioCard
-              onRecreate={onRecreate ? () => onRecreate(scene.id) : undefined}
+              onRecreate={onRecreate && scene.status === 'failed' ? () => onRecreate(scene.id) : undefined}
               mediaKey={key}
               title={title ?? scene.prompt}
               description={title ? scene.prompt : null}
@@ -452,9 +452,8 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
               durationHint={scene.outputDurationSeconds}
               onAudioError={() => setExpiredScenes(value => ({ ...value, [scene.id]: true }))}
               download={scene.status === 'completed' && scene.outputUrl ? {
-                label: 'Download MP3',
-                busy: downloadingKey === key,
-                error: downloadErrors[key] ?? null,
+                label: 'Download MP3', format: 'MP3',
+                busy: downloadingKeys.has(key),
                 onDownload: () => void downloadScene(key, scene.outputUrl!, `sound-scene-${scene.id.slice(0, 8)}.mp3`),
               } : undefined}
               onDelete={deletable ? () => void deleteGeneration(scene.id) : undefined}
@@ -472,7 +471,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     </Tabs>)
     return <>
       <StudioShell responsive panelLabel="Sound scene creation controls" stageLabel="Sound scene media panel" panel={panel} stage={stage} />
-      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
+      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
       <InspirationVariationSheet item={selectedInspiration} open={selectedInspiration !== null} onOpenChange={open => { if (!open) setSelectedInspiration(null) }} onCreate={useInspiration} onStartFromScratch={startFromScratch} />
     </>
   }

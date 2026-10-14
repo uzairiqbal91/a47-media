@@ -95,7 +95,8 @@ describe('AudioStudio · Creator New Direction', () => {
     const stage = await screen.findByRole('region', { name: 'Sound scene media panel' })
     const list = within(stage).getByRole('list', { name: 'Sound scene library' })
     expect(within(list).getByRole('button', { name: `Play ${scene.prompt}` })).toBeInTheDocument()
-    expect(within(list).getByRole('button', { name: 'Download MP3' })).toBeEnabled()
+    expect(within(list).getByRole('button', { name: `Download ${scene.prompt}, MP3` })).toHaveTextContent('Download MP3')
+    expect(within(list).queryByRole('button', { name: /^Recreate/ })).not.toBeInTheDocument()
     const open = within(list).getByRole('button', { name: `Open sound scene: ${scene.prompt}` })
     expect(open).toHaveAttribute('data-media-key', `voice:sound-scene:${scene.id}`)
 
@@ -104,6 +105,7 @@ describe('AudioStudio · Creator New Direction', () => {
     expect(within(dialog).getByRole('group', { name: 'Audio viewer' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Edit scene' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download MP3' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Recreate' })).toBeInTheDocument()
   })
 
   it('shows a voiceover skeleton before starter voices when the gallery promise is still loading', async () => {
@@ -196,7 +198,7 @@ describe('AudioStudio · Creator New Direction', () => {
 
     renderStudio({ generations: [voiceover] })
     const withRows = await screen.findByRole('region', { name: 'Voice creations library' })
-    expect(within(withRows).getByRole('button', { name: 'Download WAV' })).toBeInTheDocument()
+    expect(within(withRows).getByRole('button', { name: `Download ${voiceover.input_text}, WAV` })).toHaveTextContent('Download WAV')
     expect(within(withRows).getByRole('button', { name: `Open voiceover: ${voiceover.input_text}` })).toHaveAttribute('data-media-key', 'voice:voice-1')
   })
 })

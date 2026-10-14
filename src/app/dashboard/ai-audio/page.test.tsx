@@ -191,7 +191,7 @@ describe('AI Voice server page clone loading', () => {
 
   it('redirects unauthenticated users before loading private data', async () => {
     authenticated = false
-    await expect(AiVoicePage()).rejects.toThrow('redirect')
+    await expect(AiVoicePage({})).rejects.toThrow('redirect')
     expect(redirect).toHaveBeenCalledWith('/auth')
     expect(createServiceClient).not.toHaveBeenCalled()
   })
@@ -208,7 +208,7 @@ describe('AI Voice server page clone loading', () => {
       { ...base, id: 'scene-1', status: 'completed', output_path: `${USER_ID}/generations/scene-1/output.mp3` },
       { ...base, id: 'scene-2', status: 'generating', output_path: `${USER_ID}/generations/scene-2/output.mp3` },
     ]
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     const gallery = await loadedGallery()
     expect(sceneQuery.eq).toHaveBeenCalledWith('publisher_id', USER_ID)
     expect(sceneQuery.neq).not.toHaveBeenCalled()
@@ -224,7 +224,7 @@ describe('AI Voice server page clone loading', () => {
   })
 
   it('does not load Sound Scenes for users outside the cohort', async () => {
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     expect(sceneQuery.select).not.toHaveBeenCalled()
     expect(audioProps?.feature).toEqual({ soundScene: false, imageMode: false, timing: false })
     expect(audioProps?.soundScene).toEqual({ initialGenerations: [] })
@@ -242,7 +242,7 @@ describe('AI Voice server page clone loading', () => {
       created_at: '2026-09-24T00:00:00Z', completed_at: '2026-09-24T00:01:00Z',
       provider_interaction_id: 'secret-interaction', error_code: null, error_message: null,
     }]
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     const gallery = await loadedGallery()
     expect(musicQuery.eq).toHaveBeenCalledWith('publisher_id', USER_ID)
     expect(musicQuery.neq).not.toHaveBeenCalled()
@@ -255,7 +255,7 @@ describe('AI Voice server page clone loading', () => {
   })
 
   it('does not query Music when the rollout is disabled', async () => {
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     expect(musicQuery.select).not.toHaveBeenCalled()
     expect(audioProps?.music).toEqual({ enabled: false, initialGenerations: [] })
   })
@@ -264,7 +264,7 @@ describe('AI Voice server page clone loading', () => {
     const dashscope = AI_VOICE_MODELS[DASHSCOPE_FLASH_TTS_MODEL]
     dashscope.available = true
     try {
-      render(await AiVoicePage())
+      render(await AiVoicePage({}))
       const gallery = await loadedGallery()
 
       expect(gallery.voiceover.stockVoices).toEqual(expect.arrayContaining([
@@ -284,7 +284,7 @@ describe('AI Voice server page clone loading', () => {
   })
 
   it('omits DashScope voices and previews while the provider is unavailable', async () => {
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
 
     expect(studioProps?.stockVoices).toEqual(expect.not.arrayContaining([
       expect.objectContaining({ provider: 'dashscope' }),
@@ -292,7 +292,7 @@ describe('AI Voice server page clone loading', () => {
   })
 
   it('maps owned lifecycle rows to safe browser clones and signs only owner-prefixed paths', async () => {
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     const gallery = await loadedGallery()
     expect(screen.getByTestId('voice-studio')).toBeInTheDocument()
     expect(screen.getByTestId('voice-studio').parentElement).toHaveClass(
@@ -336,7 +336,7 @@ describe('AI Voice server page clone loading', () => {
     const originalBucket = first.ref_audio_bucket
     first.ref_audio_bucket = 'voice-samples'
     try {
-      render(await AiVoicePage())
+      render(await AiVoicePage({}))
       await loadedGallery()
       expect(storageFrom).toHaveBeenCalledWith('voice-samples')
       expect(createSignedUrls).toHaveBeenCalledWith([ownedPath], 3600)
@@ -364,7 +364,7 @@ describe('AI Voice server page clone loading', () => {
       completed_at: '2026-08-18T00:00:01.000Z',
     }]
 
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     const gallery = await loadedGallery()
 
     const generation = gallery.voiceover.initialGenerations[0]
@@ -376,7 +376,7 @@ describe('AI Voice server page clone loading', () => {
   it('uses a null preview when private sample signing fails', async () => {
     signedResult = { data: null, error: new Error('signing unavailable') }
 
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     const gallery = await loadedGallery()
 
     expect(gallery.voiceover.initialClones[0].sampleUrl).toBeNull()
@@ -386,7 +386,7 @@ describe('AI Voice server page clone loading', () => {
   it('keeps the page safe when private sample signing throws', async () => {
     createSignedUrls.mockRejectedValueOnce(new Error(`failed for ${ownedPath}`))
 
-    render(await AiVoicePage())
+    render(await AiVoicePage({}))
     const gallery = await loadedGallery()
 
     expect(gallery.voiceover.initialClones[0].sampleUrl).toBeNull()

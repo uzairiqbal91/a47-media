@@ -46,7 +46,8 @@ export interface AudioRowProps {
   active?: boolean
   durationHint?: number | null
   onAudioError?: () => void
-  download?: { label: string; onDownload: () => void; busy?: boolean; error?: string | null }
+  /** `format` labels the card pill: "Download MP3". Failures are a toast (useBlobDownload), never inline. */
+  download?: { label: string; format?: string; onDownload: () => void; busy?: boolean }
   onDelete?: () => void
   deleteLabel?: string
   deleting?: boolean
@@ -150,7 +151,6 @@ export function AudioRow({
         )}
 
         {note && <p className={cn('type-caption', state === 'failed' ? 'text-stage-accent' : 'text-stage-muted')}>{note}</p>}
-        {download?.error && <p role="alert" className="type-caption text-stage-accent">{download.error}</p>}
       </div>
     </article>
   )

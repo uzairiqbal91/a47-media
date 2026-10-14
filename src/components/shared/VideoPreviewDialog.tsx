@@ -63,6 +63,8 @@ export type VideoPreviewDialogProps = {
   onDelete: (item: VideoPreviewItem) => Promise<void>;
   onCancel: (item: VideoPreviewItem) => Promise<void>;
   onPrefill: (item: VideoPreviewItem) => void | Promise<void>;
+  /** New Direction: opens the studio with this video's saved settings (ENG-1309). Omit where it can't be recreated. */
+  onRecreate?: (item: VideoPreviewItem) => void;
   onPromoted?: (videoId: string) => void | Promise<void>;
   onCloseAutoFocus?: PreviewDialogShellProps["onCloseAutoFocus"];
   canShowcase?: boolean;
@@ -344,6 +346,7 @@ export function VideoPreviewDialog({
   onDelete,
   onCancel,
   onPrefill,
+  onRecreate,
   onPromoted,
   onCloseAutoFocus,
   canShowcase: canShowcaseProp,
@@ -1059,6 +1062,9 @@ export function VideoPreviewDialog({
         : []),
       ...(completed
         ? [{ label: "Refine video", icon: WandSparkles, onSelect: () => void handlePrefill(), disabled: prefilling }]
+        : []),
+      ...(completed && onRecreate
+        ? [{ label: "Recreate", icon: Sparkles, onSelect: () => onRecreate(item) }]
         : []),
       ...(processing
         ? [{ label: "Cancel generation", icon: X, onSelect: () => void cancelGeneration(), disabled: cancelling }]

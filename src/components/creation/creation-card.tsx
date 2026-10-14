@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AudioWaveform, ImageIcon, Video } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { MediaCard } from './media-card'
+import { MediaCard, type MediaCardDownload } from './media-card'
 
 export type CreationCardState = 'default' | 'selected' | 'generating' | 'failed'
 export type CreationKind = 'image' | 'video' | 'audio'
@@ -33,7 +33,8 @@ export interface CreationCardProps {
   progress?: number | null
   onOpen?: () => void
   onRetry?: () => void
-  onRecreate?: () => void
+  /** Completed with a file only (ENG-1309). Own creations never show Recreate; it lives in the preview. */
+  download?: MediaCardDownload
   paused?: boolean
   variant?: 'grid' | 'list'
   className?: string
@@ -44,7 +45,7 @@ const stageFocus =
 
 const KIND_ICON = { image: ImageIcon, video: Video, audio: AudioWaveform } as const
 
-export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, onOpen, onRetry, onRecreate, paused, variant = 'grid', className }: CreationCardProps) {
+export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, onOpen, onRetry, download, paused, variant = 'grid', className }: CreationCardProps) {
   const text = (
     <>
       <span className="type-title-md block truncate text-stage-foreground">{title}</span>
@@ -96,7 +97,7 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, vide
   }
 
   if (variant === 'grid') return <MediaCard title={title} detail={meta} kind={kind} posterSrc={src} videoSrc={videoSrc}
-    mediaKey={id} selected={state === 'selected'} aspectRatio={1} onOpen={onOpen} onRecreate={onRecreate} paused={paused} className={className} />
+    mediaKey={id} selected={state === 'selected'} aspectRatio={1} onOpen={onOpen} download={download} paused={paused} className={className} />
 
   const Icon = KIND_ICON[kind]
   return (

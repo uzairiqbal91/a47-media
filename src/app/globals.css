@@ -866,8 +866,8 @@
   .media-card-surface { container-type: inline-size; }
   .saved-card-more { display: none; }
   @container (max-width: 220px) {
-    .media-card-actions [data-card-recreate] { width: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
-    .media-card-actions [data-card-recreate] > span { display: none; }
+    .media-card-actions [data-card-primary] { width: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+    .media-card-actions [data-card-primary] > span { display: none; }
     /* Small audio tiles open the existing preview for playback and secondary actions. */
     .saved-card-audio-player, .saved-audio-card [data-card-secondary] { display: none; }
     .saved-card-more { display: flex; min-width: 44px; }

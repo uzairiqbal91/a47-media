@@ -40,7 +40,7 @@ async function loadImageGallery(
   return mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[])
 }
 
-export default async function AiImagesPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> } = {}) {
+export default async function AiImagesPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')

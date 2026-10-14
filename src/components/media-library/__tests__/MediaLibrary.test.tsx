@@ -403,7 +403,10 @@ describe('MediaLibrary', () => {
 
 it('routes a saved Library Recreate to original settings without importing the completed image or generating', async () => {
   render(<MediaLibrary newDirection initialItems={[IMAGE]} />)
-  await userEvent.click(screen.getByRole('button', { name: `Recreate ${IMAGE.title}` }))
+  expect(screen.queryByRole('button', { name: `Recreate ${IMAGE.title}` })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: `Download ${IMAGE.title}` })).toHaveTextContent('Download')
+  await userEvent.click(screen.getByRole('button', { name: `Open image: ${IMAGE.title}` }))
+  await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Recreate' }))
   expect(push).toHaveBeenCalledWith(`/dashboard/ai-images?recreate=${IMAGE.id}`)
   expect(fetchMock()).not.toHaveBeenCalled()
   expect(consumeCreationPrefill('image')).toBeNull()

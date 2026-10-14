@@ -22,7 +22,9 @@ import { type ReactNode } from 'react'
 import { AudioWaveform, ChevronRight, Heart, ImageIcon, Search, Video } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { a47Button } from '@/components/creation/button-types'
-import { MediaCard } from '@/components/creation/media-card'
+import { MediaCard, type MediaCardDownload } from '@/components/creation/media-card'
+import { imageDownloadName, useBlobDownload, videoDownloadName } from '@/components/creation/use-blob-download'
+import { audioFormat } from './NewDirectionMediaPreview'
 import { StageGrid } from '@/components/creation/stage-header'
 import { StageSortSelect, StageViewToggle } from '@/components/creation/stage-header'
 import { formatAudioTime } from '@/components/creation/audio-player'
@@ -139,8 +141,18 @@ export function LibraryRow({ item, onOpen, onFavorite }: { item: MediaLibraryIte
   )
 }
 
-/** Grid tile (L12b): square media, title, meta. The heart lives in the preview here. */
-function LibraryTile({ item, onOpen, onRecreate, onFavorite, paused }: { item: MediaLibraryItem; onOpen: () => void; onRecreate?: () => void; onFavorite: () => void; paused: boolean }) {
+/** Filename and format for a completed item's card Download: the same names the previews use. */
+function libraryDownload(item: MediaLibraryItem): { url: string; filename: string; format?: string } | null {
+  if (item.status !== 'completed' || !item.mediaUrl) return null
+  if (item.type === 'image') return { url: item.mediaUrl, filename: imageDownloadName(item.id, item.mediaUrl) }
+  if (item.type === 'video') return { url: item.mediaUrl, filename: videoDownloadName(item.id) }
+  const format = audioFormat(item)
+  const kind = item.audioSourceKind === 'music' ? 'music' : item.audioSourceKind === 'sound-scene' ? 'sound-scene' : 'voiceover'
+  return { url: item.mediaUrl, filename: `${kind}-${item.id.slice(0, 8)}.${format.toLowerCase()}`, format }
+}
+
+/** Grid tile (L12b): square media, title, meta, Download (ENG-1309) and the favourite heart. */
+function LibraryTile({ item, onOpen, download, onFavorite, paused }: { item: MediaLibraryItem; onOpen: () => void; download?: MediaCardDownload; onFavorite: () => void; paused: boolean }) {
   return <MediaCard
     title={item.title}
     detail={[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}
@@ -151,7 +163,7 @@ function LibraryTile({ item, onOpen, onRecreate, onFavorite, paused }: { item: M
     mediaKey={item.key}
     openLabel={`Open ${item.type}: ${item.title}`}
     onOpen={onOpen}
-    onRecreate={onRecreate}
+    download={download}
     paused={paused}
     actions={<button type="button" aria-label={`Favourite ${item.title}`} aria-pressed={item.isFavorite} onClick={onFavorite} className={cn('flex size-9 items-center justify-center rounded-full bg-black/30 text-white', stageFocus)}><Heart aria-hidden="true" className={cn('size-4', item.isFavorite && 'fill-current')} /></button>}
   />
@@ -228,7 +240,6 @@ export interface NewDirectionLibraryViewProps {
   onStartCreating: () => void
   onFavorite: (item: MediaLibraryItem) => void
   onOpen: (item: MediaLibraryItem) => void
-  onRecreate?: (item: MediaLibraryItem) => void
   previewOpen?: boolean
   /** The preview (MediaDetailDialog with appearance="new-direction"). */
   dialog: ReactNode
@@ -236,6 +247,11 @@ export interface NewDirectionLibraryViewProps {
 
 export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
   const { filters, onFiltersChange, view, onViewChange, state, error, loadMoreError, loadingMore, items, hasMore, filtered } = props
+  const { download, busyKeys } = useBlobDownload()
+  const tileDownload = (item: MediaLibraryItem): MediaCardDownload | undefined => {
+    const file = libraryDownload(item)
+    return file ? { busy: busyKeys.has(item.key), format: file.format, onDownload: () => void download(item.key, file.url, file.filename) } : undefined
+  }
   const groups = items.reduce<Array<[string, MediaLibraryItem[]]>>((all, item) => {
     const label = groupLabel(item.createdAt)
     const group = all.find(([name]) => name === label)
@@ -293,7 +309,7 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
                   </ul>
                 ) : (
                   <StageGrid compact label="Library grid">
-                    {group.map((item) => <LibraryTile key={item.key} item={item} onOpen={() => props.onOpen(item)} onRecreate={props.onRecreate ? () => props.onRecreate?.(item) : undefined} onFavorite={() => props.onFavorite(item)} paused={props.previewOpen === true} />)}
+                    {group.map((item) => <LibraryTile key={item.key} item={item} onOpen={() => props.onOpen(item)} download={tileDownload(item)} onFavorite={() => props.onFavorite(item)} paused={props.previewOpen === true} />)}
                   </StageGrid>
                 )}
               </section>

@@ -6,6 +6,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { STARTER_COVER_RATIO, StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { TemplateCard } from '@/components/creation/template-card'
 import { CreationCard } from '@/components/creation/creation-card'
+import { imageDownloadName, useBlobDownload } from '@/components/creation/use-blob-download'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { TemplatePreviewDialog } from '@/components/creation/template-preview-dialog'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
@@ -46,7 +47,6 @@ export function NewDirectionImageStage({
   onOpen,
   onRetry,
   onUseTemplate,
-  onRecreate,
   paused = false,
 }: {
   images: AiImageGeneration[]
@@ -58,10 +58,10 @@ export function NewDirectionImageStage({
   onOpen: (image: AiImageGeneration) => void
   onRetry: (image: AiImageGeneration) => void
   onUseTemplate: (prompt: string) => void
-  onRecreate?: (image: AiImageGeneration) => void
   paused?: boolean
 }) {
   const [tab, setTab] = useState<StageTab>('creations')
+  const { download, busyKeys } = useBlobDownload()
   const [preview, setPreview] = useState<ImageInspirationItem | null>(null)
   const applyTemplate = (item: ImageInspirationItem) => {
     onUseTemplate(item.prompt)
@@ -124,7 +124,10 @@ export function NewDirectionImageStage({
                 progress={image.status === 'processing' || image.status === 'pending' ? 0.35 : null}
                 onOpen={() => onOpen(image)}
                 onRetry={() => onRetry(image)}
-                onRecreate={onRecreate ? () => onRecreate(image) : undefined}
+                download={image.status === 'completed' && image.image_url ? {
+                  busy: busyKeys.has(image.id),
+                  onDownload: () => void download(image.id, image.image_url!, imageDownloadName(image.id, image.image_url!)),
+                } : undefined}
                 paused={paused || Boolean(preview)}
                 variant={view}
               />

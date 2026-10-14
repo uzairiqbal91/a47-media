@@ -607,6 +607,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       onClose={() => setLightboxIndex(null)}
       onDelete={handleDelete}
       onCreateVariation={handleCreateVariation}
+      onRecreate={image => handleRecreate(image.id)}
       onRegenerate={handleRetry}
       onAnimate={handleAnimate}
       onUpdate={handleUpdateMetadata}
@@ -646,7 +647,6 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
                 setLightboxIndex(images.findIndex((candidate) => candidate.id === image.id))
               }}
               onRetry={handleRetry}
-              onRecreate={image => handleRecreate(image.id)}
               paused={selectedId !== null}
               onUseTemplate={(prompt) => promptBarRef.current?.setPrompt(prompt)}
             />,

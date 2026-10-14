@@ -158,7 +158,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   const prefillAutoOpenedRef = useRef(false)
   const [expiredVoiceovers, setExpiredVoiceovers] = useState<Record<string, boolean>>({})
-  const { download: downloadVoiceover, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
+  const { download: downloadVoiceover, busyKeys: downloadingKeys } = useBlobDownload()
 
   useEffect(() => {
     if (!isPhone && voicePickerOpen) voicePickerDialogRef.current?.focus()
@@ -1166,8 +1166,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
                 return (
                   <li key={generation.id}>
                     <SavedAudioCard
-                      onRecreate={onRecreate ? () => onRecreate(generation.id) : undefined}
-              mediaKey={key}
+                      mediaKey={key}
                       title={title ?? generation.input_text}
                       description={title ? generation.input_text : null}
                       meta={[
@@ -1188,9 +1187,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
                       durationHint={generation.duration_sec}
                       onAudioError={() => setExpiredVoiceovers((value) => ({ ...value, [generation.id]: true }))}
                       download={generation.status === 'completed' && generation.audioUrl ? {
-                        label: `Download ${format}`,
-                        busy: downloadingKey === key,
-                        error: downloadErrors[key] ?? null,
+                        label: `Download ${format}`, format,
+                        busy: downloadingKeys.has(key),
                         onDownload: () => void downloadVoiceover(key, generation.audioUrl!, `voiceover-${generation.id.slice(0, 8)}.${format.toLowerCase()}`),
                       } : undefined}
                       onDelete={working ? undefined : () => void handleDeleteGeneration(generation.id)}
@@ -1209,7 +1207,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
       <>
         <StudioShell responsive panelLabel="Voice creation controls" stageLabel="Voice creations library" panel={panel} stage={stage} />
         {backgroundVoiceLibrary}
-        <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
+        <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
       </>
     )
   }

@@ -727,7 +727,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               onLoadMore={handleLoadMore}
               onOpen={video => setPreviewId(video.id)}
               onPreviewTemplate={setTemplatePreview}
-              onRecreate={video => handleRecreate(video.id)}
               paused={Boolean(previewVideo || templatePreview)}
               onRecreateTemplate={applyTemplate}
             />,
@@ -752,6 +751,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               handlePreviewPrefill(previewVideo)
               setPreviewId(null)
             }}
+            onRecreate={() => handleRecreate(previewVideo.id)}
             onPromoted={async (videoId) => {
               const res = await fetch(`/api/v1/ai-videos/${videoId}`)
               if (!res.ok) return

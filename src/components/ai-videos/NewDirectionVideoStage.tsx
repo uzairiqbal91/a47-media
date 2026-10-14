@@ -23,6 +23,7 @@ import { Tabs } from '@/components/ui/tabs'
 import { STARTER_COVER_RATIO, StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { TemplateCard } from '@/components/creation/template-card'
 import { CreationCard } from '@/components/creation/creation-card'
+import { useBlobDownload, videoDownloadName } from '@/components/creation/use-blob-download'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
 import { a47Button } from '@/components/creation/button-types'
@@ -73,7 +74,6 @@ export function NewDirectionVideoStage({
   onOpen,
   onPreviewTemplate,
   onRecreateTemplate,
-  onRecreate,
   paused = false,
 }: {
   videos: AiVideoGeneration[]
@@ -90,11 +90,11 @@ export function NewDirectionVideoStage({
   onOpen: (video: AiVideoGeneration) => void
   onPreviewTemplate: (template: VideoInspirationItem) => void
   onRecreateTemplate?: (template: VideoInspirationItem) => void
-  onRecreate?: (video: AiVideoGeneration) => void
   paused?: boolean
 }) {
   const [tab, setTab] = useState<StageTab>('creations')
   const [query, setQuery] = useState('')
+  const { download, busyKeys } = useBlobDownload()
   const creations = videos.filter((video) => video.status !== 'failed')
 
   const templates = useMemo(() => {
@@ -158,7 +158,10 @@ export function NewDirectionVideoStage({
                   videoSrc={video.video_url}
                   progress={IN_PROGRESS.has(video.status) ? 0.35 : null}
                   onOpen={() => onOpen(video)}
-                  onRecreate={onRecreate ? () => onRecreate(video) : undefined}
+                  download={video.status === 'completed' && video.video_url ? {
+                    busy: busyKeys.has(video.id),
+                    onDownload: () => void download(video.id, video.video_url!, videoDownloadName(video.id)),
+                  } : undefined}
                   paused={paused}
                   variant={view}
                 />

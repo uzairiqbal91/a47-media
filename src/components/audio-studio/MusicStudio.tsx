@@ -62,7 +62,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   const [musicMetadata, setMusicMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const submitLock = useRef(false)
   const briefRef = useRef<HTMLTextAreaElement>(null)
-  const { download: downloadTrack, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
+  const { download: downloadTrack, busyKeys: downloadingKeys } = useBlobDownload()
   const cost = musicCredits(length)
   const canGenerate = active && !submitting && !!brief.trim() && brief.trim().length <= 2000
     && (trackType === 'background' || lyricMode === 'generated' || (!!providedLyrics.trim() && providedLyrics.trim().length <= 5000))
@@ -274,7 +274,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
             const title = musicMetadata[generation.id]?.title
             const key = `voice:music:${generation.id}`
             return <li key={generation.id}><SavedAudioCard
-              onRecreate={onRecreate ? () => onRecreate(generation.id) : undefined}
+              onRecreate={onRecreate && generation.status === 'failed' ? () => onRecreate(generation.id) : undefined}
               mediaKey={key}
               title={title ?? generation.brief}
               description={title ? generation.brief : null}
@@ -292,9 +292,8 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
               active={active}
               durationHint={generation.outputDurationSeconds}
               download={generation.status === 'completed' && generation.outputUrl ? {
-                label: 'Download MP3',
-                busy: downloadingKey === key,
-                error: downloadErrors[key] ?? null,
+                label: 'Download MP3', format: 'MP3',
+                busy: downloadingKeys.has(key),
                 onDownload: () => void downloadTrack(key, generation.outputUrl!, `music-${generation.id.slice(0, 8)}.mp3`),
               } : undefined}
               onDelete={deletable && !working ? () => void deleteGeneration(generation.id).catch(() => {}) : undefined}
@@ -309,6 +308,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     return <>
       <StudioShell responsive panelLabel="Music creation controls" stageLabel="Music creations library" panel={panel} stage={stage} />
       <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems}
+        onRecreate={onRecreate ? item => onRecreate(item.id) : undefined}
         onOpenChange={open => { if (!open) setOpenMusicId(null) }} onOpenItem={item => setOpenMusicId(item.id)}
         onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }}
         onCreate={item => { const generation = generations.find(candidate => candidate.id === item.id); if (generation) makeAnother(generation) }} />

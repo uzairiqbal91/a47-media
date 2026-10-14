@@ -2,6 +2,7 @@ import type { ImageModelId, ImageSize, GptImage2Quality } from '@/lib/ai/ai-imag
 import type { AudioSceneOutputConfig, AudioScenePromptPart, AudioSceneReferenceSelection, AudioSceneSourceMode } from '@/lib/ai/audio-scene-model'
 import type { PublicMusicGeneration } from '@/lib/ai/music-model'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
 
 export interface ImageRecreation {
   kind: 'image'
@@ -47,4 +48,11 @@ export function savedRecreationUrl(kind: SavedRecreation['kind'], id: string): s
   return kind === 'image' ? `/dashboard/ai-images?${suffix}`
     : kind === 'video' ? `/dashboard/ai-videos?${suffix}`
       : `/dashboard/ai-audio?mode=${kind}&${suffix}`
+}
+
+/** AI Avatar videos, story narration and reel voiceovers have no studio to recreate them in (ENG-1309). */
+export function canRecreateLibraryItem(item: Pick<MediaLibraryItem, 'type' | 'model' | 'audioSourceKind'>): boolean {
+  if (item.type === 'video') return item.model !== 'AI Avatar'
+  if (item.type === 'voice') return !item.audioSourceKind || ['voiceover', 'sound-scene', 'music'].includes(item.audioSourceKind)
+  return true
 }

@@ -47,7 +47,7 @@ async function loadVideoGallery(
   }
 }
 
-export default async function AiVideosPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> } = {}) {
+export default async function AiVideosPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')
