@@ -47,9 +47,10 @@ export function cleanAreaPrompt(): string {
   return [
     'You see three frames of one video clip, in order. It will be cropped to fill a box on a news page.',
     'Find the LARGEST rectangle that is clean in ALL three frames: no text or marks an editor added on top of the picture.',
-    'Added marks are: captions or subtitles, a title, another outlet\'s or channel\'s logo or watermark, a broadcast\'s timing',
+    'Added marks are: a caption bar, a title, another outlet\'s or channel\'s logo or watermark, a broadcast\'s timing',
     'tower or leaderboard, a score bug, a name banner (lower third), a news ticker, a picture-in-picture box, a "LIVE" bug.',
     'NOT added: signs, shop fronts, clothing, screens and banners that are part of the filmed scene.',
+    'NOT cropped around: subtitles of the words being spoken. They stay in the picture: keep the rectangle wide and tall enough to hold them.',
     'Give the rectangle\'s edges as fractions of the frame (0 = left/top edge, 1 = right/bottom edge), and the point where the',
     'main subject (a face, the car, the product) is, as fractions too. List what you cropped around in a few words each.',
     'Reply with JSON only: {"clean": {"left": 0.17, "top": 0.05, "right": 1, "bottom": 0.86}, "subject": {"x": 0.58, "y": 0.45}, "clutter": ["timing tower, left", "name banner, bottom"]}.',

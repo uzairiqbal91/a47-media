@@ -66,6 +66,26 @@ export const REEL_WATCH_LEDGER_OPERATION = 'reel_watch'
 const num = z.union([z.number(), z.string().trim().regex(/^-?\d+(\.\d+)?$/).transform(Number)]).refine(Number.isFinite)
 /** `null` is tried FIRST, so it stays null. */
 const nullableNum = z.union([z.null(), num]).optional().catch(null).transform((v) => v ?? null)
+const subtitleBandSchema = z.object({
+  top: num.pipe(z.number().min(0).max(1)),
+  bottom: num.pipe(z.number().min(0).max(1)),
+  from_seconds: nullableNum,
+  to_seconds: nullableNum,
+})
+export type SubtitleBand = z.infer<typeof subtitleBandSchema>
+
+export type TimedBand = { from_seconds?: number | null; to_seconds?: number | null }
+const showsIn = (item: TimedBand, window: { startSeconds: number; endSeconds: number }) =>
+  (item.from_seconds ?? 0) < window.endSeconds && (item.to_seconds ?? Number.POSITIVE_INFINITY) > window.startSeconds
+
+/**
+ * ENG-1294 (Andre, 14 Oct) — the clip shows its own subtitles inside the window: it is used as it is,
+ * and ours are switched off for it (ours only come on for clips with none). PURE.
+ */
+export function hasOwnSubtitles(analysis: { subtitles?: TimedBand[] | null } | null | undefined, window: { startSeconds: number; endSeconds: number }): boolean {
+  return (analysis?.subtitles ?? []).some((band) => showsIn(band, window))
+}
+
 const text = (max: number) => z.string().catch('').transform((s) => s.trim().slice(0, max)).default('')
 
 /**
@@ -95,7 +115,8 @@ export const reelWatchReplySchema = z.object({
     kind: z.enum(['face', 'text']),
   })).catch([]).transform((a) => a.slice(0, 8)).default([]),
   /**
-   * ENG-1173 — clutter burned into the clip that is not part of what happened: captions or subtitles,
+   * ENG-1173 — clutter burned into the clip that is not part of what happened: a caption bar or title
+   * (subtitles of the speech are NOT clutter: `subtitles`, ENG-1294),
    * ANOTHER outlet's logo or handle, score or news graphics, a platform watermark. Where (a band of
    * the frame) and when (seconds; null = the whole video). Item by item, like the corners.
    */
@@ -104,6 +125,17 @@ export const reelWatchReplySchema = z.object({
       const item = clutterItemSchema.safeParse(raw)
       return item.success && item.data.bottom > item.data.top ? [item.data] : []
     }).slice(0, 8))
+    .default([]),
+  /**
+   * ENG-1294 (Andre, 14 Oct) — subtitles burned in: the spoken words written on screen as they are
+   * said. NOT clutter: a clip with its own subtitles is used as it is (never cropped, trimmed or dropped
+   * for them), and ours are switched off for it. Where and when, like clutter.
+   */
+  subtitles: z.array(z.unknown()).catch([])
+    .transform((a) => a.flatMap((raw) => {
+      const item = subtitleBandSchema.safeParse(raw)
+      return item.success && item.data.bottom > item.data.top ? [item.data] : []
+    }).slice(0, 4))
     .default([]),
   /** Corners where the creator's own logo or watermark sits; our logo is never drawn over it. */
   // Filtered item by item: one unknown value ("top_center") must not throw away a real corner beside it.
@@ -142,6 +174,7 @@ export const REEL_WATCH_EXAMPLE = {
   keep_clear: [{ top: 0.08, bottom: 0.2, kind: 'text' }, { top: 0.3, bottom: 0.62, kind: 'face' }],
   own_logo_corners: ['top_right'],
   clutter: [],
+  subtitles: [],
 } satisfies z.input<typeof reelWatchReplySchema>
 
 export const REEL_WATCH_SYSTEM = [
@@ -174,8 +207,11 @@ export const REEL_WATCH_SYSTEM = [
   '  as fractions of the frame height (0 = top, 1 = bottom). Our headline will avoid them.',
   '- own_logo_corners: the corners where the creator\'s or publisher\'s own logo or watermark sits during your window,',
   '  any of "top_left", "top_right", "bottom_left", "bottom_right"; empty if there is none. Our logo will avoid them.',
-  '- clutter: things burned into the video that are NOT part of what happened — "captions" (subtitles or a caption',
-  '  bar), "outlet_logo" (ANOTHER outlet\'s or account\'s logo or handle, not the creator\'s own), "graphic" (score bars,',
+  '- subtitles: subtitles burned into the video — the SPOKEN words written on screen as they are said. For each: the',
+  '  band of the frame (top and bottom as fractions of the height) and when they show (from_seconds / to_seconds; null =',
+  '  the whole video). Empty when there are none. Subtitles are NOT clutter: never list them under clutter.',
+  '- clutter: things burned into the video that are NOT part of what happened — "captions" (a caption bar, a title or a',
+  '  sentence an editor added that is NOT the spoken words), "outlet_logo" (ANOTHER outlet\'s or account\'s logo or handle, not the creator\'s own), "graphic" (score bars,',
   '  news tickers, banners), "watermark" (a platform or app watermark). For each: the band of the frame it covers',
   '  (top and bottom as fractions of the height) and when it shows (from_seconds / to_seconds; null = the whole video).',
   '  Empty when the picture is clean. NOT clutter: the creator\'s OWN headline or title card, or their own logo or',
@@ -336,9 +372,11 @@ export interface ReelCostRef {
   recorded: boolean
 }
 
-export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seconds' | 'reason' | 'keep_clear' | 'own_logo_corners' | 'clutter'> & {
+export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seconds' | 'reason' | 'keep_clear' | 'own_logo_corners' | 'clutter' | 'subtitles'> & {
   /** ENG-1173 — absent on analyses stored before 9 Oct; read it as "not checked". */
   clutter?: ClutterItem[]
+  /** ENG-1294 — absent on analyses stored before 14 Oct (their subtitles, if any, are "captions" clutter). */
+  subtitles?: SubtitleBand[]
   keepClear: KeepClearBand[]
   /** Absent on analyses stored before 7 Oct; read it as "none reported". */
   ownLogoCorners?: OwnLogoCorner[]
@@ -535,6 +573,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
         keepClear: reply.keep_clear.filter((band) => band.bottom > band.top),
         ownLogoCorners: reply.own_logo_corners,
         clutter: reply.clutter,
+        subtitles: reply.subtitles,
       },
       costRefs,
       attempts,

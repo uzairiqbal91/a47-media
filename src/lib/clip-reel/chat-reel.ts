@@ -35,7 +35,7 @@ import { planAroundClutter } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut } from './keep-source'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { refundChatReel } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
@@ -363,6 +363,7 @@ export async function findChatReelClip(
           sentenceEnds: (watched.analysis.sentence_end_seconds as number[] | undefined) ?? [],
           crop: plan?.kind === 'crop' ? { top: plan.top ?? 0, bottom: plan.bottom ?? 0 } : null,
           keepClear: (watched.analysis.keepClear as RoundupClip['keepClear']) ?? [],
+          ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
         }
       })
       const lead = clips[0]

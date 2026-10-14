@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { pickStoryPhoto } from '../styled-photo'
+import { pickPastedPostPhoto, pickStoryPhoto } from '../styled-photo'
 
 const service = (image: string | null) => ({
   from: () => {
@@ -90,5 +90,34 @@ describe('review of #1655', () => {
     const desk = deskOf(match('story'))
     await pickStoryPhoto({ service: service('https://x.com/a.jpg'), newsId: 'n', headline: 'h', body: '', sources: [], searchOutside: false, deps: { desk: desk as never, resolveSources: vi.fn(async () => []) } })
     expect(desk.mock.calls[0][0]).toMatchObject({ outsideSearch: false })
+  })
+})
+
+describe('ENG-1294 — the pasted post\'s own image is the story\'s photo (Andre, 14 Oct)', () => {
+  const post = 'https://x.com/videoclaw/status/2100262282878202360'
+  const thumb = 'https://pbs.twimg.com/amplify_video_thumb/2100261381853622275/img/g.jpg'
+  const matched = (extra: Record<string, unknown> = {}) => vi.fn(async () => ({ status: 'matched', analyses: [analysis('post', { editorialPhoto: false, ...extra })], scores: [], gateResults: [], assignments: [], model: 'm' }))
+  const args = { postUrl: post, headline: 'Videoclaw launches', body: 'An AI video agent.' }
+
+  it('used without the relevance or "is it a photograph" checks (a logo or video frame passes)', async () => {
+    const match = matched()
+    const postImages = vi.fn(async () => [thumb])
+    const signal = AbortSignal.timeout(20_000)
+    const sink = { service: {} as never, workspaceId: 'ws', actorUserId: 'u' }
+    const photo = await pickPastedPostPhoto({ ...args, signal, sink, deps: { postImages, match: match as never } })
+    // The read is recorded on the workspace and stopped with the page's time (review of #1680).
+    expect(postImages).toHaveBeenCalledWith(post, { signal, sink })
+    expect(photo).toEqual({ url: thumb, sourceUrl: post, shows: 'Photo post.' })
+    // Checked as the product's own material, with no outlet name to mistake for a watermark.
+    expect((match.mock.calls[0] as unknown[])[1]).toEqual([{ id: 'post', imageUrl: thumb, sourceUrl: post }])
+    expect((match.mock.calls[0] as unknown[])[3]).toEqual({ ownMaterial: true })
+  })
+
+  it('never when unsafe or watermarked, unchecked, or the post shows no https image', async () => {
+    expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => [thumb], match: matched({ unsafe: true }) as never } })).toBeNull()
+    expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => [thumb], match: matched({ watermarked: true }) as never } })).toBeNull()
+    expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => [thumb], match: vi.fn(async () => ({ status: 'vision_unavailable', analyses: [] })) as never } })).toBeNull()
+    expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => ['http://insecure/x.jpg'], match: matched() as never } })).toBeNull()
+    expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => { throw new Error('down') }, match: matched() as never } })).toBeNull()
   })
 })

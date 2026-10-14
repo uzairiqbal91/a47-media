@@ -47,7 +47,7 @@ import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
@@ -65,7 +65,7 @@ import { cleanFromBands, morningKitFor, morningReelCents } from './morning-kit'
 import { kitPageFor } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
 import type { ResolvedVideoKit } from './video-kit-store'
-import { cachedSubtitleWords, joinedSubtitleSkipReason, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
+import { cachedSubtitleWords, joinedSubtitleSkipReason, ownSubtitleSpans, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, wordsOutside, type SpokenWord } from './reel-subtitles'
 
 /** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
 const CROP_PAD_SECONDS = 3
@@ -512,6 +512,8 @@ export async function prepareReel(
             ...analysis,
             keepClear: shiftBands(analysis.keepClear, crop),
             sentence_end_seconds: (analysis.sentence_end_seconds ?? []).map((t) => t - spanStart).filter((t) => t > 0),
+            // ENG-1294 — the clip's own subtitles move into the cropped file's time with the window.
+            ...(analysis.subtitles ? { subtitles: analysis.subtitles.map((band) => ({ ...band, from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
           }
           captionsLeft = shiftBands(analysis.clutter ?? [], crop).map((item) => ({
             ...item,
@@ -777,9 +779,16 @@ export async function prepareReel(
           }
           // Subtitles are an extra: a failed transcription makes the reel without them, never fails it.
           if (heard.ok) {
-            spokenWords = heard.words
+            // ENG-1294 — a montage's clips with their own subtitles keep them: ours are left off there
+            // (kept that way, so a later change of the joined file never draws over them either).
+            spokenWords = montage && prewatched
+              ? wordsOutside(heard.words, ownSubtitleSpans([prewatched, ...montage.members].map((clip, i) => {
+                const span = { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds }
+                return { seconds: span.endSeconds - span.startSeconds, ownSubtitles: hasOwnSubtitles(clip.analysis, span) }
+              })))
+              : heard.words
             // Kept for later changes to this clip (a failed write only means paying again then).
-            if (keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, heard.words) }).catch(() => undefined)
+            if (keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, spokenWords) }).catch(() => undefined)
           } else console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, reason: heard.reason })
         } catch (error) {
           console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, error: (error as Error).message })

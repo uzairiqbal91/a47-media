@@ -60,3 +60,20 @@ describe('renderKitVideoPage', () => {
     await expect(renderKitVideoPage({ ...base, still: null, clips: [], subtitles: null })).rejects.toThrow(/no clip/)
   })
 })
+
+describe('ENG-1294 — a clip with its own subtitles (Andre, 14 Oct)', () => {
+  it('keeps them: ours are never heard or drawn for that clip, and still are for the others', async () => {
+    m.render.mockResolvedValue({ png: Buffer.alloc(1), mediaBox: box, stillBox: null, textBoxes: [], warnings: [] })
+    m.compose.mockResolvedValue({ seconds: 12 })
+    const words = [{ text: 'hello', start: 1, end: 1.4 }]
+    const wordsFor = vi.fn(async () => words)
+    await renderKitVideoPage({
+      ...base, still: null, clips: [{ ...clip('/own.mp4', 0, 6), ownSubtitles: true }, clip('/b.mp4', 0, 6)], timeoutMs: () => 50_000,
+      subtitles: { kit: { show: true } as never, colours: {} as never, wordsFor },
+    })
+    expect(wordsFor).toHaveBeenCalledTimes(1)
+    expect((wordsFor.mock.calls[0] as unknown[])[1]).toBe(1)
+    // The second clip's words, moved past the first clip's 6 s.
+    expect(m.compose.mock.calls.at(-1)?.[0].subtitles.words).toEqual([{ text: 'hello', start: 7, end: 7.4 }])
+  })
+})

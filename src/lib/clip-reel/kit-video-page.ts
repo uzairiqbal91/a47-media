@@ -24,6 +24,8 @@ export interface KitVideoClip {
   /** What the crop keeps in view, in source pixels. */
   focus: { x: number; y: number }
   hasAudio: boolean
+  /** ENG-1294 — the clip shows its own subtitles: ours are never drawn over it. */
+  ownSubtitles?: boolean
 }
 
 export interface KitVideoPageParams {
@@ -70,7 +72,7 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
   let offset = 0
   for (const [i, clip] of params.clips.entries()) {
     segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, crop: cropForBox(clip.clean, clip.focus, drawn.mediaBox), hasAudio: clip.hasAudio })
-    const heard = params.subtitles ? await params.subtitles.wordsFor(clip, i) : null
+    const heard = params.subtitles && !clip.ownSubtitles ? await params.subtitles.wordsFor(clip, i) : null
     // No speech, or none heard in time: this clip simply has no subtitles.
     if (heard) words.push(...heard.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))
     offset += clip.endSeconds - clip.startSeconds

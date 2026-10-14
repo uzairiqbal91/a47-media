@@ -54,6 +54,8 @@ export const styledClipSchema = z.object({
   /** official: the subject's own account; news: a news outlet; fan: anyone else (a person decides). */
   sourceKind: z.enum(['official', 'news', 'fan']).default('news'),
   sensitive: z.boolean().default(false),
+  /** ENG-1294 — the clip shows its own subtitles in its window: ours are switched off for it. */
+  ownSubtitles: z.boolean().optional(),
   /** A company's own promo the operator pasted: used, but a person checks it (Andre, 14 Oct). */
   promo: z.boolean().optional(),
   /** Seconds since the clip was posted, when known — a "this week" story needs a recent clip. */

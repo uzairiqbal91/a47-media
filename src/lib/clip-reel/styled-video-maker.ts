@@ -472,6 +472,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
       focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
       hasAudio: clip.hasAudio,
+      ...(clip.ownSubtitles ? { ownSubtitles: true } : {}),
     })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)

@@ -131,3 +131,19 @@ describeIfFfmpeg('shrinkForKeeping — real ffmpeg', () => {
     expect(data[0]).toBeLessThan(80)
   }, 60_000)
 })
+
+describe('ENG-1294 — a clip\'s own subtitles move onto the cut copy too', () => {
+  it('shifts their times, keeps whole-video ones, and drops ones the cut left out', () => {
+    const { analysis } = rebaseOntoCut({ startSeconds: 40, endSeconds: 60 }, {
+      subtitles: [
+        { top: 0.8, bottom: 0.9, from_seconds: 35, to_seconds: 70 },
+        { top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null },
+        { top: 0.8, bottom: 0.9, from_seconds: 0, to_seconds: 5 },
+      ],
+    }, { fromSeconds: 30, seconds: 40, originalSeconds: 120 })
+    expect((analysis as { subtitles: unknown[] }).subtitles).toEqual([
+      { top: 0.8, bottom: 0.9, from_seconds: 5, to_seconds: 40 },
+      { top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null },
+    ])
+  })
+})

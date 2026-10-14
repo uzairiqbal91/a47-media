@@ -38,9 +38,9 @@ import { interleave, watchListVideosForStory, type WatchListVideo } from './chat
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
-import type { ReelCostRef } from './reel-watch'
+import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { findCleanArea } from './styled-clean-area'
-import { pickStoryPhoto } from './styled-photo'
+import { pickPastedPostPhoto, pickStoryPhoto } from './styled-photo'
 import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
 import { learnVideoKitFromLinks } from './video-kit-learn-links'
 import { listVideoKits, resolveVideoKit, startLearningVideoKit } from './video-kit-store'
@@ -610,6 +610,7 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     sourceKind: operatorChose ? 'news' : sourceKindOf(watched.video.account, story),
     sensitive: false,
     promo: operatorChose && Boolean(watched.promo),
+    ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
   }
 }
 
@@ -810,6 +811,9 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
   }
 }
 
+/** ENG-1294 — the most a pasted post's own image read may take before the photo desk runs instead. */
+const PASTED_PHOTO_READ_MS = 20_000
+
 /**
  * ENG-1279 — every page that shows a photo gets one checked against its story, picked now so the
  * person sees it on the plan (a reel's top picture too, when its style has one). A cover with no clip
@@ -828,8 +832,20 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
     let timer: ReturnType<typeof setTimeout> | undefined
     const picked = budget < PHOTO_MIN_BUDGET_MS ? late : await Promise.race([
       // The web and library search only with time for it: an abandoned search keeps spending (review of #1655).
-      pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources, searchOutside: budget >= PHOTO_SEARCH_BUDGET_MS })
-        .catch(() => ({ photo: null, reason: 'The photos could not be checked just now, so this page shows text.' })),
+      (async () => {
+        // ENG-1294 — the post the operator pasted is the request's one story: its own image first, read
+        // within its own share of the time (a paid fallback read is recorded and stopped with it).
+        const pasted = request.storyLink && (request.stories.length <= 1 || page.story === request.stories[0])
+          ? await pickPastedPostPhoto({
+            postUrl: request.storyLink, headline: page.headline, body: page.body,
+            signal: AbortSignal.timeout(Math.min(PASTED_PHOTO_READ_MS, Math.max(1, budget / 3))),
+            sink: { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by },
+          }).catch(() => null)
+          : null
+        return pasted
+          ? { photo: pasted }
+          : await pickStoryPhoto({ service, newsId: page.newsId, headline: page.headline, body: page.body, sources: page.sources, searchOutside: budget >= PHOTO_SEARCH_BUDGET_MS })
+      })().catch(() => ({ photo: null, reason: 'The photos could not be checked just now, so this page shows text.' })),
       new Promise<typeof late>((resolve) => { timer = setTimeout(() => resolve(late), budget) }),
     ])
     clearTimeout(timer)

@@ -42,7 +42,7 @@ import { PIECE_CENTS } from '@/lib/usage/prices'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningVideoKitsEnabled } from './morning-kit'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
-import type { ClutterItem } from './reel-watch'
+import { hasOwnSubtitles, type ClutterItem, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -404,9 +404,12 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       // The video opens the carousel: drawn on the style's cover page (its inside page when the cover has no video box).
       const page = kitPageFor(kit.kit, kit.kit.pages.cover?.media ? 'cover' : 'inside')
       const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, kit.kit.pacing.maxSeconds, 60)
-      const watched = analysis as { spoken_words?: string | null; language?: string | null }
+      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: TimedBand[] }
       let words: SpokenWord[] | null = null
-      if (kit.kit.subtitles.show && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
+      // ENG-1294 — a clip with its own subtitles keeps them; ours only come on for clips with none.
+      // On the watch's timeline: a cropped copy starts at 0, the watch's times do not.
+      const ownSubtitles = hasOwnSubtitles(watched, { startSeconds: Number(candidate.window_start), endSeconds: Number(candidate.window_start) + seconds })
+      if (kit.kit.subtitles.show && !ownSubtitles && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
         const heard = await transcribeReelWindow(service, {
           clipPath,
           startSeconds: start,

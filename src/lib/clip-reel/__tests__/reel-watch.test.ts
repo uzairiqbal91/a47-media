@@ -20,6 +20,7 @@ import {
   REEL_WATCH_SYSTEM,
   copiesTheExample,
   fallbackReelWindow,
+  hasOwnSubtitles,
   reelWatchReplySchema,
   repairReelWindow,
   timesPastTheEnd,
@@ -529,5 +530,28 @@ describe('ENG-1232 — the watch copying the example is caught; the main action 
     const inside = await watchReel(params(vi.fn(async () => reply(WATCHED))))
     expect(inside.analysis?.main_action_seconds).toBe(20.5)
     expect(inside.window.adjustments).not.toContain('main action outside the window: the cover is chosen by a look')
+  })
+})
+
+describe('ENG-1294 — subtitles are reported apart from clutter (Andre, 14 Oct)', () => {
+  it('the prompt asks for them separately and keeps them out of clutter', () => {
+    expect(REEL_WATCH_SYSTEM).toMatch(/- subtitles: subtitles burned into the video/)
+    expect(REEL_WATCH_SYSTEM).toMatch(/never list them under clutter/)
+    expect(REEL_WATCH_SYSTEM).not.toMatch(/"captions" \(subtitles/)
+  })
+  it('reads them item by item; an odd one never takes the reply down', () => {
+    const parsed = reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, subtitles: [{ top: 0.7, bottom: 0.82, from_seconds: 6.5, to_seconds: null }, { top: 'x' }, { top: 0.9, bottom: 0.8 }] })
+    expect(parsed.subtitles).toEqual([{ top: 0.7, bottom: 0.82, from_seconds: 6.5, to_seconds: null }])
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, subtitles: 'yes' }).subtitles).toEqual([])
+    const { subtitles: _omitted, ...older } = REEL_WATCH_EXAMPLE
+    expect(reelWatchReplySchema.parse(older).subtitles).toEqual([])
+  })
+  it('hasOwnSubtitles — PURE: only subtitles showing inside the window count', () => {
+    const window = { startSeconds: 10, endSeconds: 30 }
+    expect(hasOwnSubtitles({ subtitles: [{ from_seconds: null, to_seconds: null }] }, window)).toBe(true)
+    expect(hasOwnSubtitles({ subtitles: [{ from_seconds: 25, to_seconds: 40 }] }, window)).toBe(true)
+    expect(hasOwnSubtitles({ subtitles: [{ from_seconds: 30, to_seconds: 40 }] }, window)).toBe(false)
+    expect(hasOwnSubtitles({}, window)).toBe(false)
+    expect(hasOwnSubtitles(null, window)).toBe(false)
   })
 })

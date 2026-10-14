@@ -21,7 +21,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 
 import { planReelLayout } from '../brand-reel-layout'
 import { buildBrandReelArgs } from '../compose-brand-reel'
-import { cachedSubtitleWords, clearSubtitleBand, joinedSubtitleSkipReason, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
+import { cachedSubtitleWords, clearSubtitleBand, joinedSubtitleSkipReason, ownSubtitleSpans, wordsOutside, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
 import { BUILT_IN_RECIPES, describeRecipe, reelStyleRecipeSchema } from '../reel-style-recipe'
 import { REEL_SAFE_RECT, boxesOverlap, boxBottom } from '../reel-safe-zone'
 
@@ -244,5 +244,30 @@ describe('ENG-1280 — a video style\'s own size and words per cue', () => {
     const one = clearSubtitleBand(avoid.boxes, avoid.bands, lineHeight + 44)
     expect(one).not.toBeNull()
     expect(one!.y).toBeGreaterThanOrEqual(1100)
+  })
+})
+
+describe('ENG-1294 — a clip\'s own subtitles switch ours off (Andre, 14 Oct)', () => {
+  const speech = { language: 'English', spoken_words: 'We launch today.' }
+  const window = { startSeconds: 5, endSeconds: 25 }
+  it('subtitles in the window: already captioned; outside it or none: ours come on', () => {
+    expect(subtitleSkipReason({ ...speech, subtitles: [{ from_seconds: null, to_seconds: null }] }, window)).toBe('already_captioned')
+    expect(subtitleSkipReason({ ...speech, subtitles: [{ from_seconds: 30, to_seconds: 40 }] }, window)).toBeNull()
+    expect(subtitleSkipReason({ ...speech, subtitles: [] }, window)).toBeNull()
+    expect(subtitleSkipReason({ ...speech }, window)).toBeNull()
+  })
+  it('in a montage, a clip\'s own subtitles count even under a crop (they are never cropped off)', () => {
+    const clip = { analysis: { ...speech, clutter: [], subtitles: [{ top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }] }, crop: { top: 0, bottom: 0.2 }, window }
+    expect(joinedSubtitleSkipReason([clip])).toBe('already_captioned')
+  })
+  it('a montage with one own-subtitled clip and one without: ours come on, left off over that clip only (review of #1680)', () => {
+    const own = { analysis: { ...speech, clutter: [], subtitles: [{ top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }] }, crop: null, window }
+    const plain = { analysis: { ...speech, clutter: [] }, crop: null, window }
+    expect(joinedSubtitleSkipReason([own, plain])).toBeNull()
+    const spans = ownSubtitleSpans([{ seconds: 8, ownSubtitles: true }, { seconds: 6, ownSubtitles: false }, { seconds: 5, ownSubtitles: true }], 2)
+    expect(spans).toEqual([{ from: 2, to: 10 }, { from: 16, to: 21 }])
+    const words = [{ text: 'a', start: 3, end: 3.4 }, { text: 'b', start: 11, end: 11.5 }, { text: 'c', start: 9.8, end: 10.4 }, { text: 'd', start: 17, end: 17.3 }]
+    // "c" straddles the cut: it belongs where its middle (10.1 s) falls.
+    expect(wordsOutside(words, spans).map((w) => w.text)).toEqual(['b', 'c'])
   })
 })

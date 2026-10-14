@@ -26,7 +26,7 @@ import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { recipeColour, type ReelBrandColors } from './render-brand-reel-overlay'
 import type { ReelStyleRecipe } from './reel-style-recipe'
 import { REEL_FRAME, REEL_SAFE_RECT, boxBottom, boxesOverlap, verticalOverlap, type ReelBox } from './reel-safe-zone'
-import type { ReelCostRef } from './reel-watch'
+import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -88,28 +88,55 @@ const AUDIO_BUCKET = 'ai_videos'
 export function subtitleSkipReason(analysis: {
   language?: string | null
   spoken_words?: string | null
-  clutter?: Array<{ kind: string; from_seconds?: number | null; to_seconds?: number | null }>
+  clutter?: Array<{ kind: string } & TimedBand>
+  subtitles?: TimedBand[] | null
 } | null | undefined, window: { startSeconds: number; endSeconds: number }): 'no_speech' | 'already_captioned' | null {
   if (!analysis || !analysis.language || analysis.language.trim().toLowerCase() === 'none' || !(analysis.spoken_words ?? '').trim()) return 'no_speech'
-  const captioned = (analysis.clutter ?? []).some((item) => item.kind === 'captions'
+  const captioned = hasOwnSubtitles(analysis, window) || (analysis.clutter ?? []).some((item) => item.kind === 'captions'
     && (item.from_seconds ?? 0) < window.endSeconds && (item.to_seconds ?? Number.POSITIVE_INFINITY) > window.startSeconds)
   return captioned ? 'already_captioned' : null
 }
 
 /**
  * ENG-1199 — a montage (or roundup) of several clips: subtitled when any clip has speech, and never
- * when a clip still shows captions burned in (ones its crop took off do not count). PURE.
+ * when a clip still shows captions burned in (ones its crop took off do not count). ENG-1294: a clip
+ * with its own subtitles keeps them and ours are left off over it only (`ownSubtitleSpans`); ours are
+ * off altogether only when no clip with speech is left for them. PURE.
  */
 export function joinedSubtitleSkipReason(clips: ReadonlyArray<{
-  analysis: { language?: string | null; spoken_words?: string | null; clutter?: Array<{ kind: string; top: number; bottom: number; from_seconds?: number | null; to_seconds?: number | null }> } | null | undefined
+  analysis: { language?: string | null; spoken_words?: string | null; clutter?: Array<{ kind: string; top: number; bottom: number; from_seconds?: number | null; to_seconds?: number | null }>; subtitles?: TimedBand[] | null } | null | undefined
   crop: { top: number; bottom: number } | null
   window: { startSeconds: number; endSeconds: number }
 }>): 'no_speech' | 'already_captioned' | null {
-  if (clips.every((clip) => subtitleSkipReason({ ...clip.analysis, clutter: [] }, clip.window) === 'no_speech')) return 'no_speech'
+  const silent = (clip: (typeof clips)[number]) => subtitleSkipReason({ ...clip.analysis, clutter: [], subtitles: [] }, clip.window) === 'no_speech'
+  if (clips.every(silent)) return 'no_speech'
   const captioned = clips.some((clip) => (clip.analysis?.clutter ?? []).some((item) => item.kind === 'captions'
     && (item.from_seconds ?? 0) < clip.window.endSeconds && (item.to_seconds ?? Number.POSITIVE_INFINITY) > clip.window.startSeconds
     && !(clip.crop && (item.bottom <= clip.crop.top + 0.005 || item.top >= 1 - clip.crop.bottom - 0.005))))
-  return captioned ? 'already_captioned' : null
+  if (captioned) return 'already_captioned'
+  return clips.every((clip) => silent(clip) || hasOwnSubtitles(clip.analysis, clip.window)) ? 'already_captioned' : null
+}
+
+/**
+ * ENG-1294 — where a joined video's clips show their own subtitles, on its timeline (clips joined end
+ * to end from `offset`, each `seconds` long). Ours are left off there. PURE.
+ */
+export function ownSubtitleSpans(clips: ReadonlyArray<{ seconds: number; ownSubtitles: boolean }>, offset = 0): Array<{ from: number; to: number }> {
+  const spans: Array<{ from: number; to: number }> = []
+  let at = offset
+  for (const clip of clips) {
+    if (clip.ownSubtitles) spans.push({ from: at, to: at + clip.seconds })
+    at += clip.seconds
+  }
+  return spans
+}
+
+/** ENG-1294 — the words outside those spans (a word belongs where its middle falls). PURE. */
+export function wordsOutside<T extends { start: number; end: number }>(words: readonly T[], spans: ReadonlyArray<{ from: number; to: number }>): T[] {
+  return words.filter((word) => {
+    const middle = (word.start + word.end) / 2
+    return !spans.some((span) => middle >= span.from && middle < span.to)
+  })
 }
 
 /** Whisper's word chunks → words inside the window, timed from the reel's start. PURE. */

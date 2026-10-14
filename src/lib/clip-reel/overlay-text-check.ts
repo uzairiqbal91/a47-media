@@ -36,16 +36,19 @@ const replySchema = z.object({
  * Unlike the watch (which leaves a creator's own title to `has_own_headline`), added WORDS count here
  * whoever added them: Andre, 9 Oct — a creator's caption burned in is cropped off or the clip dropped.
  * The poster's own handle or logo is still not listed: it is their credit (`own_logo_corners`).
+ * ENG-1294 (Andre, 14 Oct): nor are subtitles of the spoken words — a clip with its own subtitles is
+ * used as it is (the watch reports them separately, and ours are switched off for it).
  */
 export function overlayCheckPrompt(account: string | null): string {
   const handle = account ? account.replace(/^@+/, '') : ''
   return [
     'You see three frames of one short social video, in order.',
-    'List text and marks an EDITOR ADDED ON TOP of the picture: captions or subtitles, a title or headline, a',
+    'List text and marks an EDITOR ADDED ON TOP of the picture: a caption bar, a title or headline, a',
     'creator\'s caption sentence, another account\'s handle, a platform watermark, another outlet\'s logo, score or news graphics.',
     'NOT text that is part of the filmed scene: signs, shop fronts, clothing, screens, packaging, banners in the scene.',
+    'NOT subtitles: the words being SPOKEN, written on screen as they are said (one line or a few words at a time) are never listed.',
     handle ? `NOT the poster's own handle or logo in a corner (the video was posted by @${handle}); their added words ARE listed.` : '',
-    'kind is "captions" (any added sentence or words), "outlet_logo", "graphic" or "watermark".',
+    'kind is "captions" (any added sentence or words that are not subtitles of the speech), "outlet_logo", "graphic" or "watermark".',
     'top and bottom are where it sits, as fractions of the frame height (0 = top edge, 1 = bottom edge), tight to the text itself.',
     'frames lists which frames (1, 2, 3) show it.',
     'Reply with JSON only: {"overlays": [{"kind": "captions", "top": 0.18, "bottom": 0.27, "frames": [1, 2, 3]}]}. No overlays: {"overlays": []}.',
