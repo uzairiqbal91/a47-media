@@ -43,6 +43,14 @@ describe('planKeptCopy', () => {
 })
 
 describe('rebaseOntoCut', () => {
+  it('ENG-1317 — moves the sentences and scene changes onto the copy, dropping what it left out', () => {
+    const breaks = { from: 20, to: 100, sentences: [{ start: 25, end: 29 }, { start: 40, end: 48 }, { start: 95, end: 99 }], cuts: [22, 49.5, 98] }
+    const { analysis } = rebaseOntoCut({ startSeconds: 40, endSeconds: 60 }, { breaks } as Record<string, unknown>, { fromSeconds: 10, seconds: 80, originalSeconds: 200 })
+    expect((analysis as { breaks: unknown }).breaks).toEqual({ from: 10, to: 80, sentences: [{ start: 15, end: 19 }, { start: 30, end: 38 }], cuts: [12, 39.5] })
+    const gone = rebaseOntoCut({ startSeconds: 0, endSeconds: 5 }, { breaks: { ...breaks, from: 150, to: 190 } } as Record<string, unknown>, { fromSeconds: 0, seconds: 100, originalSeconds: 200 })
+    expect((gone.analysis as { breaks?: unknown }).breaks).toBeUndefined()
+  })
+
   const cut = { fromSeconds: 170, seconds: 90, originalSeconds: 285 }
 
   it('moves the window, the watch\'s moments, sentence ends, clutter and a trim plan onto the copy, and records the cut', () => {

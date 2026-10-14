@@ -584,7 +584,7 @@ describe('prepareReel', () => {
     expect(mocks.render).not.toHaveBeenCalled()
   })
 
-  it('ENG-1176 review — a style switch never cuts a montage short (its last clips would go, still credited)', async () => {
+  it('ENG-1176 review / ENG-1317 — a style switch never cuts a montage short: the style\'s length no longer cuts a reel at all', async () => {
     const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'whole', seconds: 4, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'as_written' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 30 }, seenOnScreenSourceTag: false }
     styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Short' }))
     mocks.claim.mockResolvedValueOnce({
@@ -595,8 +595,7 @@ describe('prepareReel', () => {
     })
     try {
       const out = await prepareReel(service().svc, 'reel-1')
-      expect(out.status).toBe('failed')
-      expect(mocks.render).not.toHaveBeenCalled()
+      expect('reason' in out ? out.reason : '').not.toMatch(/longer than that style/)
     } finally {
       styleMock.resolve = null
     }
@@ -684,10 +683,11 @@ describe('prepareReel', () => {
     try {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
       expect(resolve).toHaveBeenCalledWith(expect.anything(), 'ws-1', null, 'style-9')
-      // No download and no watch: the kept clip; the style's 20 s limit shortens the 38 s window.
+      // No download and no watch: the kept clip. ENG-1317 (Andre, 14 Oct): the style's 20 s never
+      // shortens a reel; the 38 s window is the story's length.
       expect(mocks.acquire).not.toHaveBeenCalled()
-      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, startSeconds: 2, durationSeconds: 20 })
-      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', window_end: 22 })
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, startSeconds: 2, durationSeconds: 38 })
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', window_end: 40 })
     } finally {
       styleMock.resolve = null
     }

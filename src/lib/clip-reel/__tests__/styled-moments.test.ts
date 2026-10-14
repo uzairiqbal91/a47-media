@@ -1,5 +1,6 @@
 // @vitest-environment node
 /** ENG-1297 — a one-video carousel's storyboard: moments inside the video, in order, never repeated. */
+import { clipBreaks } from '../clip-edges'
 import { describe, expect, it, vi } from 'vitest'
 
 import { enoughMoments, pickStoryMoments, readMoments, storyboardSystem, timedLines } from '../styled-moments'
@@ -7,9 +8,20 @@ import { enoughMoments, pickStoryMoments, readMoments, storyboardSystem, timedLi
 const m = (start: number, end: number, headline = `beat ${start}`) => ({ start_seconds: start, end_seconds: end, headline, body: 'b', shows: 's' })
 
 describe('readMoments — PURE', () => {
-  it('keeps the cover short, the slides in order and inside the video', () => {
-    const got = readMoments({ moments: [m(6.5, 14), m(30, 40), m(15, 25), m(45, 70)] }, 7, 93)
-    expect(got.map((x) => [x.startSeconds, x.endSeconds])).toEqual([[6.5, 12.5], [15, 25], [30, 40], [45, 60]])
+  it('the story sets the lengths (ENG-1317): the cover and the slides as long as their moments, up to 60 s, in order', () => {
+    const got = readMoments({ moments: [m(6.5, 14), m(30, 40), m(15, 25), m(45, 70), m(71, 140)] }, 7, 140)
+    expect(got.map((x) => [x.startSeconds, x.endSeconds])).toEqual([[6.5, 14], [15, 25], [30, 40], [45, 70], [71, 131]])
+  })
+
+  it('with the video\'s breaks, every edge lands on a clean one: no sentence cut, no slide inside the one before', () => {
+    const said = (from: number, text: string) => text.split(' ').map((t, i) => ({ text: t, start: from + i * 0.4, end: from + i * 0.4 + 0.35 }))
+    const words = [...said(1, 'Video is hard.'), ...said(10, 'Now one prompt makes a whole video from your notes.'), ...said(20, 'It ships today.')]
+    const breaks = clipBreaks(words, [9.5])
+    // The cover asked 1–1.9 s (ends mid-sentence, then too short: on to 2 s), a slide 12–16 s (starts
+    // mid-sentence: back to it, onto the new shot just before it), one 19.5–20.6 s (ends mid-sentence,
+    // then on to its 3 s minimum).
+    const got = readMoments({ moments: [m(1, 1.9), m(12, 16), m(19.5, 20.6)] }, 3, 30, breaks)
+    expect(got.map((x) => [x.startSeconds, x.endSeconds])).toEqual([[0.88, 2.88], [9.54, 16], [19.5, 22.5]])
   })
 
   it('a slide starting inside the one before starts where it ended; too little left, or the cover\'s own moment, is dropped', () => {
@@ -99,5 +111,16 @@ describe('timedLines — PURE (the storyboard\'s true clock)', () => {
     const user = String((call.mock.calls[0] as unknown[])[2])
     expect(user).toMatch(/TRUE time/)
     expect(user).toMatch(/\[84\.0–85\.0\] Today we launch\./)
+  })
+})
+
+describe('readMoments — review of #1704', () => {
+  it('a slide that carries on from the cover\'s sentence starts after the cover instead of being dropped', () => {
+    const m = (a: number, b: number) => ({ start_seconds: a, end_seconds: b, headline: 'h', body: 'b', shows: 's' })
+    const said = (from: number, text: string) => text.split(' ').map((t, i) => ({ text: t, start: from + i * 0.4, end: from + i * 0.4 + 0.35 }))
+    const breaks = clipBreaks([...said(10, 'one two three four five six seven eight nine ten eleven twelve thirteen.'), ...said(16, 'more words here and there and everywhere now.'), ...said(25, 'last bit of the story told here.')], [])
+    const got = readMoments({ moments: [m(10, 13), m(13, 24), m(25, 34)] }, 3, 60, breaks)
+    expect(got).toHaveLength(3)
+    expect(got[1].startSeconds).toBeGreaterThanOrEqual(got[0].endSeconds)
   })
 })

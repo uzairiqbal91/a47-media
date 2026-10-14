@@ -35,8 +35,12 @@ export const YOUTUBE_MOMENT_OPERATION = 'styled_youtube_moment'
 export const YOUTUBE_SECTION_OPERATION = 'styled_youtube_section'
 const MOMENT_MIN_SECONDS = 15
 const MOMENT_MAX_SECONDS = 45
-/** Asked either side of the moment: a stream cut lands on a keyframe; the watch step trims exactly. */
-const SECTION_MARGIN_SECONDS = 3
+/**
+ * Asked either side of the moment: a stream cut lands on a keyframe; the watch step trims exactly.
+ * ENG-1317 — room for the moment's first and last sentences to be whole (the transcript's line times
+ * are rounded to whole seconds, and a sentence may run on past them).
+ */
+const SECTION_MARGIN_SECONDS = 8
 const TRANSCRIPT_MAX_CHARS = 60_000
 const APIFY_FILE_HOSTS = ['api.apify.com'] as const
 

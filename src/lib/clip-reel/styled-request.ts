@@ -62,6 +62,11 @@ export const styledClipSchema = z.object({
   graphics: z.boolean().optional(),
   /** Seconds since the clip was posted, when known — a "this week" story needs a recent clip. */
   postedAt: z.string().optional(),
+  /**
+   * ENG-1317 — the clean places inside the window the clip may end early (sentence ends, scene changes
+   * in a quiet stretch; the video's own seconds): where a reel sharing its time limit cuts it.
+   */
+  cleanEnds: z.array(z.number()).max(400).optional(),
 })
 export type StyledClip = z.infer<typeof styledClipSchema>
 

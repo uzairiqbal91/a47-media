@@ -45,7 +45,7 @@ describe('the moment', () => {
     expect(readMoment({ start: null, end: null, quote: '' }, lines)).toBeNull()
   })
   it('asks the downloader for the moment with 3 s either side', () => {
-    expect(sectionTimeframe({ startSeconds: 1799, endSeconds: 1826, quote: 'q' })).toBe('00:29:56-00:30:29')
+    expect(sectionTimeframe({ startSeconds: 1799, endSeconds: 1826, quote: 'q' })).toBe('00:29:51-00:30:34')
   })
 })
 
@@ -57,10 +57,10 @@ describe('downloading only the moment', () => {
     const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
     const download = vi.fn(async () => ({ ok: true as const, bytes: 1000, path: '/tmp/x.mp4' }))
     const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: '/tmp/x.mp4', maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: download as never } })
-    expect(got).toMatchObject({ ok: true, durationSeconds: 33, moment: { startSeconds: 1799, endSeconds: 1826 } })
+    expect(got).toMatchObject({ ok: true, durationSeconds: 43, moment: { startSeconds: 1799, endSeconds: 1826 } })
     const sections = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')
     expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['1080', '720'])
-    expect(sections[0][1]).toMatchObject({ timeframe: '00:29:56-00:30:29', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
+    expect(sections[0][1]).toMatchObject({ timeframe: '00:29:51-00:30:34', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
     expect((sections[0] as unknown[])[2]).toMatchObject({ build: '0.0.14' })
   })
 

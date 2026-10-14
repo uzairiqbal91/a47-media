@@ -35,7 +35,8 @@ import { planAroundClutter } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut } from './keep-source'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
+import { cleanByStored } from './clip-edges'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { refundChatReel } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
@@ -221,6 +222,10 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     brandFit: operatorChose ? { ...brief, operatorChose: true } : story ? { ...brief, story } : brief,
     mayRetry: () => timeLeft() > 100_000,
     attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
+    // ENG-1317 — the edges on clean breaks; the keep and the reply still fit after it. A video kept
+    // whole for a storyboard is cut by the storyboard, not this window.
+    // The overlay-text check after it needs 90 s left (review of #1704).
+    cleanEdgesBudgetMs: () => (ctx.keepWhole ? 0 : Math.min(45_000, timeLeft() - 110_000)),
   })
   costRefs.push(...watched.costRefs)
   // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
@@ -242,7 +247,8 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   if (graphicsKept) analysis.graphics_kept = true
   const plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
   if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
-  if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
+  // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
+  if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, watched.analysis.breaks ?? null, { duration: probed.durationSeconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, plan.note] }
   if (plan.kind !== 'clean') analysis.clean_plan = plan
   // ENG-1230 — a clip over the video bucket's limit is kept as a smaller copy cut to its window; its
   // times move onto the copy, so the make step and every later change read one timeline.

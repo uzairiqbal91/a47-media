@@ -47,7 +47,8 @@ import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
@@ -95,6 +96,10 @@ export const PREPARE_BUDGET_MS = 280_000
 const DOWNLOAD_RETRY_NEEDS_MS = 200_000
 /** What has to fit AFTER the watch: one copy attempt (60 s), the compose (~60 s), cover + store (~30 s). */
 const AFTER_WATCH_MS = 150_000
+/** ENG-1317 — the most the clean-edges step after a watch may take (a transcript and a scene look). */
+const CLEAN_EDGES_MAX_MS = 45_000
+/** What the clean-edges step leaves for the late keep of a too-large file (review of #1704). */
+const LATE_KEEP_RESERVE_MS = 60_000
 /** A watch retry starts only with at least this long for itself on top of what follows it. */
 const WATCH_RETRY_MIN_MS = 60_000
 /** A copy retry starts only with room for itself (60 s) and the compose, cover and store after it. */
@@ -478,7 +483,8 @@ export async function prepareReel(
         coverTimeline = { start: montage.clips[0].start, end: montage.clips[0].end, crop: prewatched.crop }
         source = { ...source, path: montage.path, bytes: montage.bytes }
         window = { startSeconds: 0, endSeconds: montage.seconds, reason: `Cut from ${montage.clips.length} clips of the same story.`, trimChecked: true, adjustments: [] }
-        if (analysis) analysis = { ...analysis, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners, sentence_end_seconds: [] }
+        // The lead's breaks are in its own time, not the joined file's (ENG-1317).
+        if (analysis) analysis = { ...analysis, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners, sentence_end_seconds: [], breaks: undefined }
         keepOwnSource = true
       } else if (prewatched.crop) {
         const crop = prewatched.crop
@@ -512,6 +518,8 @@ export async function prepareReel(
             ...analysis,
             keepClear: shiftBands(analysis.keepClear, crop),
             sentence_end_seconds: (analysis.sentence_end_seconds ?? []).map((t) => t - spanStart).filter((t) => t > 0),
+            // ENG-1317 — the breaks stay in the source's time: dropped on the cropped file's timeline.
+            breaks: undefined,
             // ENG-1294 — the clip's own subtitles move into the cropped file's time with the window.
             ...(analysis.subtitles ? { subtitles: analysis.subtitles.map((band) => ({ ...band, from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
           }
@@ -643,6 +651,8 @@ export async function prepareReel(
           seedTranscript: source.seedTranscript,
           mayRetry: () => timeLeft() > AFTER_WATCH_MS + WATCH_RETRY_MIN_MS,
           attemptTimeoutMs: () => Math.min(120_000, timeLeft() - AFTER_WATCH_MS),
+          // A file too large to keep whole is kept after the watch: its copy's time comes first.
+          cleanEdgesBudgetMs: () => Math.min(CLEAN_EDGES_MAX_MS, timeLeft() - AFTER_WATCH_MS - (keepAfterWatch ? LATE_KEEP_RESERVE_MS : 0)),
         })
         costRefs.push(...watched.costRefs)
         await saveCosts()
@@ -710,24 +720,18 @@ export async function prepareReel(
       return finish('failed', 'That trim cuts out a whole clip whose creator is credited. Trim less, or use a different video. The previous video is kept.')
     }
 
-    // ENG-1175 — a learned style's own length limit: the window is shortened (never stretched), and
-    // the stored trim says so.
-    // A reviewer's own trim is never cut (they chose it).
-    // ENG-1288 — a video style's length never drops a montage clip: a montage is made whole.
-    // A swapped-in clip is one clip, whatever the row still says about the montage it replaces.
+    // ENG-1317 (Andre, 14 Oct) — a style's length never cuts a reel: its length is the story's (the
+    // watched window, 15–60 s, its edges on clean breaks). Only a window past 60 s (an old row) is held
+    // to it, at its last clean break. A reviewer's own trim and a montage are made as they are.
     const montaged = Boolean(montage) || (!swap && (reel.montage_clips ?? []).length > 1)
-    const maxSeconds = context.kit ? (montaged ? undefined : context.kit.kit.pacing.maxSeconds) : context.style.recipe?.pacing.maxSeconds
-    // ENG-1176 — a montage is never cut short by a later style switch: its last clips would go while
-    // their creators stayed credited.
-    if (maxSeconds && edit?.kind === 'style' && (reel.montage_clips ?? []).length > 1 && window.endSeconds - window.startSeconds > maxSeconds + 0.5) {
-      return finish('failed', `This video is cut from several clips and runs longer than that style's ${maxSeconds} seconds. The previous video is kept.`)
-    }
-    if (maxSeconds && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > maxSeconds) {
-      const limit = window.startSeconds + maxSeconds
-      // End on the last complete sentence inside the limit when the watch reported any.
-      const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + 8 && t <= limit)
-      const end = sentenceEnds.length > 0 ? Math.max(...sentenceEnds) : limit
-      window = { ...window, endSeconds: end, adjustments: [...window.adjustments, `cut to the style's ${maxSeconds} s`] }
+    if (!montaged && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > REEL_MAX_WINDOW_SECONDS) {
+      const limit = window.startSeconds + REEL_MAX_WINDOW_SECONDS
+      const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + REEL_MIN_SECONDS && t <= limit)
+      const breaks = storedBreaksOf(analysis)
+      const end = breaks && window.startSeconds >= breaks.from && limit <= breaks.to
+        ? cleanByStored({ startSeconds: window.startSeconds, endSeconds: limit }, breaks, { duration: probed.durationSeconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: window.startSeconds }).endSeconds
+        : sentenceEnds.length > 0 ? Math.max(...sentenceEnds) : limit
+      window = { ...window, endSeconds: end, adjustments: [...window.adjustments, 'cut to 60 s'] }
     }
 
     // 5 — the branded reel.
@@ -1317,9 +1321,8 @@ async function buildMontage(
     keepClear: clip.analysis?.keepClear ?? [],
     ownLogoCorners: clip.analysis?.ownLogoCorners ?? [],
   }))
-  // At most 60 s, or the style's own shorter limit.
-  const total = context.kit ? MONTAGE_MAX_SECONDS : Math.min(MONTAGE_MAX_SECONDS, context.style.recipe?.pacing.maxSeconds ?? MONTAGE_MAX_SECONDS)
-  const cuts = planMontageCuts(clips, total)
+  // At most 60 s: the style's length never cuts a reel (ENG-1317).
+  const cuts = planMontageCuts(clips, MONTAGE_MAX_SECONDS)
   // Never shorter than a one-clip reel may be (the lead alone would have made one).
   if (cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0) < REEL_MIN_SOURCE_SECONDS + 0.5) return null
   const canvas = montageCanvas(clips)

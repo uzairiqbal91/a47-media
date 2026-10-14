@@ -29,7 +29,8 @@ import { findCleanCopy, planAroundClutter, type CleanPlan } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut, type KeptSource } from './keep-source'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
+import { cleanByStored, storedBreaksOf } from './clip-edges'
 
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { checkOverlayText, mergeClutter } from './overlay-text-check'
@@ -149,6 +150,8 @@ export async function vetCandidate(
       brandFit: hunt.brief.brandFit,
       mayRetry: () => timeLeft() > WATCH_RETRY_MIN_MS + 20_000,
       attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 20_000),
+      // ENG-1317 — the edges on clean breaks, leaving room for the overlay check and the keep.
+      cleanEdgesBudgetMs: () => Math.min(45_000, timeLeft() - OVERLAY_CHECK_NEEDS_MS - 10_000),
     })
     costRefs.push(...watched.costRefs)
     await saveCosts()
@@ -213,6 +216,7 @@ export async function vetCandidate(
           caption: copy.caption,
           attemptTimeoutMs: () => Math.min(90_000, timeLeft() - 20_000),
           mayRetry: () => false,
+          cleanEdgesBudgetMs: () => Math.min(30_000, timeLeft() - 40_000),
         })
         : null
       if (rewatched) {
@@ -267,7 +271,8 @@ export async function vetCandidate(
     }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
     if (plan.kind === 'drop') return finish('unfit', plan.reason)
-    if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, 'started after the clutter'] }
+    // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
+    if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, storedBreaksOf(analysis), { duration: facts.seconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, 'started after the clutter'] }
     if (plan.kind === 'crop') analysis = { ...analysis, clean_plan: plan }
 
     // ENG-1230 — a file too large to keep whole, kept now as a smaller copy cut to the final window;

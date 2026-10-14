@@ -39,6 +39,7 @@ import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
+import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
 import { sourceKindOf } from '@/lib/content/official-account'
@@ -628,8 +629,11 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     promo: operatorChose && Boolean(watched.promo),
     ...(operatorChose && watched.graphicsKept ? { graphics: true } : {}),
     ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
+    ...withCleanEnds(cleanEndsOf(storedBreaksOf(watched.analysis), watched.window)),
   }
 }
+
+const withCleanEnds = (cleanEnds: number[] | undefined) => (cleanEnds ? { cleanEnds } : {})
 
 export async function huntStyledClips(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claim(service, reelId)

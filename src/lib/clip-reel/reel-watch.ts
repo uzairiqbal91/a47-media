@@ -47,6 +47,8 @@ import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { brandFitPromptBlock, readBrandFit, type BrandFitBrief, type BrandFitVerdict } from './brand-fit'
 import { OWN_LOGO_CORNERS, type KeepClearBand, type OwnLogoCorner } from './brand-reel-layout'
+import { cleanEdgesOf } from './clean-edges'
+import { mergedSentenceEnds, type StoredBreaks } from './clip-edges'
 
 export const REEL_MIN_SECONDS = 15
 export const REEL_MAX_WINDOW_SECONDS = 60
@@ -186,7 +188,7 @@ export const REEL_WATCH_SYSTEM = [
   '2. It must INCLUDE the payoff: if the video builds to a reveal, a reaction, a result or a tasting, that moment is inside.',
   '3. It must END on a complete spoken sentence or a natural break — never mid-word or two seconds into a new sentence.',
   '4. It must carry the story\'s POINT, not just its hook: a viewer with no other context should understand what happened.',
-  '5. Open on a strong moment within the first 2 seconds when you can. Prefer shorter when extra seconds add nothing.',
+  '5. Open on a strong moment within the first 2 seconds when you can. Its length is what the story needs to be told whole and coherent (setup, point, payoff): no longer, and never cut short to be brief.',
   '6. Every timestamp is plain seconds from the start of the video (3 min 50 s is 230, not 350), and none is past',
   '   the video\'s real length, which is given with the video.',
   '',
@@ -380,6 +382,8 @@ export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seco
   keepClear: KeepClearBand[]
   /** Absent on analyses stored before 7 Oct; read it as "none reported". */
   ownLogoCorners?: OwnLogoCorner[]
+  /** ENG-1317 — the sentences and scene changes around the window (absent before 14 Oct, or unheard). */
+  breaks?: StoredBreaks
 }
 
 export interface ReelWatchResult {
@@ -421,6 +425,12 @@ export interface WatchReelParams {
   callModel?: typeof callOpenRouterVideoDetailed
   /** ENG-1171 — also judge the clip against this brand (same call, no second upload). */
   brandFit?: BrandFitBrief
+  /**
+   * ENG-1317 — move the window's edges onto clean breaks (finished sentences from a transcript, real
+   * scene changes) with at most this long (ms; asked after the watch). None, or under 15 s: the
+   * model's window as repaired.
+   */
+  cleanEdgesBudgetMs?: () => number
 }
 
 export async function watchReel(params: WatchReelParams): Promise<ReelWatchResult> {
@@ -549,7 +559,21 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       mainAction = null
       notes.push('main action ignored: it repeated the example')
     }
-    const repaired = repairReelWindow(reply, params.durationSeconds)
+    let repaired = repairReelWindow(reply, params.durationSeconds)
+    const fit = params.brandFit ? readBrandFit((raw as { brand_fit?: unknown } | null)?.brand_fit, { operatorChose: params.brandFit.operatorChose }) : undefined
+    let breaks: StoredBreaks | null = null
+    const cleanBudget = params.cleanEdgesBudgetMs?.() ?? 0
+    // A clip the brand refuses is never made: its edges are not worth a transcript.
+    if (cleanBudget >= 15_000 && fit?.fits !== false && !repaired.adjustments.includes('whole short clip')) {
+      const outro = reply.outro_starts_seconds != null && reply.outro_starts_seconds > REEL_MIN_SECONDS && reply.outro_starts_seconds < d ? reply.outro_starts_seconds : d
+      const cleaned = await cleanEdgesOf({
+        service: params.service, workspaceId: params.workspaceId, actorUserId: params.actorUserId, videoPath: params.videoPath,
+        duration: outro, window: repaired, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, keep: reply.payoff_seconds, language: reply.language, budgetMs: cleanBudget,
+      })
+      costRefs.push(...cleaned.costRefs)
+      breaks = cleaned.breaks
+      if (cleaned.note) repaired = { ...repaired, ...cleaned.window, adjustments: [...repaired.adjustments, cleaned.note] }
+    }
     // ENG-1232 — the cover's moment must be inside the reel: outside the window it is unknown, and the
     // cover is chosen by a look instead (staging, 10 Oct: 31.5 s named for a 3–29.5 s window).
     if (mainAction !== null && (mainAction < repaired.startSeconds || mainAction > repaired.endSeconds)) {
@@ -564,7 +588,8 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
         payoff_seconds: reply.payoff_seconds,
         main_action_seconds: mainAction,
         outro_starts_seconds: reply.outro_starts_seconds,
-        sentence_end_seconds: reply.sentence_end_seconds,
+        sentence_end_seconds: breaks ? mergedSentenceEnds(reply.sentence_end_seconds, breaks) : reply.sentence_end_seconds,
+        ...(breaks ? { breaks } : {}),
         language: reply.language,
         spoken_words: reply.spoken_words,
         on_screen_text: reply.on_screen_text,
@@ -577,7 +602,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       },
       costRefs,
       attempts,
-      ...(params.brandFit ? { fit: readBrandFit((raw as { brand_fit?: unknown } | null)?.brand_fit, { operatorChose: params.brandFit.operatorChose }) } : {}),
+      ...(fit ? { fit } : {}),
     }
   }
   return { window: fallbackReelWindow(params.durationSeconds), analysis: null, costRefs, attempts, error: lastError, ...unjudged, ...(held ? { held } : {}) }

@@ -376,7 +376,7 @@ export interface TranscribeParams {
   durationSeconds: number
   workDir: string
   workspaceId: string
-  ownerUserId: string
+  ownerUserId: string | null
   planItemId: string | null
   /** The ledger row's id: one transcription per reel version and attempt. */
   externalId: string

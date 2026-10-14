@@ -20,6 +20,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import { FFMPEG_TIMEOUT_MS, ffmpegBinaryPath } from './compose-seventy-thirty'
+import { storedBreaksOf } from './clip-edges'
 import type { ClutterItem, SubtitleBand } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
@@ -140,6 +141,21 @@ export function rebaseOntoCut<W extends { startSeconds: number; endSeconds: numb
     const to = item.to_seconds == null ? null : shift(item.to_seconds)
     if ((to !== null && to < 0) || (from !== null && from > cut.seconds)) return []
     return [{ ...item, from_seconds: from === null ? null : Math.max(0, from), to_seconds: to === null ? null : Math.min(cut.seconds, to) }]
+  }
+  // ENG-1317 — the sentences and scene changes around the window, clipped to the copy.
+  const breaks = storedBreaksOf(source)
+  if (breaks) {
+    const from = Math.max(0, shift(breaks.from))
+    const to = Math.min(cut.seconds, shift(breaks.to))
+    if (to > from) {
+      moved.breaks = {
+        from,
+        to,
+        // A sentence the cut runs through is kept as far as the copy holds it: not a silent stretch.
+        sentences: breaks.sentences.map((s) => ({ start: Math.max(0, shift(s.start)), end: Math.min(cut.seconds, shift(s.end)) })).filter((s) => s.end > s.start),
+        cuts: breaks.cuts.map(shift).filter(inside),
+      }
+    } else delete moved.breaks
   }
   if (Array.isArray(source.clutter)) moved.clutter = (source.clutter as ClutterItem[]).flatMap(moveBand)
   if (Array.isArray(source.subtitles)) moved.subtitles = (source.subtitles as SubtitleBand[]).flatMap(moveBand)
