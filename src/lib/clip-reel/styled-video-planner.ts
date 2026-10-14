@@ -360,7 +360,18 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       const m = request.moments
       const postText = await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
       const handle = handleFromPostUrl(m.url) ?? ''
-      const slide = (role: 'cover' | 'inside'): StyledPage => ({ role, sources: [{ url: m.url, title: '', source_name: handle }], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } })
+      // The slides' words come from the video, but a piece whose only source is one social post can never
+      // publish as fact (staging, 14 Oct: the 7-slide Videoclaw carousel was refused at posting, "researched
+      // but no source could be verified"). The post is researched as the "video about this <link>" flow
+      // does, pinned as its source, so the verified sources it finds (the launch's press release) ship with
+      // the slides. Research that finds nothing leaves the post alone: the piece is made, and posting
+      // says why it cannot go out.
+      const researched = await research({ topic: postText ?? m.url, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - 20_000, recency: storyRecency, posture: 'current_news', sourceUrls: [m.url] })
+        .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message }))
+      const sources = researched.ok && researched.article.sources.length
+        ? researched.article.sources.map((s) => ({ url: s.url, title: s.title ?? '', source_name: s.source_name ?? '', ...(s.published_date ? { published_date: s.published_date } : {}) }))
+        : [{ url: m.url, title: '', source_name: handle }]
+      const slide = (role: 'cover' | 'inside'): StyledPage => ({ role, sources, ...(researched.ok ? { newsId: researched.article.news_id } : {}), headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } })
       request = {
         ...request,
         moments: { ...m, ...(postText ? { postText } : {}) },
