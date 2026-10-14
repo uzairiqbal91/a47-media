@@ -161,3 +161,23 @@ describe('ENG-1294 — the clean-area check keeps a pasted clip\'s graphics', ()
     expect(kept).toMatch(/only another outlet's or channel's logo or watermark is cropped around/)
   })
 })
+
+describe('ENG-1303 — a pasted company\'s own post as the only source', () => {
+  const x = 'https://x.com/videoclaw/status/2100262282878202360'
+  const page = (urls: string[], headline = 'VideoClaw launches an AI video agent') => ({ headline, body: '', sources: urls.map((url) => ({ url, title: '', source_name: '' })) })
+  const story = 'AI video creation is getting more powerful. That is why I built Videoclaw.'
+  it('allowed only when the post was pasted, is the only source, and its account is the story\'s subject', async () => {
+    const { companyPostOnly } = await import('../styled-video-planner')
+    expect(companyPostOnly({ moments: { url: x, slides: 7, subtitles: [], postText: story } }, [page([x]), page([`${x}?s=46`])])).toBe(true)
+    expect(companyPostOnly({ storyLink: x }, [page([x])])).toBe(true)
+    // An outside source beside it needs no exception.
+    expect(companyPostOnly({ storyLink: x }, [page([x, 'https://www.einpresswire.com/videoclaw'])])).toBe(false)
+    // An account that is not the story's subject, even one that names itself in its own post (review).
+    expect(companyPostOnly({ storyLink: 'https://x.com/aiupdates/status/1' }, [page(['https://x.com/aiupdates/status/1'], 'Apple ships a new chip')])).toBe(false)
+    // Nothing pasted (a searched story).
+    expect(companyPostOnly({}, [page([x])])).toBe(false)
+    // An Instagram reel names no account in its link: the account its clip was credited to (review).
+    const reel = 'https://www.instagram.com/reel/ABC123/'
+    expect(companyPostOnly({ storyLink: reel }, [{ ...page([reel]), clip: { postUrl: reel, account: '@videoclaw' } as never }])).toBe(true)
+  })
+})

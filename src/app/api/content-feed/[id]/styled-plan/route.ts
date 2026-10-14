@@ -95,6 +95,8 @@ export async function GET(_req: Request, { params }: RouteParams) {
     subtitles: request.subtitles,
     // ENG-1297 — slides cut from one video: the card counts slides, not stories.
     oneVideo: Boolean(request.moments),
+    // ENG-1303 — the only source is the company's own post the operator pasted: flagged for a person.
+    ownPostSource: Boolean(request.ownPostSource),
     hold: request.hold,
     dropped: request.plan.dropped,
     reference: await referenceFor(service, workspaceId, request),

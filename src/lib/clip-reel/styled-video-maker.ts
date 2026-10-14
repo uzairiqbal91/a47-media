@@ -20,7 +20,9 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { loadApprovedEditorialGuideline, loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { GUIDELINE_SLOT_MAX_CHARS, clampToBoundary } from '@/lib/brand/brand-brief'
+import { fitCaptionStory, writeCarouselCaption } from '@/lib/content/carousel-caption'
 import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import type { StyledVideoContent, StyledVideoCredit } from '@/lib/content/styled-video'
@@ -237,11 +239,15 @@ export function videoCredits(pages: readonly StyledPage[]): StyledVideoCredit[] 
   return credits
 }
 
-/** The caption: the lead words, then the sources by name, then who made the video. PURE. */
-export function styledCaption(format: StyledRequest['format'], pages: readonly StyledPage[]): string {
+/**
+ * The caption: the story, then the sources by name, then who made the video. A carousel's story is
+ * the one caption written for it (ENG-1303: a hook and the whole story, never one line per slide);
+ * without one, the cover's headline and the first story's words, held to the same limit. PURE.
+ */
+export function styledCaption(format: StyledRequest['format'], pages: readonly StyledPage[], story?: string | null): string {
   const lead = format === 'reel'
     ? [pages[0]?.headline, pages[0]?.body].filter(Boolean).join('\n\n')
-    : [pages[0]?.headline, ...pages.filter((p) => p.role === 'inside').map((p, i) => `${i + 1}. ${p.headline}`)].filter(Boolean).join('\n')
+    : story || fitCaptionStory([pages[0]?.headline, pages.find((p) => p.role === 'inside')?.body].filter(Boolean).join('\n\n'))
   const credits = videoCredits(pages)
   const video = credits.length ? `Video: ${credits.map((c) => `${c.name} on ${PLATFORM_NAMES[c.platform] ?? c.platform}`).join(', ')}.` : null
   return [lead, sourcesLine(pages), video, photosLine(pages)].filter(Boolean).join('\n\n')
@@ -550,6 +556,22 @@ async function posterFrame(videoPath: string, workDir: string): Promise<Buffer> 
   return readFile(out)
 }
 
+/** ENG-1303 — the carousel's one caption, in the brand's voice and guideline; null when it could not be written. */
+async function carouselStory(ctx: MakeContext, pages: readonly StyledPage[]): Promise<string | null> {
+  const workspaceId = ctx.row.client_workspace_id
+  const [identity, guideline] = await Promise.all([
+    loadBrandIdentity(workspaceId, ctx.service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null),
+    loadApprovedEditorialGuideline(workspaceId, ctx.service, { alertNeverApproved: false }).catch(() => null),
+  ])
+  return writeCarouselCaption({
+    brandName: identity?.name || 'the brand',
+    guideline: guideline?.outcome === 'resolved' ? clampToBoundary(guideline.guideline.markdown, GUIDELINE_SLOT_MAX_CHARS) : null,
+    slides: pages.filter((p) => p.role !== 'end').map((p) => ({ headline: p.headline, body: p.body })),
+    workspaceId,
+    timeoutMs: ctx.timeLeft() - 20_000,
+  })
+}
+
 /** Every page made: the draft piece becomes the video, the charge is settled, the hold comes down once. */
 async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<void> {
   const { service, row } = ctx
@@ -557,7 +579,10 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
   const pages = request.plan.pages
   const made = [...request.made].sort((a, b) => a.index - b.index)
   const sources = uniqueSources(pages)
-  const caption = styledCaption(request.format, pages)
+  // ENG-1303 — a carousel's caption tells its whole story (written once, from the pages as made).
+  // Only with time for it: a slot cut off mid-write loses every page made (review of #1696).
+  const story = request.format === 'carousel' && ctx.timeLeft() > 60_000 ? await carouselStory(ctx, pages).catch(() => null) : null
+  const caption = styledCaption(request.format, pages, story)
   const credits = videoCredits(pages)
   const content: StyledVideoContent & Record<string, unknown> = {
     kind: STYLED_VIDEO_KIND,
@@ -566,6 +591,7 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     styled_reel_id: row.id,
     style_ref: request.styleRef,
     text: caption,
+    ...(request.ownPostSource ? { own_post_source: true } : {}),
     thumbnail_url: made.find((m) => m.posterUrl)?.posterUrl ?? made.find((m) => m.kind !== 'video')?.url,
     ...(request.format === 'reel' ? { seconds: made[0]?.seconds } : {}),
     pages: made.map((m) => {
@@ -599,7 +625,9 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     video_status: 'completed',
     sources,
     research_derived: sources.length > 0,
-    content_class: derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources)),
+    // ENG-1303 — a pasted company's own post as the only source is that piece's source (Andre, 14 Oct;
+    // flagged on the card for a person to check). Every other piece is classed as before.
+    content_class: request.ownPostSource ? 'factual' : derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources)),
     review_status: unchanged ? request.restore!.reviewStatus : 'pending_review',
   }).eq('id', pieceId)
   // A change never lands on a video that was posted meanwhile (that post stays as it went out).

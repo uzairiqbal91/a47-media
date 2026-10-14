@@ -262,10 +262,12 @@ export async function executeMakeStyledVideo(
  */
 async function earlierVideoLink(service: SupabaseClient, conversationId: string | null, offered: string): Promise<string | null> {
   if (!conversationId) return null
-  const { data } = await service.from('editorial_reels').select('source_post_url, styled').eq('conversation_id', conversationId).limit(50)
+  const { data } = await service.from('editorial_reels').select('chat_request, styled').eq('conversation_id', conversationId).limit(50)
   const key = postKey(offered)
-  for (const row of (data ?? []) as Array<{ source_post_url?: string | null; styled?: { pastedUrls?: unknown; storyLink?: unknown } | null }>) {
-    const used = [row.source_post_url, row.styled?.storyLink, ...(Array.isArray(row.styled?.pastedUrls) ? row.styled.pastedUrls : [])]
+  // Only links the operator PASTED (a chat reel's `postUrl`, a styled video's pasted links): never a
+  // clip a search found (review of #1696: that one sits in `source_post_url`).
+  for (const row of (data ?? []) as Array<{ chat_request?: { postUrl?: unknown } | null; styled?: { pastedUrls?: unknown; storyLink?: unknown; moments?: { url?: unknown } } | null }>) {
+    const used = [row.chat_request?.postUrl, row.styled?.storyLink, row.styled?.moments?.url, ...(Array.isArray(row.styled?.pastedUrls) ? row.styled.pastedUrls : [])]
     const match = used.find((u): u is string => typeof u === 'string' && u !== '' && postKey(u) === key)
     if (match) return match
   }

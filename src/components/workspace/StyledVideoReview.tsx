@@ -38,6 +38,8 @@ interface PlanPage {
   flags: { sensitive: boolean; fanUpload: boolean; promo?: boolean; graphics?: boolean }
 }
 interface Plan {
+  /** ENG-1303 — the only source is the company's own post the operator pasted (a person checks it). */
+  ownPostSource?: boolean
   /** ENG-1297 — slides cut from one video (every slide a moment of it). */
   oneVideo?: boolean
   format: 'reel' | 'carousel'
@@ -52,7 +54,9 @@ interface Plan {
 }
 
 interface MadePage { kind: 'video' | 'photo' | 'text'; url?: string; posterUrl?: string; seconds?: number; headline?: string; credits?: Array<{ name: string; platform: string; url?: string }>; flags?: { sensitive?: boolean; fan_upload?: boolean; promo?: boolean; graphics?: boolean } }
-interface StyledContent { kind: 'styled_video'; format?: 'reel' | 'carousel'; plan_status?: string; plan_error?: string; text?: string; pages?: MadePage[]; warnings?: string[] }
+interface StyledContent { kind: 'styled_video'; format?: 'reel' | 'carousel'; plan_status?: string; plan_error?: string; text?: string; pages?: MadePage[]; warnings?: string[]; own_post_source?: boolean }
+
+const OWN_POST_NOTE = 'Only source: the company\'s own post — check before posting'
 
 const PLATFORM: Record<string, string> = { x: 'X', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube' }
 const SOURCE_KIND: Record<PlanClip['sourceKind'], string> = { official: 'Official account', news: 'News outlet', fan: 'Fan upload' }
@@ -174,7 +178,7 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
   if (!plan) return <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
 
   const editable = plan.editable && canReview
-  const flagged = plan.pages.some((p) => p.flags.sensitive || p.flags.fanUpload || p.flags.promo || p.flags.graphics)
+  const flagged = Boolean(plan.ownPostSource) || plan.pages.some((p) => p.flags.sensitive || p.flags.fanUpload || p.flags.promo || p.flags.graphics)
   const stories = plan.pages.filter((p) => p.role === 'inside').length
   const status = plan.stage === 'failed'
     ? { text: 'Stopped', tone: 'bg-rose-100 text-rose-900' }
@@ -190,6 +194,7 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
         <div>
           <p className="text-[13px] font-semibold">Plan · {plan.format === 'reel' ? 'Reel' : plan.oneVideo ? `Video carousel, ${plan.pages.length} slides from one video` : `Video carousel, ${stories} ${stories === 1 ? 'story' : 'stories'}`}</p>
           <p className="text-[12px] text-muted-foreground">Nothing is made or posted until you approve. Subtitles {plan.subtitles ? 'on where someone speaks' : 'off'}.</p>
+          {plan.ownPostSource && <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">{OWN_POST_NOTE}</span>}
           {plan.reference && (
             <p className="text-[12px] text-muted-foreground">
               {plan.reference.note ?? <>In the look of <a href={plan.reference.url} target="_blank" rel="noreferrer" className="underline">your reference</a>.</>}
@@ -406,7 +411,7 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Plan | null>(null)
   const pages = content.pages ?? []
-  const flagged = pages.some((p) => p.flags?.sensitive || p.flags?.fan_upload || p.flags?.promo || p.flags?.graphics)
+  const flagged = Boolean(content.own_post_source) || pages.some((p) => p.flags?.sensitive || p.flags?.fan_upload || p.flags?.promo || p.flags?.graphics)
   const awaiting = reviewStatus === 'pending_review'
   // A video waiting for review, or approved but not yet posted, can still change (and is checked again).
   const changeable = canReview && (reviewStatus === 'pending_review' || reviewStatus === 'approved')
@@ -467,6 +472,7 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
     <div className="mx-auto max-w-[620px] space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[13px] font-semibold">{content.format === 'reel' ? 'Reel' : `Video carousel · ${pages.length} pages`} <span className="font-normal text-muted-foreground">· posts to Instagram only</span></p>
+        {content.own_post_source && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">{OWN_POST_NOTE}</span>}
         <div className="flex flex-wrap items-center gap-2">
           {plan?.reference?.savable && (
             <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={busy} onClick={() => void saveLook()}>Save this look</Button>

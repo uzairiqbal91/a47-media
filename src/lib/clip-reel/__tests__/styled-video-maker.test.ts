@@ -149,8 +149,12 @@ describe('pages and caption', () => {
   })
 
   it('the caption names every source once and credits who made the video', () => {
-    const caption = styledCaption('carousel', carouselPages)
-    expect(caption).toContain('1. Muse ships\n2. Kimi K3')
+    // ENG-1303 — the story is the caption written for the carousel; never one line per slide.
+    const caption = styledCaption('carousel', carouselPages, 'Muse ships, and Kimi K3 follows.')
+    expect(caption.startsWith('Muse ships, and Kimi K3 follows.\n\nSources:')).toBe(true)
+    expect(caption).not.toMatch(/^\d+\. /m)
+    // Not written: the cover's words and the first story's, still no list.
+    expect(styledCaption('carousel', carouselPages)).not.toMatch(/^\d+\. /m)
     expect(caption).toContain('Sources: CNN, techcrunch.com.')
     expect(caption).toContain('Video: @acct1 on X.')
     expect(videoCredits(carouselPages)).toEqual([{ name: '@acct1', platform: 'x', url: clip(1).postUrl }])

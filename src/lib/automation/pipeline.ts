@@ -214,6 +214,8 @@ import {
   type WriterRetryReason,
 } from '@/lib/automation/writer-retry'
 import { runCostAttribution } from '@/lib/costs/attribution'
+import { CAPTION_STORY_MAX_WORDS, fitCaptionStory } from '@/lib/content/carousel-caption'
+import { OWN_POST_SOURCE_NOTE, companyPostSource, pastedByPerson } from '@/lib/content/own-post-source'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -2033,7 +2035,7 @@ ${carouselFormatGuidance}${carouselVoiceBlock ? `${carouselVoiceBlock}\n\n` : ''
     "body": "copy that follows this position's exact body contract",
     "secondary_body": "copy for this position's secondary_body contract when one is listed (rows separated by newlines, or one line), else an empty string"
   } ],
-  "caption": "post caption: a hook line, then the caption body. Follow the brand guideline and the client's lessons; add hashtags only if they ask for them"
+  "caption": "post caption that tells the whole story of the carousel: a hook line, then the story in a few flowing sentences, at most ${CAPTION_STORY_MAX_WORDS} words (hashtags do not count), never a list or one line per slide; several stories: a theme hook, the stories woven in. Follow the brand guideline and the client's lessons; add hashtags only if they ask for them"
 }
 
 ## POSITION-SPECIFIC COPY CONTRACTS
@@ -2385,7 +2387,9 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     const carouselCopy = {
       figma_template_mode: false,
       slides,
-      caption: String(carouselFiltered.values[carouselFiltered.values.length - 1] ?? '').slice(
+      // ENG-1303 — the story held to 80 words, never a list (Andre, 14 Oct). An exact-copy deck's
+      // caption is the operator's own words, word for word (ENG-975): never trimmed.
+      caption: (exactDeck ? (s: string) => s : fitCaptionStory)(String(carouselFiltered.values[carouselFiltered.values.length - 1] ?? '')).slice(
         0,
         CAROUSEL_CAPTION_CAP,
       ),
@@ -3934,6 +3938,20 @@ Transform this storyboard into publish-ready content that matches the creator's 
   }
   if (carouselSourcesRetried) noteSourcesRetry('carousel-copy', 'recovered')
 
+  // ENG-1303 — the lessons, reader-notes and source-numbers rewrites above may lengthen the caption or
+  // turn it into a list: the story is held to 80 words once more (an exact-copy deck is the operator's
+  // own words, never trimmed). Review of #1696.
+  {
+    const copy = insertPayload.carousel_copy as { caption?: unknown; copy_meaning?: { exactCopy?: boolean } } | null | undefined
+    if (copy && typeof copy.caption === 'string' && copy.copy_meaning?.exactCopy !== true) {
+      const fitted = fitCaptionStory(copy.caption)
+      if (fitted !== copy.caption) {
+        insertPayload.carousel_copy = { ...copy, caption: fitted }
+        if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: insertPayload.carousel_copy }
+      }
+    }
+  }
+
   // Bind the output to the client workspace that commissioned the run. Every
   // insertPayload branch above funnels through this one insert, so one assignment
   // covers carousel and text/video alike.
@@ -3972,6 +3990,24 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // ENG-893 — an own-copy piece: `own_copy`, or `own_copy_unsupported` while a claim is flagged.
     ownCopyClaims ? { unsupportedClaims: ownCopyClaims.length } : undefined,
   )
+  // ENG-1303 (Andre, 14 Oct) — a carousel resting only on the company's own post that a PERSON pasted
+  // in this chat, about that company: the post is its source (never a morning-picked or searched one),
+  // and the card says so for the person who approves it.
+  if (insertPayload.content_class === 'factual_unverified' && insertPayload.carousel_copy && (news as { source_type?: string | null } | null)?.source_type === 'user_url') {
+    const copy = insertPayload.carousel_copy as { slides?: Array<{ content?: { headline?: unknown } }>; style_contract?: { warning?: string | null } & Record<string, unknown> } & Record<string, unknown>
+    const subject = [news?.title, ...(copy.slides ?? []).map((s) => (typeof s.content?.headline === 'string' ? s.content.headline : ''))].filter(Boolean).join(' ')
+    const post = companyPostSource(provenanceSources, subject)
+    if (post && await pastedByPerson(client, run.conversation_id, post).catch(() => false)) {
+      insertPayload.content_class = 'factual'
+      insertPayload.carousel_copy = {
+        ...copy,
+        own_post_source: true,
+        style_contract: { ...(copy.style_contract ?? {}), warning: [OWN_POST_SOURCE_NOTE, copy.style_contract?.warning].filter(Boolean).join(' ').slice(0, 1_000) },
+      }
+      // The local producer reads the warning back from here (review of #1696).
+      if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: insertPayload.carousel_copy }
+    }
+  }
 
   // ─── §15 verdict + judged-body hash, on the SAME insert (U5 · KTD13) ───
   //

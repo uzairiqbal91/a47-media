@@ -191,6 +191,11 @@ export const styledRequestSchema = z.object({
     /** The video's length in seconds. */
     seconds: z.number().optional(),
   }).optional(),
+  /**
+   * ENG-1303 (Andre, 14 Oct) — the only source left is the company's own post the operator pasted,
+   * and the video is about that company: it is the source (a person checks it: flagged on the card).
+   */
+  ownPostSource: z.boolean().optional(),
   subtitles: z.boolean().default(true),
   /** A style the operator named ("my Evolving style"), resolved by the planner; null = the brand default. */
   styleName: z.string().nullable().default(null),

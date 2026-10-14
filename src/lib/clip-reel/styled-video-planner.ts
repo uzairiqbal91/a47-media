@@ -41,6 +41,9 @@ import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { findCleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
+import { sourceKindOf } from '@/lib/content/official-account'
+import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
+export { sourceKindOf }
 import { pickPastedPostPhoto, pickStoryPhoto } from './styled-photo'
 import { STYLED_PLAN_TTL_MS, readStyledRequest, type StyledClip, type StyledPage, type StyledRequest } from './styled-request'
 import { learnVideoKitFromLinks } from './video-kit-learn-links'
@@ -579,28 +582,6 @@ export function rankClipCandidates<T extends { account: string }>(candidates: re
   return candidates.map((c, i) => ({ c, i, r: rankOf(c) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.c)
 }
 
-const OFFICIAL_SUFFIXES = ['', 'official', 'hq', 'inc', 'global', 'app', 'corp', 'team']
-/** A company's own team accounts: "@AIatMeta", "@TeamYouTube", "@GetMuse" (staging, 13 Oct: Meta's own clip was flagged "fan"). */
-const OFFICIAL_PREFIXES = ['aiat', 'team', 'get', 'the', 'try', 'use', 'hey']
-/** A news outlet's handle: a known outlet, or a name that says it is one. */
-const NEWS_HANDLE = /news|times|journal|tribune|herald|reuters|bloomberg|cnn|bbc|cnbc|aljazeera|alarabiya|skynews|guardian|theverge|techcrunch|wired|engadget|axios|politico|apnews|euronews|france24|wion|ndtv|khaleej|thenational|arabnews|espn|nytimes|forbes|fortune|businessinsider|macrumors|9to5mac|9to5google|androidauthority|tomshardware|gizmodo|mashable|variety|digitaltrends|cnet|zdnet|venturebeat|arstechnica|theinformation|yahoofinance|marketwatch|barrons|economist/
-/** Outlets with short names are matched whole ("@ft", "@foxnews"), never inside a fan's handle ("@swiftie"). */
-const SHORT_NEWS_HANDLE = /^(ft|dw|abc|fox|cbs|nbc|afp|cbc|wsj|ap|bbc|cnn)(news|tv|world|live|business|sports)?\d*$/
-
-/**
- * Who made a clip: official when the account IS the story's subject ("@F1", "@openai" for "Open AI"),
- * news when it is a news outlet, else fan (a person checks it before approving). PURE.
- */
-export function sourceKindOf(account: string, story: string | undefined): StyledClip['sourceKind'] {
-  const handle = account.replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9]/g, '')
-  if (!handle) return 'fan'
-  const words = (story ?? '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 2)
-  const names = [...words, ...words.slice(1).map((w, i) => `${words[i]}${w}`)]
-  if (names.some((name) => OFFICIAL_SUFFIXES.some((suffix) => handle === `${name}${suffix}` && (suffix === '' || name.length >= 3)))) return 'official'
-  if (names.some((name) => name.length >= 4 && OFFICIAL_PREFIXES.some((prefix) => handle === `${prefix}${name}`))) return 'official'
-  return NEWS_HANDLE.test(handle) || SHORT_NEWS_HANDLE.test(handle) ? 'news' : 'fan'
-}
-
 /** A watched clip as the plan keeps it. */
 /**
  * Whether a clip reached too late may wait for a slot of its own: never after the page's waiting is
@@ -1000,6 +981,29 @@ async function huntMoments(p: {
   await finishPlan(service, row, { ...request, plan: { ...request.plan, pages } }, costRefs, fresh, timeLeft)
 }
 
+/**
+ * ENG-1303 (Andre, 14 Oct) — the video's only source is the company's own post the operator PASTED,
+ * and the video is about that company (the post's account is the story's subject): that post may be
+ * its source, flagged for a person to check. A post found by search, an account that is not the
+ * subject, or any outside source beside it: false (an outside source needs no exception). PURE.
+ */
+export function companyPostOnly(request: Pick<StyledRequest, 'storyLink' | 'moments'>, pages: readonly Pick<StyledPage, 'sources' | 'headline' | 'body' | 'clip'>[]): boolean {
+  const pasted = request.moments?.url ?? request.storyLink
+  if (!pasted) return false
+  const sources = pages.flatMap((p) => p.sources)
+  if (!sources.length || !sources.every((s) => postKeyOf(s.url) === postKeyOf(pasted))) return false
+  // The post's account: in an X link; else the account its clip was credited to (an Instagram reel's
+  // link names no account; review of #1696). handleFromPostUrl reads Instagram and TikTok links only.
+  const handle = postAccount(pasted)
+    ?? request.moments?.base?.account
+    ?? pages.find((p) => p.clip?.postUrl && postKeyOf(p.clip.postUrl) === postKeyOf(pasted))?.clip?.account
+    ?? ''
+  // The story is what the pages say it is about (written from the research and the video), never the
+  // post's own text: an account that names itself in its post is not thereby its subject (review).
+  const story = pages.map((p) => `${p.headline} ${p.body}`).join(' ')
+  return sourceKindOf(handle, story) === 'official'
+}
+
 /** Every page hunted: the cover takes a clip that exists, the draft piece is made, and the plan waits for a person. */
 async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = [], timeLeft: () => number = () => STEP_BUDGET_MS): Promise<boolean> {
   const pages = request.plan.pages.map((p) => ({ ...p }))
@@ -1015,7 +1019,8 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
   }
   await withCheckedPhotos(service, row, request, pages, timeLeft)
   const plan = { ...request.plan, status: 'ready' as const, pages, readyAt: new Date().toISOString() }
-  const ready: StyledRequest = { ...request, plan }
+  const ownPostSource = companyPostOnly(request, pages)
+  const ready: StyledRequest = { ...request, plan, ownPostSource: ownPostSource || undefined }
   // V7 — a plan changed on its card (a clip swapped) shows again on the same draft piece.
   if (request.draftPieceId) {
     // The piece first: once the row is waiting again a person may approve, and that status must win.
