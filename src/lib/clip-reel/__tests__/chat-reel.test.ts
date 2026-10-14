@@ -148,6 +148,26 @@ describe('findChatReelClip', () => {
     expect(fit.story).toBeUndefined()
   })
 
+  it('ENG-1294 — a pasted clip keeps its own graphics (never dropped or cropped for them); a searched one is still dropped (Andre, 14 Oct)', async () => {
+    const banner = { kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }
+    const withBanner = () => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [banner] } } }
+    m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+    m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
+    m.watch.mockResolvedValueOnce(withBanner())
+    expect((await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })).status).toBe('found')
+    const analysis = (m.updates.find((u) => u.analysis) as { analysis: { clutter: unknown[]; graphics_kept?: boolean; clean_plan?: unknown } }).analysis
+    expect(analysis.clutter).toEqual([])
+    expect(analysis.graphics_kept).toBe(true)
+    expect(analysis.clean_plan).toBeUndefined()
+    // The same banner on a clip the search found: dropped, as before.
+    vi.clearAllMocks()
+    m.updates = []
+    m.row = { ...m.row, chat_request: { story: 'Rain floods a Dubai Mall car park' } }
+    m.watch.mockResolvedValue(withBanner())
+    const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/graphics burned in/) })
+  })
+
   it('review: a pasted link from an account on the never-repost list is not used', async () => {
     m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
     m.blocked = new Set(['instagram:@creator'])

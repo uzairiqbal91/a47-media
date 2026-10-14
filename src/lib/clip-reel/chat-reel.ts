@@ -115,6 +115,8 @@ export interface Watched {
   local: { path: string; window: { startSeconds: number; endSeconds: number } }
   /** A pasted company promo, allowed for a style-matched video and flagged for a person to check. */
   promo?: boolean
+  /** ENG-1294 — a pasted clip shows its own graphics, kept (never cropped or dropped for): a person checks it. */
+  graphicsKept?: boolean
 }
 
 /** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
@@ -227,10 +229,15 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   let window = watched.window
   // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
   // the watch missed); what it finds joins the clutter cropped off or dropped for.
-  const clutter = timeLeft() > 90_000
+  const found = timeLeft() > 90_000
     ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, videoPath: acquired.path, window, workDir, costRefs, account }))
     : watched.analysis.clutter ?? []
+  // ENG-1294 (Andre, 14 Oct) — a clip the operator pasted keeps its own graphics (name banners, on-screen
+  // boxes): they are not clutter for it, so nothing crops or drops it for them. Searched clips are unchanged.
+  const clutter = operatorChose ? found.filter((item) => item.kind !== 'graphic') : found
+  const graphicsKept = clutter.length < found.length
   analysis.clutter = clutter
+  if (graphicsKept) analysis.graphics_kept = true
   const plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
   if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
   if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
@@ -266,6 +273,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     analysis,
     local,
     ...(watched.fit.promo ? { promo: true } : {}),
+    ...(graphicsKept ? { graphicsKept: true } : {}),
   }
 }
 

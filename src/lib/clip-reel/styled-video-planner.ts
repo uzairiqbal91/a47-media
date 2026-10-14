@@ -610,6 +610,7 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     sourceKind: operatorChose ? 'news' : sourceKindOf(watched.video.account, story),
     sensitive: false,
     promo: operatorChose && Boolean(watched.promo),
+    ...(operatorChose && watched.graphicsKept ? { graphics: true } : {}),
     ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
   }
 }
@@ -669,8 +670,10 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         const pick = page.swapTo
         const others = page.alternates.filter((a) => a.postUrl !== pick.postUrl)
         const onAnother = taken.has(pick.postUrl)
+        // A pick of a link the operator pasted is still theirs (review of #1681): judged and kept as pasted.
+        const pastedPick = request.pastedUrls.includes(pick.postUrl)
         const watched = !onAnother && isReelPlatform(pick.platform)
-          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, page.story ?? null, false).catch(() => null)
+          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : page.story ?? null, pastedPick).catch(() => null)
           : null
         if (!watched) {
           const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'
@@ -681,8 +684,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         taken.add(pick.postUrl)
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)
-        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs })
-        const clip = asClip(watched, clean, page.story, false)
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, ...(pastedPick ? { keepGraphics: true } : {}) })
+        const clip = asClip(watched, clean, page.story, pastedPick)
         fresh.push(clip)
         swapped.add(index)
         replaced.push(...[page.clip, ...page.moreClips].filter((c): c is StyledClip => Boolean(c)))
@@ -746,7 +749,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         if (!watched) continue
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)
-        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs })
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, ...(operatorChose ? { keepGraphics: true } : {}) })
         const clip = asClip(watched, clean, page.story, operatorChose)
         chosen.push(clip)
         fresh.push(clip)
@@ -953,7 +956,7 @@ export async function recoverStalledSwap(service: SupabaseClient, row: { id: str
 
 /** What the draft piece shows of each plan page. PURE. */
 export function planPieceSummary(pages: readonly StyledPage[]): Array<Record<string, unknown>> {
-  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo) } }))
+  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics) } }))
 }
 
 /**

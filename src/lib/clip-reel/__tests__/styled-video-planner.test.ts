@@ -151,3 +151,13 @@ describe('V11 — learning the operator\'s reference link', () => {
     expect(deleted).toHaveLength(1)
   })
 })
+
+describe('ENG-1294 — the clean-area check keeps a pasted clip\'s graphics', () => {
+  it('asked only for a pasted clip; other outlets\' logos are still cropped around', async () => {
+    const { cleanAreaPrompt } = await import('../styled-clean-area')
+    expect(cleanAreaPrompt()).not.toMatch(/NOT cropped around either/)
+    const kept = cleanAreaPrompt({ keepGraphics: true })
+    expect(kept).toMatch(/NOT cropped around either: name banners/)
+    expect(kept).toMatch(/only another outlet's or channel's logo or watermark is cropped around/)
+  })
+})
