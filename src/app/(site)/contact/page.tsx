@@ -25,7 +25,7 @@ const OFFICES = [
   },
 ]
 
-// Fish's pick E (Claude Design canvas, 11 Oct): a mail window to Ali, centred under the heading,
+// Fish's pick E (Claude Design canvas, 11 Oct): a mail window to Andre (was Ali until 13 Oct), centred under the heading,
 // then Mission Control and the two offices in one row.
 export default function ContactPage() {
   return (

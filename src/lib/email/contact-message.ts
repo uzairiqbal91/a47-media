@@ -6,7 +6,7 @@ import { Resend } from 'resend'
  * must tell the visitor when the send fails, never swallow it.
  *
  * Routing is env-driven (comma-separated lists allowed):
- *   CONTACT_NOTIFY_TO   default ali@a47.ae
+ *   CONTACT_NOTIFY_TO   default andre@a47.ae (Fish, 13 Oct; was ali@a47.ae)
  *   CONTACT_NOTIFY_FROM default A47 Media <contact@mail.a47media.com>
  *                       (mail.a47media.com is the domain verified in Resend)
  * Reply-To is the visitor, so answering the email answers them.
@@ -17,7 +17,7 @@ import { Resend } from 'resend'
 export type ContactMessage = { email: string; about: string; message: string }
 export type ContactSendResult = 'sent' | 'skipped' | 'failed'
 
-const DEFAULT_TO = 'ali@a47.ae'
+const DEFAULT_TO = 'andre@a47.ae'
 const DEFAULT_FROM = 'A47 Media <contact@mail.a47media.com>'
 
 function parseAddresses(value: string | undefined, fallback: string): string[] {

@@ -10,7 +10,7 @@ const MAX = { email: 160, about: 160, message: 4000 } as const
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const RATE_LIMIT = 5
 const RATE_WINDOW_MS = 10 * 60 * 1000
-const FALLBACK = 'We couldn’t send that just now. Please email ali@a47.ae directly.'
+const FALLBACK = 'We couldn’t send that just now. Please email andre@a47.ae directly.'
 
 function clean(value: FormDataEntryValue | null, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -35,7 +35,7 @@ export async function sendContactForm(formData: FormData): Promise<ContactResult
 
   const ip = (await headers()).get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
   if (!consumeRateLimit(`contact-form:${ip}`, RATE_LIMIT, RATE_WINDOW_MS).allowed) {
-    return { ok: false, error: 'That’s a lot of messages in a few minutes. Try again shortly, or email ali@a47.ae.' }
+    return { ok: false, error: 'That’s a lot of messages in a few minutes. Try again shortly, or email andre@a47.ae.' }
   }
 
   const result = await sendContactMessage({ email, about, message })

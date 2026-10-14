@@ -3,8 +3,8 @@
 import { useRef, useState, useTransition } from 'react'
 import { sendContactForm, type ContactResult } from '@/app/(site)/contact/actions'
 
-const TO_NAME = 'Ali at A47'
-const TO_EMAIL = 'ali@a47.ae'
+const TO_NAME = 'Andre at A47'
+const TO_EMAIL = 'andre@a47.ae'
 
 // The contact page's mail window (Fish's pick E, 11 Oct): To is fixed, the visitor fills From,
 // About and the message, and Send posts to the server action, which emails the team.
@@ -64,7 +64,7 @@ export function ContactForm() {
           name="message"
           rows={9}
           required
-          placeholder="Hi Ali,"
+          placeholder="Hi Andre,"
           maxLength={4000}
           aria-invalid={err?.field === 'message' || undefined}
           aria-describedby={err ? 'contact-error' : undefined}
