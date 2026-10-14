@@ -15,7 +15,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { GEMINI_FLASH_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { recordApifyCost } from '@/lib/clip-reel/fetch-instagram-clip'
@@ -214,7 +214,7 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   let moment: YouTubeMoment | null = null
   try {
     const completion = await (options.deps?.call ?? callOpenRouterWithFinishReason)(ask.system, ask.user, {
-      model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(30_000, left() - SECTION_NEEDS_MS)), maxRetries: 1, tag: 'styled.youtube-moment',
+      model: GEMINI_VIDEO_MODEL, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(45_000, left() - SECTION_NEEDS_MS)), maxRetries: 1, tag: 'styled.youtube-moment',
     })
     if (options.sink?.workspaceId) await recordOpenRouterCost(options.sink.service as SupabaseClient, { workspaceId: options.sink.workspaceId, actorUserId: options.sink.actorUserId, operation: YOUTUBE_MOMENT_OPERATION, completion }).catch(() => undefined)
     if (completion.finishReason === 'stop') moment = readMoment(parseAIResponse(completion.content), lines)

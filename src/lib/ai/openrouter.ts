@@ -38,7 +38,11 @@ export const IMAGE_AUTO_ROUTER_MODEL = 'google/gemini-3.1-flash-lite'
 // against the tool's 200 s timeout and 80 minutes overflowed the 1M context; 3.8-flash spends
 // ~88 tokens/s (Gemini 3.x samples 70 tokens per frame, not 258), reading two hours in 90 s for the
 // same money per minute, with the correct closing line and timestamp on every probe video.
-export const GEMINI_VIDEO_MODEL = 'google/gemini-3.8-flash'
+// ENG-1317 (Andre, 15 Oct: "100% Argon for all") — Gemini 4 Argon for every video: the moments of
+// each video we cut (assessed on 8 videos: no failures where 3.8 Flash had 2, coherent stories cut
+// from long-form video; ~3× the cost), the agent's watch_video tool and style learning (Andre, same
+// day). Re-measured on a long YouTube video before the switch (see the PR).
+export const GEMINI_VIDEO_MODEL = 'google/gemini-4-argon'
 // Used ONLY when OpenRouter reports the pinned model has no provider ("No allowed providers" /
 // "No endpoints found") — the dead-pin failure class that took `gemini-2.0-flash-001` down
 // silently. Never on a 404 that means the VIDEO is unavailable. Same 45-minute YouTube ceiling as
