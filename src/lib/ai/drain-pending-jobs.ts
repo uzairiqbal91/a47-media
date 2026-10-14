@@ -25,7 +25,7 @@ import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submit
 import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
-import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickLeastLoadedAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
+import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { existingPortraitAccount, portraitAssetIds, prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
@@ -411,8 +411,8 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         portraitAccount = 0
       }
       const accountIndex = portraitAccount !== null
-        ? pickLeastLoadedAccount(accountCounts, { only: [portraitAccount] })
-        : pickLeastLoadedAccount(accountCounts)
+        ? pickFillFirstAccount(accountCounts, { only: [portraitAccount] })
+        : pickFillFirstAccount(accountCounts)
       if (accountIndex === null) {
         console.log('[drain] All BytePlus accounts at capacity, skipping remaining BytePlus jobs')
         result.skipped++

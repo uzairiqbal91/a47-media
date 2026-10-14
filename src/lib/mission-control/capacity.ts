@@ -78,6 +78,9 @@ function formatStopDate(isoDay: string): string {
 function accountNote(index: number, cap: number | null, now: Date): string | null {
   const until = accountStopUntil(index)
   if (!until || now.toISOString().slice(0, 10) >= until) return null
+  // The limit drops at Malaysia midnight, eight hours before this UTC day.
+  // Once that has happened the cap is already the later number, so the note is over.
+  if (cap != null && cap <= ACCOUNT_AFTER_STOP) return null
   return `${cap ?? '?'} → ${ACCOUNT_AFTER_STOP} on ${formatStopDate(until)}`
 }
 

@@ -15,7 +15,7 @@ import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoMo
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickLeastLoadedAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
+import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { getFalH3MaxConcurrent, getProviderConcurrencyCap, isFalH3Model } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
@@ -1296,8 +1296,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     const accountCounts = await getAccountCounts(serviceClient)
     const assignments = rowIds.map((rowId) => {
       const accountIndex = pinnedPortraitAccount !== null
-        ? pickLeastLoadedAccount(accountCounts, { only: [pinnedPortraitAccount] })
-        : pickLeastLoadedAccount(accountCounts)
+        ? pickFillFirstAccount(accountCounts, { only: [pinnedPortraitAccount] })
+        : pickFillFirstAccount(accountCounts)
       if (accountIndex !== null) {
         accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
       }

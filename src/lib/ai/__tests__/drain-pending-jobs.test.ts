@@ -88,7 +88,7 @@ vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getAccountCount: vi.fn(() => 1),
   portraitAccountCandidates: vi.fn(() => [0]),
   accountForSeedanceJob: vi.fn(() => 0),
-  pickLeastLoadedAccount: vi.fn(() => 0),
+  pickFillFirstAccount: vi.fn(() => 0),
   getKeyForAccount: vi.fn(() => 'bp-key'),
   getMaxGlobalConcurrent: vi.fn(() => 200),
 }))
