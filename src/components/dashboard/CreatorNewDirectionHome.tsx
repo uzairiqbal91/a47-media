@@ -69,23 +69,26 @@ function landingClip(id: string, rank: number): VideoInspirationItem {
   }
 }
 
+// ENG-1316: Fish's UGC set (15 Oct). Froggy Prince is Fish's Seedance 2.5 output. Its prompt
+// leaves out the product and avatar reference tokens, which point at Fish's own uploads.
+const FROGGY_PRINCE: VideoInspirationItem = {
+  id: 'home-froggy-prince',
+  title: 'Froggy Prince',
+  alt: 'Top-down ASMR unboxing of a Froggy Prince vinyl toy on a wooden desk, hands only',
+  prompt: '10-second vertical (9:16) satisfying ASMR unboxing of "FROGGY PRINCE" by "MELON STUDIO × PLAY PALS". Product: a cute vinyl art toy figure — a chubby character wearing a green frog costume hoodie with a small red felt crown on top, big black sparkly eyes with white star highlights, rosy pink cheeks, open happy smile, orange bow tie, red heart on the belly, white boots with red heart details. Comes in a square pastel-yellow box with green lid, plus collectible art cards. Overhead top-down camera looking straight down at a light wooden desk. Only hands visible — female hands, short natural nails, cozy oversized sage-green sweater sleeves. Warm soft natural light from a window on the left. Slow, deliberate, ASMR-style movements. Fingers tap the box lid three times, lift the lid, peel the green sticker seal, pull the tissue apart, lift the figure out and rotate it slowly, stand it on the desk, then slide two art cards left and right. Hold the final beauty shot for 1.5 seconds. No music — pure ASMR sounds only: cardboard tap, sticker peel, tissue rustle, cards sliding on wood.',
+  type: 'video',
+  previewSrc: '/home/ugc/froggy-prince.mp4',
+  posterSrc: '/home/ugc/froggy-prince.jpg',
+  width: 480,
+  height: 854,
+  publishedAt: '2026-10-15T09:00:00.000Z',
+  rank: 2,
+}
+
 const UGC_CLIPS: readonly VideoInspirationItem[] = [
-  landingClip('plateddish', 1),
-  landingClip('terracedoor', 2),
-  landingClip('gallerywalk', 3),
-  {
-    id: 'home-cafe',
-    title: 'Café rush',
-    alt: 'A handheld sweep through a busy café, with a barista and people at the tables',
-    prompt: 'Handheld-style sweeping move through a buzzing specialty café — barista working the machine, people laughing at tables, sunlight streaming through large windows, warm film tone, natural fast movement, lively and authentic atmosphere.',
-    type: 'video',
-    previewSrc: '/landing/caferush.mp4',
-    posterSrc: '/landing/caferush.jpg',
-    width: 960,
-    height: 540,
-    publishedAt: '2026-09-28T09:00:00.000Z',
-    rank: 4,
-  },
+  ...VIDEO_STUDIO_TEMPLATES.filter((template) => template.id === 'video-studio-ugc-ad'),
+  FROGGY_PRINCE,
+  landingClip('serumreview', 3),
 ]
 
 export function modelDisplayTitle(model?: string | null): string {
