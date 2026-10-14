@@ -425,8 +425,11 @@ export async function transcribeReelWindow(service: SupabaseClient, params: Tran
       return { ok: false, reason: `transcription failed: ${(error as Error).message}`, cost: await recordSubtitleCost(service, params) }
     }
     const cost = await recordSubtitleCost(service, params)
-    const payload = (await res.json().catch(() => null)) as { chunks?: unknown } | null
-    if (!res.ok || !payload) return { ok: false, reason: `transcription failed: HTTP ${res.status}`, cost }
+    const body = await res.text().catch(() => '')
+    let payload: { chunks?: unknown } | null = null
+    try { payload = JSON.parse(body) as { chunks?: unknown } } catch { payload = null }
+    // ENG-1317 — the vendor's own words, so a failure says why (staging, 15 Oct: every storyboard heard nothing).
+    if (!res.ok || !payload) return { ok: false, reason: `transcription failed: HTTP ${res.status}${body ? ` (${body.replace(/\s+/g, ' ').slice(0, 200)})` : ''}`, cost }
     return { ok: true, words: wordsFromWhisper(payload.chunks, 0, params.durationSeconds), cost }
   } finally {
     await service.storage.from(AUDIO_BUCKET).remove([objectPath]).then(() => undefined, () => undefined)

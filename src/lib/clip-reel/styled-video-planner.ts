@@ -957,6 +957,9 @@ async function huntMoments(p: {
     }).catch(() => null)
     : null
   if (heard?.cost) costRefs.push(heard.cost)
+  // ENG-1317 — without the words the storyboard's clock drifts and no edge is placed on a sentence.
+  if (heard && (!heard.ok || !heard.words.length)) console.warn('[styled-moments] the storyboard transcript heard nothing', { reelId: row.id, reason: heard.ok ? 'no words' : heard.reason })
+  if (!heard) console.warn('[styled-moments] the storyboard transcript was skipped', { reelId: row.id, timeLeftMs: timeLeft() })
   const picked = await pickStoryMoments({
     service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by,
     videoPath: local.path, bytes: local.bytes, seconds, slides: moments.slides,
