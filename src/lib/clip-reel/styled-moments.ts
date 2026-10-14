@@ -136,10 +136,24 @@ export function readMoments(raw: unknown, slides: number, seconds: number, break
     if (end - start < limits.min) return null
     return { startSeconds: round(start), endSeconds: round(end), headline: m.headline.slice(0, HEADLINE_MAX), body: m.body.slice(0, BODY_MAX), shows: m.shows.slice(0, 200) }
   }
-  const [first, ...rest] = items
-  const cover = first ? fit(first, MOMENT_COVER_SECONDS) : null
-  if (!cover) return []
-  const overlapsCover = (m: StoryMoment) => m.startSeconds < cover.endSeconds && m.endSeconds > cover.startSeconds
+  // The cover is the model's first moment. One it placed outside the video (staging, 15 Oct: Argon named
+  // 106.5 s in a 93 s video, twice) no longer sinks the storyboard: the earliest usable moment is the
+  // cover instead, and the rest are the slides.
+  let [first, ...rest] = items
+  let cover = first ? fit(first, MOMENT_COVER_SECONDS) : null
+  if (!cover && rest.length) {
+    const ordered = [...rest].sort((a, b) => a.start_seconds - b.start_seconds)
+    const index = ordered.findIndex((m) => fit(m, MOMENT_COVER_SECONDS) !== null)
+    if (index >= 0) {
+      first = ordered[index]
+      cover = fit(first, MOMENT_COVER_SECONDS)
+      rest = ordered.filter((_, i) => i !== index)
+    }
+  }
+  if (!cover || !first) return []
+  const coverAsked = first
+  const coverMoment: StoryMoment = cover
+  const overlapsCover = (m: StoryMoment) => m.startSeconds < coverMoment.endSeconds && m.endSeconds > coverMoment.startSeconds
   const kept: StoryMoment[] = []
   for (const item of [...rest].sort((a, b) => a.start_seconds - b.start_seconds)) {
     const floor = kept.at(-1)?.endSeconds ?? 0
@@ -147,11 +161,22 @@ export function readMoments(raw: unknown, slides: number, seconds: number, break
     // A slide that carries on from the cover (the cover's finished sentence, not the model, ran into
     // the slide) starts after it, rather than being lost (review of #1704). The cover's own moment
     // asked again is still dropped.
-    if (slide && overlapsCover(slide) && item.start_seconds >= first.end_seconds) slide = fit(item, MOMENT_SLIDE_SECONDS, Math.max(floor, cover.endSeconds))
+    if (slide && overlapsCover(slide) && item.start_seconds >= coverAsked.end_seconds) slide = fit(item, MOMENT_SLIDE_SECONDS, Math.max(floor, coverMoment.endSeconds))
     if (!slide || overlapsCover(slide)) continue
     kept.push(slide)
   }
-  return [cover, ...kept].slice(0, slides)
+  return [coverMoment, ...kept].slice(0, slides)
+}
+
+/** The model's moments placed past the video's end, named for the re-ask ("moment 1 (the cover) at 106.5–112 s"). PURE. */
+export function pastTheEnd(raw: unknown, seconds: number): string[] {
+  const parsed = replySchema.safeParse(Array.isArray(raw) ? { moments: raw } : raw)
+  if (!parsed.success) return []
+  return parsed.data.moments.flatMap((item, i) => {
+    const m = momentSchema.safeParse(item)
+    if (!m.success || (m.data.start_seconds < seconds && m.data.end_seconds <= seconds + 0.5)) return []
+    return [`moment ${i + 1}${i === 0 ? ' (the cover)' : ''} at ${m.data.start_seconds}–${m.data.end_seconds} s`]
+  })
 }
 
 /** How many moments a storyboard must give to be used: all asked, or one short when 6+ were asked. PURE. */
@@ -251,7 +276,10 @@ export async function pickStoryMoments(params: {
       // The full count first; one short is accepted only once the re-ask is used (staging, 14 Oct: 6 of 7, never asked again).
       if (best.length >= params.slides || (attempt > 0 && best.length >= enoughMoments(params.slides))) return { moments: best }
       lastError = `only ${best.length} of the ${params.slides} moments were inside the video, in order and without overlap`
+      const pastEnd = pastTheEnd(reply, params.seconds)
       correction = `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover at least ${MOMENT_COVER_SECONDS.min} s and not a moment another slide uses.`
+        + (pastEnd.length ? ` ${pastEnd.join('; ')} ${pastEnd.length === 1 ? 'is' : 'are'} past the video's end at ${length} s: take each moment's time from the transcript lines above, where its words are said.` : '')
+      if (pastEnd.length) console.warn('[styled-moments] moments past the video\'s end', { seconds: params.seconds, pastEnd, firstLine: params.spoken?.[0]?.start ?? null, lastWord: params.spoken?.at(-1)?.end ?? null, words: params.spoken?.length ?? 0 })
     } catch (error) {
       // A call that failed may still have been billed: its cost is unknown, never zero.
       params.costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })

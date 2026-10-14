@@ -3,7 +3,7 @@
 import { clipBreaks } from '../clip-edges'
 import { describe, expect, it, vi } from 'vitest'
 
-import { enoughMoments, pickStoryMoments, readMoments, storyboardSystem, timedLines } from '../styled-moments'
+import { enoughMoments, pastTheEnd, pickStoryMoments, readMoments, storyboardSystem, timedLines } from '../styled-moments'
 
 const m = (start: number, end: number, headline = `beat ${start}`) => ({ start_seconds: start, end_seconds: end, headline, body: 'b', shows: 's' })
 
@@ -29,9 +29,10 @@ describe('readMoments — PURE', () => {
     expect(got.map((x) => [x.startSeconds, x.endSeconds])).toEqual([[0, 4], [10, 20], [20, 28]])
   })
 
-  it('times past the video\'s end are cut to it or dropped; an unusable cover leaves nothing', () => {
+  it('times past the video\'s end are cut to it or dropped; an unusable cover gives way to the earliest usable moment', () => {
     expect(readMoments({ moments: [m(2, 5), m(85, 120), m(128, 140)] }, 7, 93).map((x) => [x.startSeconds, x.endSeconds])).toEqual([[2, 5], [85, 93]])
-    expect(readMoments({ moments: [m(120, 125), m(10, 20)] }, 7, 93)).toEqual([])
+    expect(readMoments({ moments: [m(120, 125), m(10, 20)] }, 7, 93).map((x) => [x.startSeconds, x.endSeconds])).toEqual([[10, 20]])
+    expect(readMoments({ moments: [m(120, 125)] }, 7, 93)).toEqual([])
     expect(readMoments('nonsense', 7, 93)).toEqual([])
     expect(readMoments([m(1, 5), m(10, 20)], 7, 93)).toHaveLength(2)
   })
@@ -122,5 +123,17 @@ describe('readMoments — review of #1704', () => {
     const got = readMoments({ moments: [m(10, 13), m(13, 24), m(25, 34)] }, 3, 60, breaks)
     expect(got).toHaveLength(3)
     expect(got[1].startSeconds).toBeGreaterThanOrEqual(got[0].endSeconds)
+  })
+})
+
+describe('staging, 15 Oct — a cover placed past the video\'s end', () => {
+  const m = (a: number, b: number, h = 'h') => ({ start_seconds: a, end_seconds: b, headline: h, body: 'b', shows: 's' })
+  it('no longer sinks the storyboard: the earliest usable moment is the cover', () => {
+    const got = readMoments({ moments: [m(106.5, 112), m(6.5, 17.5, 'a'), m(17.5, 25, 'b'), m(25.3, 33.5, 'c')] }, 7, 93.25)
+    expect(got.map((x) => [x.startSeconds, x.endSeconds])).toEqual([[6.5, 17.5], [17.5, 25], [25.3, 33.5]])
+    expect(got[0].headline).toBe('a')
+  })
+  it('names the moments past the end for the re-ask', () => {
+    expect(pastTheEnd({ moments: [m(106.5, 112), m(6.5, 17.5), m(90, 95)] }, 93.25)).toEqual(['moment 1 (the cover) at 106.5–112 s', 'moment 3 at 90–95 s'])
   })
 })

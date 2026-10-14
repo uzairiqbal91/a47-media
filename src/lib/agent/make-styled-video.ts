@@ -94,7 +94,9 @@ export async function executeMakeStyledVideo(
   taskId?: string | null,
   deps: { dispatch?: typeof dispatchStyledVideo } = {},
 ): Promise<ToolResult> {
-  const format = args.format === 'carousel' ? 'carousel' : 'reel'
+  const askedSlides = typeof args.slides_from_video === 'number' && Number.isFinite(args.slides_from_video)
+  // Slides from one video with no format named is a carousel (it is the only format that has them).
+  const format = args.format === 'carousel' || (args.format == null && askedSlides) ? 'carousel' : 'reel'
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
   const listed = Array.isArray(args.stories) ? (args.stories as unknown[]).map(text).filter(Boolean) : []
   const story = text(args.story)
@@ -157,9 +159,10 @@ export async function executeMakeStyledVideo(
   }
   // ENG-1297 — slides cut from ONE video: the link is this message's, or (a follow-up such as "make
   // it longer") the one an earlier video of this conversation was made from — never one nobody pasted.
-  const slides = typeof args.slides_from_video === 'number' && Number.isFinite(args.slides_from_video) ? Math.floor(args.slides_from_video) : null
+  // A count of slides sent with a REEL is ignored, never refused (staging, 15 Oct: carried over from the
+  // carousel asked just before, the same call was refused 15 times in a row; the model never dropped it).
+  const slides = format === 'carousel' && askedSlides ? Math.floor(args.slides_from_video as number) : null
   if (slides !== null) {
-    if (format !== 'carousel') return { success: false, error: 'Slides from one video are a video carousel: call make_reel with format "carousel".' }
     if (slides < STYLED_MOMENT_SLIDES.min || slides > STYLED_MOMENT_SLIDES.max) return { success: false, error: `A carousel from one video has ${STYLED_MOMENT_SLIDES.min} to ${STYLED_MOMENT_SLIDES.max} slides.` }
     const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
     const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)

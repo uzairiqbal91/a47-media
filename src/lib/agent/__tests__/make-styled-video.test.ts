@@ -284,9 +284,16 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     expect(m.charge).not.toHaveBeenCalled()
   })
 
-  it('refused before charging: a reel, or a slide count out of range', async () => {
-    expect(await executeMakeStyledVideo({ slides_from_video: 7, post_url: x }, SCOPE, chat(x), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).toMatchObject({ success: false, error: expect.stringMatching(/format "carousel"/) })
+  it('refused before charging: a slide count out of range', async () => {
     expect(await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 9, post_url: x }, SCOPE, chat(x), 'key-3', 'conv-1', 'task-1', { dispatch: dispatch() })).toMatchObject({ success: false, error: expect.stringMatching(/2 to 8 slides/) })
     expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('a slide count sent with a REEL is ignored, never refused (staging, 15 Oct: carried over, refused 15 times)', async () => {
+    const reel = await executeMakeStyledVideo({ format: 'reel', slides_from_video: 7, post_url: x }, SCOPE, chat(`make a reel from ${x}`), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(reel).toMatchObject({ success: true })
+    const row = m.inserted.at(-1) as { styled?: { format?: string; moments?: unknown } }
+    expect(row.styled?.format).toBe('reel')
+    expect(row.styled?.moments).toBeUndefined()
   })
 })
