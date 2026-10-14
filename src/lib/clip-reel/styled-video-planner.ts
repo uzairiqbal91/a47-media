@@ -643,7 +643,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     const ctx: WatchContext = {
       service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
       // The operator named the stories: the clip must show its story, never fit the brand's beat.
-      brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true, promoAllowed: true },
+      brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true, styledPaste: true },
       costRefs, reasons: [], brandRejected: new Set(), tooLarge: new Set(), workDirs, timeLeft,
       // ENG-1272 — this hunt alone may download a YouTube clip (paid, a few minutes at most).
       allowYouTube: true,

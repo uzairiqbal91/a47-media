@@ -97,7 +97,7 @@ describe('ENG-1182 — a video the operator pasted (Andre, 10 Oct)', () => {
   })
 
   it('a style-matched video\'s pasted company promo is used and flagged; adverts still refused elsewhere (Andre, 14 Oct)', () => {
-    const styled = brandFitPromptBlock({ ...base, operatorChose: true, storyChosen: true, promoAllowed: true })
+    const styled = brandFitPromptBlock({ ...base, operatorChose: true, storyChosen: true, styledPaste: true })
     expect(styled).toMatch(/company's own promo, launch or product video is allowed here/)
     expect(styled).toMatch(/"promo": true/)
     expect(styled).toContain('"promo":false}')
@@ -110,6 +110,16 @@ describe('ENG-1182 — a video the operator pasted (Andre, 10 Oct)', () => {
     // Only a pasted clip carries the flag; a missing or odd field is false.
     expect(readBrandFit({ ...promo, score: 8 })?.promo).toBe(false)
     expect(readBrandFit({ ...promo, promo: 'yes' }, { operatorChose: true })?.promo).toBe(false)
+  })
+
+  it('a style-matched video\'s pasted clip skips the brand\'s banned beats, never the routine off-limits or red lines (Andre, 14 Oct)', () => {
+    const rules = { ...base, bannedBeats: ['Founder profiles — treats individuals as the story', 'Routine off-limits: war and active conflict'], redLines: ['no crypto promotion'] }
+    const styled = brandFitPromptBlock({ ...rules, operatorChose: true, storyChosen: true, styledPaste: true })
+    expect(styled).not.toMatch(/Founder profiles/)
+    expect(styled).toMatch(/Never covered: Routine off-limits: war and active conflict/)
+    expect(styled).toMatch(/Red lines: no crypto promotion/)
+    // A chat reel's pasted clip (a repost) keeps every banned beat.
+    expect(brandFitPromptBlock({ ...rules, operatorChose: true })).toMatch(/Never covered: Founder profiles/)
   })
 })
 

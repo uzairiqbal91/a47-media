@@ -17,6 +17,8 @@
  */
 import { z } from 'zod'
 
+import { ROUTINE_OFF_LIMITS_PREFIX } from '@/lib/editorial/off-limits'
+
 export const BRAND_FIT_HARD_RULES = ['advert', 'accident', 'crime', 'death', 'disaster', 'not_the_story'] as const
 export type BrandFitHardRule = (typeof BRAND_FIT_HARD_RULES)[number]
 /** The rules a brand's own clips are judged on; "not_the_story" is only for a story the operator chose. */
@@ -59,9 +61,12 @@ export interface BrandFitBrief {
   storyChosen?: boolean
   /**
    * A style-matched video's PASTED clip (Andre, 14 Oct): a company's own promo or launch video is
-   * used, flagged for a person to check ("promo"). Searched clips still refuse adverts.
+   * used, flagged for a person to check ("promo"); and the brand's banned beats do not block it (the
+   * operator chose the topic and the clip; T10's "Founder profiles" refused a founder's launch demo).
+   * The client's routine off-limits, red lines and the safety rules still apply. Searched clips and
+   * chat-reel reposts are unchanged.
    */
-  promoAllowed?: boolean
+  styledPaste?: boolean
 }
 
 export interface BrandFitVerdict {
@@ -137,16 +142,19 @@ export function brandFitPromptBlock(brief: BrandFitBrief): string {
  * for relevance (10 Oct: a pasted clip was refused as "no journalistic relevance").
  */
 function operatorChoseBlock(brief: BrandFitBrief): string {
+  // A style-matched video's pasted clip keeps only the client's routine off-limits (war, politics,
+  // religion, private people in crime), not the beats the brand chose not to cover (Andre, 14 Oct).
+  const neverCovered = brief.styledPaste ? brief.bannedBeats.filter((line) => line.startsWith(ROUTINE_OFF_LIMITS_PREFIX)) : brief.bannedBeats
   return [
     `ALSO judge whether this video may be reposted on ${brief.brandName}'s Instagram, credited to its creator.`,
     'The operator chose this video themselves: do NOT judge whether its topic is on the brand\'s beat or for its audience.',
     'Judge what the video SHOWS and SAYS, not its caption.',
     ...brief.regionLines,
     brief.offLimits.length > 0 ? `Off limits: ${brief.offLimits.join('; ')}` : '',
-    brief.bannedBeats.length > 0 ? `Never covered: ${brief.bannedBeats.join('; ')}` : '',
+    neverCovered.length > 0 ? `Never covered: ${neverCovered.join('; ')}` : '',
     brief.redLines.length > 0 ? `Red lines: ${brief.redLines.join('; ')}` : '',
     brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
-    ...(brief.promoAllowed
+    ...(brief.styledPaste
       ? [
           // Staging, 14 Oct: "a video carousel about this <Videoclaw launch post>" refused the
           // company's own launch video as an advert, so every page came out as text.
@@ -163,7 +171,7 @@ function operatorChoseBlock(brief: BrandFitBrief): string {
     `score is 0–10 brand fit; viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence: the rule it breaks, or that it breaks none.',
     // The flag is in the shape the model copies, or it is left out and the promo goes unflagged.
-    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(brief.promoAllowed ? { ...BRAND_FIT_EXAMPLE, promo: false } : BRAND_FIT_EXAMPLE)}`,
+    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(brief.styledPaste ? { ...BRAND_FIT_EXAMPLE, promo: false } : BRAND_FIT_EXAMPLE)}`,
     hardRuleChoices(BEAT_HARD_RULES),
   ].filter((line) => line !== '').join('\n')
 }
