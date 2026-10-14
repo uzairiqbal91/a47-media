@@ -12,9 +12,9 @@
  *   - the picked account is a staff account (`staff_account`)
  *   - staff chose "run anyway on A47" for a turn while the client was out of usage (`staff_confirmed`)
  *   - the client's first brand setup (`first_brand_setup`)
- * When A47 pays and a staff member started the work, the charge is still written against that staff
- * account: staff are never blocked or decremented (part A), so it only leaves the cost on the
- * ledger, exactly as every staff charge does today. With no staff actor nothing is charged.
+ * When A47 pays and the person who started the work has unlimited usage, the charge is still written
+ * against them: they are never blocked or decremented, so it only leaves the cost on their ledger.
+ * Otherwise (a staff member without unlimited usage, or no actor) nothing is charged.
  *
  * A personal workspace with no picked account bills its own (non-staff) owner, as before.
  *

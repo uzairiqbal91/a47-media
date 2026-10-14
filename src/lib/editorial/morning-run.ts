@@ -276,6 +276,7 @@ async function a47PaidBilling(client: SupabaseClient, workspaceId: string, staff
       chargeTo: null,
       actorUserId: staffUserId,
       actorIsStaff: true,
+      actorHasUnlimitedUsage: false,
     }
   }
 }

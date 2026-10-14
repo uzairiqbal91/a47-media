@@ -66,6 +66,7 @@ const clientBilling = (actorIsStaff: boolean) => ({
   chargeTo: 'client-1',
   actorUserId: 'actor-1',
   actorIsStaff,
+  actorHasUnlimitedUsage: actorIsStaff,
 })
 
 describe('chat — client out of usage', () => {

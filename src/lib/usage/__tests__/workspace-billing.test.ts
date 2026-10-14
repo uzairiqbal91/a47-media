@@ -44,7 +44,9 @@ const row = (over: Partial<WorkspaceBillingRow> = {}): WorkspaceBillingRow => ({
   billing_publisher_id: 'client-1',
   ...over,
 })
-const STAFF = new Set(['staff-owner', 'staff-actor'])
+const STAFF = new Set(['staff-owner', 'staff-actor', 'staff-limited'])
+/** Staff with unlimited usage. 'staff-limited' is staff (admin) without it. */
+const UNLIMITED = new Set(['staff-owner', 'staff-actor'])
 
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -59,9 +61,17 @@ describe('who pays — decideWorkspaceBilling', () => {
     expect(billing).toMatchObject({ paidBy: 'client', billingPublisherId: 'client-1', chargeTo: 'client-1', a47Reason: null })
   })
 
-  it('no account picked: A47 pays; the cost stays on the staff actor’s ledger (never decremented)', () => {
-    const billing = decideWorkspaceBilling(row({ billing_publisher_id: null }), STAFF, 'staff-actor')
+  it('no account picked: A47 pays; the cost stays on an unlimited actor’s ledger (never decremented)', () => {
+    const billing = decideWorkspaceBilling(row({ billing_publisher_id: null }), STAFF, 'staff-actor', false, UNLIMITED)
     expect(billing).toMatchObject({ paidBy: 'a47', a47Reason: 'no_billing_account', chargeTo: 'staff-actor' })
+  })
+
+  it('A47-paid work never charges a staff member without unlimited usage', () => {
+    const billing = decideWorkspaceBilling(row({ billing_publisher_id: null }), STAFF, 'staff-limited', false, UNLIMITED)
+    expect(billing).toMatchObject({ paidBy: 'a47', a47Reason: 'no_billing_account', chargeTo: null, actorIsStaff: true, actorHasUnlimitedUsage: false })
+    expect(asA47Paid(decideWorkspaceBilling(row(), STAFF, 'staff-limited', false, UNLIMITED), 'staff_confirmed').chargeTo).toBeNull()
+    // Without the unlimited set nobody is unlimited: A47 pays and nobody is charged.
+    expect(decideWorkspaceBilling(row({ billing_publisher_id: null }), STAFF, 'staff-actor').chargeTo).toBeNull()
   })
 
   it('no account picked and no staff actor (a cron): A47 pays and nobody is charged', () => {
@@ -97,14 +107,14 @@ describe('who pays — decideWorkspaceBilling', () => {
   })
 
   it('a recorded "run on A47" moves the turn to A47 whoever the turn runs as (only staff routes write it)', () => {
-    expect(decideWorkspaceBilling(row(), STAFF, 'staff-actor', true)).toMatchObject({ paidBy: 'a47', a47Reason: 'staff_confirmed', chargeTo: 'staff-actor' })
+    expect(decideWorkspaceBilling(row(), STAFF, 'staff-actor', true, UNLIMITED)).toMatchObject({ paidBy: 'a47', a47Reason: 'staff_confirmed', chargeTo: 'staff-actor' })
     // An automation runs as its owner, who may not be staff: still A47, and nothing is charged.
     expect(decideWorkspaceBilling(row(), STAFF, 'someone-else', true)).toMatchObject({ paidBy: 'a47', a47Reason: 'staff_confirmed', chargeTo: null })
     expect(decideWorkspaceBilling(row(), STAFF, 'someone-else', false)).toMatchObject({ paidBy: 'client' })
   })
 
   it('asA47Paid moves one action off the client', () => {
-    const billing = asA47Paid(decideWorkspaceBilling(row(), STAFF, 'staff-actor'), 'first_brand_setup')
+    const billing = asA47Paid(decideWorkspaceBilling(row(), STAFF, 'staff-actor', false, UNLIMITED), 'first_brand_setup')
     expect(billing).toMatchObject({ paidBy: 'a47', a47Reason: 'first_brand_setup', chargeTo: 'staff-actor' })
   })
 })
@@ -200,6 +210,21 @@ describe('agent tools bill the workspace, not the acting human', () => {
       workspaceId: 'ws-1', actorUserId: 'staff-actor', taskId: 'task-9', kind: 'read_image', cents: 2, dedupeId: '00000000-0000-4000-8000-000000000003', description: 'read',
     })
     expect(charged.ok && charged.charge).toMatchObject({ paidBy: 'a47', a47Reason: 'staff_confirmed', chargedTo: 'staff-actor' })
+    expect(db.left['client-1']).toBe(0)
+  })
+
+  it('a staff member without unlimited usage running on A47 is not charged either', async () => {
+    const db = new BillingFakeDb()
+    seedWorkspace(db)
+    setUsage(db, 'client-1', { limit: 375, used: 375, extra: 0 })
+    setUsage(db, 'staff-limited', { limit: 100, used: 0, extra: 500 })
+    await recordStaffConfirmedTurn(db as never, { workspaceId: 'ws-1', taskId: 'task-10', actorUserId: 'staff-limited', billingPublisherId: 'client-1' })
+
+    const charged = await chargeAgentTool(db as never, {
+      workspaceId: 'ws-1', actorUserId: 'staff-limited', taskId: 'task-10', kind: 'read_image', cents: 2, dedupeId: '00000000-0000-4000-8000-000000000004', description: 'read',
+    })
+    expect(charged.ok && charged.charge).toMatchObject({ paidBy: 'a47', a47Reason: 'staff_confirmed', chargedTo: null })
+    expect(db.left['staff-limited']).toBe(600)
     expect(db.left['client-1']).toBe(0)
   })
 })

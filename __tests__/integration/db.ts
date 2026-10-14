@@ -125,7 +125,8 @@ export function pgErrorCode(err: unknown): string | undefined {
 /** Seed an auth.users row + its publishers row. Returns the user id. */
 export async function seedUser(
   client: PoolClient,
-  opts: { isStaff?: boolean; email?: string } = {},
+  /** `unlimitedUsage` defaults to `isStaff`: staff were all unlimited before 20261014_02. */
+  opts: { isStaff?: boolean; unlimitedUsage?: boolean; email?: string } = {},
 ): Promise<string> {
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO auth.users (email) VALUES ($1) RETURNING id`,
@@ -133,8 +134,8 @@ export async function seedUser(
   )
   const id = rows[0].id
   await client.query(
-    `INSERT INTO publishers (id, name, is_staff) VALUES ($1, $2, $3)`,
-    [id, 'Test User', opts.isStaff ?? false],
+    `INSERT INTO publishers (id, name, is_staff, unlimited_usage) VALUES ($1, $2, $3, $4)`,
+    [id, 'Test User', opts.isStaff ?? false, opts.unlimitedUsage ?? opts.isStaff ?? false],
   )
   return id
 }
