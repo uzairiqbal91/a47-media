@@ -1,15 +1,19 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, ChevronLeft, Pencil } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import type { Edge } from '@xyflow/react'
 import { useDebouncedSave } from '@/lib/clients/use-debounced-save'
 import {
   DEFAULT_GRAPH_STATE,
+  EMPTY_FOREIGN_GRAPH,
   deserializeGraphState,
   serializeGraphState,
+  withForeignGraph,
+  type ForeignGraphPart,
   type PowerGraphState,
+  type StoredGraphState,
 } from '@/lib/power-studio/graph-state'
 import { hydrateNodePreviews } from '@/lib/power-studio/hydrate-previews'
 import { EXTEND_TEMPLATE_ID, UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates'
@@ -60,7 +64,7 @@ type ProjectPayload = {
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 
-function sameGraph(a: PowerGraphState | null, b: PowerGraphState): boolean {
+function sameGraph(a: StoredGraphState | null, b: StoredGraphState): boolean {
   return a !== null && JSON.stringify(a) === JSON.stringify(b)
 }
 
@@ -77,12 +81,12 @@ function GraphAutosave({
   onSaved,
 }: {
   projectId: string
-  snapshot: PowerGraphState
+  snapshot: StoredGraphState
   onStatus: (status: SaveStatus) => void
   onSaved: (patch: ProjectSavedPatch) => void
 }) {
   const saveGraph = useCallback(
-    async (state: PowerGraphState) => {
+    async (state: StoredGraphState) => {
       onStatus('saving')
       try {
         const res = await fetch(`/api/power-studio/projects/${projectId}`, {
@@ -186,7 +190,10 @@ export function PowerStudioWorkspace({
   const [draftName, setDraftName] = useState('')
   const [initialNodes, setInitialNodes] = useState<PowerStudioNode[] | null>(null)
   const [initialEdges, setInitialEdges] = useState<Edge[] | null>(null)
-  const [graphSnapshot, setGraphSnapshot] = useState<PowerGraphState | null>(null)
+  const [graphSnapshot, setGraphSnapshot] = useState<StoredGraphState | null>(null)
+  // Blocks from a newer build: hidden from the canvas, written back on every save.
+  const foreignRef = useRef<ForeignGraphPart>(EMPTY_FOREIGN_GRAPH)
+  const [foreignCount, setForeignCount] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
 
@@ -200,6 +207,8 @@ export function PowerStudioWorkspace({
       setInitialNodes(null)
       setInitialEdges(null)
       setGraphSnapshot(null)
+      foreignRef.current = EMPTY_FOREIGN_GRAPH
+      setForeignCount(0)
       setSaveStatus('idle')
       const res = await fetch(`/api/power-studio/projects/${projectId}`)
       if (!res.ok) {
@@ -210,14 +219,16 @@ export function PowerStudioWorkspace({
       }
       const body = (await res.json()) as { project: ProjectPayload }
       if (cancelled) return
-      const { nodes, edges } = deserializeGraphState(body.project.graphState)
+      const { nodes, edges, foreign } = deserializeGraphState(body.project.graphState)
       const hydrated = await hydrateNodePreviews(nodes)
       if (cancelled) return
+      foreignRef.current = foreign
+      setForeignCount(foreign.nodes.length)
       setProject(body.project)
       setDraftName(body.project.name)
       setInitialNodes(hydrated)
       setInitialEdges(edges)
-      setGraphSnapshot(serializeGraphState(hydrated, edges))
+      setGraphSnapshot(withForeignGraph(serializeGraphState(hydrated, edges), foreign))
     }
     void load()
     return () => {
@@ -238,7 +249,7 @@ export function PowerStudioWorkspace({
   }, [])
 
   const onGraphChange = useCallback((nodes: PowerStudioNode[], edges: Edge[]) => {
-    const next = serializeGraphState(nodes, edges)
+    const next = withForeignGraph(serializeGraphState(nodes, edges), foreignRef.current)
     setGraphSnapshot(prev => (sameGraph(prev, next) ? prev : next))
   }, [])
 
@@ -305,6 +316,13 @@ export function PowerStudioWorkspace({
         </p>
       </header>
       <PhoneExplainer />
+      {foreignCount > 0 ? (
+        <p role="status" className="type-label-sm border-b border-border bg-muted px-4 py-2 text-muted-foreground lg:px-6">
+          {foreignCount === 1
+            ? "1 block from a newer version of Power Studio can't be shown here yet. It stays saved in this project."
+            : `${foreignCount} blocks from a newer version of Power Studio can't be shown here yet. They stay saved in this project.`}
+        </p>
+      ) : null}
       <NameAutosave
         key={`${projectId}-name`}
         projectId={projectId}

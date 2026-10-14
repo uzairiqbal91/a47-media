@@ -5,7 +5,9 @@ import {
   assertGraphStateSize,
   deserializeGraphState,
   parseGraphStateInput,
+  parseStoredGraphStateInput,
   serializeGraphState,
+  withForeignGraph,
 } from './graph-state'
 
 describe('power-studio graph_state helpers', () => {
@@ -240,5 +242,82 @@ describe('power-studio graph_state helpers', () => {
       if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
       else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl
     }
+  })
+
+  // ENG-1314 — a block saved by a newer build (Topaz `upscale` from a preview deploy)
+  // used to blank the whole project to the starter, and the next autosave wiped it.
+  describe('blocks from a newer build', () => {
+    const video = DEFAULT_GRAPH_STATE.nodes.find(node => node.type === 'videoGen')!
+    const prompt = DEFAULT_GRAPH_STATE.nodes.find(node => node.type === 'prompt')!
+    const upscale = {
+      id: 'upscale-5',
+      type: 'upscale',
+      position: { x: 1580, y: 3120 },
+      data: { kind: 'upscale', label: 'Topaz', status: 'idle', options: { topazModel: 'ast-2' }, futureField: [1, 2] },
+    }
+    const saved = {
+      version: 1,
+      nodes: [prompt, { ...video, id: 'videoGen-4' }, upscale],
+      edges: [
+        { id: 'e-text', source: 'prompt-1', target: 'videoGen-4', sourceHandle: 'text', targetHandle: 'text' },
+        { id: 'e-up', source: 'videoGen-4', target: 'upscale-5', sourceHandle: 'video', targetHandle: 'video' },
+      ],
+    }
+
+    it('loads every known block and sets the unknown one aside', () => {
+      const { nodes, edges, foreign } = deserializeGraphState(saved)
+      expect(nodes.map(node => node.id)).toEqual(['prompt-1', 'videoGen-4'])
+      expect(edges.map(edge => edge.id)).toEqual(['e-text'])
+      expect(foreign.nodes).toEqual([upscale])
+      expect(foreign.edges.map(edge => edge.id)).toEqual(['e-up'])
+    })
+
+    it('writes the unknown block and its wire back unchanged on save', () => {
+      const { nodes, edges, foreign } = deserializeGraphState(saved)
+      const moved = nodes.map(node => (node.id === 'prompt-1' ? { ...node, position: { x: 99, y: 99 } } : node))
+      const next = withForeignGraph(serializeGraphState(moved, edges), foreign)
+      expect(next.nodes.map(node => node.id)).toEqual(['prompt-1', 'videoGen-4', 'upscale-5'])
+      expect(next.nodes.find(node => node.id === 'upscale-5')).toEqual(upscale)
+      expect(next.edges.map(edge => edge.id)).toEqual(['e-text', 'e-up'])
+      expect(next.nodes[0]?.position).toEqual({ x: 99, y: 99 })
+
+      const stored = parseStoredGraphStateInput(next)
+      expect(stored.ok).toBe(true)
+      if (stored.ok) expect(stored.state.nodes.find(node => node.id === 'upscale-5')).toEqual(upscale)
+    })
+
+    it('drops a wire to the unknown block once its other end is deleted here', () => {
+      const { nodes, edges, foreign } = deserializeGraphState(saved)
+      const next = withForeignGraph(
+        serializeGraphState(nodes.filter(node => node.id !== 'videoGen-4'), edges.filter(edge => edge.id !== 'e-text')),
+        foreign,
+      )
+      expect(next.nodes.map(node => node.id)).toEqual(['prompt-1', 'upscale-5'])
+      expect(next.edges).toEqual([])
+    })
+
+    it('keeps the other blocks when one known block is malformed', () => {
+      const broken = { ...video, id: 'videoGen-9', data: { ...video.data, status: 'exploded' } }
+      const { nodes, foreign } = deserializeGraphState({ ...saved, nodes: [...saved.nodes, broken] })
+      expect(nodes.map(node => node.id)).toEqual(['prompt-1', 'videoGen-4'])
+      expect(foreign.nodes.map(node => node.id)).toEqual(['upscale-5'])
+    })
+
+    it('still falls back to the starter for an unreadable graph', () => {
+      for (const raw of [null, 'nope', { version: 2, nodes: [], edges: [] }, { version: 1 }]) {
+        const { nodes, foreign } = deserializeGraphState(raw)
+        expect(nodes.map(node => node.id)).toEqual(['prompt-1', 'imageGen-1', 'videoGen-1'])
+        expect(foreign.nodes).toEqual([])
+      }
+    })
+
+    it('saving a project still rejects a malformed known block', () => {
+      const broken = { ...video, data: { ...video.data, status: 'exploded' } }
+      expect(parseStoredGraphStateInput({ ...DEFAULT_GRAPH_STATE, nodes: [broken] }).ok).toBe(false)
+    })
+
+    it('known-only parsing (extend board, showcase) still rejects unknown blocks', () => {
+      expect(parseGraphStateInput(saved).ok).toBe(false)
+    })
   })
 })

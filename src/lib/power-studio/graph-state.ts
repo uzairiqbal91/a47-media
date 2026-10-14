@@ -111,6 +111,48 @@ export const graphStateSchema = z.object({
 
 export type PowerGraphState = z.infer<typeof graphStateSchema>
 
+const KNOWN_NODE_KINDS: readonly string[] = powerNodeKindSchema.options
+
+/**
+ * A block saved by a newer build (e.g. a preview deploy sharing the staging DB) whose
+ * kind this build does not know. Kept verbatim so a save here never deletes it (ENG-1314).
+ */
+const foreignNodeSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    type: z
+      .string()
+      .min(1)
+      .max(40)
+      .refine(type => !KNOWN_NODE_KINDS.includes(type)),
+    position: z.object({
+      x: z.number().finite(),
+      y: z.number().finite(),
+    }),
+    data: z.record(z.string(), z.unknown()),
+  })
+  .passthrough()
+
+export type ForeignGraphNode = z.infer<typeof foreignNodeSchema>
+export type PersistedGraphEdge = PowerGraphState['edges'][number]
+
+/** What the DB may hold: known blocks plus blocks from a newer build. */
+const storedGraphStateSchema = z.object({
+  version: z.literal(GRAPH_STATE_VERSION),
+  nodes: z.array(z.union([persistedNodeSchema, foreignNodeSchema])).max(200),
+  edges: z.array(persistedEdgeSchema).max(400),
+})
+
+export type StoredGraphState = z.infer<typeof storedGraphStateSchema>
+
+/** Blocks (and their wires) this build can't show, carried through load → save untouched. */
+export type ForeignGraphPart = {
+  nodes: ForeignGraphNode[]
+  edges: PersistedGraphEdge[]
+}
+
+export const EMPTY_FOREIGN_GRAPH: ForeignGraphPart = { nodes: [], edges: [] }
+
 function starterNode(
   catalogId: string,
   id: string,
@@ -364,20 +406,70 @@ export function serializeGraphState(nodes: PowerStudioNode[], edges: Edge[]): Po
   }
 }
 
+/** Re-attach blocks from a newer build; drop their wires only when an end was deleted here. */
+export function withForeignGraph(state: PowerGraphState, foreign: ForeignGraphPart): StoredGraphState {
+  if (foreign.nodes.length === 0) return state
+  const nodes: StoredGraphState['nodes'] = [...state.nodes, ...foreign.nodes]
+  const ids = new Set(nodes.map(node => node.id))
+  const edgeIds = new Set(state.edges.map(edge => edge.id))
+  const edges = [
+    ...state.edges,
+    ...foreign.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target) && !edgeIds.has(edge.id)),
+  ]
+  return { version: GRAPH_STATE_VERSION, nodes, edges }
+}
+
+const looseGraphStateSchema = z.object({
+  version: z.literal(GRAPH_STATE_VERSION),
+  nodes: z.array(z.unknown()).max(200),
+  edges: z.array(z.unknown()).max(400),
+})
+
+/**
+ * Block by block: one block this build can't read must not blank the whole project.
+ * Only an unreadable graph falls back to the starter.
+ */
 export function deserializeGraphState(raw: unknown): {
   nodes: PowerStudioNode[]
   edges: Edge[]
+  foreign: ForeignGraphPart
 } {
-  const parsed = graphStateSchema.safeParse(raw)
+  const parsed = looseGraphStateSchema.safeParse(raw)
   if (!parsed.success) {
     return {
       nodes: DEFAULT_GRAPH_STATE.nodes.map(toFlowNode),
       edges: DEFAULT_GRAPH_STATE.edges.map(toFlowEdge),
+      foreign: EMPTY_FOREIGN_GRAPH,
+    }
+  }
+  const known: PowerGraphState['nodes'] = []
+  const foreignNodes: ForeignGraphNode[] = []
+  for (const rawNode of parsed.data.nodes) {
+    const node = persistedNodeSchema.safeParse(rawNode)
+    if (node.success) {
+      known.push(node.data)
+      continue
+    }
+    const foreignNode = foreignNodeSchema.safeParse(rawNode)
+    if (foreignNode.success) foreignNodes.push(foreignNode.data)
+  }
+  const knownIds = new Set(known.map(node => node.id))
+  const foreignIds = new Set(foreignNodes.map(node => node.id))
+  const edges: PersistedGraphEdge[] = []
+  const foreignEdges: PersistedGraphEdge[] = []
+  for (const rawEdge of parsed.data.edges) {
+    const edge = persistedEdgeSchema.safeParse(rawEdge)
+    if (!edge.success) continue
+    const { source, target } = edge.data
+    if (knownIds.has(source) && knownIds.has(target)) edges.push(edge.data)
+    else if ((knownIds.has(source) || foreignIds.has(source)) && (knownIds.has(target) || foreignIds.has(target))) {
+      foreignEdges.push(edge.data)
     }
   }
   return {
-    nodes: parsed.data.nodes.map(toFlowNode),
-    edges: parsed.data.edges.map(toFlowEdge),
+    nodes: known.map(toFlowNode),
+    edges: edges.map(toFlowEdge),
+    foreign: { nodes: foreignNodes, edges: foreignEdges },
   }
 }
 
@@ -410,9 +502,10 @@ export function assertGraphStateSize(state: PowerGraphState): { ok: true } | { o
   return { ok: true }
 }
 
-export function parseGraphStateInput(raw: unknown):
-  | { ok: true; state: PowerGraphState }
-  | { ok: false; error: string; status: 400 | 413 } {
+function parseGraphStateWith<T>(
+  schema: z.ZodType<T>,
+  raw: unknown,
+): { ok: true; state: T } | { ok: false; error: string; status: 400 | 413 } {
   // Size-gate the raw payload first so oversized bodies return 413 even when
   // individual fields would also fail schema max lengths.
   try {
@@ -428,7 +521,7 @@ export function parseGraphStateInput(raw: unknown):
     return { ok: false, error: 'Invalid graph_state', status: 400 }
   }
 
-  const parsed = graphStateSchema.safeParse(raw)
+  const parsed = schema.safeParse(raw)
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid graph_state', status: 400 }
   }
@@ -438,4 +531,14 @@ export function parseGraphStateInput(raw: unknown):
   } catch {
     return { ok: true, state: parsed.data }
   }
+}
+
+/** Known blocks only — for graphs this build generates (extend board, showcase). */
+export function parseGraphStateInput(raw: unknown) {
+  return parseGraphStateWith(graphStateSchema, raw)
+}
+
+/** A saved project: known blocks plus blocks from a newer build, kept verbatim. */
+export function parseStoredGraphStateInput(raw: unknown) {
+  return parseGraphStateWith(storedGraphStateSchema, raw)
 }

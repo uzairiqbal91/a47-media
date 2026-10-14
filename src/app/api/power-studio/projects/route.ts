@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
-import { DEFAULT_GRAPH_STATE, parseGraphStateInput } from '@/lib/power-studio/graph-state'
+import {
+  DEFAULT_GRAPH_STATE,
+  parseStoredGraphStateInput,
+  type StoredGraphState,
+} from '@/lib/power-studio/graph-state'
 import { listPowerStudioProjects } from '@/lib/power-studio/list-projects'
 import { resolvePowerStudioTemplate } from '@/lib/power-studio/templates'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
@@ -49,9 +53,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Unknown template: ${requestedTemplateId}` }, { status: 400 })
   }
 
-  let graphState = templateSeed?.graphState ?? DEFAULT_GRAPH_STATE
+  let graphState: StoredGraphState = templateSeed?.graphState ?? DEFAULT_GRAPH_STATE
   if (parsed.data.graphState !== undefined) {
-    const graph = parseGraphStateInput(parsed.data.graphState)
+    const graph = parseStoredGraphStateInput(parsed.data.graphState)
     if (!graph.ok) return NextResponse.json({ error: graph.error }, { status: graph.status })
     graphState = graph.state
   }

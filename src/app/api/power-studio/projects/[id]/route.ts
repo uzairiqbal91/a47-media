@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
-import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
+import { parseStoredGraphStateInput } from '@/lib/power-studio/graph-state'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
@@ -18,7 +18,7 @@ const patchProjectSchema = z
   })
 
 function durableGraphState(raw: unknown): unknown {
-  const parsed = parseGraphStateInput(raw)
+  const parsed = parseStoredGraphStateInput(raw)
   return parsed.ok ? parsed.state : raw
 }
 
@@ -90,7 +90,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const update: Record<string, unknown> = {}
   if (parsed.data.name !== undefined) update.name = parsed.data.name
   if (parsed.data.graphState !== undefined) {
-    const graph = parseGraphStateInput(parsed.data.graphState)
+    const graph = parseStoredGraphStateInput(parsed.data.graphState)
     if (!graph.ok) return NextResponse.json({ error: graph.error }, { status: graph.status })
     update.graph_state = graph.state
   }
