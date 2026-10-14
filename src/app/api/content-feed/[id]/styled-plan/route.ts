@@ -93,6 +93,8 @@ export async function GET(_req: Request, { params }: RouteParams) {
     editable: reel.status === 'queued' && reel.chat_stage === 'plan_ready',
     error: reel.status === 'failed' ? reel.error : null,
     subtitles: request.subtitles,
+    // ENG-1297 — slides cut from one video: the card counts slides, not stories.
+    oneVideo: Boolean(request.moments),
     hold: request.hold,
     dropped: request.plan.dropped,
     reference: await referenceFor(service, workspaceId, request),

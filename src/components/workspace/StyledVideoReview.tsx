@@ -38,6 +38,8 @@ interface PlanPage {
   flags: { sensitive: boolean; fanUpload: boolean; promo?: boolean; graphics?: boolean }
 }
 interface Plan {
+  /** ENG-1297 — slides cut from one video (every slide a moment of it). */
+  oneVideo?: boolean
   format: 'reel' | 'carousel'
   stage: string | null
   editable: boolean
@@ -186,7 +188,7 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
     <div className="mx-auto max-w-[620px] space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-[13px] font-semibold">Plan · {plan.format === 'reel' ? 'Reel' : `Video carousel, ${stories} ${stories === 1 ? 'story' : 'stories'}`}</p>
+          <p className="text-[13px] font-semibold">Plan · {plan.format === 'reel' ? 'Reel' : plan.oneVideo ? `Video carousel, ${plan.pages.length} slides from one video` : `Video carousel, ${stories} ${stories === 1 ? 'story' : 'stories'}`}</p>
           <p className="text-[12px] text-muted-foreground">Nothing is made or posted until you approve. Subtitles {plan.subtitles ? 'on where someone speaks' : 'off'}.</p>
           {plan.reference && (
             <p className="text-[12px] text-muted-foreground">
