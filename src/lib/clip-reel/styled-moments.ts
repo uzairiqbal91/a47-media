@@ -62,8 +62,9 @@ export function storyboardSystem(slides: number): string {
     'Rules — each one is checked:',
     `1. Slide 1 is the cover: the hook, the moment that makes someone stop scrolling, ${MOMENT_COVER_SECONDS.min}–${MOMENT_COVER_SECONDS.max} seconds.`,
     `2. Every other slide is ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} seconds, one beat of the story (for a launch: the problem, the product, what it does, the examples, the payoff).`,
+    '   The LAST slide closes the story: the payoff, the result, the launch line or the founder\'s closing words (never the end card). Spread the slides across the whole video, not only its first half.',
     '3. Slides 2 onwards are in the order the moments happen in the video, and never overlap each other. The cover may be any moment, but not one another slide uses.',
-    '4. Each moment starts and ends on a natural break: a finished sentence or a cut. Never the end card, logo sting or "follow us" screen.',
+    '4. Each moment starts and ends on a natural break: a finished sentence or a cut, and ends BEFORE the next beat begins (a new prompt on screen, a new scene, a new example). Never the end card, logo sting or "follow us" screen.',
     '5. No two slides show the same thing: pick moments that move the story on.',
     '6. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
     '',
@@ -168,8 +169,9 @@ export async function pickStoryMoments(params: {
       if (completion.finishReason !== 'stop') { lastError = `the answer was cut short (${completion.finishReason ?? 'no reason'})`; continue }
       const moments = readMoments(parseAIResponse(completion.content), params.slides, params.seconds)
       if (moments.length > best.length) best = moments
-      if (best.length >= enoughMoments(params.slides)) return { moments: best }
-      lastError = `only ${moments.length} of the ${params.slides} moments were inside the video, in order and without overlap`
+      // The full count first; one short is accepted only once the re-ask is used (staging, 14 Oct: 6 of 7, never asked again).
+      if (best.length >= params.slides || (attempt > 0 && best.length >= enoughMoments(params.slides))) return { moments: best }
+      lastError = `only ${best.length} of the ${params.slides} moments were inside the video, in order and without overlap`
       correction = `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover ${MOMENT_COVER_SECONDS.min}–${MOMENT_COVER_SECONDS.max} s.`
     } catch (error) {
       // A call that failed may still have been billed: its cost is unknown, never zero.
@@ -177,5 +179,7 @@ export async function pickStoryMoments(params: {
       lastError = (error as Error).message
     }
   }
+  // No time to ask again: one short is still a carousel of the story, never a refund over one slide.
+  if (best.length >= enoughMoments(params.slides)) return { moments: best }
   return { failed: `the video could not be cut into ${params.slides} moments (${lastError})` }
 }

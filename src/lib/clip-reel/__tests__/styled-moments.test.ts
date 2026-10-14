@@ -49,6 +49,20 @@ describe('pickStoryMoments', () => {
     expect(String((call.mock.calls[1] as unknown[])[2])).toMatch(/only 2 usable slides/)
   })
 
+  it('one short of the count is asked again first, and accepted only after that (staging, 14 Oct: 6 of 7, never asked again)', async () => {
+    const five = [m(1, 5), m(10, 20), m(22, 30), m(32, 40), m(42, 50)]
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply(five))
+      .mockResolvedValueOnce(reply([...five, m(52, 60)]))
+    const out = await pickStoryMoments({ ...base, costRefs: [], call: call as never })
+    expect(call).toHaveBeenCalledTimes(2)
+    expect('moments' in out && out.moments).toHaveLength(6)
+    const short = vi.fn(async () => reply(five))
+    const kept = await pickStoryMoments({ ...base, costRefs: [], call: short as never })
+    expect(short).toHaveBeenCalledTimes(2)
+    expect('moments' in kept && kept.moments).toHaveLength(5)
+  })
+
   it('still too few: refused with the reason, never a short carousel passed off as asked', async () => {
     const call = vi.fn(async () => reply([m(1, 5)]))
     const out = await pickStoryMoments({ ...base, costRefs: [], call: call as never })
@@ -61,5 +75,7 @@ describe('pickStoryMoments', () => {
     expect(system).toMatch(/Slide 1 is the cover: the hook/)
     expect(system).toMatch(/Never the end card/)
     expect(system).toMatch(/No two slides show the same thing/)
+    expect(system).toMatch(/The LAST slide closes the story/)
+    expect(system).toMatch(/ends BEFORE the next beat begins/)
   })
 })
