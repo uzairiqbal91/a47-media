@@ -16,6 +16,7 @@ import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { refToken } from '@/lib/ai/seedance-prompt-kit'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import { measureAiCost, type MeasuredCost } from '@/lib/usage/cost-scope'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
@@ -296,7 +297,8 @@ export async function POST(request: NextRequest) {
           (async () => {
             if (imageInputs.length === 0) return ''
             try {
-              const visionImages = imageInputs.map(i => ({ url: i.url }))
+              // Uploads sit in a private bucket: a saved public-shaped link must be signed first.
+              const visionImages = await Promise.all(imageInputs.map(async i => ({ url: await studioUrlForVendorFetch(i.url) })))
               const labelList = imageInputs.map((i, idx) => `Image ${idx + 1}: ${i.label}`).join('\n')
               const visionDescription = await callOpenRouterVision(
                 'You describe images concisely for a video generation AI. Focus on: subject appearance (gender, age, clothing, hairstyle, expression), setting/environment, lighting, color palette, and composition. Be factual and brief — max 200 words total.',

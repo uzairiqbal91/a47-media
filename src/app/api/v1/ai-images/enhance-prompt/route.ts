@@ -7,15 +7,15 @@ import { AI_IMAGE_MODELS, isImageModelId } from '@/lib/ai/ai-image-models'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 export const maxDuration = 60
 
-// Validate reference URLs point to the user's own Supabase uploads
-const IMAGE_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai-generated-images/`
-
+// Reference URLs must be the user's own AI image uploads, public-shaped or signed.
 function isValidImageUrl(url: string | undefined, userId: string): boolean {
   if (!url) return true
-  return url.startsWith(`${IMAGE_URL_PREFIX}${userId}/`)
+  return isOwnAiImageReferenceUrl(url, userId)
 }
 
 function imageFamilyRules(model: string): string {
@@ -128,7 +128,8 @@ export async function POST(request: NextRequest) {
           try {
             const visionDescription = await callOpenRouterVision(
               'You describe images concisely for an image generation AI. Focus on: subject appearance, setting/environment, lighting, color palette, composition, and artistic style. Be factual and brief — max 150 words per image.',
-              refUrls.map(url => ({ url })),
+              // The image bucket is private: the vision model needs a signed link.
+              await Promise.all(refUrls.map(async url => ({ url: await studioUrlForVendorFetch(url) }))),
               refUrls.length === 1 ? 'Describe this reference image briefly.' : `Describe these ${refUrls.length} reference images briefly.`,
               {
                 temperature: 0.2,
