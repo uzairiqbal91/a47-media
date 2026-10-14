@@ -27,7 +27,8 @@ vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: (url: string, init: RequestI
 
 import sharp from 'sharp'
 
-import { kenBurns, makeSlideshowFromCarousel, slideTimings, slidesFromCarousel } from '../slideshow'
+import { kenBurns, makeSlideshowFromCarousel, slideTimings, slideshowKitPage, slidesFromCarousel } from '../slideshow'
+import { videoPreset } from '../video-kit-presets'
 
 const CAROUSEL = {
   slides: [
@@ -141,6 +142,21 @@ describe('makeSlideshowFromCarousel', () => {
     } finally {
       delete process.env.MORNING_VIDEO_KITS_ENABLED
     }
+  })
+
+  it('ENG-1291 — a style with a top picture spot: the photo fills the whole page and the headline moves to its foot; one picture box is kept', () => {
+    const a47 = videoPreset('a47_reel').pages.reel!
+    const page = slideshowKitPage(a47)
+    expect(page.still).toBeUndefined()
+    expect(page.media?.box).toEqual({ x: 0, y: 0, width: 1, height: 1 })
+    const headline = page.texts.find((t) => t.content === 'headline')!
+    const was = a47.texts.find((t) => t.content === 'headline')!
+    expect(headline.box.y + headline.box.height).toBeCloseTo(was.box.y + was.box.height + (1 - (a47.still!.box.y + a47.still!.box.height)), 5)
+    expect(page.scrims[0].box.y + page.scrims[0].box.height).toBeCloseTo(1, 5)
+    // The logo sits high in the top spot: it stays where the style puts it.
+    expect(page.logo).toEqual(a47.logo)
+    const house = videoPreset('evolving_reel').pages.reel!
+    expect(slideshowKitPage(house)).toMatchObject({ media: house.media, still: undefined, texts: house.texts })
   })
 
   it('ENG-1233 — a morning slideshow of a carousel with 1 real photo is not made (nothing rendered); one made by hand still is', async () => {

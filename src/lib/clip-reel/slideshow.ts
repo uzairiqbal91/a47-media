@@ -54,6 +54,7 @@ const FPS = 30
 import { MORNING_SLIDESHOW_MIN_PHOTOS, SLIDESHOW_MAX_SLIDES, slidesFromCarousel, tooFewPhotosReason, type SlideshowSlide } from './slideshow-slides'
 import { MORNING_SLIDESHOW_OPERATION } from './video-budget'
 import { morningVideoKitsEnabled } from './morning-kit'
+import type { KitPage } from './video-kit'
 export { slidesFromCarousel, type SlideshowSlide }
 
 /** Each slide's time on screen, fitting 60 s; a short slideshow is held to the reel minimum. PURE. */
@@ -321,6 +322,32 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
   }
 }
 
+/**
+ * ENG-1291 — the reel page a slideshow photo is drawn on. PURE. A style with a top picture spot and a
+ * video box below (the A47 News reel) has nothing for the video box, which showed as a black lower
+ * half on production (14 Oct): the photo fills the whole page instead (Andre, 14 Oct), and what sat at
+ * the foot of the top spot (the headline and its shade) moves to the foot of the page. A style with
+ * one picture box keeps the photo in it.
+ */
+export function slideshowKitPage(base: KitPage): KitPage {
+  const still = base.still
+  if (!still) return { ...base, still: undefined }
+  const gap = 1 - (still.box.y + still.box.height)
+  const atFootOfStill = (box: KitPage['texts'][number]['box']) =>
+    box.x >= still.box.x - 0.001 && box.x + box.width <= still.box.x + still.box.width + 0.001
+    && box.y >= still.box.y - 0.001 && box.y + box.height <= still.box.y + still.box.height + 0.001
+    && box.y + box.height / 2 > still.box.y + still.box.height / 2
+  const lower = <T extends { box: KitPage['texts'][number]['box'] }>(item: T): T => gap > 0 && atFootOfStill(item.box) ? { ...item, box: { ...item.box, y: Math.min(item.box.y + gap, 1 - item.box.height) } } : item
+  return {
+    ...base,
+    media: { ...still, box: { x: 0, y: 0, width: 1, height: 1 } },
+    still: undefined,
+    scrims: base.scrims.map(lower),
+    rules: base.rules.map(lower),
+    texts: base.texts.map(lower),
+  }
+}
+
 /** ENG-1291 — each photo as a finished 9:16 page of the brand's reel style (JPEG paths); null when the style has no picture box. */
 async function drawKitSlides(service: SupabaseClient, workspaceId: string, brandName: string, branding: ReelBranding, photos: readonly string[], captions: readonly string[], workDir: string): Promise<string[] | null> {
   // Loaded only here: the page renderer is heavy, and every other slideshow never needs it.
@@ -328,10 +355,7 @@ async function drawKitSlides(service: SupabaseClient, workspaceId: string, brand
     import('./compose-kit-page'), import('./render-kit-page'), import('./video-kit'), import('./video-kit-store'),
   ])
   const { kit } = await resolveVideoKit(service, workspaceId, 'reel', null)
-  // A style with a top picture spot (the A47 News reel: the photo behind the headline, the video
-  // below) shows the slide's photo there; otherwise the photo fills the main picture box.
-  const base = kitPageFor(kit, 'reel')
-  const page = base.still ? { ...base, media: base.still, still: undefined } : { ...base, still: undefined }
+  const page = slideshowKitPage(kitPageFor(kit, 'reel'))
   if (!page.media) return null
   const colours = { accent: branding.colors.accentHex, ground: branding.colors.groundHex, ink: branding.colors.inkHex }
   const frames: string[] = []
