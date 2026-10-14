@@ -20,6 +20,7 @@ import {
   downloadFile,
   formatElapsed,
 } from "@/components/ai-videos/utils";
+import { ExtendVideoAction } from "@/components/shared/ExtendVideoAction";
 import { GenerationStatePanel } from "@/components/shared/GenerationStatePanel";
 import {
   PreviewActionButton,
@@ -817,6 +818,7 @@ export function VideoPreviewDialog({
           variant="default"
         />
       )}
+      <ExtendVideoAction key={item.id} item={item} onStarted={onPromoted} />
       {!newDirection && (
         <div className={cn(!processing && "mt-2")}>
           <PreviewActionButton action={copyAction} variant="outline" />
@@ -1128,14 +1130,17 @@ export function VideoPreviewDialog({
         primaryAction={ndPrimary}
         secondaryActions={ndSecondary}
         details={
-          canPromote ? (
-            <div className="-mt-3 text-center">
-              <p className="type-caption text-stage-muted">
-                Same take, higher quality. The preview stays.
-              </p>
-              <UsageCostHint cents={promoteCredits} className="mt-1 text-stage-muted" />
-            </div>
-          ) : null
+          <>
+            {canPromote && (
+              <div className="-mt-3 text-center">
+                <p className="type-caption text-stage-muted">
+                  Same take, higher quality. The preview stays.
+                </p>
+                <UsageCostHint cents={promoteCredits} className="mt-1 text-stage-muted" />
+              </div>
+            )}
+            <ExtendVideoAction key={item.id} item={item} onStarted={onPromoted} tone="stage" />
+          </>
         }
         error={actionError}
         favourite={favorite}

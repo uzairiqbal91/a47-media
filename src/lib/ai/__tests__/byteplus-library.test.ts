@@ -222,6 +222,41 @@ describe('releaseVirtualPortraits', () => {
     }])
   })
 
+  it('sends BytePlus nothing and saves no row when the file cannot be signed', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    vi.mocked(createArkAsset).mockClear()
+    const writes: string[] = []
+    const queues: Record<string, Array<{ data?: unknown; error: unknown }>> = {
+      byteplus_library_people: [{ data: { id: 'person-1', group_id: 'group-1' }, error: null }],
+      byteplus_library_assets: [{ data: null, error: null }],
+    }
+    const client = {
+      storage: {
+        from: () => ({ createSignedUrls: async () => ({ data: null, error: { message: 'storage down' } }) }),
+      },
+      from(table: string) {
+        const queue = queues[table] ?? []
+        const take = () => queue.shift() ?? { data: null, error: null }
+        const builder: Record<string, unknown> = {}
+        const passthrough = () => builder
+        for (const name of ['select', 'eq', 'in', 'delete']) builder[name] = passthrough
+        for (const name of ['insert', 'update']) builder[name] = () => { writes.push(`${table}.${name}`); return builder }
+        builder.maybeSingle = async () => take()
+        builder.single = async () => take()
+        builder.then = (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
+          Promise.resolve(take()).then(onFulfilled, onRejected)
+        return builder
+      },
+    }
+
+    await expect(registerOwnedVirtualPortrait(client as never, USER, OWN('face.mp4'), 'video', 1))
+      .rejects.toThrow('Could not prepare that file for BytePlus.')
+    expect(createArkAsset).not.toHaveBeenCalled()
+    expect(writes.filter(write => write.startsWith('byteplus_library_assets'))).toEqual([])
+  })
+
   it('uploads and deletes a position 1 portrait with the second key pair', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
     process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
@@ -243,7 +278,16 @@ describe('releaseVirtualPortraits', () => {
         { error: null },
       ],
     }
+    const signedPaths: string[][] = []
     const client = {
+      storage: {
+        from: (bucket: string) => ({
+          createSignedUrls: async (paths: string[]) => {
+            signedPaths.push([bucket, ...paths])
+            return { data: paths.map(path => ({ path, signedUrl: `https://projectref.supabase.co/storage/v1/object/sign/${bucket}/${path}?token=fresh`, error: null })), error: null }
+          },
+        }),
+      },
       from(table: string) {
         const queue = queues[table] ?? []
         const take = () => queue.shift() ?? { data: null, error: null }
@@ -261,7 +305,14 @@ describe('releaseVirtualPortraits', () => {
     await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 1)
     expect(listAigcAssetGroups).toHaveBeenCalledWith(pair)
     expect(createAigcAssetGroup).toHaveBeenCalledWith('a47-virtual-portraits', pair)
-    expect(createArkAsset).toHaveBeenCalledWith('group-1', OWN('face.png'), 'Image', pair)
+    // BytePlus fetches the file itself; the private bucket needs a fresh signed link, never the plain one.
+    expect(signedPaths).toEqual([['ai_videos', `${USER}/uploads/face.png`]])
+    expect(createArkAsset).toHaveBeenCalledWith(
+      'group-1',
+      `https://projectref.supabase.co/storage/v1/object/sign/ai_videos/${USER}/uploads/face.png?token=fresh`,
+      'Image',
+      pair,
+    )
     expect(getArkAssetStatus).toHaveBeenCalledWith('Asset-new', pair)
 
     const releaseClient = {

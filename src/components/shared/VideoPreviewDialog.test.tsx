@@ -165,6 +165,7 @@ describe("VideoPreviewDialog states", () => {
     expect(actions.map((button) => button.textContent)).toEqual([
       "Download",
       "Refine video",
+      "Extend video",
       "Copy prompt",
       "Delete",
     ]);
@@ -196,7 +197,7 @@ describe("VideoPreviewDialog states", () => {
       within(screen.getByTestId("video-preview-actions"))
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Copy prompt", "Cancel generation"]);
+    ).toEqual(["Extend video", "Copy prompt", "Cancel generation"]);
     expect(screen.queryByRole("button", { name: "Download" })).not.toBeInTheDocument();
     expect(screen.queryByText(/credits|refunded|charged/i)).not.toBeInTheDocument();
   });
@@ -217,7 +218,7 @@ describe("VideoPreviewDialog states", () => {
       within(screen.getByTestId("video-preview-actions"))
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Try again", "Copy prompt", "Delete"]);
+    ).toEqual(["Try again", "Extend video", "Copy prompt", "Delete"]);
     expect(screen.queryByRole("button", { name: "Download" })).not.toBeInTheDocument();
     expect(screen.queryByText(/credits|refunded|charged/i)).not.toBeInTheDocument();
   });
@@ -232,7 +233,7 @@ describe("VideoPreviewDialog states", () => {
       within(screen.getByTestId("video-preview-actions"))
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Create again", "Copy prompt", "Delete"]);
+    ).toEqual(["Create again", "Extend video", "Copy prompt", "Delete"]);
     expect(screen.queryByRole("button", { name: "Download" })).not.toBeInTheDocument();
     expect(screen.queryByText(/credits|refunded|charged/i)).not.toBeInTheDocument();
   });

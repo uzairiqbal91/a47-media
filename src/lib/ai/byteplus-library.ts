@@ -212,6 +212,11 @@ export async function registerOwnedVirtualPortrait(
     return { id: existingRow.id, status: existingRow.status, reused: true, rejected: false }
   }
 
+  // The ai_videos bucket is private: BytePlus fetches the file itself, so it needs a signed link.
+  // The plain object link answers 400 and BytePlus reports "Unsupported media format".
+  const fetchUrl = (await signStudioObjectUrls(client, AI_VIDEO_BUCKET, [sourcePath], VIDEO_SIGNED_TTL_SECONDS)).get(sourcePath)
+  if (!fetchUrl) throw new Error('Could not prepare that file for BytePlus.')
+
   const assetWrite = {
     publisher_id: publisherId,
     person_id: personRow.personId,
@@ -248,7 +253,7 @@ export async function registerOwnedVirtualPortrait(
 
   let assetId: string
   try {
-    assetId = await createArkAsset(personRow.groupId, url, arkAssetType(assetType), credentials)
+    assetId = await createArkAsset(personRow.groupId, fetchUrl, arkAssetType(assetType), credentials)
   } catch (err) {
     await client.from('byteplus_library_assets' as never).delete().eq('id', insertedRow.id).eq('publisher_id', publisherId)
     throw err
