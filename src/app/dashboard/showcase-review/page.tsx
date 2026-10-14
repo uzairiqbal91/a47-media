@@ -9,6 +9,7 @@ import { loadStaffCompletedGenerations } from '@/lib/dashboard/showcase-manual-p
 import { ShowcaseReviewTabsContainer } from '@/components/dashboard/ShowcaseReviewTabsContainer'
 import { ShowcaseDecisionButtons } from '@/components/dashboard/ShowcaseDecisionButtons'
 import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainDialog'
+import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
 import { openShowcaseCanvas } from './actions'
 
 function reviewLength(row: Awaited<ReturnType<typeof loadStaffShowcaseQueue>>[number]): string {
@@ -99,7 +100,7 @@ export default async function ShowcaseReviewPage() {
                         {row.review_video_url ? (
                           <div>
                             <p className="mb-1 text-xs text-muted-foreground">Original source video</p>
-                            <video className="w-full rounded-lg bg-black" controls src={row.review_video_url} />
+                            <ShowcaseStableVideo className="w-full rounded-lg bg-black" src={row.review_video_url} />
                           </div>
                         ) : null}
                         {sources.length > 0 ? (
@@ -132,7 +133,7 @@ export default async function ShowcaseReviewPage() {
                             <p className="mb-1 text-xs font-semibold text-muted-foreground">
                               {isHeld ? 'Original Draft' : 'Preview Draft'}
                             </p>
-                            <video className="w-full rounded-lg bg-black" controls src={row.preview_video_url} />
+                            <ShowcaseStableVideo className="w-full rounded-lg bg-black" src={row.preview_video_url} />
                           </div>
                         ) : null}
                         {isFinalizing ? (
@@ -148,7 +149,7 @@ export default async function ShowcaseReviewPage() {
                               <p className="text-xs font-medium text-foreground">1080p HD Video (Clean / Unburned)</p>
                               <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">1080p HD</span>
                             </div>
-                            <video className="w-full rounded-lg bg-black" controls src={row.final_video_url} />
+                            <ShowcaseStableVideo className="w-full rounded-lg bg-black" src={row.final_video_url} />
                           </div>
                         ) : null}
                       </div>
