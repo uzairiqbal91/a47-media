@@ -892,7 +892,7 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
 }
 
 /** ENG-1297 — a storyboard needs this much of a slot: one look at the whole video, maybe asked again. */
-const STORYBOARD_NEEDS_MS = 130_000
+const STORYBOARD_NEEDS_MS = 160_000
 
 /**
  * ENG-1297 — the hunt of a one-video carousel. Slot 1 watches the operator's video (their clip:
@@ -949,10 +949,23 @@ async function huntMoments(p: {
     if (!got) return failStyled(service, row, 'The kept video could not be read back to cut its slides. Try again in a minute.', costRefs, request)
     local = { path: got.path, bytes: (await stat(got.path)).size }
   }
+  const seconds = moments.seconds ?? base.window.endSeconds
+  // The speech's true times anchor the storyboard's clock (it drifts in longer videos); without them
+  // (no speech, or no time) the storyboard still runs on its own sense of time.
+  const { transcribeReelWindow } = await import('./reel-subtitles')
+  const heard = timeLeft() > STORYBOARD_NEEDS_MS - 20_000
+    ? await transcribeReelWindow(service, {
+      clipPath: local.path, startSeconds: 0, durationSeconds: seconds, workDir: ctx.workDirs.at(-1) ?? tmpdir(),
+      workspaceId: row.client_workspace_id, ownerUserId: row.requested_by, planItemId: null,
+      externalId: `${row.id}:storyboard-transcript`, budgetMs: Math.min(40_000, timeLeft() - 130_000),
+    }).catch(() => null)
+    : null
+  if (heard?.cost) costRefs.push(heard.cost)
   const picked = await pickStoryMoments({
     service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by,
-    videoPath: local.path, bytes: local.bytes, seconds: moments.seconds ?? base.window.endSeconds, slides: moments.slides,
-    account: base.account, ...(moments.postText ? { postText: moments.postText } : {}), costRefs, timeLeft,
+    videoPath: local.path, bytes: local.bytes, seconds, slides: moments.slides,
+    account: base.account, ...(moments.postText ? { postText: moments.postText } : {}),
+    ...(heard?.ok && heard.words.length ? { spoken: heard.words } : {}), costRefs, timeLeft,
   })
   if ('failed' in picked) return failStyled(service, row, `The video could not be cut into slides: ${picked.failed}.`, costRefs, request)
   const { ownSubtitles: _whole, ...clip } = base

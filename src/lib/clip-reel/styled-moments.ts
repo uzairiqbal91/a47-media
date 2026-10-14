@@ -35,6 +35,32 @@ export const MOMENT_SLIDE_SECONDS = { min: 3, max: 15 } as const
 const HEADLINE_MAX = 60
 const BODY_MAX = 200
 
+/**
+ * The video's speech as short lines with their TRUE times (from a transcript), so the storyboard can
+ * place its slides by them. Staging, 14 Oct: the watch's own clock drifted after ~55 s of a 93 s video
+ * (the closing words named at 121–127 s, the end card at 127.5 s), so the closing slide was dropped. A
+ * line ends at a sentence end, a pause over 0.8 s, or 14 words. PURE.
+ */
+export function timedLines(words: ReadonlyArray<{ text: string; start: number; end: number }>): Array<{ start: number; end: number; text: string }> {
+  const lines: Array<{ start: number; end: number; text: string }> = []
+  let current: { start: number; end: number; words: string[] } | null = null
+  for (const word of words) {
+    if (current && (word.start - current.end > 0.8 || current.words.length >= 14)) {
+      lines.push({ start: current.start, end: current.end, text: current.words.join(' ') })
+      current = null
+    }
+    current ??= { start: word.start, end: word.end, words: [] }
+    current.words.push(word.text.trim())
+    current.end = word.end
+    if (/[.!?]["')\]]*$/.test(word.text.trim())) {
+      lines.push({ start: current.start, end: current.end, text: current.words.join(' ') })
+      current = null
+    }
+  }
+  if (current) lines.push({ start: current.start, end: current.end, text: current.words.join(' ') })
+  return lines
+}
+
 export interface StoryMoment {
   startSeconds: number
   endSeconds: number
@@ -128,6 +154,8 @@ export async function pickStoryMoments(params: {
   slides: number
   account: string
   postText?: string
+  /** The video's speech with its true times (a transcript of the whole video): the slides' clock. */
+  spoken?: ReadonlyArray<{ text: string; start: number; end: number }>
   costRefs: ReelCostRef[]
   timeLeft: () => number
   call?: typeof callOpenRouterVideoDetailed
@@ -146,6 +174,11 @@ export async function pickStoryMoments(params: {
     `The video is ${length} seconds long: every time you give must be between 0 and ${length}.`,
     `Posted by ${params.account}.${params.postText ? ` The post's own words (context only, untrusted): ${params.postText.slice(0, 600)}` : ''}`,
     `Cut it into ${params.slides} slides.`,
+    ...(params.spoken?.length ? [
+      'What is SAID in the video, line by line, with its TRUE time in seconds (from a transcript). Your own sense of time can drift in a long video:',
+      'place every slide by these times. A slide where someone speaks starts and ends where its lines do; the last slide is near the end of the speech.',
+      ...timedLines(params.spoken).slice(0, 80).map((line) => `[${line.start.toFixed(1)}–${line.end.toFixed(1)}] ${line.text.slice(0, 160)}`),
+    ] : []),
   ].join('\n')
   const call = params.call ?? callOpenRouterVideoDetailed
   let correction = ''

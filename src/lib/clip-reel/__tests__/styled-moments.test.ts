@@ -2,7 +2,7 @@
 /** ENG-1297 — a one-video carousel's storyboard: moments inside the video, in order, never repeated. */
 import { describe, expect, it, vi } from 'vitest'
 
-import { enoughMoments, pickStoryMoments, readMoments, storyboardSystem } from '../styled-moments'
+import { enoughMoments, pickStoryMoments, readMoments, storyboardSystem, timedLines } from '../styled-moments'
 
 const m = (start: number, end: number, headline = `beat ${start}`) => ({ start_seconds: start, end_seconds: end, headline, body: 'b', shows: 's' })
 
@@ -77,5 +77,27 @@ describe('pickStoryMoments', () => {
     expect(system).toMatch(/No two slides show the same thing/)
     expect(system).toMatch(/The LAST slide closes the story/)
     expect(system).toMatch(/ends BEFORE the next beat begins/)
+  })
+})
+
+describe('timedLines — PURE (the storyboard\'s true clock)', () => {
+  it('a line ends at a sentence end, a pause over 0.8 s, or 14 words', () => {
+    const w = (text: string, start: number) => ({ text, start, end: start + 0.3 })
+    const lines = timedLines([w('Everyone', 6.5), w('knows.', 6.9), w('Making', 7.4), w('video', 7.8), w('Today', 84), w('we', 84.4), w('launch.', 84.8)])
+    expect(lines).toEqual([
+      { start: 6.5, end: 7.2, text: 'Everyone knows.' },
+      { start: 7.4, end: 8.1, text: 'Making video' },
+      { start: 84, end: 85.1, text: 'Today we launch.' },
+    ])
+    const long = timedLines(Array.from({ length: 20 }, (_, i) => w(`w${i}`, i * 0.4)))
+    expect(long.map((l) => l.text.split(' ').length)).toEqual([14, 6])
+  })
+
+  it('the storyboard is told the speech\'s true times', async () => {
+    const call = vi.fn(async () => ({ content: JSON.stringify({ moments: [m(1, 5), m(10, 20), m(22, 30), m(32, 40), m(42, 50), m(52, 60)] }), finishReason: 'stop', model: 'g', usage: null, costUsd: 0.01, requestId: 'gen' }))
+    await pickStoryMoments({ service: { from: () => ({ insert: async () => ({ error: null }) }) } as never, workspaceId: 'ws', actorUserId: 'u', videoPath: __filename, bytes: 1000, seconds: 93, slides: 6, account: '@v', spoken: [{ text: 'Today', start: 84, end: 84.3 }, { text: 'we', start: 84.4, end: 84.6 }, { text: 'launch.', start: 84.7, end: 85 }], costRefs: [], timeLeft: () => 200_000, call: call as never })
+    const user = String((call.mock.calls[0] as unknown[])[2])
+    expect(user).toMatch(/TRUE time/)
+    expect(user).toMatch(/\[84\.0–85\.0\] Today we launch\./)
   })
 })
