@@ -67,7 +67,10 @@ export function referenceLink(message: string, links: readonly string[], offered
 }
 
 /** Words that only say "make a video of this": with nothing else, the pasted link IS the subject. */
-const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news'])
+const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news',
+  // ENG-1317 — editing words name no topic either (staging, 15 Oct: "make a reel from this video, cut to the part that
+  // tells the story: <link>" sent the model's paraphrase "Cut the supplied a16z video…" to research, which found nothing).
+  'from', 'cut', 'clip', 'trim', 'to', 'part', 'bit', 'moment', 'section', 'segment', 'tells', 'tell', 'best', 'just', 'its', 'where'])
 
 /**
  * The operator asked for a video of the link itself ("a video carousel about this <link>"): their
@@ -79,9 +82,9 @@ export function linkIsTheSubject(message: string, links: readonly string[]): boo
   // TikTok post cannot be read for its words (it stays the clip of the story the model named).
   if (links.length !== 1 || !/^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(links[0])) return false
   // Only that link is set aside: any other link (an article) is a topic of its own. Any word in any
-  // script that is not an ask word ("make", "about this") is a topic too ("from this clip" is footage).
+  // script that is not an ask or editing word ("make", "about this", "cut to the part") is a topic too.
   const rest = message.split(links[0]).join(' ').toLowerCase()
-  const words = rest.split(/[^\p{L}\p{N}':\/.]+/u).filter(Boolean)
+  const words = rest.split(/[^\p{L}\p{N}':\/.]+/u).map((w) => w.replace(/[:.']+$/, '')).filter(Boolean)
   return words.length > 0 && words.every((w) => ASK_WORDS.has(w))
 }
 

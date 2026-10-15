@@ -225,7 +225,10 @@ describe('linkIsTheSubject (PURE)', () => {
     expect(linkIsTheSubject(`make a carousel about the F1 title race using ${x}`, [x])).toBe(false)
     expect(linkIsTheSubject(`اصنع فيديو عن انتخابات الكويت ${x}`, [x])).toBe(false)
     expect(linkIsTheSubject(`make a carousel about this https://www.thenationalnews.com/a/b with ${x}`, [x])).toBe(false)
-    expect(linkIsTheSubject(`make a reel from this clip ${x}`, [x])).toBe(false)
+    // Editing words name no topic: the post is the story (staging, 15 Oct).
+    expect(linkIsTheSubject(`make a reel from this clip ${x}`, [x])).toBe(true)
+    expect(linkIsTheSubject(`Make a reel from this video, cut to the part that tells the story: ${x}`, [x])).toBe(true)
+    expect(linkIsTheSubject(`make a reel from this clip about the F1 title race ${x}`, [x])).toBe(false)
     // Several links, or an Instagram/TikTok post (its words cannot be read): the old way.
     expect(linkIsTheSubject(`a carousel about these ${x} ${x.replace('2100', '2101')}`, [x, x.replace('2100', '2101')])).toBe(false)
     expect(linkIsTheSubject(`a video about this ${ig}`, [ig])).toBe(false)
