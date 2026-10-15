@@ -7,6 +7,7 @@ import {
   splitRejectionReason,
   versionsInWorkspace,
   versionVariantIds,
+  withVersionImages,
   withNextVersion,
   withRejection,
   type PieceLogSnapshot,
@@ -100,6 +101,13 @@ describe('content log', () => {
     expect(parseContentLog(log)).toEqual(log)
     expect(log[1].variantId).toBe('v-2')
     expect(versionVariantIds(log, [{ id: 'v-2' }, { id: 'original' }])).toEqual({ 1: 'original', 2: 'v-2' })
+    expect(withVersionImages(log, [
+      { id: 'v-2', imageUrls: ['https://img/new-1.png', 'https://img/new-2.png'] },
+      { id: 'original', imageUrls: ['https://img/old-1.png'] },
+    ])).toMatchObject([
+      { version: 1, variantId: 'original', imageUrls: ['https://img/old-1.png'] },
+      { version: 2, variantId: 'v-2', imageUrls: ['https://img/new-1.png', 'https://img/new-2.png'] },
+    ])
     const again = withNextVersion(log, { ...previous, versionNumber: 2, contentLog: log }, creatorLabel({ name: 'Sam' }), {
       createdBy: 'Sam',
       createdByKind: 'person',

@@ -595,6 +595,95 @@ export interface LoadedPieceLog {
   agentTaskId: string | null
 }
 
+/**
+ * Version lists for pieces the caller has already authorized, for a page of the feed.
+ * A piece with only its current version is left off: the card already is that version.
+ * A missing `content_log` column leaves the feed unchanged.
+ */
+export async function loadContentLogsById(
+  client: SupabaseClient,
+  workspaceId: string,
+  ids: string[],
+): Promise<Map<string, ContentLogEntry[]>> {
+  const logs = new Map<string, ContentLogEntry[]>()
+  if (ids.length === 0) return logs
+  const { data, error } = await client
+    .from('content_outputs')
+    .select('id, content_log')
+    .eq('client_workspace_id', workspaceId)
+    .in('id', ids)
+  if (error) {
+    if (!isMissingContentLogColumn(error)) {
+      console.warn('[content-log] feed version list was not loaded:', error.message)
+    }
+    return logs
+  }
+  for (const row of (data ?? []) as Array<{ id?: string; content_log?: unknown }>) {
+    if (typeof row.id !== 'string') continue
+    const entries = parseContentLog(row.content_log)
+    if (entries.length > 1) logs.set(row.id, entries)
+  }
+  return logs
+}
+
+/** Each version plus the slides that version actually generated. */
+export function withVersionImages(
+  entries: ContentLogEntry[],
+  variants: Array<{ id: string; imageUrls?: string[] }>,
+): Array<ContentLogEntry & { imageUrls: string[] }> {
+  const links = versionVariantIds(entries, variants.map((variant) => ({ id: variant.id })))
+  const images = new Map(variants.map((variant) => [
+    variant.id,
+    (variant.imageUrls ?? []).filter((url) => url.trim().length > 0),
+  ]))
+  return [...entries]
+    .sort((a, b) => a.version - b.version)
+    .map((entry) => {
+      const variantId = links[entry.version]
+      return {
+        ...entry,
+        ...(variantId ? { variantId } : {}),
+        imageUrls: variantId ? images.get(variantId) ?? [] : [],
+      }
+    })
+}
+
+/** Adds each version's slides to a feed page. A missing variants table leaves the names in place. */
+export async function withFeedVersionPictures(
+  client: SupabaseClient,
+  workspaceId: string,
+  logs: Map<string, ContentLogEntry[]>,
+): Promise<Map<string, Array<ContentLogEntry & { imageUrls: string[] }>>> {
+  const pictured = new Map<string, Array<ContentLogEntry & { imageUrls: string[] }>>()
+  const ids = [...logs.keys()]
+  if (ids.length === 0) return pictured
+  const { data, error } = await client
+    .from('content_render_variants')
+    .select('id, content_output_id, image_urls')
+    .eq('client_workspace_id', workspaceId)
+    .in('content_output_id', ids)
+  const variantsByPiece = new Map<string, Array<{ id: string; imageUrls: string[] }>>()
+  if (error) {
+    if (!/content_render_variants|schema cache|does not exist/i.test(error.message ?? '')) {
+      console.warn('[content-log] version pictures were not loaded:', error.message)
+    }
+  } else {
+    for (const row of (data ?? []) as Array<{ id?: string; content_output_id?: string; image_urls?: unknown }>) {
+      if (typeof row.id !== 'string' || typeof row.content_output_id !== 'string') continue
+      const imageUrls = Array.isArray(row.image_urls)
+        ? row.image_urls.filter((url): url is string => typeof url === 'string' && url.trim().length > 0)
+        : []
+      const list = variantsByPiece.get(row.content_output_id) ?? []
+      list.push({ id: row.id, imageUrls })
+      variantsByPiece.set(row.content_output_id, list)
+    }
+  }
+  for (const [id, entries] of logs) {
+    pictured.set(id, withVersionImages(entries, variantsByPiece.get(id) ?? []))
+  }
+  return pictured
+}
+
 /** The log for a piece the caller has already authorized. Other workspaces' rows are dropped. */
 export async function loadPieceContentLog(
   client: SupabaseClient,

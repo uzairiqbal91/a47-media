@@ -346,6 +346,26 @@ describe('GET /api/content-feed — cross-staff visibility (U1)', () => {
     expect(body.items[0].title).toBe('Colleague piece')
   })
 
+  it('lists every version of one piece on that piece', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({
+        content_log: [
+          { version: 1, generatedAt: '2026-10-15T05:08:00.000Z', createdBy: 'Uzair', createdByKind: 'staff', rejection: null, changed: null, nextVersion: 2 },
+          { version: 2, generatedAt: '2026-10-15T05:16:00.000Z', createdBy: 'Uzair', createdByKind: 'staff', rejection: null, changed: 'Redid slide 1.', previousVersion: 1, key: 'variant:v-2' },
+        ],
+      })],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0].contentLog).toMatchObject([
+      { version: 1, nextVersion: 2 },
+      { version: 2, previousVersion: 1, changed: 'Redid slide 1.' },
+    ])
+  })
+
   it("R2: chat-scoped — the co-viewer sees a colleague's content in the colleague's thread", async () => {
     const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
     authorize(client)

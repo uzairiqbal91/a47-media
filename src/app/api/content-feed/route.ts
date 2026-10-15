@@ -23,6 +23,7 @@ import {
 } from '@/lib/content/article-requirements-flag'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
+import { loadContentLogsById, withFeedVersionPictures } from '@/lib/content/content-log'
 import {
   applyCreatedAtIdKeysetDesc,
   decodeCreatedAtIdCursor,
@@ -476,6 +477,14 @@ export async function GET(req: NextRequest) {
     nextCursor = encodeCreatedAtIdCursor({ createdAt: lastItem.created_at, id: lastItem.id })
   }
 
+  // ENG-1256 — the feed is one card per piece. When that piece has older versions, the card
+  // lists them. A missing column must not fail the feed.
+  const contentLogs = await withFeedVersionPictures(
+    actor.client,
+    workspaceId,
+    await loadContentLogsById(actor.client, workspaceId, feedItems.map((item) => item.id)),
+  )
+
   // Format response
   const formatted = feedItems.map((item) => {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
@@ -571,6 +580,7 @@ export async function GET(req: NextRequest) {
       imageCount: Array.isArray(item.generated_image_urls) ? item.generated_image_urls.length : 0,
       heroImage: item.hero_image,
       versionNumber: item.version_number,
+      contentLog: contentLogs.get(item.id),
       // Agent multi-scene video (U5): the review surface links off `kind` + `videoStatus`.
       videoStatus: item.video_status ?? null,
       kind: content?.kind ?? null,
