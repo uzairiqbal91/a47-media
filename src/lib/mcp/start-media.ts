@@ -23,7 +23,13 @@ import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
 import { createServiceClient } from '@/lib/supabase/server'
-import { getGenerationLink, LINK_NOT_FOUND, LINK_NOT_READY, withCheckLink } from '@/lib/mcp/b2c-media-links'
+import {
+  getGenerationLink,
+  LINK_NOT_FOUND,
+  LINK_NOT_READY,
+  withCheckLink,
+  type MediaLinkResult,
+} from '@/lib/mcp/b2c-media-links'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 
@@ -186,27 +192,39 @@ function imageRequest(input: ImageStart): { error: string } | { body: Record<str
   return { body }
 }
 
-export async function startImage(publisherId: string, promptOrInput: string | ImageStart): Promise<string> {
+function startText(text: string): MediaLinkResult {
+  return { text }
+}
+
+export async function startImage(
+  publisherId: string,
+  promptOrInput: string | ImageStart,
+): Promise<MediaLinkResult> {
   const input = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
   const request = imageRequest(input)
-  if ('error' in request) return request.error
+  if ('error' in request) return startText(request.error)
   const started = await runPublisherImagePost(requestFor(request.body), publisherId)
   const { status, body } = await readResponse(started)
-  if (status >= 400) return errorText(body) ?? 'The image did not start.'
+  if (status >= 400) return startText(errorText(body) ?? 'The image did not start.')
   const images = Array.isArray(body?.images) ? body.images : []
   const row = images[0]
-  if (!row || typeof row !== 'object') return 'The image did not start.'
+  if (!row || typeof row !== 'object') return startText('The image did not start.')
   const id = (row as { id?: unknown }).id
   const imageStatus = (row as { status?: unknown }).status
-  if (typeof id !== 'string') return 'The image did not start.'
+  if (typeof id !== 'string') return startText('The image did not start.')
   const model = typeof request.body.model === 'string' ? request.body.model : IMAGE_MODEL
   const spent = imageUsagePhrase(model, imageCreditsPerImage(model, typeof request.body.quality === 'string' ? request.body.quality : null))
-  if (imageStatus === 'failed') return `The image failed.\n${LINK_NOT_READY}\nid: ${id}`
+  if (imageStatus === 'failed') return startText(`The image failed.\n${LINK_NOT_READY}\nid: ${id}`)
   if (imageStatus === 'completed') {
     const link = await getGenerationLink(publisherId, { kind: 'image', id })
-    return `Started. This used ${spent}.\n${link}`
+    const preview: MediaLinkResult = {
+      text: `Started. This used ${spent}.\n${link.text}`,
+    }
+    if (link.image) preview.image = link.image
+    if (link.audio) preview.audio = link.audio
+    return preview
   }
-  return `Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`
+  return startText(`Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`)
 }
 
 export async function startVideo(publisherId: string, prompt: string): Promise<string> {
