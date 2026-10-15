@@ -83,7 +83,7 @@ describe('downloading only the moment', () => {
     expect(needsShrink({ videoCodec: 'vp9', width: 1920, height: 1080 })).toBe(false)
     expect(needsShrink({ videoCodec: 'h264', width: null, height: null })).toBe(false)
     const args = shrinkArgs('in.mp4', 'out.mp4')
-    expect(args.join(' ')).toMatch(/min\(1920,iw\).*force_original_aspect_ratio=decrease:force_divisible_by=2 -c:v libx264/)
+    expect(args.join(' ')).toMatch(/min\(1920,iw\).*force_divisible_by=2:flags=fast_bilinear -c:v libx264 -preset ultrafast/)
     expect(args).not.toContain('-pix_fmt')
     expect(args.at(-1)).toBe('out.mp4')
   })

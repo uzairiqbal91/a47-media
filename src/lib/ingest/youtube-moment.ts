@@ -164,10 +164,11 @@ export function sectionTimeframe(moment: YouTubeMoment): string {
 const DOWNLOAD_NEEDS_MS = 10_000
 /**
  * A "best" copy can be 4K AV1, decoded again at every later step: one pass to 1080p H.264 instead.
- * Measured 15 Oct on a Mac build without dav1d: a 30 s 4K section took 32 s on two threads; the Linux
- * build the functions run has dav1d, several times faster at AV1.
+ * Measured 15 Oct with the functions' own Linux build (dav1d) on ONE core: a 30 s 4K section takes
+ * 27 s just to decode, 55 s to convert at "ultrafast" (86 s at "veryfast"); on staging a 41 s section
+ * was cut off after ~80 s. The reel worker runs with 3009 MB (~1.7 cores, vercel.json) for it.
  */
-const SHRINK_NEEDS_MS = 45_000
+const SHRINK_NEEDS_MS = 60_000
 const SECTION_NEEDS_MS = 55_000 + DOWNLOAD_NEEDS_MS + SHRINK_NEEDS_MS
 const PICK_NEEDS_MS = 15_000
 const TRANSCRIPT_MIN_WAIT_MS = 20_000
@@ -194,9 +195,10 @@ export function needsShrink(probed: { videoCodec: string | null; width: number |
 
 /** ffmpeg's arguments for that pass: the long edge at most 1920, the short at most 1080, never upscaled. PURE. */
 export function shrinkArgs(input: string, output: string): string[] {
-  const fit = "scale=w='if(gte(iw,ih),min(1920,iw),min(1080,iw))':h='if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2"
+  const fit = "scale=w='if(gte(iw,ih),min(1920,iw),min(1080,iw))':h='if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear"
   // No pixel format is forced: a 10-bit HDR source stays 10-bit and tagged, for the later steps' tone mapping.
-  return ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-vf', fit, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', output]
+  // The fastest settings: every later step encodes again, so this copy only needs to be clean, not small.
+  return ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-vf', fit, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', output]
 }
 
 const execFileAsync = promisify(execFile)

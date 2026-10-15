@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "src/app/api/cron/editorial-reels/route.ts": {
+      "memory": 3009
+    }
+  },
   "crons": [
     {
       "path": "/api/cron/reap-stranded-tasks",
