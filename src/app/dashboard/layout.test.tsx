@@ -1,3 +1,4 @@
+import { AuthError } from '@supabase/supabase-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
@@ -32,8 +33,8 @@ function creditsQuery() {
   return builder
 }
 
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => ({
+vi.mock('@/lib/supabase/server', () => {
+  const createClient = vi.fn(async () => ({
     auth: {
       getUser: vi.fn(async () => ({
         data: {
@@ -46,30 +47,34 @@ vi.mock('@/lib/supabase/server', () => ({
       })),
     },
     from: vi.fn((table: string) => table === 'publishers' ? publisherQuery() : creditsQuery()),
-  })),
-  createServiceClient: vi.fn(async () => ({
-    from: vi.fn(() => {
-      const builder = {
-        upsert: vi.fn(async (values: Record<string, unknown>) => {
-          publisher = {
-            ...values,
-            full_platform_access: false,
-            is_staff: false,
-            creator_onboarding_completed_at: null,
-            avatar_url: null,
-            name: null,
-            updated_at: null,
-          }
-          return { error: null }
-        }),
-        select: vi.fn(() => builder),
-        eq: vi.fn(() => builder),
-        single: vi.fn(async () => ({ data: publisher, error: null })),
-      }
-      return builder
-    }),
-  })),
-}))
+  }))
+  return {
+    createClient,
+    getRequestUser: vi.fn(async () => (await createClient()).auth.getUser()),
+    createServiceClient: vi.fn(async () => ({
+      from: vi.fn(() => {
+        const builder = {
+          upsert: vi.fn(async (values: Record<string, unknown>) => {
+            publisher = {
+              ...values,
+              full_platform_access: false,
+              is_staff: false,
+              creator_onboarding_completed_at: null,
+              avatar_url: null,
+              name: null,
+              updated_at: null,
+            }
+            return { error: null }
+          }),
+          select: vi.fn(() => builder),
+          eq: vi.fn(() => builder),
+          single: vi.fn(async () => ({ data: publisher, error: null })),
+        }
+        return builder
+      }),
+    })),
+  }
+})
 
 vi.mock('next/navigation', () => ({
   redirect: vi.fn((path: string) => {
@@ -90,12 +95,22 @@ vi.mock('@/components/credits/CreditBalanceErrorBoundary', () => ({
 }))
 
 import DashboardLayout from './layout'
+import { createServiceClient, getRequestUser } from '@/lib/supabase/server'
 
 describe('DashboardLayout publisher recovery', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
     publisher = null
     rejectAuthenticatedReadAfterRepair = false
     publisherReadCount = 0
+  })
+
+  it('redirects an unauthenticated request before any service-role work', async () => {
+    vi.mocked(getRequestUser).mockResolvedValueOnce({ data: { user: null }, error: new AuthError('unauthenticated') })
+    await expect(DashboardLayout({ children: <div />, modal: <div /> }))
+      .rejects.toThrow('NEXT_REDIRECT:/auth/login')
+    expect(createServiceClient).not.toHaveBeenCalled()
+    expect(publisherReadCount).toBe(0)
   })
 
   it('recreates a missing publisher profile before sending the creator through onboarding', async () => {

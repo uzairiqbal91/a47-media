@@ -19,6 +19,72 @@ beforeEach(() => {
   serviceFrom.mockImplementation(() => chain([]))
 })
 describe('GET /api/media-library', () => {
+  it('starts image and video signing before either batch completes', async () => {
+    const imagePath = 'publisher-1/image.png'
+    const videoPath = 'publisher-1/video.mp4'
+    const row = { publisher_id: 'publisher-1', created_at: '2026-09-24T00:00:00Z', status: 'completed', prompt: 'Preview' }
+    from.mockImplementation((table: string) => chain(table === 'ai_image_generations'
+      ? [{ ...row, id: '11111111-1111-4111-8111-111111111111', storage_path: imagePath }]
+      : table === 'ai_video_generations'
+        ? [{ ...row, id: '22222222-2222-4222-8222-222222222222', storage_path: videoPath }]
+        : []))
+    const started: string[] = []
+    let releaseFirst!: () => void
+    const firstBatch = new Promise<void>(resolve => { releaseFirst = resolve })
+    createSignedUrls.mockImplementation(async (paths: string[]) => {
+      started.push(paths[0])
+      if (paths[0] === imagePath) await firstBatch
+      return { data: paths.map(path => ({ path, signedUrl: `https://signed.example/${path}` })), error: null }
+    })
+    const pending = GET(request())
+    try {
+      await vi.waitFor(() => expect(started).toEqual([imagePath, videoPath]), { timeout: 200 })
+    } finally {
+      releaseFirst()
+      await pending
+    }
+    const body = await (await pending).json()
+    expect(body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'image', mediaUrl: `https://signed.example/${imagePath}` }),
+      expect.objectContaining({ type: 'video', mediaUrl: `https://signed.example/${videoPath}` }),
+    ]))
+    expect(createSignedUrls).toHaveBeenCalledWith([imagePath, `${imagePath}.thumb.webp`], 600)
+    expect(createSignedUrls).toHaveBeenCalledWith([videoPath], 3600)
+  })
+
+  it('starts Music, Sound Scene and Voice signing independently', async () => {
+    vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true')
+    const id = '11111111-1111-4111-8111-111111111111'
+    const musicPath = `publisher-1/music/${id}/output.mp3`
+    const scenePath = `publisher-1/generations/${id}/output.mp3`
+    const voicePath = 'publisher-1/voice.mp3'
+    const row = { id, publisher_id: 'publisher-1', created_at: '2026-09-24T00:00:00Z', status: 'completed' }
+    from.mockImplementation((table: string) => chain(table === 'ai_voice_generations' ? [{ ...row, input_text: 'Voice', storage_path: voicePath }] : []))
+    serviceFrom.mockImplementation((table: string) => chain(table === 'music_generations'
+      ? [{ ...row, brief: 'Music', output_path: musicPath }]
+      : table === 'audio_scene_generations' ? [{ ...row, prompt: 'Rain', output_path: scenePath }] : []))
+    const started: string[] = []
+    let releaseFirst!: () => void
+    const firstBatch = new Promise<void>(resolve => { releaseFirst = resolve })
+    createSignedUrls.mockImplementation(async (paths: string[]) => {
+      started.push(paths[0])
+      if (paths[0] === musicPath) await firstBatch
+      return { data: paths.map(path => ({ path, signedUrl: `https://signed.example/${path}` })), error: null }
+    })
+    const pending = GET(request('?type=voice'))
+    try {
+      await vi.waitFor(() => expect(started).toEqual([musicPath, scenePath, voicePath]), { timeout: 200 })
+    } finally {
+      releaseFirst()
+      await pending
+    }
+    const body = await (await pending).json()
+    expect(body.items.map((item: { mediaUrl: string }) => item.mediaUrl).sort()).toEqual(
+      [musicPath, scenePath, voicePath].map(path => `https://signed.example/${path}`).sort(),
+    )
+    for (const path of [musicPath, scenePath, voicePath]) expect(createSignedUrls).toHaveBeenCalledWith([path], 3600)
+  })
+
   it('lists completed owned Music with exact-path signed MP3 even when creation is disabled', async () => {
     vi.stubEnv('AUDIO_STUDIO_MUSIC_ENABLED', 'false')
     const id = '11111111-1111-4111-8111-111111111111'

@@ -257,7 +257,8 @@ export async function makeClipReel(
     }
 
     /* 3 ─ the composite. */
-    const outPath = join(workDir, `${reelId}.mp4`)
+    // The rendered file is created at runtime; tracing this path would glob checkout MP4s.
+    const outPath = join(/* turbopackIgnore: true */ workDir, `${reelId}.mp4`)
     const startedAt = Date.now()
     let composed: Awaited<ReturnType<typeof composeSeventyThirty>>
     try {

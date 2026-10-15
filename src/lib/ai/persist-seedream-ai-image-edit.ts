@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { SEEDREAM_PRO_MODEL, STORAGE_BUCKET, type AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { studioDurablePointer } from '@/lib/storage/studio-signed-playback'
+import { uploadImageThumbnail } from './image-storage'
 
 const MAX_EDITED_IMAGE_BYTES = 30 * 1024 * 1024
 
@@ -73,6 +74,7 @@ export async function persistSeedreamAiImageEditResult(params: {
     upsert: true,
   })
   if (uploadError) throw new Error(`Edited image upload failed: ${uploadError.message}`)
+  await uploadImageThumbnail(buffer, storagePath, params.client, STORAGE_BUCKET)
   const imageUrl = params.client.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath).data.publicUrl
   const { data: completed, error: completionError } = await params.client.from('ai_image_generations')
     .update({ status: 'completed', image_url: imageUrl, storage_path: storagePath, updated_at: new Date().toISOString() })

@@ -17,6 +17,7 @@ export interface MediaCardProps {
   title: string
   detail?: string
   posterSrc?: string | null
+  fallbackPosterSrc?: string | null
   videoSrc?: string | null
   kind?: 'image' | 'video' | 'audio'
   aspectRatio?: number
@@ -40,15 +41,20 @@ export interface MediaCardProps {
 
 const primaryAction = 'inline-flex min-h-9 items-center gap-1.5 rounded-pill px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent min-[700px]:min-h-8'
 
-export function MediaCard({ title, detail, posterSrc, videoSrc, kind = 'image', aspectRatio = 1, style,
+export function MediaCard({ title, detail, posterSrc, fallbackPosterSrc, videoSrc, kind = 'image', aspectRatio = 1, style,
   onOpen, onRecreate, download, href, openLabel, mediaKey, templateId, selected, paused, className, actions, body, coverLoading = 'lazy',
 }: MediaCardProps) {
   const card = useRef<HTMLElement>(null)
   const pointerType = useRef('')
   const [revealed, setRevealed] = useState(false)
-  const [posterFailed, setPosterFailed] = useState(false)
-  useEffect(() => { setPosterFailed(false) }, [posterSrc])
-  const cover = posterFailed ? null : posterSrc
+  const [coverStage, setCoverStage] = useState<'poster' | 'fallback' | 'none'>('poster')
+  useEffect(() => { setCoverStage('poster') }, [posterSrc, fallbackPosterSrc])
+  const showingPoster = coverStage === 'poster' && Boolean(posterSrc)
+  const cover = showingPoster
+    ? posterSrc
+    : coverStage !== 'none' && fallbackPosterSrc && fallbackPosterSrc !== posterSrc
+      ? fallbackPosterSrc
+      : null
   useEffect(() => {
     if (!revealed) return
     const outside = (event: PointerEvent) => { if (!card.current?.contains(event.target as Node)) setRevealed(false) }
@@ -71,7 +77,7 @@ export function MediaCard({ title, detail, posterSrc, videoSrc, kind = 'image', 
     onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setRevealed(false) }}>
     <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
       {body ?? <span data-cover="placeholder" className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground"><Icon aria-hidden="true" className="size-6" strokeWidth={1.75} /></span>}
-      {cover && <img src={cover} alt="" loading={coverLoading} decoding="async" onError={() => setPosterFailed(true)} className="absolute inset-0 size-full object-cover" />}
+      {cover && <img src={cover} alt="" loading={coverLoading} decoding="async" onError={() => setCoverStage(showingPoster ? 'fallback' : 'none')} className="absolute inset-0 size-full object-cover" />}
       {videoSrc && <VisibleCardVideo key={videoSrc} src={videoSrc} poster={cover} paused={paused} />}
     </div>
     {href ? <Link href={href} {...triggerProps} /> : <button type="button" {...triggerProps} />}

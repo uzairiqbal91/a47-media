@@ -6,6 +6,28 @@
 import { DEFAULT_GPT_IMAGE_MODEL } from './graphic-ladder-limits'
 import { imageUsageCents } from '@/lib/usage/prices'
 
+export const AUTO_IMAGE_INTENTS = [
+  'new_image',
+  'reference_edit',
+  'precise_composition',
+  'text_layout',
+  'product_brand',
+  'character_consistency',
+  'fast_draft',
+] as const
+
+export type AutoImageIntent = typeof AUTO_IMAGE_INTENTS[number]
+
+export const AUTO_IMAGE_INTENT_LABELS: Record<AutoImageIntent, string> = {
+  new_image: 'New image',
+  reference_edit: 'Reference edit',
+  precise_composition: 'Precise composition',
+  text_layout: 'Text-heavy layout',
+  product_brand: 'Product or brand asset',
+  character_consistency: 'Character consistency',
+  fast_draft: 'Fast draft',
+}
+
 export type ImageSize =
   | '2K'                                            // Seedream
   | '1:1' | '9:16' | '16:9'                         // GPT Image 2 aspect ratios
@@ -146,6 +168,7 @@ export interface AiImageGeneration {
   quality?: GptImage2Quality | null
   status: ImageStatus
   image_url?: string | null
+  thumbnail_url?: string | null
   storage_path?: string | null
   reference_image_url?: string | null
   batch_id?: string | null

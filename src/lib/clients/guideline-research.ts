@@ -19,9 +19,8 @@ import type { EditorialContextFindings } from './editorial-context-engine'
  * audience, platform mix and source provenance. Every one of those fields was deleted, because
  * nothing read them.
  *
- * §16 is the one worth understanding, because it LOOKED wired. `resolveApprovedVisualSystem`
- * reads it and throws without it — but nothing calls that function, so the read was inside
- * unshipped code. The visual identity that generation actually uses has always come from
+ * §16 looked wired, but its only reader was an unused prototype that has since been removed.
+ * The visual identity that generation actually uses has always come from
  * `brand_kits.visual_identity`: written by `store-visual-identity.ts`, read by
  * `client-image-branding.ts` and `brand-brief.ts`. §16 was a duplicate in a document only an
  * unwired module consulted, and the brand kit is where visual references belong.

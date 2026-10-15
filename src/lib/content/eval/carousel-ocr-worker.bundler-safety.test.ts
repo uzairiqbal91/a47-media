@@ -20,8 +20,8 @@ const SOURCE_PATH = join(process.cwd(), 'src/lib/content/eval/carousel-ocr-worke
  *
  * So the property is pinned on the SOURCE instead. Every construct below is one a bundler resolves
  * or rewrites at build time; none of them can appear in a file whose whole job is to answer a
- * question about the deployed filesystem. `existsSync` on a `join`ed string literal is invisible to
- * a bundler, which is exactly why the check is written that way.
+ * question about the deployed filesystem. Dynamic filesystem probes use tracing annotations;
+ * next.config.js explicitly includes the runtime files they validate.
  */
 /** Comments name the banned constructs on purpose; only real code may be judged. */
 function strip(source: string): string {

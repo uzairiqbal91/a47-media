@@ -157,7 +157,8 @@ export function NewDirectionImageStage({
                 state={isFinishing(image.id) ? 'generating' : cardState(image, selectedId)}
                 title={cardTitle(image)}
                 meta={[image.model, image.size].filter(Boolean).join(' · ') || 'Image'}
-                src={image.image_url}
+                src={image.thumbnail_url ?? image.image_url}
+                fallbackSrc={image.image_url}
                 startedAt={image.created_at}
                 estimateSeconds={estimateGenerationSeconds({ kind: 'image', model: image.model })}
                 finishing={isFinishing(image.id)}

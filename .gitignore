@@ -105,6 +105,9 @@ cat-dog-seedream.png
 # Superpowers local artifacts
 .superpowers/
 
+# Design reference screenshots belong outside the application checkout.
+/ui-redesign-mockups/
+
 # Local temp files
 .tmp.local/
 

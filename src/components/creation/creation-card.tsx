@@ -24,6 +24,7 @@ export interface CreationCardProps {
   kind?: CreationKind
   /** Image or poster, kept behind a video until its first playable frame. */
   src?: string | null
+  fallbackSrc?: string | null
   /** Grid clips loop while visible (list view uses CreationRow, ENG-1311). */
   videoSrc?: string | null
   /** Generating only: real progress (0–1) from a jobs API. Without it the bar fills with time (ENG-1307). */
@@ -51,7 +52,7 @@ const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
 
 
-export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, startedAt, estimateSeconds = 60, finishing, lead, refunded = false, selected = false, onOpen, onRetry, download, paused, className }: CreationCardProps) {
+export function CreationCard({ id, state, title, meta, kind = 'image', src, fallbackSrc, videoSrc, progress, startedAt, estimateSeconds = 60, finishing, lead, refunded = false, selected = false, onOpen, onRetry, download, paused, className }: CreationCardProps) {
   const text = (
     <>
       <span className="type-title-md block truncate text-stage-foreground">{title}</span>
@@ -91,7 +92,7 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, vide
     )
   }
 
-  return <MediaCard title={title} detail={meta} kind={kind} posterSrc={src} videoSrc={videoSrc}
+  return <MediaCard title={title} detail={meta} kind={kind} posterSrc={src} fallbackPosterSrc={fallbackSrc} videoSrc={videoSrc}
     mediaKey={id} selected={selected || state === 'selected'} aspectRatio={1} onOpen={onOpen} download={download} paused={paused} className={className} />
 }
 

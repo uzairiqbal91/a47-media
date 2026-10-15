@@ -138,7 +138,7 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
   }
 
   const service = await createServiceClient()
-  for (const entry of results) {
+  await Promise.all(results.map(async (entry) => {
     if (entry.source.kind === 'image' && entry.result.data?.length) {
       entry.result.data = await withStudioImagePlayback(service, user, entry.result.data)
     }
@@ -148,7 +148,7 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
         await withStudioVideoPlayback(service, user, entry.result.data),
       )
     }
-  }
+  }))
 
   const ids = results.flatMap(({ result }) => result.data ?? []).map((row: any) => row.id)
   const { data: metadataRows, error: metadataError } = ids.length
@@ -169,20 +169,23 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
   const musicRows = results.filter(({ source }) => source.kind === 'music').flatMap(({ result }) => result.data ?? [])
   const musicPaths = musicRows.filter((row: { id: string; output_path?: string }) => row.output_path === `${user.id}/music/${row.id}/output.mp3`).map((row: { output_path: string }) => row.output_path)
   const signedMusicByPath = new Map<string, string>()
-  if (musicPaths.length) {
-    const { data, error } = await service.storage.from(AUDIO_SCENE_BUCKET).createSignedUrls(musicPaths, 3600)
-    if (!error) for (const item of data ?? []) if (item.path && item.signedUrl) signedMusicByPath.set(item.path, item.signedUrl)
-  }
-  if (scenePaths.length) {
-    const service = await createServiceClient()
-    const { data, error } = await service.storage.from(AUDIO_SCENE_BUCKET).createSignedUrls(scenePaths, 3600)
-    if (!error) for (const item of data ?? []) if (item.path && item.signedUrl) signedScenesByPath.set(item.path, item.signedUrl)
-  }
-  if (voicePaths.length) {
-    const service = await createServiceClient()
-    const { data } = await service.storage.from(AI_VOICE_BUCKET).createSignedUrls(voicePaths, 3600)
-    for (const item of data ?? []) if (item.path && item.signedUrl) signedByPath.set(item.path, item.signedUrl)
-  }
+  await Promise.all([
+    (async () => {
+      if (!musicPaths.length) return
+      const { data, error } = await service.storage.from(AUDIO_SCENE_BUCKET).createSignedUrls(musicPaths, 3600)
+      if (!error) for (const item of data ?? []) if (item.path && item.signedUrl) signedMusicByPath.set(item.path, item.signedUrl)
+    })(),
+    (async () => {
+      if (!scenePaths.length) return
+      const { data, error } = await service.storage.from(AUDIO_SCENE_BUCKET).createSignedUrls(scenePaths, 3600)
+      if (!error) for (const item of data ?? []) if (item.path && item.signedUrl) signedScenesByPath.set(item.path, item.signedUrl)
+    })(),
+    (async () => {
+      if (!voicePaths.length) return
+      const { data } = await service.storage.from(AI_VOICE_BUCKET).createSignedUrls(voicePaths, 3600)
+      for (const item of data ?? []) if (item.path && item.signedUrl) signedByPath.set(item.path, item.signedUrl)
+    })(),
+  ])
 
   const normalizedItems = results.flatMap(({ source, result }) => (result.data ?? []).map((row: any) => {
     const itemMetadata = metadata.get(`${source.type}:${row.id}`) ?? null

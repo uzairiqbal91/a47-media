@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
+import dynamic from 'next/dynamic'
 import { toast } from 'sonner'
 import { savedRecreationUrl, type ImageRecreation } from '@/lib/dashboard/saved-recreation'
 import {
@@ -26,7 +27,6 @@ import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { AutoImagePlanPreview } from './AutoImagePlanPreview'
 import { ImageGrid } from './ImageGrid'
 import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
-import { ImageLightbox } from './ImageLightbox'
 import { NewDirectionImageStage } from './NewDirectionImageStage'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
@@ -37,6 +37,8 @@ import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationRefer
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { categorizeImageError } from '@/lib/ai/image-error-categories'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
+
+const ImageLightbox = dynamic(() => import('./ImageLightbox').then(module => module.ImageLightbox))
 
 interface Props {
   initialImages?: AiImageGeneration[]

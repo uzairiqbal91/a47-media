@@ -101,7 +101,8 @@ function finiteOr(value: number | undefined | null, fallback: number): number {
 export function ffmpegBinaryPath(): string | null {
   const candidate = (ffmpegStatic as unknown as string | null) ?? null
   if (!candidate) return null
-  return existsSync(candidate) ? candidate : null
+  // next.config.js includes the binary; this runtime probe must not trace an unknown path.
+  return existsSync(/* turbopackIgnore: true */ candidate) ? candidate : null
 }
 
 /** An HDR clip's transfer and range: HLG (an iPhone's HDR video) or PQ, limited or full range (ENG-838). */

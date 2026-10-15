@@ -19,7 +19,10 @@ function seedanceDraftRole(value: unknown): 'preview' | 'final' | null {
   return value === 'preview' || value === 'final' ? value : null
 }
 
-export const normalizeImage = (row: Record<string, unknown>, metadata: MediaMetadata | null) => base('image', row, metadata, String(row.prompt ?? 'Untitled image'), typeof row.image_url === 'string' ? row.image_url : null)
+export const normalizeImage = (row: Record<string, unknown>, metadata: MediaMetadata | null): MediaLibraryItem => ({
+  ...base('image', row, metadata, String(row.prompt ?? 'Untitled image'), typeof row.image_url === 'string' ? row.image_url : null),
+  posterUrl: typeof row.thumbnail_url === 'string' ? row.thumbnail_url : null,
+})
 export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMetadata | null): MediaLibraryItem => ({
   ...base('video', row, metadata, String(row.prompt ?? 'Untitled video'), typeof row.video_url === 'string' ? row.video_url : null),
   provider: typeof row.provider === 'string' ? row.provider : null,

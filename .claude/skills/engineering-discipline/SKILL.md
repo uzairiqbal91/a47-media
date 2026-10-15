@@ -63,7 +63,7 @@ Similar code exists?
 - Add a dependency the repo already covers
 - Create abstractions with only one call site
 - Add Trigger.dev or revive `agent-loop.ts` in newsroom
-- Guess brand tokens instead of `loadResolvedVisualSystem()`
+- Guess brand tokens instead of using `brand_kits.visual_identity` through the existing brand helpers
 
 ### Step 3: Justify new code
 

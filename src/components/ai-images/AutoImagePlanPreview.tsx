@@ -4,6 +4,7 @@ import { AlertTriangle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   AI_IMAGE_MODELS,
+  AUTO_IMAGE_INTENT_LABELS,
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
   IMAGE_SIZE_LABELS,
@@ -11,7 +12,7 @@ import {
   type GptImage2Size,
   type ImageSize,
 } from '@/lib/ai/ai-image-models'
-import { AUTO_IMAGE_INTENT_LABELS, type AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
+import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { formatUsageDollars } from '@/lib/usage/prices'
 
 interface Props {

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import DashboardLayout from '@/app/dashboard/layout'
 
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => ({
+vi.mock('@/lib/supabase/server', () => {
+  const createClient = vi.fn(async () => ({
     auth: { getUser: vi.fn(async () => ({ data: { user: { id: 'user-1' } } })) },
     from: vi.fn((table: string) => ({
       select: vi.fn(() => ({
@@ -17,9 +17,13 @@ vi.mock('@/lib/supabase/server', () => ({
         })),
       })),
     })),
-  })),
-  createServiceClient: vi.fn(),
-}))
+  }))
+  return {
+    createClient,
+    getRequestUser: vi.fn(async () => (await createClient()).auth.getUser()),
+    createServiceClient: vi.fn(),
+  }
+})
 
 vi.mock('@/components/dashboard/DashboardNav', () => ({
   DashboardNav: () => <div data-testid="desktop-nav" />,

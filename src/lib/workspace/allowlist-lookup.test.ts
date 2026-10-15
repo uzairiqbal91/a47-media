@@ -15,9 +15,11 @@ function makeClient(opts: {
   /** Exact emails on the block list (ENG-956). Used to prove a blocked source still shares. */
   blockedEmails?: string[]
   blockError?: { message: string; code?: string }
+  exactError?: { message: string }
+  domainError?: { message: string }
 }) {
   const blockedEmails = new Set((opts.blockedEmails ?? []).map((email) => email.trim().toLowerCase()))
-  const like = vi.fn().mockResolvedValue({ data: opts.domainRows ?? [], error: null })
+  const like = vi.fn().mockResolvedValue({ data: opts.domainRows ?? [], error: opts.domainError ?? null })
   const allowlistEq = vi.fn().mockReturnValue({ like })
   const allowlistSelect = vi.fn().mockReturnValue({ eq: allowlistEq, like })
   const blockEq = vi.fn((_column: string, value: string) => {
@@ -34,7 +36,7 @@ function makeClient(opts: {
   return {
     rpc: vi.fn(async (name: string) => {
       if (name === 'get_allowlisted_workspaces') {
-        return { data: opts.exactIds ?? [], error: null }
+        return { data: opts.exactIds ?? [], error: opts.exactError ?? null }
       }
       if (name === 'is_workspace_allowlisted') {
         return { data: opts.exactAllowed === true, error: null }
@@ -49,6 +51,43 @@ function makeClient(opts: {
 }
 
 describe('lookupAllowlistedWorkspaceIds (ENG-954)', () => {
+  it('starts the company lookup while the exact-email lookup is still pending', async () => {
+    const client = makeClient({ domainRows: [{ workspace_id: WS, email: 'jane@nike.com' }] })
+    let finishExact!: (value: { data: Array<{ workspace_id: string }>; error: null }) => void
+    client.rpc.mockImplementationOnce(() => new Promise(resolve => { finishExact = resolve }))
+
+    const lookup = lookupAllowlistedWorkspaceIds(client as never, 'xyz@nike.com')
+    try {
+      await vi.waitFor(() => expect(client.from).toHaveBeenCalledWith('external_workspace_allowlist'))
+    } finally {
+      finishExact({ data: [{ workspace_id: 'own' }], error: null })
+      await expect(lookup).resolves.toEqual({
+        ok: true,
+        workspaceIds: ['own', WS],
+        exactIds: ['own'],
+        inheritedIds: [WS],
+      })
+    }
+  })
+
+  it('refuses access when the exact-email lookup fails even if company rows exist', async () => {
+    const client = makeClient({
+      domainRows: [{ workspace_id: WS, email: 'jane@nike.com' }],
+      exactError: { message: 'exact lookup failed' },
+    })
+    await expect(lookupAllowlistedWorkspaceIds(client as never, 'xyz@nike.com'))
+      .resolves.toEqual({ ok: false, error: 'exact lookup failed' })
+  })
+
+  it('refuses access when the company lookup fails even if exact-email rows exist', async () => {
+    const client = makeClient({
+      exactIds: [{ workspace_id: WS }],
+      domainError: { message: 'company lookup failed' },
+    })
+    await expect(lookupAllowlistedWorkspaceIds(client as never, 'xyz@nike.com'))
+      .resolves.toEqual({ ok: false, error: 'company lookup failed' })
+  })
+
   it('returns the exact mapped workspaces', async () => {
     const client = makeClient({ exactIds: [{ workspace_id: WS }] })
     await expect(lookupAllowlistedWorkspaceIds(client as never, 'xyz@nike.com')).resolves.toEqual({

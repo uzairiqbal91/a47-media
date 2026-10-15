@@ -148,7 +148,9 @@ const nextConfig = {
    * explicitly include that staged copy.
    */
   outputFileTracingExcludes: {
-    '*': [FFMPEG_BINARY],
+    // The trace guard refuses docs and retired mockups in every function. Excludes run
+    // after includes, so this does not remove the FFmpeg or OCR files named above.
+    '*': [FFMPEG_BINARY, './docs/**', './dev_resources/ui-redesign-mockups/**'],
     // This route's trace also picks up the repo (public videos, docs, source). Those files are not
     // read at runtime. Drop them so the staged binary can fit under the 250MB function limit.
     // Do not exclude node_modules/showcase-ffmpeg — that is the binary this route burns with.

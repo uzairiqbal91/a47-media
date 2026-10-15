@@ -211,14 +211,16 @@ const WORKER_RUNTIME_PACKAGE_FILES = [
  * near the truth. Its unit tests passed and could not have failed: Vitest runs the source unbundled.
  * `carousel-ocr-worker.bundler-safety.test.ts` now pins that property on the source.
  *
- * So every check is `existsSync` on a string built with `join`. Nothing here is a module specifier.
+ * Use filesystem paths rather than module resolution so the bundler cannot replace them with IDs.
+ * These are runtime probes; next.config.js explicitly includes the worker closure. Ignore their
+ * dynamic paths during tracing to avoid packaging unrelated files from the entire repository.
  */
 function nodeModulesChain(): string[] {
   const chain: string[] = []
   let dir = process.cwd()
   for (let depth = 0; depth < NODE_MODULES_SEARCH_DEPTH; depth += 1) {
-    const candidate = join(dir, 'node_modules')
-    if (existsSync(candidate)) chain.push(candidate)
+    const candidate = join(/* turbopackIgnore: true */ dir, 'node_modules')
+    if (existsSync(/* turbopackIgnore: true */ candidate)) chain.push(candidate)
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
@@ -234,8 +236,8 @@ function nodeModulesChain(): string[] {
   // search exists to avoid. Latent today (npm + package-lock); a move to pnpm must revisit this
   // function rather than assume it still holds.
   const tesseractOwn = chain
-    .map((nodeModules) => join(nodeModules, 'tesseract.js', 'node_modules'))
-    .filter((nested) => existsSync(nested))
+    .map((nodeModules) => join(/* turbopackIgnore: true */ nodeModules, 'tesseract.js', 'node_modules'))
+    .filter((nested) => existsSync(/* turbopackIgnore: true */ nested))
   return [...tesseractOwn, ...chain]
 }
 
@@ -282,11 +284,11 @@ function declaredEntry(manifest: Record<string, unknown>): string | null {
 }
 
 function packageEntryPoints(nodeModules: string, name: string): string[] | null {
-  const manifest = join(nodeModules, name, 'package.json')
-  if (!existsSync(manifest)) return null
+  const manifest = join(/* turbopackIgnore: true */ nodeModules, name, 'package.json')
+  if (!existsSync(/* turbopackIgnore: true */ manifest)) return null
   let main = 'index.js'
   try {
-    const declared = declaredEntry(JSON.parse(readFileSync(manifest, 'utf8')))
+    const declared = declaredEntry(JSON.parse(readFileSync(/* turbopackIgnore: true */ manifest, 'utf8')))
     if (declared) main = declared
   } catch {
     // Round 8, finding 3 — a corrupt manifest is MISSING, not a default.
@@ -309,13 +311,13 @@ function packageEntryPoints(nodeModules: string, name: string): string[] | null 
    * the same false-negative class `declaredEntry` above exists to prevent. The closure test's own
    * resolver already did this; production disagreed with it until now.
    */
-  const declared = join(nodeModules, name, main)
+  const declared = join(/* turbopackIgnore: true */ nodeModules, name, main)
   // Only an EXTENSIONLESS main gets the fallbacks. A main that already names a file is checked as
   // written — inventing `index.js.js` for it would let a genuinely missing entry look present.
   const candidates = /\.[cm]?js$|\.json$/.test(declared)
     ? [declared]
-    : [declared, `${declared}.js`, `${declared}.json`, `${declared}.cjs`, `${declared}.mjs`, join(declared, 'index.js')]
-  const entry = candidates.find((candidate) => existsSync(candidate))
+    : [declared, `${declared}.js`, `${declared}.json`, `${declared}.cjs`, `${declared}.mjs`, join(/* turbopackIgnore: true */ declared, 'index.js')]
+  const entry = candidates.find((candidate) => existsSync(/* turbopackIgnore: true */ candidate))
   return [manifest, entry ?? declared]
 }
 
@@ -364,7 +366,7 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string; det
    * and would fail. External packages keep the whole chain, because Node genuinely does find those
    * wherever they are hoisted or nested.
    */
-  const owner = chain.find((root) => existsSync(join(root, 'tesseract.js', 'package.json')))
+  const owner = chain.find((root) => existsSync(/* turbopackIgnore: true */ join(/* turbopackIgnore: true */ root, 'tesseract.js', 'package.json')))
   if (!owner) {
     const full = 'tesseract.js is not installed in any node_modules on the search path'
     return { ok: false, reason: capReason(full), detail: full }
@@ -372,7 +374,7 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string; det
 
   const missing: string[] = []
   for (const file of WORKER_RUNTIME_FILES) {
-    if (!existsSync(join(owner, file))) missing.push(file)
+    if (!existsSync(/* turbopackIgnore: true */ join(/* turbopackIgnore: true */ owner, file))) missing.push(file)
   }
   /**
    * Round 6, finding 3 — an external package's extra files must come from the root that satisfied
@@ -389,7 +391,7 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string; det
     const root = chain.find((candidate) => packageEntryPoints(candidate, name))
     if (!root) { missing.push(`${name}/package.json`); continue }
     rootFor.set(name, root)
-    const absent = (packageEntryPoints(root, name) ?? []).filter((file) => !existsSync(file))
+    const absent = (packageEntryPoints(root, name) ?? []).filter((file) => !existsSync(/* turbopackIgnore: true */ file))
     // Basenames, not absolute paths. The reason string this feeds is capped at 100 chars (it is
     // carried into a 120-char warning field), and `/var/task/node_modules/...` prefixes would eat
     // the budget without saying anything the package name does not already say.
@@ -399,7 +401,7 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string; det
   }
   for (const file of WORKER_RUNTIME_PACKAGE_FILES) {
     const owningRoot = rootFor.get(file.split('/')[0])
-    if (!owningRoot || !existsSync(join(owningRoot, file))) missing.push(file)
+    if (!owningRoot || !existsSync(/* turbopackIgnore: true */ join(/* turbopackIgnore: true */ owningRoot, file))) missing.push(file)
   }
 
   return missing.length === 0

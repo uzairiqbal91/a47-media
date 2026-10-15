@@ -108,6 +108,55 @@ describe('canReviewWorkspace', () => {
 })
 
 describe('getMcCapabilities', () => {
+  it('reuses a verified request user without repeating the admin identity lookup', async () => {
+    const client = makeClient({
+      isStaff: false,
+      failing: 'getUserById',
+      allowlisted: [{ workspace_id: OWN }],
+    })
+    await expect(getMcCapabilities(client as never, USER, {
+      id: USER,
+      email: 'client@example.com',
+      email_confirmed_at: '2026-09-01T00:00:00Z',
+    })).resolves.toEqual({ kind: 'external', workspaceIds: [OWN] })
+    expect(client.auth.admin.getUserById).not.toHaveBeenCalled()
+    expect(client.rpc).toHaveBeenCalledWith('is_staff', { uid: USER })
+  })
+
+  it('refuses a verified user whose id does not match the requested actor', async () => {
+    const client = makeClient({ isStaff: true })
+    await expect(getMcCapabilities(client as never, USER, {
+      id: 'other-user',
+      email: 'staff@example.com',
+      email_confirmed_at: '2026-09-01T00:00:00Z',
+    })).resolves.toEqual({ kind: 'unknown', workspaceIds: [] })
+    expect(client.rpc).not.toHaveBeenCalled()
+  })
+
+  it('does not allowlist an unconfirmed verified user', async () => {
+    const client = makeClient({ isStaff: false, allowlisted: [{ workspace_id: OWN }] })
+    await expect(getMcCapabilities(client as never, USER, {
+      id: USER,
+      email: 'client@example.com',
+      email_confirmed_at: undefined,
+    })).resolves.toEqual({ kind: 'none', workspaceIds: [] })
+    expect(client.auth.admin.getUserById).not.toHaveBeenCalled()
+    expect(client.from).not.toHaveBeenCalled()
+    expect(client.rpc).not.toHaveBeenCalledWith('get_allowlisted_workspaces', expect.anything())
+  })
+
+  it.each(['is_staff', 'get_allowlisted_workspaces'] as const)(
+    'still refuses a failed %s check when the request identity is already verified',
+    async (failing) => {
+      const client = makeClient({ failing })
+      await expect(getMcCapabilities(client as never, USER, {
+        id: USER,
+        email: 'client@example.com',
+        email_confirmed_at: '2026-09-01T00:00:00Z',
+      })).resolves.toEqual({ kind: 'unknown', workspaceIds: [] })
+    },
+  )
+
   it('returns staff without looking up the allowlist', async () => {
     const client = makeClient({ isStaff: true, email: 'staff@a47.ae' })
     await expect(getMcCapabilities(client as never, USER)).resolves.toEqual({
