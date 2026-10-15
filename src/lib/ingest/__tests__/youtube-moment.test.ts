@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { downloadYouTubeMoment, linesToRead, momentPrompt, needsShrink, readMoment, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
+import { downloadYouTubeMoment, downloadYouTubeSection, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -49,7 +49,7 @@ describe('the moment', () => {
     expect(readMoment({ start: null, end: null, quote: '' }, lines)).toBeNull()
   })
   it('asks the downloader for the moment with 3 s either side', () => {
-    expect(sectionTimeframe({ startSeconds: 1799, endSeconds: 1826, quote: 'q' })).toBe('00:29:51-00:30:34')
+    expect(sectionTimeframe({ startSeconds: 1799, endSeconds: 1826 })).toBe('00:29:51-00:30:34')
   })
 })
 
@@ -171,6 +171,38 @@ describe('review of #1654', () => {
     const runActor = vi.fn()
     const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple Intelligence', { destPath: '/tmp/x.mp4', maxBytes: 1e8, waitMs: 60_000, deps: { runActor: runActor as never } })
     expect(got).toMatchObject({ ok: false, reason: 'There was no time left to find its moment.' })
+    expect(runActor).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1326 — the transcript and any part of the video, on their own', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yt-section-'))
+  const run = (id: string) => ({ status: 'SUCCEEDED', datasetId: id, costUsd: 0.02, runId: `run-${id}`, indeterminate: false })
+  it('reads the timed transcript; none, or too few lines, is said plainly', async () => {
+    const runActor = vi.fn(async () => run('t'))
+    const got = await readYouTubeTranscript('https://youtu.be/RXeOiIDNNek', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: (async () => rows) as never } })
+    expect(got.ok && got.lines.length).toBe(5)
+    const none = await readYouTubeTranscript('https://youtu.be/RXeOiIDNNek', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: (async () => [{ transcript: [] }]) as never } })
+    expect(none).toMatchObject({ ok: false, failed: { code: 'unavailable', reason: 'It has no transcript to find the moment in.' } })
+    expect(await readYouTubeTranscript('https://www.youtube.com/@channel', { waitMs: 60_000 })).toMatchObject({ ok: false, failed: { code: 'unavailable' } })
+  })
+  it('downloads the window asked for with its margin; the file starts at the margin, never before 0', async () => {
+    expect(sectionStartSeconds({ startSeconds: 3600 })).toBe(3592)
+    expect(sectionStartSeconds({ startSeconds: 3 })).toBe(0)
+    const runActor = vi.fn(async () => run('s'))
+    const readDataset = vi.fn(async () => [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/s.mp4' }])
+    const download = vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes: 10, path: o.destPath } })
+    const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=RXeOiIDNNek', { startSeconds: 3600, endSeconds: 3625 }, {
+      destPath: join(dir, 'a.mp4'), maxBytes: 1e8, deadline: Date.now() + 300_000,
+      deps: { runActor: runActor as never, readDataset: readDataset as never, download: download as never, shrink: async () => ({ ok: true, bytes: 9 }), probe: async () => ({ width: 1920, height: 1080 }) },
+    })
+    expect(got).toMatchObject({ ok: true, bytes: 9, durationSeconds: 41 })
+    expect((runActor.mock.calls[0] as unknown[])[1]).toMatchObject({ timeframe: '00:59:52-01:00:33', videoQuality: 'best' })
+  })
+  it('nothing is started that cannot finish by the deadline', async () => {
+    const runActor = vi.fn(async () => run('s'))
+    const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=RXeOiIDNNek', { startSeconds: 60, endSeconds: 90 }, { destPath: join(dir, 'b.mp4'), maxBytes: 1e8, deadline: Date.now() + 30_000, deps: { runActor: runActor as never } })
+    expect(got).toMatchObject({ ok: false, reason: 'Its moment could not be downloaded: there was no time left to download it.' })
     expect(runActor).not.toHaveBeenCalled()
   })
 })
