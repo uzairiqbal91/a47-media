@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { checkYouTubeCuttable, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
+import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -232,6 +232,19 @@ describe('staging, 16 Oct — the transcript in the language the video is spoken
   })
 })
 
+// The section downloader's real logs (staging, 16 Oct).
+const kalanickLog = ['2026-10-15T18:12:16.769Z [apify] INFO  Trying client=None +proxy', '2026-10-15T18:12:36.950Z [apify] INFO  Extraction succeeded: Building a Company in Stealth', '2026-10-15T18:12:36.951Z [apify] INFO  Downloading video (best, mp4)...', '2026-10-15T18:13:42.945Z ACTOR: The Actor run was aborted by the user.'].join('\n')
+const karpathyLog = ['2026-10-15T18:53:33.164Z [apify] INFO  Trying client=None +proxy', '2026-10-15T18:54:15.708Z [apify] INFO  Extraction succeeded: Andrej Karpathy: Software Is Changing (Again)', '2026-10-15T18:54:15.709Z [apify] INFO  Downloading video (best, mp4)...', '2026-10-15T18:54:18.727Z ACTOR: The Actor run was aborted by the user.'].join('\n')
+
+describe('ENG-1330 — how long a stopped check spent downloading', () => {
+  it('reads it from the log; never started downloading is null', () => {
+    expect(downloadSeconds(kalanickLog)).toBeCloseTo(66, 0)
+    expect(downloadSeconds(karpathyLog)).toBeCloseTo(3, 0)
+    expect(downloadSeconds('2026-10-15T18:53:33.164Z [apify] INFO  Trying client=None +proxy\n2026-10-15T18:54:18.727Z ACTOR: The Actor run was aborted by the user.')).toBeNull()
+    expect(downloadSeconds(null)).toBeNull()
+  })
+})
+
 describe('ENG-1330 — can this YouTube video be cut into parts?', () => {
   const run = { status: 'SUCCEEDED', datasetId: 'p', costUsd: 0.02, runId: 'check', indeterminate: false }
   it('3 seconds that arrive: yes; that do not arrive in time: no (its cost still returned); anything else tells nothing', async () => {
@@ -239,7 +252,10 @@ describe('ENG-1330 — can this YouTube video be cut into parts?', () => {
     expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 50_000, deps: { runActor: ok as never } })).toEqual({ cuttable: true, runId: 'check', costUsd: 0.02 })
     expect((ok.mock.calls[0] as unknown[])[1]).toMatchObject({ timeframe: '00:01:00-00:01:03', videoQuality: 'best' })
     const slow = async () => ({ ...run, status: 'ABORTED', indeterminate: false, costUsd: 0.31 })
-    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 50_000, deps: { runActor: slow as never } })).toEqual({ cuttable: false, runId: 'check', costUsd: 0.31 })
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => kalanickLog } })).toEqual({ cuttable: false, runId: 'check', costUsd: 0.31 })
+    // Staging, 16 Oct — slow to FIND (42 s), its 3 s had just begun: not refused, the cut goes ahead.
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => karpathyLog } })).toMatchObject({ cuttable: null })
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => null } })).toMatchObject({ cuttable: null })
     const failed = async () => ({ ...run, status: 'FAILED' })
     expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 50_000, deps: { runActor: failed as never } })).toMatchObject({ cuttable: null })
     expect(await checkYouTubeCuttable('https://www.youtube.com/@channel', { waitMs: 50_000 })).toEqual({ cuttable: null })

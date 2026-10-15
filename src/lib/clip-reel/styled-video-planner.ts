@@ -1054,8 +1054,8 @@ export function noClipMessage(story: string, why: string): string {
   return `I couldn't find a clip that actually shows ${about}${closest ? ` (${closest.replace(/[.]+$/, '')})` : ''}. Nothing was made or charged. Paste a video link (YouTube, Instagram, TikTok or X), or I can make it as a photo carousel instead.`
 }
 
-/** ENG-1330 — how long the 3-second check waits (a part this small is ready in about half that). */
-const CUT_CHECK_WAIT_MS = 50_000
+/** ENG-1330 — how long the 3-second check waits: finding the video alone has taken 15–45 s. */
+const CUT_CHECK_WAIT_MS = 75_000
 /** ENG-1330 (Andre, 16 Oct) — the chat's words for a YouTube video that cannot be cut into parts. */
 export const UNCUTTABLE_MESSAGE = 'YouTube won\'t let us cut this video into parts (even a 3-second piece didn\'t download in time). Nothing was made or charged. Paste the same video from X, TikTok or Instagram, or try a different YouTube video.'
 

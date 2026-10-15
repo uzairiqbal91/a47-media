@@ -32,7 +32,7 @@ import { recordApifyCost } from '@/lib/clip-reel/fetch-instagram-clip'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
-import { fetchDatasetItems, isApifyConfigured, runActorBounded } from './apify'
+import { fetchDatasetItems, fetchRunLog, isApifyConfigured, runActorBounded } from './apify'
 import { youtubeVideoId, type YouTubeDownload } from './youtube-clips'
 export { YOUTUBE_LONG_MAX_SECONDS } from './youtube-clips'
 
@@ -465,7 +465,23 @@ export const YOUTUBE_PROBE_OPERATION = 'styled_youtube_cut_check'
  * part for some videos — while 4K talks cut for a few cents. `cuttable: false` only when the check did
  * not finish in time; any other failure tells nothing (null). Never throws.
  */
-export async function checkYouTubeCuttable(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor'> }): Promise<{ cuttable: boolean | null; runId?: string; costUsd?: number | null }> {
+/**
+ * How long a stopped run spent downloading, from its log: the "Downloading video" line to the stop. Null
+ * when it never started downloading (the video was still being found). PURE.
+ */
+export function downloadSeconds(log: string | null): number | null {
+  if (!log) return null
+  const at = (line: string | undefined) => (line ? Date.parse(line.slice(0, 24)) : NaN)
+  const lines = log.split('\n')
+  const started = at(lines.find((l) => /Downloading video/.test(l)))
+  const stopped = at([...lines].reverse().find((l) => /aborted|timed out|TIMED-OUT/i.test(l)) ?? lines.filter((l) => /^\d{4}-/.test(l)).at(-1))
+  return Number.isFinite(started) && Number.isFinite(stopped) && stopped >= started ? (stopped - started) / 1000 : null
+}
+
+/** Downloading 3 seconds for this long means the downloader pulls far more than the part (Kalanick: 65 s). */
+const SLOW_DOWNLOAD_SECONDS = 20
+
+export async function checkYouTubeCuttable(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor'> & { readLog?: typeof fetchRunLog } }): Promise<{ cuttable: boolean | null; runId?: string; costUsd?: number | null }> {
   const id = youtubeVideoId(url)
   if (!id) return { cuttable: null }
   const runActor = options.deps?.runActor ?? runActorBounded
@@ -479,8 +495,12 @@ export async function checkYouTubeCuttable(url: string, options: { waitMs: numbe
   await recordApifyCost(options.sink, run, YOUTUBE_PROBE_OPERATION)
   const paid = { runId: run.runId, costUsd: run.costUsd }
   if (run.status === 'SUCCEEDED') return { cuttable: true, ...paid }
-  // Stopped for time (the wait ran out): the video cannot be cut affordably.
-  return { cuttable: run.indeterminate || /ABORT|TIMED/i.test(run.status) ? false : null, ...paid }
+  if (!(run.indeterminate || /ABORT|TIMED/i.test(run.status))) return { cuttable: null, ...paid }
+  // Stopped for time. Only a DOWNLOAD that ran long says the video cannot be cut affordably; YouTube can
+  // also be slow to find the video (staging, 16 Oct: Karpathy's keynote took 42 s to be found, its 3 s
+  // had just begun, and it was refused though it cuts in seconds). Not told: the usual cut goes ahead.
+  const downloading = downloadSeconds(await (options.deps?.readLog ?? fetchRunLog)(run.runId).catch(() => null))
+  return { cuttable: downloading !== null && downloading >= SLOW_DOWNLOAD_SECONDS ? false : null, ...paid }
 }
 
 /**
