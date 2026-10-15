@@ -85,7 +85,7 @@ export function stillPossible(talk: Pick<Talk, 'slides' | 'spares'>, asked: numb
 /** A downloader's reason in plain words for the chat. PURE. */
 export function plainReason(reason: string): string {
   return /unknown state/i.test(reason)
-    ? 'YouTube\'s downloader did not finish its part of the video in time (this video\'s copy is very large).'
+    ? 'YouTube\'s downloader did not finish its part of the video in time.'
     : reason
 }
 
