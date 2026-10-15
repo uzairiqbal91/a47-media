@@ -150,7 +150,9 @@ describe('findChatReelClip', () => {
 
   it('ENG-1294 — a pasted clip keeps its own graphics (never dropped or cropped for them); a searched one is still dropped (Andre, 14 Oct)', async () => {
     const banner = { kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }
-    const withBanner = () => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [banner] } } }
+    // ENG-1317 — its own words on screen too (staging, 15 Oct: an app demo's typed prompt read as "captions").
+    const caption = { kind: 'captions', top: 0.45, bottom: 0.55, from_seconds: null, to_seconds: null }
+    const withBanner = () => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [banner, caption] } } }
     m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
     m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
     m.watch.mockResolvedValueOnce(withBanner())
@@ -166,6 +168,15 @@ describe('findChatReelClip', () => {
     m.watch.mockResolvedValue(withBanner())
     const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
     expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/graphics burned in/) })
+  })
+
+  it('ENG-1317 — a pasted clip is still dropped for another outlet\'s logo', async () => {
+    const logo = { kind: 'outlet_logo', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }
+    m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+    m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
+    m.watch.mockResolvedValueOnce((() => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [logo] } } })())
+    const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [] })) as never, watchList: vi.fn(async () => new Map()) as never })
+    expect(out.status).not.toBe('found')
   })
 
   it('review: a pasted link from an account on the never-repost list is not used', async () => {

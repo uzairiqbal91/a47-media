@@ -241,7 +241,10 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     : watched.analysis.clutter ?? []
   // ENG-1294 (Andre, 14 Oct) — a clip the operator pasted keeps its own graphics (name banners, on-screen
   // boxes): they are not clutter for it, so nothing crops or drops it for them. Searched clips are unchanged.
-  const clutter = operatorChose ? found.filter((item) => item.kind !== 'graphic') : found
+  // ENG-1317 — its own words on screen too, as the clean-area crop already does: only another outlet's
+  // logo or a watermark counts (staging, 15 Oct: the 7-slide Videoclaw carousel was dropped whole when
+  // the overlay check called the app demo's on-screen prompt "captions"; the day before it passed).
+  const clutter = operatorChose ? found.filter((item) => item.kind === 'outlet_logo' || item.kind === 'watermark') : found
   const graphicsKept = clutter.length < found.length
   analysis.clutter = clutter
   if (graphicsKept) analysis.graphics_kept = true
