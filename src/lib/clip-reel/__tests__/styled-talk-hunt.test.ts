@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { neverRepostKey } from '@/lib/editorial/never-repost'
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
-import { huntTalk, plainReason, stillPossible, talkPages } from '../styled-talk-hunt'
+import { heavyPriceQuestion, huntTalk, plainReason, stillPossible, talkPages } from '../styled-talk-hunt'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
 import { locateQuote, placeTalkMoment, useSpares, type TalkMoment } from '../youtube-storyboard'
 
@@ -195,5 +195,26 @@ describe('the hunt', () => {
     await huntTalk({ service: {} as never, row, request: base(), ctx: blocked as never, costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
     expect(h.fail).toHaveBeenCalled()
     expect(d.pick).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1330 — a very-high-quality (4K) video', () => {
+  const lines: TranscriptLine[] = Array.from({ length: 100 }, (_, i) => ({ start: i * 40, end: i * 40 + 40, text: `line ${i}` }))
+  const ctx = () => ({ sink: { service: {}, workspaceId: 'w', actorUserId: 'u' }, blocked: new Set<string>(), brief: { offLimits: [] }, workDirs: [] as string[] }) as never
+  const row = { id: 'reel-4k', client_workspace_id: 'w', requested_by: 'u' }
+  const hooks = () => ({ save: vi.fn(async () => true), fail: vi.fn(async () => undefined), finish: vi.fn(async () => undefined) })
+  it('the question names the price, the total and the video (a video found by name has no link of the operator\'s)', () => {
+    expect(heavyPriceQuestion(7, 'https://www.youtube.com/watch?v=z6gH_v0buUc')).toBe('This YouTube video (https://www.youtube.com/watch?v=z6gH_v0buUc) is filmed in very high quality (4K), so cutting it into slides costs $1.50 a slide instead of 55¢: about $10.50 for 7 slides. Nothing was started or charged. Reply "yes" and I\'ll make it at that price, or paste a different video.')
+  })
+  it('the price agreed: every part is waited for longer', async () => {
+    const cutSlide = vi.fn(async ({ moment: m }: { moment: TalkMoment }) => ({ clip: clip(m.startSeconds) }))
+    const request = { format: 'carousel', moments: { url: 'https://www.youtube.com/watch?v=z6gH_v0buUc', slides: 7, subtitles: [], highQuality: 'confirmed' }, plan: { status: 'hunting', pages: [template], dropped: [] } } as unknown as StyledRequest
+    await huntTalk({ service: {} as never, row, request, ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 415_000, hooks: hooks(), deps: {
+      oembed: async () => ({ handle: '@a16z', title: 'Building a Company in Stealth' }),
+      transcript: async () => ({ ok: true as const, lines }),
+      pick: async () => ({ moments: [100, 300, 500, 700, 900, 1100, 1300].map((t) => moment(t)), spares: [] }),
+      cutSlide: cutSlide as never,
+    } })
+    expect(cutSlide.mock.calls[0][0]).toMatchObject({ heavy: true })
   })
 })

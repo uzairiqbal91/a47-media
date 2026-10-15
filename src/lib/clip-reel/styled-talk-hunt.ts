@@ -19,7 +19,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { neverRepostKey } from '@/lib/editorial/never-repost'
 import { youtubeOEmbed } from '@/lib/ingest/youtube-clips'
-import { downloadYouTubeSection, readYouTubeTranscript, sectionStartSeconds, shrinkSection, YOUTUBE_SECTION_NEEDS_MS, YOUTUBE_TRANSCRIPT_WAIT_MS } from '@/lib/ingest/youtube-moment'
+import { downloadYouTubeSection, readYouTubeTranscript, sectionStartSeconds, shrinkSection, YOUTUBE_HEAVY_SECTION_NEEDS_MS, YOUTUBE_SECTION_NEEDS_MS, YOUTUBE_TRANSCRIPT_WAIT_MS } from '@/lib/ingest/youtube-moment'
+import { STYLED_VIDEO_HEAVY_PAGE_CENTS } from '@/lib/usage/prices'
 
 import type { WatchContext } from './chat-reel'
 import { cleanWindow, clipBreaks } from './clip-edges'
@@ -44,6 +45,8 @@ import {
 const AFTER_DOWNLOAD_MS = 50_000
 /** A slide is only started with the time to download, shrink, keep and frame it inside the slot. */
 export const TALK_SLIDE_NEEDS_MS = YOUTUBE_SECTION_NEEDS_MS + AFTER_DOWNLOAD_MS
+/** ENG-1330 — the same for a very-high-quality (4K) video's part (a longer wait, a longer shrink). */
+export const TALK_HEAVY_SLIDE_NEEDS_MS = YOUTUBE_HEAVY_SECTION_NEEDS_MS + AFTER_DOWNLOAD_MS
 /** The transcript and the pick (a long talk is read in parts side by side, then one final call). */
 const STORYBOARD_NEEDS_MS = YOUTUBE_TRANSCRIPT_WAIT_MS.max + 150_000
 /**
@@ -64,10 +67,20 @@ type Slot = Talk['slides'][number]
 export interface TalkHuntHooks {
   /** Saved for the next slot (which the caller dispatches); false when the row moved on. */
   save: (request: StyledRequest) => Promise<boolean>
-  /** Failed with a plain reason, refunded, the chat told. */
-  fail: (reason: string, request: StyledRequest) => Promise<void>
+  /** Failed with a plain reason, refunded, the chat told (`chatMessage`: the whole message, a question). */
+  fail: (reason: string, request: StyledRequest, chatMessage?: string) => Promise<void>
   /** The plan, finished as any other. */
   finish: (request: StyledRequest) => Promise<void>
+}
+
+/**
+ * ENG-1330 (Andre, 16 Oct) — the chat's question when the video is very high quality: its price, and
+ * that nothing was started or charged. PURE.
+ */
+export function heavyPriceQuestion(slides: number, url: string): string {
+  const total = (STYLED_VIDEO_HEAVY_PAGE_CENTS * slides / 100).toFixed(2)
+  // The link is in the question: a video found by name has no link of the operator's to send back (review of #1758).
+  return `This YouTube video (${url}) is filmed in very high quality (4K), so cutting it into slides costs $${(STYLED_VIDEO_HEAVY_PAGE_CENTS / 100).toFixed(2)} a slide instead of 55¢: about $${total} for ${slides} slides. Nothing was started or charged. Reply "yes" and I'll make it at that price, or paste a different video.`
 }
 
 const hoursOf = (seconds: number) => {
@@ -177,16 +190,18 @@ export async function huntTalk(p: {
   const cut = p.deps?.cutSlide ?? cutTalkSlide
   // Slides that ran out of time in this slot: not started again in it.
   const retryLater = new Set<number>()
+  const heavy = m.highQuality === 'confirmed'
+  const slideNeeds = heavy ? TALK_HEAVY_SLIDE_NEEDS_MS : TALK_SLIDE_NEEDS_MS
   for (;;) {
     const spared: { slides: Slot[]; spares: TalkMoment[] } = useSpares(talk.slides, talk.spares)
     talk = { ...talk, ...spared }
     const pending = talk.slides.map((slot, i) => ({ slot, i })).filter(({ slot, i }) => !slot.clip && !slot.failed && !retryLater.has(i))
     // Nothing more is paid for once the carousel can no longer be made (staging, 16 Oct: every part of a
     // 4K interview ran out of time at 25–60¢ each, and the hunt kept downloading).
-    if (!pending.length || timeLeft() < TALK_SLIDE_NEEDS_MS || !stillPossible(talk, m.slides)) break
+    if (!pending.length || timeLeft() < slideNeeds || !stillPossible(talk, m.slides)) break
     const batch = pending.slice(0, TALK_SLIDES_AT_ONCE)
     const done = await Promise.all(batch.map(({ slot, i }) => cut({
-      service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, moment: slot.moment, index: i, section: p.deps?.section,
+      service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, moment: slot.moment, index: i, section: p.deps?.section, heavy,
     }).catch((error: unknown) => ({ failed: error instanceof Error ? error.message : 'it could not be cut' }))))
     const slides: Slot[] = [...talk.slides]
     for (const [k, { slot, i }] of batch.entries()) {
@@ -241,6 +256,8 @@ export async function cutTalkSlide(p: {
   moment: TalkMoment
   index: number
   section?: typeof downloadYouTubeSection
+  /** ENG-1330 — a very-high-quality video at the agreed price: its part is waited for longer. */
+  heavy?: boolean
 }): Promise<{ clip: StyledClip; at: { startSeconds: number; endSeconds: number } } | { failed: string }> {
   const slideDir = await mkdtemp(join(p.workDir, `slide-${p.index}-`))
   // Its files go as soon as it is stored or failed: a slot's slides would otherwise fill the function's
@@ -261,7 +278,7 @@ async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string):
     const room = shrinkBy - Date.now()
     return room < 30_000 ? { ok: false as const, reason: 'there was no time left to convert it' } : shrinkSection(file, Math.min(150_000, room))
   })
-  const got = await (p.section ?? downloadYouTubeSection)(p.url, moment, { destPath: path, maxBytes: MAX_SOURCE_VIDEO_BYTES, deadline: shrinkBy, sink: ctx.sink, deps: { shrink } })
+  const got = await (p.section ?? downloadYouTubeSection)(p.url, moment, { destPath: path, maxBytes: MAX_SOURCE_VIDEO_BYTES, deadline: shrinkBy, sink: ctx.sink, deps: { shrink }, heavy: p.heavy })
   if (got.runId) costRefs.push(apifyRef(got))
   if (!got.ok) return { failed: plainReason(got.reason) }
   const probed = await probeMedia(path).catch(() => null)

@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
+import { downloadYouTubeMoment, downloadYouTubeSection, probeYouTubeQuality, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -229,5 +229,22 @@ describe('staging, 16 Oct — the transcript in the language the video is spoken
     const got = await readYouTubeTranscript('https://youtu.be/LCEmiRjPEtQ', { waitMs: 120_000, deps: { runActor: runActor as never, readDataset: readDataset as never } })
     expect(got.ok && got.lines[0].text).toBe('hello 0')
     expect((runActor.mock.calls[1] as unknown[])[1]).toEqual({ youtube_url: 'https://www.youtube.com/watch?v=LCEmiRjPEtQ', language: 'en' })
+  })
+})
+
+describe('ENG-1330 — the quality check', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yt-probe-'))
+  const run = { status: 'SUCCEEDED', datasetId: 'p', costUsd: 0.03, runId: 'probe', indeterminate: false }
+  const download = vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes: 10, path: o.destPath } })
+  it('3 seconds of the best copy tell its short edge', async () => {
+    const runActor = vi.fn(async () => run)
+    const got = await probeYouTubeQuality('https://www.youtube.com/watch?v=z6gH_v0buUc', { destPath: join(dir, 'a.mp4'), waitMs: 90_000, deps: { runActor: runActor as never, readDataset: (async () => [{ downloadUrl: 'https://api.apify.com/v2/x/p.mp4' }]) as never, download: download as never, probe: async () => ({ width: 3840, height: 2160 }) } })
+    expect(got).toEqual({ shortEdge: 2160, runId: 'probe', costUsd: 0.03 })
+    expect((runActor.mock.calls[0] as unknown[])[1]).toMatchObject({ videoQuality: 'best', timeframe: '00:01:00-00:01:03' })
+  })
+  it('a check that did not finish tells nothing (no price is asked on a guess)', async () => {
+    const got = await probeYouTubeQuality('https://www.youtube.com/watch?v=z6gH_v0buUc', { destPath: join(dir, 'b.mp4'), waitMs: 90_000, deps: { runActor: (async () => ({ ...run, status: 'ABORTED', indeterminate: true })) as never } })
+    // Its run is still returned, so its cost joins the reel's.
+    expect(got).toEqual({ shortEdge: null, runId: 'probe', costUsd: 0.03 })
   })
 })

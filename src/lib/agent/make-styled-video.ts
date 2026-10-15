@@ -16,7 +16,7 @@ import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { styledVideoCents } from '@/lib/usage/prices'
+import { STYLED_VIDEO_HEAVY_PAGE_CENTS, STYLED_VIDEO_PAGE_CENTS, styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
@@ -243,7 +243,15 @@ export async function executeMakeStyledVideo(
   // A reel tells one story, also when it is picked from a brief (no research is paid for stories it drops).
   const storyCount = format === 'reel' || storyLink || slides !== null ? 1 : stories.length || Math.max(1, Math.min(STYLED_MAX_STORIES, count ?? 5))
   const videoPages = heldVideoPages(format, storyCount, slides ?? undefined)
-  const cents = styledVideoCents(videoPages)
+  // ENG-1330 (Andre, 16 Oct) — a very-high-quality YouTube video, its price agreed in this chat: $1.50 a
+  // slide. Only when THIS chat asked that price for THIS video (review of #1758: the model's flag alone
+  // charged a 1080p video $1.50 a slide); otherwise the usual price, and the plan step checks and asks.
+  const asked = args.confirm_high_quality === true && slides !== null && pastedUrls[0] && youtubeLinkIn(pastedUrls[0])
+    ? await heavyPriceAsked(service, conversationId, pastedUrls[0])
+    : null
+  const heavy = asked !== null
+  const pageCents = heavy ? STYLED_VIDEO_HEAVY_PAGE_CENTS : STYLED_VIDEO_PAGE_CENTS
+  const cents = styledVideoCents(videoPages, pageCents)
 
   // Held BEFORE any vendor spend; settled down or refunded later, once.
   const metered = await chargeAgentTool(service, {
@@ -253,7 +261,7 @@ export async function executeMakeStyledVideo(
     kind: 'reel',
     cents,
     dedupeId: reelId,
-    description: `Style-matched ${format} (make_reel), up to ${videoPages} video page${videoPages === 1 ? '' : 's'}`,
+    description: `Style-matched ${format} (make_reel), up to ${videoPages} video page${videoPages === 1 ? '' : 's'}${heavy ? ' at $1.50 a page (very-high-quality video, agreed in chat)' : ''}`,
   })
   if (!metered.ok) return { success: false, error: metered.error }
 
@@ -265,11 +273,11 @@ export async function executeMakeStyledVideo(
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
     ...(findVideo ? { findVideo } : {}),
-    ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
+    ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...((momentsFocus || asked?.focus) ? { focus: momentsFocus || asked?.focus } : {}), ...(slidesFind ? { find: slidesFind } : {}), ...(heavy ? { highQuality: 'confirmed' as const } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),
-    hold: { videoPages, cents },
+    hold: { videoPages, cents, ...(heavy ? { pageCents } : {}) },
     plan: { status: 'researching', pages: [], dropped: [] },
     made: [],
   }
@@ -326,6 +334,21 @@ export async function executeMakeStyledVideo(
  * longer" names no link of its own): it was the operator's, pasted earlier. Null when no earlier
  * video of this conversation was made from it.
  */
+/**
+ * ENG-1330 — the earlier request of this conversation that stopped to ask the 4K price for this video
+ * (its focus carried over to the "yes"); null when none did.
+ */
+async function heavyPriceAsked(service: SupabaseClient, conversationId: string | null, url: string): Promise<{ focus?: string } | null> {
+  if (!conversationId) return null
+  const { data } = await service.from('editorial_reels').select('styled').eq('conversation_id', conversationId).eq('status', 'failed').limit(50)
+  const key = postKey(url)
+  for (const row of (data ?? []) as Array<{ styled?: { moments?: { url?: unknown; heavyAsked?: unknown; focus?: unknown } } | null }>) {
+    const m = row.styled?.moments
+    if (typeof m?.heavyAsked === 'number' && typeof m.url === 'string' && postKey(m.url) === key) return typeof m.focus === 'string' && m.focus ? { focus: m.focus } : {}
+  }
+  return null
+}
+
 async function earlierVideoLink(service: SupabaseClient, conversationId: string | null, offered: string): Promise<string | null> {
   if (!conversationId) return null
   const { data } = await service.from('editorial_reels').select('chat_request, styled').eq('conversation_id', conversationId).limit(50)

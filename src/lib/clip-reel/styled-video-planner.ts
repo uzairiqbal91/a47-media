@@ -31,6 +31,7 @@ import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repos
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
 import { isYouTubeShortUrl, longVideosEnabled, searchYouTubeClips, youtubeOEmbed, youtubeVideoId } from '@/lib/ingest/youtube-clips'
+import { HEAVY_SHORT_EDGE, probeYouTubeQuality } from '@/lib/ingest/youtube-moment'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
@@ -42,7 +43,7 @@ import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
-import { huntTalk } from './styled-talk-hunt'
+import { heavyPriceQuestion, huntTalk } from './styled-talk-hunt'
 import { sourceKindOf } from '@/lib/content/official-account'
 import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
 export { sourceKindOf }
@@ -110,6 +111,8 @@ type Deps = {
   searchYouTube?: typeof searchYouTubeClips
   /** Andre, 15 Oct — who posted a pasted YouTube Short (test seam). */
   youtubeInfo?: typeof youtubeOEmbed
+  /** ENG-1330 — test seam: the 4K check. */
+  probeQuality?: typeof probeYouTubeQuality
   now?: Date
 }
 
@@ -137,7 +140,7 @@ async function claim(service: SupabaseClient, reelId: string): Promise<{ row: St
 }
 
 /** Fail the row with a plain reason, free any kept clips and refund the hold once. */
-async function failStyled(service: SupabaseClient, row: StyledRow, reason: string, costRefs: ReelCostRef[], request?: StyledRequest | null): Promise<void> {
+async function failStyled(service: SupabaseClient, row: StyledRow, reason: string, costRefs: ReelCostRef[], request?: StyledRequest | null, chatMessage?: string): Promise<void> {
   await service.from('editorial_reels').update({
     status: 'failed',
     error: reason,
@@ -149,7 +152,7 @@ async function failStyled(service: SupabaseClient, row: StyledRow, reason: strin
   if (request?.draftPieceId) await closeDraftPiece(service, request.draftPieceId, 'failed', reason).catch(() => undefined)
   await refundChatReel(service, row, reason)
   // Nothing was shown yet: the chat says it stopped (Andre, 15 Oct).
-  if (!request?.draftPieceId) await tellChatVideoFailed(service, row, reason)
+  if (!request?.draftPieceId) await tellChatVideoFailed(service, row, reason, chatMessage)
 }
 
 /**
@@ -384,6 +387,28 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
         if (!found) return failStyled(service, row, `No video matching "${m.find}" was found on YouTube or X. Paste its link and ask again.`, costRefs, request)
         m = { ...m, url: found }
         request = { ...request, moments: m, pastedUrls: [found] }
+      }
+      // ENG-1330 (Andre, 16 Oct: "check first, then ask") — a very-high-quality (4K) YouTube video costs
+      // $1.50 a slide: 3 seconds of it tell, before any research or download is paid for. Above 1080p the
+      // request stops (refunded) and the chat asks the price; the question is kept on the row so only a
+      // "yes" to it can be charged at that price (review of #1758). Then a slot of its own for the rest.
+      if (isTalkCarousel(request) && !m.highQuality && m.qualityChecked === undefined) {
+        const probeDir = await mkdtemp(join(tmpdir(), `styled-probe-${reelId.slice(0, 8)}-`))
+        const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
+        const quality = await (deps.probeQuality ?? probeYouTubeQuality)(m.url, { destPath: join(probeDir, 'probe.mp4'), waitMs: 90_000, sink })
+          .catch(() => ({ shortEdge: null }))
+          .finally(() => rm(probeDir, { recursive: true, force: true }).catch(() => undefined))
+        if ('runId' in quality && quality.runId) costRefs.push({ provider: 'apify', externalId: quality.runId, costUsd: quality.costUsd ?? null, recorded: true })
+        if (quality.shortEdge !== null && quality.shortEdge > HEAVY_SHORT_EDGE) {
+          const asked: StyledRequest = { ...request, moments: { ...m, heavyAsked: quality.shortEdge } }
+          await service.from('editorial_reels').update({ styled: asked }).eq('id', reelId).eq('status', 'making')
+          return failStyled(service, row, `The video is filmed in very high quality (${quality.shortEdge}p): the operator is asked to agree to its price first.`, costRefs, asked, heavyPriceQuestion(m.slides, m.url))
+        }
+        m = { ...m, qualityChecked: quality.shortEdge ?? 0 }
+        request = { ...request, moments: m }
+        if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+        await deps.dispatchHunt?.(reelId) // the hunt step hands a plan still researching back to this step
+        return
       }
       // ENG-1326 — a YouTube video's own words are its title (its transcript is read by the hunt).
       const postText = youtubeVideoId(m.url)
@@ -1065,7 +1090,7 @@ async function huntMoments(p: {
           await freeClips(service, fresh)
           return false
         },
-        fail: (reason, next) => failStyled(service, row, reason, costRefs, next),
+        fail: (reason, next, chatMessage) => failStyled(service, row, reason, costRefs, next, chatMessage),
         finish: async (next) => { await finishPlan(service, row, next, costRefs, fresh, timeLeft) },
       },
     })

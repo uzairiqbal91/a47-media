@@ -224,6 +224,12 @@ export const styledRequestSchema = z.object({
     seconds: z.number().optional(),
     /** ENG-1326 — a particular video to FIND (no link): searched for in the plan step; `url` is empty until found. */
     find: z.string().max(300).optional(),
+    /** ENG-1330 — the operator agreed to the very-high-quality price: no quality check, longer downloads. */
+    highQuality: z.literal('confirmed').optional(),
+    /** ENG-1330 — the quality check ran (its short edge; 0: it could not tell): not run again. */
+    qualityChecked: z.number().optional(),
+    /** ENG-1330 — this request stopped to ask the 4K price (its short edge): what a later "yes" must match. */
+    heavyAsked: z.number().optional(),
     /** ENG-1326 — what the operator asked the slides to be about, in their words (the storyboard's focus). */
     focus: z.string().max(300).optional(),
     /**
@@ -258,7 +264,7 @@ export const styledRequestSchema = z.object({
   /** Why the reference could not be learned: the video is drawn in the brand's style instead. */
   referenceNote: z.string().optional(),
   /** What was held on the client's usage when the tool started; settled down once at the end. */
-  hold: z.object({ videoPages: z.number().int(), cents: z.number().int() }),
+  hold: z.object({ videoPages: z.number().int(), cents: z.number().int(), /** ENG-1330 — a page's price when not the standard one. */ pageCents: z.number().int().optional() }),
   plan: planSchema.default({ status: 'researching', pages: [], dropped: [] }),
   /** ENG-1279 — the photo check was given a slot of its own once (never more: no loop). */
   photoSlot: z.boolean().optional(),

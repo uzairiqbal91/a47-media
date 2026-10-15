@@ -230,6 +230,15 @@ describe('make', () => {
     expect(m.refund).not.toHaveBeenCalled()
   })
 
+  it('ENG-1330 — a very-high-quality video settles at its agreed $1.50 a page', async () => {
+    const t = tables(request({ hold: { videoPages: 3, cents: 450, pageCents: 150 } }))
+    t.editorial_reels[0].chat_charge = { status: 'ok', chargedTo: 'pub-1', usageRef: 'dd:1', cents: 450 }
+    const makePage = vi.fn(async (_ctx: unknown, index: number) => made(index, carouselPages[index].kind === 'video' ? 'video' : carouselPages[index].kind === 'photo' ? 'photo' : 'text'))
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: makePage as never })
+    // Held 3 pages at 150¢; made 2 video pages → 150¢ back.
+    expect(m.rpc).toHaveBeenCalledWith('refund_usage_difference', expect.objectContaining({ p_amount: 150 }))
+  })
+
   it('carries on where an earlier slot stopped', async () => {
     const t = tables(request({ made: [made(0, 'video'), made(1, 'video')] }))
     const makePage = vi.fn(async (_ctx: unknown, index: number) => made(index, index === 2 ? 'photo' : 'text'))

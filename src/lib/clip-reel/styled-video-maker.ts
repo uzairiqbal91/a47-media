@@ -682,7 +682,8 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     const before: StyledRequest = { ...request, plan: request.restore.plan, made: request.restore.made }
     await freeChangeLeftovers(service, before, done)
   }
-  await settleDown(service, row, request.hold.cents, videoPagesOf(pages, request.format) * STYLED_VIDEO_PAGE_CENTS)
+  // ENG-1330 — settled at the page price held (a very-high-quality video's is $1.50).
+  await settleDown(service, row, request.hold.cents, videoPagesOf(pages, request.format) * (request.hold.pageCents ?? STYLED_VIDEO_PAGE_CENTS))
 }
 
 function uniqueSources(pages: readonly StyledPage[]): StyledPage['sources'] {

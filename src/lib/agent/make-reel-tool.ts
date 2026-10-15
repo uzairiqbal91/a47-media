@@ -18,7 +18,7 @@ import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { chatReelCents } from '@/lib/usage/prices'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
-import { isYouTubeShortUrl } from '@/lib/ingest/youtube-clips'
+import { isYouTubeShortUrl, youtubeVideoId } from '@/lib/ingest/youtube-clips'
 
 export { chatReelsEnabled }
 
@@ -345,6 +345,10 @@ export async function unusedTurnLinks(service: SupabaseClient, conversationId: s
 
 /** The part of a post link that names the post (its path), lower-cased, for matching what was pasted. PURE. */
 export function postKey(url: string): string | null {
+  // ENG-1330 (review of #1758) — every YouTube video is youtube.com/watch?v=<id>: by path alone, any two
+  // were "the same post" (a "yes" to one video's price could match another's). Its id is the key.
+  const youtubeId = youtubeVideoId(url)
+  if (youtubeId) return `youtube.com/video/${youtubeId}`.toLowerCase()
   try {
     const parsed = new URL(url)
     const path = parsed.pathname.replace(/\/+$/, '')

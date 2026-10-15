@@ -148,6 +148,8 @@ export async function tellChatVideoFailed(
   service: SupabaseClient,
   reel: { id: string; client_workspace_id: string; conversation_id?: string | null; chat_request?: unknown },
   reason: string,
+  /** ENG-1330 — the whole message, when it is a question rather than a failure (the 4K price). */
+  message?: string,
 ): Promise<void> {
   const taskId = (reel.chat_request as { taskId?: unknown } | null)?.taskId
   if (!reel.conversation_id || typeof taskId !== 'string') return
@@ -159,7 +161,7 @@ export async function tellChatVideoFailed(
     conversationId: reel.conversation_id,
     eventKey: `video-failed:${reel.id}`,
     role: 'agent',
-    content: videoFailedMessage(reason, status),
+    content: message ?? videoFailedMessage(reason, status),
     metadata: {},
   }).catch((error: unknown) => console.warn('[chat-reel] could not tell the chat the video failed', { reelId: reel.id, error: (error as Error).message }))
 }

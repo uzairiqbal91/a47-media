@@ -180,6 +180,10 @@ const SECTION_NEEDS_MS = 55_000 + DOWNLOAD_NEEDS_MS + SHRINK_NEEDS_MS
 const GOOD_SHORT_EDGE = 720
 const PICK_NEEDS_MS = 15_000
 const TRANSCRIPT_MIN_WAIT_MS = 20_000
+/** ENG-1330 — how long a very-high-quality video's part is waited for (a 4K part ran past 80 s). */
+const HEAVY_RUN_WAIT_MS = 170_000
+/** ENG-1330 — what one such part needs, start to file: the long wait, its download and its 4K shrink. */
+export const YOUTUBE_HEAVY_SECTION_NEEDS_MS = HEAVY_RUN_WAIT_MS + DOWNLOAD_NEEDS_MS + 2 * SHRINK_NEEDS_MS
 /** The least a long video's moment needs, start to file (the caller's gate). */
 export const YOUTUBE_MOMENT_MIN_MS = TRANSCRIPT_MIN_WAIT_MS + PICK_NEEDS_MS + SECTION_NEEDS_MS
 
@@ -326,6 +330,11 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
   deadline: number
   sink?: CostSink
   deps?: Deps
+  /**
+   * ENG-1330 — a very-high-quality (4K) video the operator agreed to pay more for: its runs are waited
+   * for longer (staging, 16 Oct: a 43 s part of Kalanick's 4K interview was still downloading at 80 s).
+   */
+  heavy?: boolean
 }): Promise<YouTubeDownload> {
   const id = youtubeVideoId(url)
   if (!id) return { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' }
@@ -342,16 +351,17 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
   // 720p), and a run can end with no file. So a copy under 720p, or none, is tried again while there is
   // time, and the better copy kept.
   // Why a section could not be had, said plainly (staging, 13 Oct: a start that failed was swallowed).
-  let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
+  let why = left() < (options.heavy ? YOUTUBE_HEAVY_SECTION_NEEDS_MS : SECTION_NEEDS_MS) ? 'there was no time left to download it' : ''
   const probe = options.deps?.probe ?? ((path: string) => probeMedia(path).catch(() => null))
   let kept: { path: string; shortEdge: number; runId: string; costUsd: number | null } | null = null
   // Never a set quality: on 15 Oct every one (1080 to 360) came back with no file, on every video tried.
   for (const [attempt, quality] of (['best', 'best', 'best'] as const).entries()) {
-    if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
+    if (left() < (options.heavy ? YOUTUBE_HEAVY_SECTION_NEEDS_MS : SECTION_NEEDS_MS)) { why ||= 'there was no time left to download it'; break }
+    const runWaitMs = options.heavy ? HEAVY_RUN_WAIT_MS : 90_000
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
+    }, { timeoutSecs: Math.ceil(runWaitMs / 1000) + 10, waitMs: Math.min(runWaitMs, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: options.heavy ? 1.5 : 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
       why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
       console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
       return null
@@ -454,4 +464,43 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   // 3. Only that part.
   const section = await downloadYouTubeSection(url, moment, { destPath: options.destPath, maxBytes: options.maxBytes, deadline, sink: options.sink, deps: options.deps })
   return section.ok ? { ...section, moment } : section
+}
+
+/** ENG-1330 — a part above this short edge (1440p, 4K) is a very-high-quality video: $1.50 a slide. */
+export const HEAVY_SHORT_EDGE = 1080
+export const YOUTUBE_PROBE_OPERATION = 'styled_youtube_quality_probe'
+
+/**
+ * ENG-1330 (Andre, 16 Oct: "check first, then ask") — the quality of a YouTube video's best copy, from
+ * 3 seconds of it (a few cents): its short edge in pixels. Null when it could not be told (then the
+ * carousel goes ahead at the usual price). Never throws.
+ */
+export async function probeYouTubeQuality(url: string, options: { destPath: string; waitMs: number; sink?: CostSink; deps?: Deps }): Promise<{ shortEdge: number | null; runId?: string; costUsd?: number | null }> {
+  const id = youtubeVideoId(url)
+  if (!id) return { shortEdge: null }
+  const runActor = options.deps?.runActor ?? runActorBounded
+  if (!isApifyConfigured() && !options.deps?.runActor) return { shortEdge: null }
+  const readDataset = options.deps?.readDataset ?? fetchDatasetItems
+  // Three seconds a minute in (an intro card can be a lower-quality still).
+  const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+    url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: '00:01:00-00:01:03',
+    proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+  }, { timeoutSecs: Math.ceil(options.waitMs / 1000) + 10, waitMs: options.waitMs, maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+  if (!run) return { shortEdge: null }
+  await recordApifyCost(options.sink, run, YOUTUBE_PROBE_OPERATION)
+  const paid = { runId: run.runId, costUsd: run.costUsd }
+  // A probe that never finished (a hung run, or a very large copy) tells nothing for sure: no price is
+  // asked on a guess; the hunt's own early stop limits what such a video costs.
+  if (run.indeterminate || run.status !== 'SUCCEEDED' || !run.datasetId) return { shortEdge: null, ...paid }
+  const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
+  if (typeof row?.downloadUrl !== 'string') return { shortEdge: null, ...paid }
+  const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+  const got = await (options.deps?.download ?? downloadBoundedVideo)(row.downloadUrl, {
+    destPath: options.destPath, maxBytes: 200 * 1024 * 1024, allowHostSuffixes: APIFY_FILE_HOSTS, connectTimeIpCheck: true, timeoutMs: 30_000,
+    ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+  })
+  if (!got.ok) return { shortEdge: null, ...paid }
+  const probed = await (options.deps?.probe ?? ((path: string) => probeMedia(path).catch(() => null)))(options.destPath)
+  await rm(options.destPath, { force: true }).catch(() => undefined)
+  return { shortEdge: probed?.width && probed.height ? Math.min(probed.width, probed.height) : null, ...paid }
 }
