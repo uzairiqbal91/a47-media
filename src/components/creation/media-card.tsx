@@ -46,6 +46,9 @@ export function MediaCard({ title, detail, posterSrc, videoSrc, kind = 'image', 
   const card = useRef<HTMLElement>(null)
   const pointerType = useRef('')
   const [revealed, setRevealed] = useState(false)
+  const [posterFailed, setPosterFailed] = useState(false)
+  useEffect(() => { setPosterFailed(false) }, [posterSrc])
+  const cover = posterFailed ? null : posterSrc
   useEffect(() => {
     if (!revealed) return
     const outside = (event: PointerEvent) => { if (!card.current?.contains(event.target as Node)) setRevealed(false) }
@@ -67,9 +70,9 @@ export function MediaCard({ title, detail, posterSrc, videoSrc, kind = 'image', 
     style={{ aspectRatio, ...style }} onPointerDownCapture={event => { pointerType.current = event.pointerType }}
     onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setRevealed(false) }}>
     <div className="absolute inset-0 overflow-hidden rounded-[inherit]">
-      {body ?? <span className="absolute inset-0 flex items-center justify-center text-stage-muted"><Icon aria-hidden="true" className="size-6" strokeWidth={1.75} /></span>}
-      {posterSrc && <img src={posterSrc} alt="" loading={coverLoading} decoding="async" className="absolute inset-0 size-full object-cover" />}
-      {videoSrc && <VisibleCardVideo key={videoSrc} src={videoSrc} poster={posterSrc} paused={paused} />}
+      {body ?? <span data-cover="placeholder" className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground"><Icon aria-hidden="true" className="size-6" strokeWidth={1.75} /></span>}
+      {cover && <img src={cover} alt="" loading={coverLoading} decoding="async" onError={() => setPosterFailed(true)} className="absolute inset-0 size-full object-cover" />}
+      {videoSrc && <VisibleCardVideo key={videoSrc} src={videoSrc} poster={cover} paused={paused} />}
     </div>
     {href ? <Link href={href} {...triggerProps} /> : <button type="button" {...triggerProps} />}
     <div aria-hidden="true" className="media-card-overlay pointer-events-none absolute inset-0 z-20 flex flex-col justify-end rounded-[inherit] bg-gradient-to-t from-black/85 via-black/20 to-transparent p-3">

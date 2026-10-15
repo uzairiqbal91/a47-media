@@ -112,6 +112,21 @@ export function ownedShowcaseVideoUrl(row: {
   return ownedShowcaseVideoCandidates(row)[0] ?? null
 }
 
+const SHOWCASE_IMAGE_EXT = /\.(?:jpe?g|png|webp|gif|avif)$/i
+
+/** A still we stored, including a JPEG written into the private video bucket. */
 export function ownedShowcasePosterUrl(url: string | null | undefined): string | null {
-  return showcaseStorageTarget(url)?.bucket === SHOWCASE_POSTER_BUCKET ? url ?? null : null
+  const target = showcaseStorageTarget(url)
+  if (!target || !SHOWCASE_IMAGE_EXT.test(target.path)) return null
+  return url ?? null
+}
+
+/**
+ * Home poster. Prefer the signed still. A private storage URL that did not sign
+ * is omitted so the card can show a frame instead of a blocked public object.
+ */
+export function customerShowcasePoster(stored: string | null | undefined, signed: string | null): string {
+  if (signed) return signed
+  if (showcaseStorageTarget(stored)) return ''
+  return stored ?? ''
 }

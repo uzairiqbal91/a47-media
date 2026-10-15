@@ -95,7 +95,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(within(starters).queryByText('jennifer_lopez')).not.toBeInTheDocument()
     expect(within(ugc).queryByText('jennifer_lopez')).not.toBeInTheDocument()
     expect(within(seedance).getByText('jennifer_lopez')).toBeInTheDocument()
-    expect(seedance.querySelector('video')).toHaveAttribute('src', showcaseClip.previewSrc)
+    expect(seedance.querySelector('video')).toHaveAttribute('src', `${showcaseClip.previewSrc}#t=0.1`)
     expect(ugc.compareDocumentPosition(seedance) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 

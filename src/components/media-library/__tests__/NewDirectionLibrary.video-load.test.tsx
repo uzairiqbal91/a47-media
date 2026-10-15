@@ -117,6 +117,45 @@ describe('New Direction Library video tiles', () => {
     expect(screen.getAllByRole('button', { name: /^Open (video|image): / })).toHaveLength(9)
   })
 
+  it('uses a saved first frame and otherwise paints the clip frame on screen', () => {
+    const observers = installObserver()
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const framed = { ...video(1), videoOptions: { firstFrameUrl: 'https://media.example/beach.jpg' } }
+    const { container, rerender } = renderLibrary([framed], 'grid')
+    expect(container.querySelector('img[src="https://media.example/beach.jpg"]')).toBeInTheDocument()
+    expect(container.querySelectorAll('video[src]')).toHaveLength(0)
+
+    rerender(
+      <NewDirectionLibraryView
+        filters={filters}
+        onFiltersChange={vi.fn()}
+        view="grid"
+        onViewChange={vi.fn()}
+        state="ready"
+        error={null}
+        loadMoreError={null}
+        loadingMore={false}
+        items={[video(2)]}
+        hasMore={false}
+        filtered={false}
+        onRetry={vi.fn()}
+        onLoadMore={vi.fn()}
+        onClearFilters={vi.fn()}
+        onStartCreating={vi.fn()}
+        onFavorite={vi.fn()}
+        onOpen={vi.fn()}
+        dialog={null}
+      />,
+    )
+    const tile = container.querySelector('video')!
+    expect(tile).not.toHaveAttribute('src')
+    expect(container.querySelector('[data-cover="placeholder"]')).toHaveClass('bg-muted')
+    act(() => observers.at(-1)?.callback([{ isIntersecting: true, intersectionRatio: 1, target: tile } as never]))
+    expect(tile).toHaveAttribute('src', 'https://media.example/clip-2.mp4#t=0.1')
+    expect(tile).toHaveAttribute('preload', 'metadata')
+  })
+
   it('shows a poster while the video address stays empty', () => {
     installObserver()
     const { container } = renderLibrary([video(1, 'https://media.example/poster.jpg')], 'grid')

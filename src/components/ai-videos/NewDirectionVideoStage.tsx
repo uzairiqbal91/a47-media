@@ -32,6 +32,7 @@ import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/
 import { a47Button } from '@/components/creation/button-types'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { videoModelDisplay, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { videoStillFromOptions } from '@/lib/ai/video-still'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
 
@@ -186,6 +187,7 @@ export function NewDirectionVideoStage({
                   state={isFinishing(video.id) ? 'generating' : cardState(video, selectedId)}
                   title={cardTitle(video)}
                   meta={IN_PROGRESS.has(video.status) ? 'Generating…' : videoCardMeta(video)}
+                  src={videoStillFromOptions(video.options)}
                   videoSrc={video.video_url}
                   startedAt={video.created_at}
                   estimateSeconds={estimateGenerationSeconds({ kind: 'video', model: video.model, clipSeconds: videoClipSeconds(video.options, video.duration_sec) })}

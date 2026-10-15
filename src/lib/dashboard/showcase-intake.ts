@@ -514,9 +514,11 @@ export function showcaseStorageObjectPath(url: string | null | undefined, bucket
 /** Home card for a finished recreation. Their source video is not a field on this object. */
 export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number): VideoInspirationItem | null {
   if (!row.owned_video_url?.startsWith('https://')) return null
-  const poster = row.owned_poster_path.startsWith('https://') || row.owned_poster_path.startsWith('/')
-    ? row.owned_poster_path
-    : OWNED_SHOWCASE_POSTER
+  const poster = !row.owned_poster_path
+    ? ''
+    : row.owned_poster_path.startsWith('https://') || row.owned_poster_path.startsWith('/')
+      ? row.owned_poster_path
+      : OWNED_SHOWCASE_POSTER
   const refImage = (row.reference_image_url?.startsWith('https://') ? row.reference_image_url : null)
     || (Array.isArray(row.settings.referenceImageUrls) && typeof row.settings.referenceImageUrls[0] === 'string' && row.settings.referenceImageUrls[0].startsWith('https://') ? row.settings.referenceImageUrls[0] : null)
   const sourceVideo = (row.settings.sourceVideoUrl?.startsWith('https://') ? row.settings.sourceVideoUrl : null)

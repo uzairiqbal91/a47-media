@@ -95,7 +95,7 @@ describe('VisibleCardVideo lifecycle', () => {
     intersect(video, true)
     Object.defineProperty(video, 'videoWidth', { value: 1280, configurable: true })
     fireEvent.loadedData(video)
-    expect(video).toHaveAttribute('src', '/clip.mp4')
+    expect(video).toHaveAttribute('src', '/clip.mp4#t=0.1')
     expect(video).toHaveAttribute('preload', 'metadata')
     expect(video).toHaveClass('opacity-100')
     expect(play).not.toHaveBeenCalled()
@@ -134,7 +134,7 @@ describe('VisibleCardVideo lifecycle', () => {
     expect(second).not.toBe(first)
     expect(second).toHaveClass('opacity-0')
     intersect(second, true)
-    expect(second).toHaveAttribute('src', '/second.mp4')
+    expect(second).toHaveAttribute('src', '/second.mp4#t=0.1')
   })
 
   it('loads a replacement source while the same video remains visible', () => {
@@ -142,7 +142,21 @@ describe('VisibleCardVideo lifecycle', () => {
     const video = videoIn(container)
     intersect(video, true)
     rerender(<VisibleCardVideo src="/second.mp4" />)
-    expect(video).toHaveAttribute('src', '/second.mp4')
+    expect(video).toHaveAttribute('src', '/second.mp4#t=0.1')
+  })
+
+  it('paints a posterless frame from metadata and drops a broken poster', () => {
+    const { container } = render(<MediaCard title="Paper boat" kind="video" posterSrc="/missing.jpg" videoSrc="/boat.mp4" />)
+    const video = videoIn(container)
+    fireEvent.error(container.querySelector('img')!)
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('[data-cover="placeholder"]')).toHaveClass('bg-muted')
+    intersect(video, true)
+    expect(video).toHaveAttribute('src', '/boat.mp4#t=0.1')
+    expect(video).toHaveAttribute('preload', 'metadata')
+    Object.defineProperty(video, 'videoWidth', { value: 1280, configurable: true })
+    fireEvent.loadedData(video)
+    expect(video).toHaveClass('opacity-100')
   })
 
   it('respects an explicit paused prop and resumes afterward', () => {

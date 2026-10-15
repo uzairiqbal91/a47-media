@@ -1,3 +1,4 @@
+import { videoStillFromOptions } from '@/lib/ai/video-still'
 import { canonicalizeLibraryTimestamp } from './query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from './types'
 import { getStockVoice, getVoiceModel } from '@/lib/ai/ai-voice-models'
@@ -26,6 +27,7 @@ export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMeta
   errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
   negativePrompt: typeof row.negative_prompt === 'string' ? row.negative_prompt : null,
   videoOptions: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : null,
+  posterUrl: videoStillFromOptions(row.options),
   ...(typeof row.publisher_id === 'string' && row.publisher_id ? { ownerId: row.publisher_id } : {}),
   seedanceDraftRole: seedanceDraftRole(row.seedance_draft_role),
   socialEligible: row.client_workspace_id === null && row.status === 'completed' && typeof row.publisher_id === 'string' && seedanceDraftRole(row.seedance_draft_role) !== 'preview',

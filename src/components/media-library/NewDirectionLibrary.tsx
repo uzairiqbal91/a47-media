@@ -34,6 +34,7 @@ import { SAVED_GRID_CLASS, StageGrid } from '@/components/creation/stage-header'
 import { StageSortSelect, StageViewToggle } from '@/components/creation/stage-header'
 import { formatAudioTime } from '@/components/creation/audio-player'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
+import { videoStillFromOptions } from '@/lib/ai/video-still'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 import { StageMesh } from '@/components/shell/stage-mesh'
@@ -150,7 +151,7 @@ function LibraryTile({ item, onOpen, download, onFavorite, paused, finishing, se
   return <MediaCard
     title={item.title}
     detail={[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}
-    posterSrc={item.type === 'image' ? item.mediaUrl : item.type === 'voice' ? '/studio/voice-cover.jpg' : item.posterUrl}
+    posterSrc={item.type === 'image' ? item.mediaUrl : item.type === 'voice' ? '/studio/voice-cover.jpg' : item.posterUrl || videoStillFromOptions(item.videoOptions)}
     videoSrc={item.type === 'video' && item.status === 'completed' ? item.mediaUrl : null}
     kind={item.type === 'voice' ? 'audio' : item.type}
     aspectRatio={1}

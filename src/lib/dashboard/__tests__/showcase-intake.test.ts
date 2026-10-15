@@ -171,6 +171,15 @@ describe('showcase intake', () => {
     expect(card?.type).toBe('video')
     expect(card?.previewSrc).toBe('https://cdn.example/our-video.mp4')
     expect(card?.posterSrc).toBe('https://cdn.example/our-still.png')
+    expect(publishedShowcaseCard({
+      id: 'row-missing-poster',
+      title: 'yernaz',
+      prompt: 'Original scene',
+      settings: { duration: 9, prefillDuration: 9, width: 1080, height: 1920, aspectRatio: '9:16', resolution: '1080p', generateAudio: true },
+      owned_poster_path: '',
+      owned_video_url: 'https://cdn.example/our-video.mp4',
+      source_published_at: '2026-09-09T00:00:00.000Z',
+    }, 2)?.posterSrc).toBe('')
     expect(card?.previewSrc).not.toContain('higgsfield')
     expect(showcaseStorageObjectPath(
       'https://example.supabase.co/storage/v1/object/public/ai_videos/user/clip-logo.mp4',

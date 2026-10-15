@@ -17,7 +17,7 @@ export interface MediaLibraryItem {
   musicLyricsLabel?: 'Lyrics' | 'Provided lyrics' | null
   key: string; id: string; type: MediaType; title: string; createdAt: string
   status: string; refunded: boolean; isFavorite: boolean; mediaUrl: string | null
-  /** Optional generation-owned preview image. Never populated from a third-party placeholder. */
+  /** Still from this generation's saved first frame or reference image. */
   posterUrl?: string | null
   durationSeconds: number | null; prompt: string | null; model: string | null
   provider?: string | null; queuePosition?: number | null; errorMessage?: string | null

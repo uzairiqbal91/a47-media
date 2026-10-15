@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  customerShowcasePoster,
   ownedShowcasePosterUrl,
   ownedShowcaseVideoUrl,
   preferredShowcaseVideoUrl,
@@ -21,6 +22,12 @@ describe('showcase playback targets', () => {
     expect(ownedShowcaseVideoUrl({ final_video_url: null, owned_video_url: SOURCE })).toBeNull()
     expect(ownedShowcasePosterUrl(POSTER)).toBe(POSTER)
     expect(ownedShowcasePosterUrl('/inspiration/posters/showcase-recipe.webp')).toBeNull()
+    const videoBucketPoster = 'https://example.supabase.co/storage/v1/object/public/ai_videos/showcase/row-poster.jpg'
+    expect(ownedShowcasePosterUrl(videoBucketPoster)).toBe(videoBucketPoster)
+    expect(ownedShowcasePosterUrl(VIDEO)).toBeNull()
+    expect(customerShowcasePoster(videoBucketPoster, 'https://signed.example/poster')).toBe('https://signed.example/poster')
+    expect(customerShowcasePoster(videoBucketPoster, null)).toBe('')
+    expect(customerShowcasePoster('/inspiration/posters/showcase-recipe.webp', null)).toBe('/inspiration/posters/showcase-recipe.webp')
   })
 
   it('prefers an H.264 copy over an HEVC original stored beside it', () => {
