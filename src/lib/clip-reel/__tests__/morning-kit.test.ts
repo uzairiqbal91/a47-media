@@ -22,3 +22,12 @@ describe('cleanFromBands', () => {
     expect(got.focus.y).toBe(700)
   })
 })
+
+describe('ENG-1322 — a wide clip is shown whole, a tall one fills', () => {
+  it('marks only a wide clip\'s clean area as content; the creator\'s own graphics are never cropped around', () => {
+    expect(cleanFromBands(1920, 1080, [], []).content).toEqual({ x: 0, y: 0, width: 1920, height: 1080 })
+    expect(cleanFromBands(1080, 1920, [], [])).not.toHaveProperty('content')
+    expect(cleanFromBands(1080, 1920, [{ kind: 'graphic', top: 0.85, bottom: 0.95 }], []).clean.height).toBe(1920)
+    expect(cleanFromBands(1080, 1920, [{ kind: 'captions', top: 0.85, bottom: 0.95 }], []).clean.height).toBeLessThan(1920)
+  })
+})

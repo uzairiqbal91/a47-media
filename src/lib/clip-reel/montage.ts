@@ -13,6 +13,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
+import { blurGroundSteps } from './blur-ground'
 import { patchSteps, shiftBands, type ClutterPatch } from './clean-copy'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { ClutterItem } from './reel-watch'
@@ -161,9 +162,13 @@ export function montageFilter(clips: ReadonlyArray<Pick<MontageClip, 'width' | '
     const blurred = patchSteps(`[${i}:v]`, clip.patches ?? [], cuts[i]?.start ?? 0, `m${i}p`)
     const lead = blurred.steps.length ? `${blurred.steps.join(';')};${blurred.out}` : `[${i}:v]`
     const crop = clip.crop ? `crop=iw:trunc(ih*${(1 - clip.crop.top - clip.crop.bottom).toFixed(4)}/2)*2:0:trunc(ih*${clip.crop.top.toFixed(4)}/2)*2,` : ''
-    const fit = placeOnCanvas(clip, canvas).fill
-      ? `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`
-      : `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black`
+    const audio = `[${i}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
+    if (!placeOnCanvas(clip, canvas).fill) {
+      // ENG-1322 — a clip that would not fill the canvas sits whole on a blurred copy of itself (was black bars).
+      const ground = blurGroundSteps(`[mc${i}]`, W, H, `mg${i}`, `[mo${i}]`)
+      return [`${lead}${crop}null[mc${i}]`, ...ground, `[mo${i}]setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`, audio].join(';')
+    }
+    const fit = `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`
     return `${lead}${crop}${fit},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}];[${i}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
   })
   const inputs = clips.map((_, i) => `[v${i}][a${i}]`).join('')

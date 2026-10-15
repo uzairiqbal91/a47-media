@@ -139,13 +139,17 @@ describe('buildBrandReelArgs — the window, not the first N seconds (ENG-1035)'
     expect(args.slice(input - 5, input + 1)).toEqual(['-ss', '42.500', '-t', '21.000', '-i', 'in.mp4'])
   })
 
-  it('a portrait clip fills and crops to 1080×1920; a landscape clip is scaled into its box on the brand colour', () => {
+  it('a portrait clip fills and crops to 1080×1920; a landscape clip is scaled into its box on a blurred copy of itself (ENG-1322)', () => {
     const full = buildBrandReelArgs({ ...base, layout: portrait, startSeconds: 0, durationSeconds: 20 }).join(' ')
     expect(full).toContain('scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920')
     const box = buildBrandReelArgs({ ...base, layout: landscape, startSeconds: 0, durationSeconds: 20 }).join(' ')
     expect(box).toContain(`scale=${landscape.video.width}:${landscape.video.height}`)
     expect(box).toContain(`overlay=${landscape.video.x}:${landscape.video.y}`)
-    expect(box).toContain('color=c=0x14213d:s=1080x1920')
+    expect(box).not.toContain('color=c=0x14213d')
+    expect(box).toContain('[0:v]fps=30,split[src][gsrc]')
+    // Straight to a small copy, blurred there, then scaled up (never a full-size upscale first).
+    expect(box).toMatch(/\[gsrc\]scale=136:240:force_original_aspect_ratio=increase,crop=136:240,gblur=sigma=6.*scale=1080:1920,setsar=1\[ground\]/)
+    expect(box).toContain(`[ground][clip]overlay=${landscape.video.x}:${landscape.video.y}`)
   })
 
   it('a long window gets the lower bitrate ceiling so 60 s stays under the 45 MB limit', () => {
@@ -172,7 +176,8 @@ describe('ENG-1175 — a learned style: a headline for the first seconds, an end
     expect(full).toContain("[base][1:v]overlay=0:0:eof_action=repeat:format=auto:enable='lt(t,3.000)'[withHeadline]")
     expect(full).toContain("[withHeadline][2:v]overlay=0:0:eof_action=repeat:format=auto:enable='gte(t,3.000)'[v]")
     const box = buildBrandReelArgs({ ...base, layout: landscape, afterOverlay: { path: 'after.png', fromSeconds: 3 } }).join(' ')
-    expect(box).toContain('[withHeadline][3:v]overlay')
+    // ENG-1322 — the boxed layout no longer adds a colour input: the after-layer is input 2 there too.
+    expect(box).toContain('[withHeadline][2:v]overlay')
   })
 
   it('an end card is joined after the clip, silent, and the reel runs that much longer', () => {

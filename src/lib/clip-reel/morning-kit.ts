@@ -64,7 +64,7 @@ export function cleanFromBands(
   height: number,
   clutter: readonly (Pick<ClutterItem, 'top' | 'bottom'> & { kind?: ClutterItem['kind'] })[],
   keepClear: readonly KeepClearBand[],
-): Pick<KitVideoClip, 'clean' | 'focus'> {
+): Pick<KitVideoClip, 'clean' | 'focus' | 'content'> {
   let top = 0
   let bottom = 1
   for (const band of clutter) {
@@ -80,5 +80,9 @@ export function cleanFromBands(
   const clean = { x: 0, y, width, height: Math.round(bottom * height) - y }
   const face = keepClear.find((band) => band.kind === 'face' && band.bottom > band.top)
   const fy = face ? ((face.top + face.bottom) / 2) * height : clean.y + clean.height * 0.45
-  return { clean, focus: { x: Math.round(width / 2), y: Math.round(Math.min(clean.y + clean.height, Math.max(clean.y, fy))) } }
+  // ENG-1322 (Andre, 15 Oct) — a WIDE clip is shown whole: a box that cannot hold it (a tall reel)
+  // shows it on a blurred copy instead of cutting its sides. A tall clip fills its box as before
+  // (review of #1727: marking it whole put blurred sides on every phone video).
+  const focus = { x: Math.round(width / 2), y: Math.round(Math.min(clean.y + clean.height, Math.max(clean.y, fy))) }
+  return clean.width > clean.height ? { clean, focus, content: clean } : { clean, focus }
 }

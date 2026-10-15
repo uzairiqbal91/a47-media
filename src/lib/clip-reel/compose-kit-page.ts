@@ -14,6 +14,7 @@ import { promisify } from 'node:util'
 
 import sharp from 'sharp'
 
+import { blurGroundSteps } from './blur-ground'
 import { BITRATE_CEILING, LONG_WINDOW_SECONDS } from './compose-brand-reel'
 import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { ReelBrandColors } from './render-brand-reel-overlay'
@@ -127,13 +128,10 @@ export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'pat
     steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
     return steps
   }
-  // The ground: the same picture filling the box, shrunk, blurred and dimmed a little, then the picture whole on top.
-  const smallW = Math.max(2, Math.round(box.width / 8) * 2)
-  const smallH = Math.max(2, Math.round(box.height / 8) * 2)
-  steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},setsar=1,split[s${i}f][s${i}g]`)
-  steps.push(`[s${i}g]scale=${box.width}:${box.height}:force_original_aspect_ratio=increase,crop=${box.width}:${box.height},scale=${smallW}:${smallH},gblur=sigma=6,eq=brightness=-0.06,scale=${box.width}:${box.height}[s${i}bg]`)
-  steps.push(`[s${i}f]scale=${box.width}:${box.height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos[s${i}fg]`)
-  steps.push(`[s${i}bg][s${i}fg]overlay=(W-w)/2:(H-h)/2,${tail}`)
+  // The ground: the same picture filling the box, blurred and dimmed a little, then the picture whole on top.
+  steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},setsar=1[s${i}c]`)
+  steps.push(...blurGroundSteps(`[s${i}c]`, box.width, box.height, `s${i}`, `[s${i}o]`))
+  steps.push(`[s${i}o]${tail}`)
   return steps
 }
 

@@ -211,9 +211,9 @@ describe('ENG-1322 — fill the box only when it holds what matters; otherwise t
     expect(steps).toMatch(/\[0:v\]split\[s0p0a\]\[s0p0b\]/)
     expect(steps).toMatch(/crop=280:100:1600:940,gblur=sigma=25/)
     expect(steps).toMatch(/overlay=1600:940\[s0p0\]/)
-    expect(steps).toMatch(/force_original_aspect_ratio=increase,crop=940:560,.*gblur/)
+    expect(steps).toMatch(/scale=236:140:force_original_aspect_ratio=increase,crop=236:140,gblur/)
     expect(steps).toMatch(/force_original_aspect_ratio=decrease:force_divisible_by=2/)
-    expect(steps).toMatch(/overlay=\(W-w\)\/2:\(H-h\)\/2,setsar=1,.*\[v0\]$/)
+    expect(steps).toMatch(/overlay=\(W-w\)\/2:\(H-h\)\/2\[s0o\];\[s0o\]setsar=1,.*\[v0\]$/)
     // A fill is the old crop-and-scale.
     expect(segmentVideoFilter({ crop: { x: 2, y: 4, width: 100, height: 60 } }, 1, { width: 940, height: 560 })).toEqual([expect.stringMatching(/^\[1:v\]crop=100:60:2:4,scale=940:560:flags=lanczos,setsar=1/)])
   })

@@ -55,7 +55,9 @@ describe('the cards', () => {
     expect(graph).toContain('[c1][4:v]overlay=0:0:shortest=1')
     expect(graph).toContain('[c2][6:v]overlay=0:0:shortest=1')
     expect(graph).toContain('crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2')
-    expect(graph).toContain('pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x101820')
+    // ENG-1322 — a wide clip sits whole on a blurred copy of itself (was the brand's ground colour).
+    expect(graph).toContain('[rg1bg][rg1fg]overlay=(W-w)/2:(H-h)/2[ro1];[ro1]setsar=1')
+    expect(graph).not.toContain('pad=')
     expect(graph.endsWith('[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[v][a]')).toBe(true)
   })
 })

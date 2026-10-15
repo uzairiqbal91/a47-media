@@ -73,7 +73,10 @@ describe('montageFilter', () => {
   it('crops a cluttered clip, fits each to the canvas, and joins pictures and sound', () => {
     const filter = montageFilter([portrait, { ...landscape, crop: { top: 0.1, bottom: 0 } }], { width: 1080, height: 1920 })
     expect(filter).toContain('[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920')
-    expect(filter).toContain('[1:v]crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2,scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920')
+    // ENG-1322 — a clip that does not fill the canvas sits whole on a blurred copy of itself (was black bars).
+    expect(filter).toContain('[1:v]crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2,null[mc1];[mc1]split[mg1f][mg1g]')
+    expect(filter).toContain('[mg1bg][mg1fg]overlay=(W-w)/2:(H-h)/2[mo1]')
+    expect(filter).not.toContain('pad=')
     expect(filter).toContain('[1:a]aresample=48000')
     expect(filter.endsWith('[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]')).toBe(true)
   })

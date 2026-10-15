@@ -39,7 +39,9 @@ describe('the frames and the reply', () => {
     expect(prompt).toMatch(/tight to it/)
     // ENG-1322 (Andre, 15 Oct) — only what someone else put on top; the creator's own text is not listed.
     expect(prompt).toMatch(/ONLY marks someone OTHER than the video's creator/)
-    expect(prompt).toMatch(/creator's own titles, captions, name banners, graphics/)
+    expect(prompt).toMatch(/produced video's own titles, name banners, lower thirds, graphics/)
+    // A social-post caption block counts whoever posted it (live check, 15 Oct: a news account's caption over a UAE clip).
+    expect(prompt).toMatch(/WHOEVER posted it/)
     expect(prompt).toMatch(/When unsure, do not list it/)
     expect(overlayCheckPrompt(null)).not.toMatch(/NOT @/)
   })

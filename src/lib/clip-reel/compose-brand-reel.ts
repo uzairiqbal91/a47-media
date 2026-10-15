@@ -70,7 +70,6 @@ export function buildBrandReelArgs(params: BrandReelArgsParams): string[] {
   const start = Math.max(0, params.startSeconds)
   const duration = params.durationSeconds
   const toneMap = toneMapSteps(params.hdr ?? null)
-  const ground = `0x${params.groundHex.replace('#', '')}`
   const W = REEL_FRAME.width
   const H = REEL_FRAME.height
 
@@ -83,16 +82,24 @@ export function buildBrandReelArgs(params: BrandReelArgsParams): string[] {
   if (layout.mode === 'full') {
     steps.push(`[0:v]fps=${OUTPUT_FPS},scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}${toneMap.length ? `,${toneMap.join(',')}` : ''},setsar=1[base]`)
   } else {
-    inputs.push('-f', 'lavfi', '-t', duration.toFixed(3), '-i', `color=c=${ground}:s=${W}x${H}:r=${OUTPUT_FPS}`)
     const v = layout.video
+    // ENG-1322 (Andre, 15 Oct) — the clip whole, on a blurred, zoomed, slightly dimmed copy of itself
+    // filling the frame (was the brand's flat ground colour). Blurred small, then scaled up: cheap.
+    const smallW = Math.round(W / 16) * 2
+    const smallH = Math.round(H / 16) * 2
+    // Split first, and tone-map each copy after it is scaled down (review of #1727: an HDR 4K clip
+    // tone-mapped at full size took 99 s for 10 s of reel).
+    const tone = toneMap.length ? `,${toneMap.join(',')}` : ''
     steps.push(
-      `[0:v]fps=${OUTPUT_FPS},scale=${v.width}:${v.height}${toneMap.length ? `,${toneMap.join(',')}` : ''},setsar=1[clip]`,
+      `[0:v]fps=${OUTPUT_FPS},split[src][gsrc]`,
+      `[gsrc]scale=${smallW}:${smallH}:force_original_aspect_ratio=increase,crop=${smallW}:${smallH}${tone},gblur=sigma=6,eq=brightness=-0.06,scale=${W}:${H},setsar=1[ground]`,
+      `[src]scale=${v.width}:${v.height}${tone},setsar=1[clip]`,
       // yuv444 for this overlay: in yuv420 ffmpeg rounds an odd x/y down, leaving a 1 px seam inside
       // template 3's frame and pushing a full-width clip a pixel past the safe edge.
-      `[2:v][clip]overlay=${v.x}:${v.y}:shortest=1:format=yuv444[base]`,
+      `[ground][clip]overlay=${v.x}:${v.y}:shortest=1:format=yuv444[base]`,
     )
   }
-  let nextInput = layout.mode === 'full' ? 2 : 3
+  let nextInput = 2
   const subs = params.subtitles ?? null
   const layered = subs ? 'branded' : 'v'
   const after = params.afterOverlay && params.afterOverlay.fromSeconds > 0 && params.afterOverlay.fromSeconds < duration ? params.afterOverlay : null
