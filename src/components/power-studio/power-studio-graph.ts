@@ -3,7 +3,7 @@ import type { Node } from '@xyflow/react'
 /** Port kinds for typed Power Studio wires (B1+). */
 export type PortKind = 'text' | 'image' | 'video'
 
-export type PowerNodeKind = 'prompt' | 'uploadImage' | 'uploadVideo' | 'imageGen' | 'videoGen'
+export type PowerNodeKind = 'prompt' | 'uploadImage' | 'uploadVideo' | 'imageGen' | 'videoGen' | 'upscale'
 
 export type PowerNodeStatus = 'idle' | 'running' | 'done' | 'error'
 
@@ -132,6 +132,7 @@ export const POWER_NODE_KIND_LABEL: Record<PowerNodeKind, string> = {
   uploadVideo: 'Upload video',
   imageGen: 'Image gen',
   videoGen: 'Video gen',
+  upscale: 'Topaz',
 }
 
 /** Output port kind produced by each node type. */
@@ -141,6 +142,7 @@ export const NODE_OUTPUT_KIND: Record<PowerNodeKind, PortKind> = {
   uploadVideo: 'video',
   imageGen: 'image',
   videoGen: 'video',
+  upscale: 'video',
 }
 
 /** Input ports accepted by each node type (media kinds; text is always separate). */
@@ -150,6 +152,7 @@ export const NODE_INPUT_KINDS: Record<PowerNodeKind, PortKind[]> = {
   uploadVideo: [],
   imageGen: ['text', 'image'],
   videoGen: ['text', 'image', 'video'],
+  upscale: ['video'],
 }
 
 const REFERENCE_HANDLE_RE = /^ref-(\d+)$/

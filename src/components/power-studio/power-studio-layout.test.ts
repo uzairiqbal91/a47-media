@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findOpenSpot, resolveBlockOverlaps, settleNewBlocks } from './power-studio-layout'
+import { findOpenSpot, findSpotNear, resolveBlockOverlaps, settleNewBlocks, spotBeside } from './power-studio-layout'
 
 const box = (id: string, x: number, y: number, w = 256, h = 330) => ({
   id,
@@ -73,5 +73,32 @@ describe('settleNewBlocks', () => {
     const { moves, settled } = settleNewBlocks([box('old', 0, 0), box('new', 400, 0)], new Set(['new']))
     expect(settled).toEqual(['new'])
     expect(moves.size).toBe(0)
+  })
+})
+
+describe('spotBeside', () => {
+  it('starts a new block to the right of the selected one, level with its top, on the grid', () => {
+    expect(spotBeside(box('video', 100, 205, 288))).toEqual({ x: 480, y: 200 })
+  })
+
+  it('moves down past a block already on that spot', () => {
+    const taken = box('taken', 480, 200)
+    expect(findOpenSpot([taken], spotBeside(box('video', 100, 200, 288)))).toEqual({ x: 480, y: 580 })
+  })
+})
+
+describe('findSpotNear', () => {
+  it('keeps the wanted spot when it is open', () => {
+    expect(findSpotNear([], { x: 480, y: 200 }, { width: 256, height: 330 })).toEqual({ x: 480, y: 200 })
+  })
+
+  it('moves one column right rather than below a tall stack', () => {
+    const stack = [box('a', 480, 200, 256, 600), box('b', 480, 840, 256, 600)]
+    expect(findSpotNear(stack, { x: 480, y: 200 }, { width: 256, height: 330 })).toEqual({ x: 820, y: 200 })
+  })
+
+  it('still slides down a little when that is closer than a new column', () => {
+    const short = [box('a', 480, 200, 256, 60)]
+    expect(findSpotNear(short, { x: 480, y: 200 }, { width: 256, height: 330 })).toEqual({ x: 480, y: 300 })
   })
 })

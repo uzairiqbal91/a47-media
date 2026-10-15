@@ -18,7 +18,9 @@ import {
   Handle,
   Position,
   ReactFlow,
+  ViewportPortal,
   useNodesInitialized,
+  useViewport,
   useReactFlow,
   useUpdateNodeInternals,
   useEdges,
@@ -146,9 +148,12 @@ import {
   GRID_STEP,
   UNMEASURED_BLOCK,
   findOpenSpot,
+  findSpotNear,
   resolveBlockOverlaps,
   settleNewBlocks,
+  spotBeside,
 } from './power-studio-layout'
+import { alignToGuides, type Guide } from './power-studio-guides'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { readsAsSeedanceEdit } from '@/lib/power-studio/video-extend'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
@@ -163,6 +168,7 @@ import { GenjutsuStyleGrid } from '@/components/ai-videos/GenjutsuStyleGrid'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
+import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
@@ -188,6 +194,7 @@ const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
   uploadVideo: 256,
   imageGen: 288,
   videoGen: 288,
+  upscale: 256,
 }
 
 const NODE_WIDTH: Record<PowerNodeKind, string> = {
@@ -196,6 +203,7 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
   uploadVideo: 'w-64',
   imageGen: 'w-72',
   videoGen: 'w-72',
+  upscale: 'w-64',
 }
 
 const fieldClass =
@@ -881,6 +889,7 @@ function UploadVideoWell({
 }
 
 function providerForNode(data: PowerNodeData): string | null {
+  if (data.kind === 'upscale') return 'topaz'
   if (data.modelId && data.modelId in AI_IMAGE_MODELS) {
     return AI_IMAGE_MODELS[data.modelId as ImageModelId].provider
   }
@@ -912,6 +921,7 @@ const BLOCK_KIND_LABEL: Record<PowerNodeKind, string> = {
   uploadVideo: 'Clip block',
   imageGen: 'Image block',
   videoGen: 'Video block',
+  upscale: 'Topaz block',
 }
 
 const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
@@ -1039,7 +1049,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     : null
   const provider = providerForNode(data)
   const mediaKind =
-    data.kind === 'videoGen' || data.kind === 'uploadVideo'
+    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale'
       ? 'video'
       : data.kind === 'prompt'
         ? null
@@ -1246,6 +1256,30 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             uploadError={data.uploadError}
             onFile={file => void applyLocalMediaFile(file)}
           />
+        ) : data.kind === 'upscale' ? (
+          <>
+            {/* Same square well as a video block: empty, then the wait screen, then the clip. */}
+            {runBusy ? (
+              <GenerationWait kind="video" startedAt={data.runStartedAt} />
+            ) : (
+              <MediaWell
+                kind="video"
+                url={data.previewUrl}
+                versions={data.outputVersions}
+                runs={data.outputRuns}
+                activeRunId={data.activeOutputRunId}
+                onSelectRun={runId => {
+                  const next = selectOutputRunPatch(data.outputRuns, runId)
+                  if (next) patchNode(id, next)
+                }}
+              />
+            )}
+            <UpscaleBlockControls
+              data={data}
+              source={upscaleSourceForNode(id, flowNodes, edges)}
+              onPatch={partial => patchNode(id, partial)}
+            />
+          </>
         ) : data.runProblem || showPromptPlaceholder ? (
           <div
             className="mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center"
@@ -1395,6 +1429,7 @@ const nodeTypes = {
   uploadVideo: NodeFace,
   imageGen: NodeFace,
   videoGen: NodeFace,
+  upscale: NodeFace,
 }
 
 let nodeSeq = 0
@@ -2326,16 +2361,56 @@ function TidyOverlapsOnce({
   return null
 }
 
+/** Alignment guides while a block is dragged, drawn in canvas coordinates; 1px at any zoom. */
+function AlignmentGuides({ guides }: { guides: Guide[] }) {
+  const { zoom } = useViewport()
+  if (guides.length === 0) return null
+  const thin = 1 / zoom
+  return (
+    <ViewportPortal>
+      {guides.map(guide => (
+        <div key={guide.axis} className="pointer-events-none absolute left-0 top-0" aria-hidden>
+          <div
+            className="absolute bg-stage-accent"
+            style={
+              guide.axis === 'x'
+                ? { left: guide.at - thin / 2, top: guide.from, width: thin, height: guide.to - guide.from }
+                : { top: guide.at - thin / 2, left: guide.from, height: thin, width: guide.to - guide.from }
+            }
+          />
+          <span
+            className="absolute whitespace-nowrap rounded-sm bg-stage-accent px-1 text-stage-foreground"
+            style={{
+              fontSize: 11 / zoom,
+              left: guide.axis === 'x' ? guide.at + 4 / zoom : guide.from,
+              top: guide.axis === 'x' ? guide.from : guide.at - 18 / zoom,
+            }}
+          >
+            {guide.label}
+          </span>
+        </div>
+      ))}
+    </ViewportPortal>
+  )
+}
+
+type FlowApi = {
+  screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
+  centreOn: (p: { x: number; y: number }) => void
+}
+
 function FlowPositionCapture({
   flowApiRef,
 }: {
-  flowApiRef: MutableRefObject<{
-    screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
-  } | null>
+  flowApiRef: MutableRefObject<FlowApi | null>
 }) {
   const api = useReactFlow()
   useEffect(() => {
-    flowApiRef.current = { screenToFlowPosition: point => api.screenToFlowPosition(point) }
+    flowApiRef.current = {
+      screenToFlowPosition: point => api.screenToFlowPosition(point),
+      // Pan without changing the zoom the user picked.
+      centreOn: point => void api.setCenter?.(point.x, point.y, { zoom: api.getZoom?.() ?? 1, duration: 300 }),
+    }
   }, [api, flowApiRef])
   return null
 }
@@ -2415,9 +2490,7 @@ export function PowerStudioCanvas({
   } | null>(null)
   const clipboardRef = useRef<PowerStudioClipboard | null>(null)
   const videoRunLockRef = useRef(new Set<string>())
-  const flowApiRef = useRef<{
-    screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
-  } | null>(null)
+  const flowApiRef = useRef<FlowApi | null>(null)
   const paneRef = useRef<HTMLDivElement>(null)
   /** React Flow fires a pane click after connect-end; keep the add menu open. */
   const ignoreNextPaneClickRef = useRef(false)
@@ -2456,9 +2529,32 @@ export function PowerStudioCanvas({
     return selectedId ? [selectedId] : []
   }, [nodes, selectedId])
 
+  const [guides, setGuides] = useState<Guide[]>([])
   const onNodesChange = useCallback((changes: NodeChange<PowerStudioNode>[]) => {
+    const moves = changes.filter(change => change.type === 'position')
+    const drag = moves.length === 1 && moves[0]?.type === 'position' && moves[0].dragging ? moves[0] : null
+    const node = drag?.position ? nodes.find(item => item.id === drag.id) : undefined
+    // One block at a time; a multi-block drag keeps the plain grid snap.
+    if (drag?.position && node?.measured?.width && node.measured.height) {
+      const others = nodes.flatMap(other =>
+        other.id !== node.id && other.measured?.width && other.measured.height
+          ? [{ x: other.position.x, y: other.position.y, w: other.measured.width, h: other.measured.height }]
+          : [],
+      )
+      const aligned = alignToGuides(
+        { ...drag.position, w: node.measured.width, h: node.measured.height },
+        others,
+      )
+      setGuides(aligned.guides)
+      const snapped = changes.map(change =>
+        change === drag ? { ...drag, position: { x: aligned.x, y: aligned.y } } : change,
+      )
+      setNodes(prev => applyNodeChanges(snapped, prev))
+      return
+    }
+    if (moves.length > 0) setGuides([])
     setNodes(prev => applyNodeChanges(changes, prev))
-  }, [])
+  }, [nodes])
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {
     setEdges(prev => applyEdgeChanges(changes, prev))
@@ -2598,7 +2694,7 @@ export function PowerStudioCanvas({
     } else if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
       data.options = { quality: 'medium', size: '1:1' }
     }
-    const spot = findOpenSpot(nodes, position, { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] })
+    const spot = findSpotNear(nodes, position, { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] })
     return { id, type: entry.boxKind, position: spot, data, selected: true }
   }
 
@@ -2607,13 +2703,31 @@ export function PowerStudioCanvas({
     setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
   }
 
+  /** The part of the board on screen, in board coordinates; null before the canvas has a size. */
+  function visibleBoardRect(): { x: number; y: number; width: number; height: number } | null {
+    const bounds = paneRef.current?.getBoundingClientRect()
+    const api = flowApiRef.current
+    if (!bounds || !api || bounds.width === 0 || bounds.height === 0) return null
+    const topLeft = api.screenToFlowPosition({ x: bounds.left, y: bounds.top })
+    const bottomRight = api.screenToFlowPosition({ x: bounds.right, y: bounds.bottom })
+    return { x: topLeft.x, y: topLeft.y, width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y }
+  }
+
   function addCatalogEntry(entry: CatalogEntry, position?: { x: number; y: number }) {
+    const size = { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] }
+    const view = visibleBoardRect()
+    // Beside the block you're working on, so the wire is short; with nothing selected, in the middle
+    // of what you're looking at; with no canvas size yet, below the board.
+    const beside = nodes.find(node => node.id === selectedId)
     const slot = Math.max(0, nodes.length - INITIAL_NODES.length)
     const bottom = nodes.reduce((max, node) => Math.max(max, node.position.y), 0)
-    const pos = position ?? {
-      x: 40 + (slot % 4) * 240,
-      y: Math.max(360, bottom + 200),
-    }
+    const pos =
+      position ??
+      (beside
+        ? spotBeside(beside)
+        : view
+          ? { x: view.x + (view.width - size.width) / 2, y: view.y + (view.height - size.height) / 2 }
+          : { x: 40 + (slot % 4) * 240, y: Math.max(360, bottom + 200) })
     const node = createNodeFromEntry(
       entry,
       pos,
@@ -2625,6 +2739,16 @@ export function PowerStudioCanvas({
     }
     placeNewNode(node)
     setSelectedId(node.id)
+    // If open space was only found off screen, bring the new block into view.
+    const onScreen =
+      view != null &&
+      node.position.x >= view.x &&
+      node.position.y >= view.y &&
+      node.position.x + size.width <= view.x + view.width &&
+      node.position.y + size.height <= view.y + view.height
+    if (view && !onScreen) {
+      flowApiRef.current?.centreOn({ x: node.position.x + size.width / 2, y: node.position.y + size.height / 2 })
+    }
   }
 
   /**
@@ -3435,6 +3559,7 @@ export function PowerStudioCanvas({
                       style={STAGE_CONTROLS_STYLE}
                     />
                     <FlowPositionCapture flowApiRef={flowApiRef} />
+                    <AlignmentGuides guides={guides} />
                     <TidyOverlapsOnce onMove={moveBlocks} />
                   </ReactFlow>
                 </openPortMenuContext.Provider>
@@ -3503,7 +3628,7 @@ export function PowerStudioCanvas({
             {(() => {
               const takes = takesForNode(selected.data)
               if (takes.length === 0) return null
-              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' ? 'video' : 'image'
+              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' ? 'video' : 'image'
               return (
                 <div className="grid gap-2" aria-label="Takes">
                   <p className="text-sm text-muted-foreground">Takes</p>
@@ -3700,6 +3825,13 @@ export function PowerStudioCanvas({
                   ))}
                 </select>
               </label>
+            ) : null}
+            {selected.data.kind === 'upscale' ? (
+              <UpscaleInspectorFields
+                data={selected.data}
+                fieldClassName={fieldClass}
+                onPatch={partial => patchNode(selected.id, partial)}
+              />
             ) : null}
             {selected.data.kind === 'videoGen' && videoBlockShowsCamera(selected.data.modelId) ? (
               <CameraMoveField

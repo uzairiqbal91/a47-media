@@ -24,6 +24,7 @@ export const LIVE_VENDOR_ENV_KEYS = [
   'ILMU_API_KEY',
   'KLING_API_KEY',
   'OPENROUTER_API_KEY',
+  'TOPAZ_API_KEY',
 ] as const
 
 const LIVE_VENDOR_BRANCHES = new Set(['staging', 'main'])

@@ -35,6 +35,7 @@ import { videoModelDisplay } from "@/lib/ai/ai-video-models";
 import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
 import { formatUsageDollars } from "@/lib/usage/prices";
 import { UsageCostHint } from "@/components/usage/UsageCostHint";
+import { UpscaleVideoPanel, videoUpscaleUiEnabled } from "@/components/video-upscale/UpscaleVideoPanel";
 import { referenceVideoHoldSeconds, referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
@@ -558,6 +559,12 @@ export function VideoPreviewDialog({
     && Boolean(item.mediaUrl)
     && seedanceDraftPromoteOpen(item.createdAt)
 
+  // ENG-1250 — any finished AI video of the caller's (the server checks ownership and length).
+  const canUpscale = videoUpscaleUiEnabled()
+    && item.type === "video"
+    && item.status === "completed"
+    && Boolean(item.mediaUrl)
+
   const promote = async () => {
     if (promoting) return
     setPromoting(true)
@@ -796,6 +803,13 @@ export function VideoPreviewDialog({
           </p>
           <UsageCostHint cents={promoteCredits} className="mt-1 text-center" />
         </div>
+      )}
+      {canUpscale && (
+        <UpscaleVideoPanel
+          source={{ generationId: item.id }}
+          onFinished={onPromoted}
+          className={cn((item.mediaUrl || canPromote) && "mt-2")}
+        />
       )}
       {completed && (
         <div className={cn((item.mediaUrl || canPromote) && "mt-2")}>
@@ -1137,6 +1151,12 @@ export function VideoPreviewDialog({
         secondaryActions={ndSecondary}
         details={
           <>
+            {canUpscale && (
+              <UpscaleVideoPanel
+                source={{ generationId: item.id }}
+                onFinished={onPromoted}
+              />
+            )}
             {canPromote && (
               <div className="-mt-3 text-center">
                 <p className="type-caption text-stage-muted">

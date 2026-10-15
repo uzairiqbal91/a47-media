@@ -266,7 +266,7 @@ export async function hydrateNodePreviews(
     const missing = idsNeedingPlayback(node, signedByOriginal).filter(id => !pending.has(id))
     if (node.data.kind === 'imageGen') {
       for (const id of missing) imageIds.add(id)
-    } else if (node.data.kind === 'videoGen') {
+    } else if (node.data.kind === 'videoGen' || node.data.kind === 'upscale') {
       for (const id of missing) videoIds.add(id)
     }
   }
@@ -294,7 +294,7 @@ export async function hydrateNodePreviews(
 
   return resigned.map(node => {
     if (node.data.kind === 'imageGen') return applyGenerationPlayback(node, imageById)
-    if (node.data.kind === 'videoGen') return applyGenerationPlayback(node, videoById)
+    if (node.data.kind === 'videoGen' || node.data.kind === 'upscale') return applyGenerationPlayback(node, videoById)
     return node
   })
 }

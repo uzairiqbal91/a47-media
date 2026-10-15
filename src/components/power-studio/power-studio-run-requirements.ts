@@ -155,6 +155,13 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
         summary: ['Add a clip with “Add video”.', 'Output: video for Seedance refs or Motion Control.'],
         canAddReferenceSlot: false,
       }
+    case 'upscale':
+      return {
+        inputs: [VIDEO],
+        output: 'video',
+        summary: ['Wire in a video, then pick 1080p or 4K on the block.', 'Output: the sharper video, also saved to your library.'],
+        canAddReferenceSlot: false,
+      }
     case 'imageGen':
       return imageGenRequirements(data)
     case 'videoGen':

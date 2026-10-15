@@ -135,6 +135,16 @@ const TOOL_ENTRIES: CatalogEntry[] = [
   },
 ]
 
+/** ENG-1250 — Topaz upscale. Wire a video in, pick a model and size in the Inspector; outputs the sharper copy. */
+const UPSCALE_ENTRY: CatalogEntry = {
+  id: 'tool-upscale',
+  category: 'tools',
+  boxKind: 'upscale',
+  title: POWER_NODE_KIND_LABEL.upscale,
+  subtitle: 'Upscale a video to 1080p or 4K',
+  provider: 'Topaz',
+}
+
 /** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
 const CONSISTENT_ENTRIES: CatalogEntry[] = [
   {
@@ -254,7 +264,11 @@ export function getPowerStudioCatalog(): CatalogEntry[] {
   if (!cachedCatalog) {
     const videos = videoEntries()
     const seedanceReference = videos.find(entry => entry.id === SEEDANCE_25_REFERENCE_CATALOG_ID)
-    const tools = seedanceReference ? [...TOOL_ENTRIES, cyberCastingEntry(seedanceReference)] : TOOL_ENTRIES
+    const tools = [
+      ...TOOL_ENTRIES,
+      ...(seedanceReference ? [cyberCastingEntry(seedanceReference)] : []),
+      ...(process.env.NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED === 'true' ? [UPSCALE_ENTRY] : []),
+    ]
     cachedCatalog = [...tools, ...CONSISTENT_ENTRIES, ...imageEntries(), ...videos].map(entry => ({
       ...entry,
       card: CATALOG_CARD_COPY[entry.id],

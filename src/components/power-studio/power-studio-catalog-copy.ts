@@ -57,6 +57,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
       'A short casting clip of your character turning to the camera, made on Seedance 2.5. Wire in the character picture, check the clip, then wire it into your final video as a reference.',
     limits: 'Use it when the same person appears in more than one shot or video. Priced like any Seedance 2.5 clip.',
   },
+  'tool-upscale': {
+    hint: 'Upscale with Proteus, Starlight or Astra',
+    sentence: 'Wire in a video and get a sharper 1080p or 4K copy from Topaz. Proteus sharpens, Starlight rebuilds detail, Astra adds new detail. It also lands in your library.',
+    limits: 'Videos up to 60 seconds. You see the price before it starts.',
+  },
 
   'image-seedream': {
     hint: 'Quick, many references',

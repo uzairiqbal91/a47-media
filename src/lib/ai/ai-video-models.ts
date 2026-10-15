@@ -1598,6 +1598,8 @@ export const MODEL_LABELS: Record<string, string> = {
   ...Object.fromEntries(Object.entries(AI_VIDEO_MODELS).map(([id, m]) => [id, m.label])),
   // Legacy model IDs that may appear in historical rows but no longer exist in AI_VIDEO_MODELS
   'wan-2-6-t2v': 'Wan 2.6',
+  // ENG-1250 — an upscaled copy (Topaz Proteus). Not a generation model; never offered in the picker.
+  'topaz-proteus': 'Topaz upscale',
 }
 
 export type VideoModelDisplay =

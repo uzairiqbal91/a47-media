@@ -11,6 +11,7 @@ export type ProjectPreviewNodeKind =
   | 'uploadVideo'
   | 'imageGen'
   | 'videoGen'
+  | 'upscale'
   | 'unknown'
 
 export type ProjectPreviewNode = {
@@ -45,6 +46,7 @@ const KINDS = new Set<ProjectPreviewNodeKind>([
   'uploadVideo',
   'imageGen',
   'videoGen',
+  'upscale',
 ])
 
 function isHttpUrl(value: unknown): value is string {
@@ -53,7 +55,7 @@ function isHttpUrl(value: unknown): value is string {
 
 function previewKindFor(kind: ProjectPreviewNodeKind, url: string | null): 'image' | 'video' | null {
   if (!url) return null
-  if (kind === 'videoGen' || kind === 'uploadVideo') return 'video'
+  if (kind === 'videoGen' || kind === 'uploadVideo' || kind === 'upscale') return 'video'
   const path = (url.split('?')[0] ?? url).toLowerCase()
   if (/\.(mp4|mov|webm|m4v)$/.test(path)) return 'video'
   return 'image'

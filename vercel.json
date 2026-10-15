@@ -37,6 +37,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/video-upscales",
+      "schedule": "*/2 * * * *"
+    },
+    {
       "path": "/api/cron/image-layer-decompositions",
       "schedule": "* * * * *"
     },

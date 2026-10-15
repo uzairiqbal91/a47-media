@@ -284,6 +284,10 @@ COMMIT;
 --     UNION ALL
 --     SELECT 'video', v.publisher_id FROM ai_video_generations v JOIN publishers p ON p.id = v.publisher_id
 --      WHERE p.is_staff AND v.status IN ('pending', 'processing') AND v.credits_refunded = false;
+--   …and, where public.video_upscales exists (ENG-1250), upscales in flight (expect none):
+--     SELECT 'upscale', u.publisher_id FROM video_upscales u JOIN publishers p ON p.id = u.publisher_id
+--      WHERE p.is_staff AND u.status IN ('charging', 'submitting', 'processing', 'checking', 'finishing')
+--        AND u.credits_refunded = false;
 --   After:
 --     SELECT u.email, p.unlimited_usage, c.balance, a.plan
 --       FROM publishers p JOIN auth.users u ON u.id = p.id

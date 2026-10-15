@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { accountConcurrencyLimit, getAccountCount, getAccountCounts } from '@/lib/ai/byteplus-accounts'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS } from '@/lib/ai/seedance-face-route'
+import { TOPAZ_USD_PER_CREDIT } from '@/lib/usage/prices'
 
 /**
  * ENG-731 — vendor prepaid remaining + threshold math.
@@ -91,7 +92,7 @@ export function dailyBurnFromTopup(remaining: number, lastTopup: number, topupAt
 }
 
 /** ENG-1148 / ENG-1159 — Apify is a capped monthly account; Monid is a prepaid USD wallet. */
-export type WalletProvider = 'fal' | 'openrouter' | 'apify' | 'monid'
+export type WalletProvider = 'fal' | 'openrouter' | 'apify' | 'monid' | 'topaz'
 
 export type WalletRead =
   | {
@@ -270,6 +271,43 @@ export async function readMonidWallet(fetchJson: JsonFetch = defaultJsonFetch, n
       : usedActivities
         ? 'GET /v1/wallet/balance + /v1/wallet/activities'
         : 'GET /v1/wallet/balance',
+  }
+}
+
+/**
+ * ENG-1250 — Topaz prepaid API credits, read as USD at the Developer plan's $0.10 a credit. The
+ * burn is the last 30 days' credit use from Topaz's own usage report.
+ */
+export async function readTopazWallet(fetchJson: JsonFetch = defaultJsonFetch): Promise<WalletRead> {
+  const key = process.env.TOPAZ_API_KEY?.trim()
+  if (!key) return { ok: false, provider: 'topaz', reason: 'missing_key', detail: 'TOPAZ_API_KEY is unset' }
+  const headers = { 'X-API-Key': key, Accept: 'application/json' }
+  const base = 'https://api.topazlabs.com/account/v1'
+  const { status, json } = await fetchJson(`${base}/credits/balance`, headers)
+  if (status === 401 || status === 403) {
+    return { ok: false, provider: 'topaz', reason: 'forbidden', detail: 'The Topaz key was rejected by /credits/balance' }
+  }
+  if (status !== 200) return { ok: false, provider: 'topaz', reason: 'http', detail: `Topaz balance HTTP ${status}` }
+  const credits = num((json as { available_credits?: unknown } | null)?.available_credits)
+  if (credits == null) {
+    return { ok: false, provider: 'topaz', reason: 'parse', detail: 'Topaz balance JSON had no available_credits' }
+  }
+  let dailyBurn: number | null = null
+  try {
+    const usage = await fetchJson(`${base}/credit-usage?period=30d`, headers)
+    const used = usage.status === 200 ? num((usage.json as { total_credits?: unknown } | null)?.total_credits) : null
+    if (used != null) dailyBurn = (used * TOPAZ_USD_PER_CREDIT) / 30
+  } catch {
+    dailyBurn = null
+  }
+  const topupCredits = envFloat('TOPAZ_LAST_TOPUP_CREDITS') ?? 500
+  return {
+    ok: true,
+    provider: 'topaz',
+    remaining: credits * TOPAZ_USD_PER_CREDIT,
+    lastTopup: topupCredits * TOPAZ_USD_PER_CREDIT,
+    dailyBurn,
+    source: 'GET /account/v1/credits/balance + /credit-usage?period=30d',
   }
 }
 
@@ -605,5 +643,6 @@ export function walletRunbook(): string {
     '- DashScope / Gemini / Higgsfield — Andre — PAYG consoles.',
     '- Apify (Instagram / TikTok reader) — Andre — console.apify.com → Billing → raise the monthly usage limit (a cap, not a balance; it resets each cycle).',
     '- Monid (Facebook / Instagram / TikTok backup reader) — Andre — app.monid.ai → wallet (prepaid USD via Stripe; GET /v1/wallet/balance).',
+    '- Topaz (video upscale) — owner of the Topaz account (billed in Malaysia) — topazlabs.com/my-account → API subscription (credits at $0.10 on Developer; GET /account/v1/credits/balance).',
   ].join('\n')
 }

@@ -90,6 +90,7 @@ const MACHINE: Record<string, string> = {
   'api/webhook/higgsfield/route.ts': 'provider webhook',
   'api/webhook/kling-video/route.ts': 'provider webhook',
   'api/webhook/stripe/route.ts': 'provider webhook',
+  'api/webhook/topaz-upscale/route.ts': 'provider webhook (secret token; only triggers a status read)',
   'api/social/webhook/route.ts': 'provider webhook',
   'api/internal/agent-effects/route.ts': 'internal signed request',
   // ENG-1032 — the morning run hands each video to its own slot; CRON_SECRET bearer only.
