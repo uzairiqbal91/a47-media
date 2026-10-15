@@ -266,6 +266,28 @@ describe('ENG-976 — "add one slide at the end": the same piece, a new version,
   })
 })
 
+describe('ENG-1256 — a new generation appends a version and keeps the reject', () => {
+  it('leaves the client’s feedback on v1 and records v2 as its own version', async () => {
+    const { client, tables } = world({
+      piece: {
+        review_status: 'rejected',
+        rejection_reason: 'This is too long: cut the last line',
+        version_number: 1,
+        created_at: '2026-10-13T09:00:00.000Z',
+      },
+    })
+    const outcome = await applyCarouselSlideChange(client, await prepareCarouselSlideChange(client, add()), { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('rendered')
+    const row = tables.content_outputs[0]
+    expect(row.rejection_reason).toBeNull()
+    expect(row.version_number).toBe(2)
+    expect(row.content_log).toMatchObject([
+      { version: 1, rejection: { issue: 'Too long', feedback: 'cut the last line' } },
+      { version: 2, rejection: null, changed: 'Added slide 4.', key: `variant:${NEW_VARIANT}` },
+    ])
+  })
+})
+
 describe('review round 1 — applying the change', () => {
   it('a compliance hook that fails AFTER the selection never undoes it', async () => {
     mocks.edited.mockRejectedValue(new Error('version moved'))

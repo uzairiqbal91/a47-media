@@ -8,10 +8,13 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { approvalStartsPaidRender, isStyledVideoContent } from '@/lib/content/agent-media-kinds'
+import { versionPageLinks } from '@/lib/content/content-log'
 import { variantCanvasAspect } from '@/lib/content/variant-canvas'
 import { reviewAffordances } from '@/components/workspace/review-affordances'
 import { cn } from '@/lib/utils'
 import { ClientPageTitle } from './ClientPageTitle'
+import { ContentLog } from './ContentLog'
+import type { ContentLogEntry } from '@/lib/content/content-log'
 import { useClientView } from './ClientViewProvider'
 import { InstagramPreview } from './InstagramPreview'
 import { RequestChangesForm } from './RequestChangesForm'
@@ -30,9 +33,11 @@ interface PostDetail {
   generatedImageUrls: string[]
   heroImage: { status?: string; image_url?: string } | null
   videoUrl: string | null
-  renderVariants: Array<{ isSelected: boolean; imageUrls: string[]; renderMetadata: Record<string, unknown> | null }>
+  renderVariants: Array<{ id?: string; isSelected: boolean; imageUrls: string[]; renderMetadata: Record<string, unknown> | null }>
   socialConnections: Array<{ platform: string; connected: boolean; platform_username: string | null }>
   sources: Array<{ name: string; url: string; title?: string }>
+  /** ENG-1256 — versions of this piece, oldest first. Absent on an older server: the screen shows none. */
+  contentLog?: ContentLogEntry[]
   /** ENG-1215 — a video carousel whose carousel is still waiting: approving it approves both. */
   videoCarouselApprovesCarousel?: boolean
   /** ENG-1179 — its carousel changed or was rejected since: approving it is refused. */
@@ -49,11 +54,16 @@ function usableUrls(urls: unknown): string[] {
 }
 
 /** The pictures that ship, the selected variant first (what the publish route posts), then the legacy column. */
-export function postMedia(detail: Pick<PostDetail, 'renderVariants' | 'generatedImageUrls' | 'heroImage'>): {
+export function postMedia(
+  detail: Pick<PostDetail, 'renderVariants' | 'generatedImageUrls' | 'heroImage'>,
+  variantId?: string | null,
+): {
   images: string[]
   aspectRatio: string
 } {
-  const selected = (detail.renderVariants ?? []).find((variant) => variant.isSelected)
+  const variants = detail.renderVariants ?? []
+  const named = variantId ? variants.find((variant) => variant.id === variantId) : null
+  const selected = named ?? variants.find((variant) => variant.isSelected)
   const fromVariant = usableUrls(selected?.imageUrls)
   if (fromVariant.length > 0) {
     return { images: fromVariant, aspectRatio: variantCanvasAspect(selected?.renderMetadata) }
@@ -210,7 +220,13 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
   }
 
   const { detail } = state
-  const { images, aspectRatio } = postMedia(detail)
+  const variantParam = searchParams.get('variant')
+  const { images, aspectRatio } = postMedia(detail, variantParam)
+  const versionHrefs = versionPageLinks(detail.contentLog ?? [], detail.renderVariants ?? [], (variantId) => {
+    const params = new URLSearchParams(searchParams.toString())
+    params.set('variant', variantId)
+    return `/w/${workspaceId}/approvals/${pieceId}?${params.toString()}`
+  })
   const instagram = detail.socialConnections?.find((c) => c.platform === 'instagram' && c.connected)
   const otherConnection = detail.socialConnections?.find((c) => c.connected && c.platform_username)
   const username = instagram?.platform_username ?? null
@@ -316,6 +332,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                   </>
                 )}
               </dd>
+              <ContentLog entries={detail.contentLog ?? []} embedded links={versionHrefs} />
               <dt className="mt-3.5 text-[13px] text-muted-foreground">When</dt>
               <dd className="mt-0.5">{slotLabel || 'Not scheduled yet'}</dd>
               {source ? (

@@ -90,6 +90,11 @@ describe('ClientPostScreen', () => {
     expect(source).toHaveAttribute('rel', 'noopener noreferrer')
     expect(screen.getByText('1/2')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Awaiting your approval/ })).toHaveAttribute('href', '/w/ws-1/approvals')
+    const where = screen.getByText('Where')
+    const versions = screen.getByText(/Versions/)
+    const when = screen.getByText('When')
+    expect(where.compareDocumentPosition(versions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(versions.compareDocumentPosition(when) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // Read-only caption in this PR (Fish): no Edit button.
     expect(screen.queryByRole('button', { name: /edit/i })).not.toBeInTheDocument()
   })

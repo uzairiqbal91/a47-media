@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { usePathname, useSearchParams } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
 import { ReviewChecksNotice, type LessonCheckDetail } from '@/components/workspace/ReviewChecksNotice'
@@ -17,12 +18,13 @@ import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { PieceBrandClaims } from './PieceBrandClaims'
 import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
+import { ContentLog } from './client-view/ContentLog'
+import { versionPageLinks, type ContentLogEntry } from '@/lib/content/content-log'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
-import { usePathname } from 'next/navigation'
 import { openPieceHref } from './open-piece-param'
 import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
@@ -262,6 +264,8 @@ interface ContentDetail {
   brandClaims?: PieceBrandClaimsData | null
   /** ENG-1002 — the chat that made it (none for a routine/automation piece). */
   chatLinks?: PieceChatLinksData | null
+  /** ENG-1256 — the same version log the client sees. */
+  contentLog?: ContentLogEntry[]
   generatedImageUrls: string[]
   /** ENG-1179 — a video carousel: slide 1 is the video, then `generatedImageUrls`. */
   videoCarousel?: boolean
@@ -459,6 +463,8 @@ export function ContentDetailPanel({
   /** ENG-930: external users never get generate, edit, or export. */
   viewOnly?: boolean
 }) {
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
   const [detail, setDetail] = useState<ContentDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -621,6 +627,15 @@ export function ContentDetailPanel({
           </div>
         )}
         {error && !loading && <div className="text-sm text-destructive py-8 text-center">{error}</div>}
+        {detail && !loading && detail.contentLog ? (
+          <div className="mb-4">
+            <ContentLog entries={detail.contentLog} links={versionPageLinks(detail.contentLog, detail.renderVariants, (variantId) => {
+              const params = new URLSearchParams(searchParams.toString())
+              params.set('variant', variantId)
+              return `${pathname}?${params.toString()}`
+            })} />
+          </div>
+        ) : null}
         {detail && !loading && (
           <DetailBody
             detail={detail}
@@ -633,6 +648,7 @@ export function ContentDetailPanel({
             onApproveBlockedReasonChange={setApproveBlockedReason}
             canReview={canReview}
             viewOnly={viewOnly}
+            previewVariantId={searchParams.get('variant')}
           />
         )}
       </div>
@@ -665,6 +681,7 @@ function DetailBody({
   canReview = true,
   viewOnly = false,
   onRefresh,
+  previewVariantId = null,
 }: {
   detail: ContentDetail
   workspaceId: string
@@ -682,6 +699,8 @@ function DetailBody({
   onApproveBlockedReasonChange?: (reason: string | undefined) => void
   canReview?: boolean
   viewOnly?: boolean
+  /** When set, the slides shown are this saved render instead of the current one. */
+  previewVariantId?: string | null
 }) {
   const [editing, setEditing] = useState(false)
   // A different article in the same panel always exits edit mode (and clears the dirty guard).
@@ -755,6 +774,7 @@ function DetailBody({
         ownCopyOffSlideClaims={readOwnCopyClaims(detail.carouselCopy)?.offSlides ?? []}
         ownCopyFigures={ownCopyFiguresOnSlides(readOwnCopyClaims(detail.carouselCopy))}
         renderVariants={detail.renderVariants ?? []}
+        previewVariantId={previewVariantId}
         seedreamImageEdits={detail.seedreamImageEdits ?? []}
         renderRun={detail.renderRun ?? null}
         // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
@@ -1320,6 +1340,7 @@ function CarouselDetail({
   ownCopyOffSlideClaims = [],
   ownCopyFigures = [],
   renderVariants,
+  previewVariantId = null,
   seedreamImageEdits,
   renderRun,
   exportEnabled = true,
@@ -1346,6 +1367,8 @@ function CarouselDetail({
   /** ENG-977 — the operator's own figures on the slides that no source backs. */
   ownCopyFigures?: string[]
   renderVariants: CarouselRenderVariant[]
+  /** When set, the slides shown are this saved render instead of the current one. */
+  previewVariantId?: string | null
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
   /** ENG-708 — false for a Graphic: no editable Canva/PPTX export of a single painted picture. */
@@ -1357,7 +1380,8 @@ function CarouselDetail({
 }) {
   // The selected variant is what the piece actually is. Slide copy / generated_image_urls
   // can still describe a later unselected HTML attempt (compacted leftover, empty slot 0).
-  const selectedUrls = renderVariants.find((variant) => variant.isSelected)?.imageUrls ?? []
+  const previewVariant = previewVariantId ? renderVariants.find((variant) => variant.id === previewVariantId) : null
+  const selectedUrls = (previewVariant ?? renderVariants.find((variant) => variant.isSelected))?.imageUrls ?? []
   const initial =
     slides.length > 0
       ? slides.map((s, i) => ({
@@ -1590,9 +1614,10 @@ function CarouselDetail({
     setItems(initial)
     setQa(qaSnapshot)
     setVariants(renderVariants)
-    // The content identity is the reset boundary; `initial` is intentionally derived per render.
+    // `contentId` resets after a different piece opens. `previewVariantId` resets when
+    // "Open this version" switches the saved render. `initial` is derived each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contentId])
+  }, [contentId, previewVariantId])
 
   async function renderAll() {
     setRenderingAll(true)

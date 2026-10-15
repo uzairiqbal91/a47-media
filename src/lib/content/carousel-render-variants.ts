@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { onContentEdited } from '@/lib/compliance/gate'
+import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
 import {
   isCarouselRenderMethod,
   type CarouselRenderMethod,
@@ -224,15 +225,66 @@ export async function updateCarouselRenderVariantMetadataIf(params: {
   throw new Error('render variant metadata patch conflicted too many times')
 }
 
+async function selectedVariantId(client: SupabaseClient, contentOutputId: string): Promise<string | null> {
+  const { data, error } = await client
+    .from('content_render_variants')
+    .select('id')
+    .eq('content_output_id', contentOutputId)
+    .eq('is_selected', true)
+    .maybeSingle()
+  if (error) {
+    console.warn('[content-log] could not read the selected render:', error.message)
+    return null
+  }
+  const id = data && typeof data === 'object' ? (data as { id?: unknown }).id : null
+  return typeof id === 'string' ? id : null
+}
+
+async function versionChangeLabel(client: SupabaseClient, variantId: string): Promise<string> {
+  const { data } = await client
+    .from('content_render_variants')
+    .select('render_metadata')
+    .eq('id', variantId)
+    .maybeSingle()
+  const metadata = data && typeof data === 'object' ? (data as { render_metadata?: unknown }).render_metadata : null
+  const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    ? metadata as Record<string, unknown>
+    : null
+  const index = typeof record?.edited_slide_index === 'number' ? record.edited_slide_index : null
+  if (index != null && index >= 0) return `Changed slide ${index + 1}.`
+  return 'A new version of this piece was selected.'
+}
+
 export async function selectCarouselRenderVariant(params: {
   client: SupabaseClient
   variantId: string
   contentOutputId: string
   actorUserId: string | null
 }): Promise<void> {
+  const selectedId = await selectedVariantId(params.client, params.contentOutputId)
+  const replacing = Boolean(selectedId && selectedId !== params.variantId)
+  const logBefore = replacing
+    ? await readPieceLogSnapshot(params.client, params.contentOutputId).catch(() => null)
+    : null
   const { error } = await params.client.rpc('select_content_render_variant', { p_variant_id: params.variantId })
   if (error) throw new Error(`render variant selection failed: ${error.message}`)
-  await onContentEdited(params.client, params.contentOutputId, params.actorUserId)
+  try {
+    await onContentEdited(params.client, params.contentOutputId, params.actorUserId)
+  } catch (editError) {
+    console.warn('[content-log] compliance edit hook failed after the selection:', editError instanceof Error ? editError.message : editError)
+  }
+  if (!replacing || !logBefore) return
+  const maker = await resolveCreator(params.client, params.actorUserId).catch(() => ({
+    createdBy: 'The agent' as const,
+    createdByKind: 'agent' as const,
+  }))
+  await appendPieceVersion(params.client, logBefore, {
+    createdBy: maker.createdBy,
+    createdByKind: maker.createdByKind,
+    changed: await versionChangeLabel(params.client, params.variantId),
+    key: `variant:${params.variantId}`,
+    ...(selectedId ? { previousVariantId: selectedId } : {}),
+  })
 }
 
 export async function listCarouselRenderVariants(
