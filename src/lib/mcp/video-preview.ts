@@ -1,3 +1,4 @@
+import { videoStillFromOptions } from '@/lib/ai/video-still'
 import {
   fetchOwnedImagePreview,
   type ImagePreviewFetch,
@@ -42,7 +43,7 @@ export function resolveVideoPosterUrl(
     }
   }
 
-  return null
+  return videoStillFromOptions(options)
 }
 
 /**

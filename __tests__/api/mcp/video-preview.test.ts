@@ -20,6 +20,12 @@ describe('resolveVideoPosterUrl', () => {
     )).toBe('https://cdn.example/poster.jpg')
   })
 
+  it('uses a library still such as referenceImageUrl', () => {
+    expect(resolveVideoPosterUrl({
+      referenceImageUrl: 'https://proj.supabase.co/owned/still.jpg',
+    })).toBe('https://proj.supabase.co/owned/still.jpg')
+  })
+
   it('uses firstFrameUrl from options when no posterUrl', () => {
     expect(resolveVideoPosterUrl({ firstFrameUrl: 'https://cdn.example/frame.png' })).toBe(
       'https://cdn.example/frame.png',
