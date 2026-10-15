@@ -368,21 +368,18 @@ describe('making sets', () => {
 })
 
 describe('ENG-885 view-only Look', () => {
-  it('hides set edits when canEdit is false', async () => {
-    window.location.hash = ''
-    mockFetch()
+  it('ENG-1332 — a client sees only the style in use, with no edits and no library', async () => {
+    window.location.hash = '#sources'
+    mockFetch({ visualIdentity: { style_reference_kind: 'reference_set', style_reference_set_id: SET, style_reference_asset_ids: [A] } })
     render(<BrandSources workspaceId={WS} canEdit={false} />)
     const card = await openStyle(SET)
     expect(within(card).queryByRole('button', { name: 'Use this style' })).toBeNull()
     expect(within(card).queryByText('Delete set')).toBeNull()
     expect(within(card).queryByLabelText('Role for slide 1')).toBeNull()
     expect(screen.queryByRole('button', { name: '+ New style from pictures' })).toBeNull()
-    // The library still opens to look, but offers nothing to add or change.
-    fireEvent.click(screen.getByRole('button', { name: 'Sources & pictures' }))
-    const library = await screen.findByTestId('reference-library')
-    expect(within(library).queryByText('Add a source')).toBeNull()
-    expect(within(library).queryByText('Select pictures to make a set')).toBeNull()
-    expect(within(library).queryByTitle('Delete this reference')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Upload TTF/i })).toBeNull()
+    expect(screen.queryByTestId(`style-thumb-${OTHER}`)).toBeNull()
+    // No raw pictures for a client: no library button, and a #sources link does not open it.
+    expect(screen.queryByRole('button', { name: 'Sources & pictures' })).toBeNull()
+    expect(screen.queryByTestId('reference-library')).toBeNull()
   })
 })

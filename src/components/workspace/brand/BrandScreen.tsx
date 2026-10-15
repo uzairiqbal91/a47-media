@@ -88,6 +88,12 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       {screen === 'rules' && (
         <RulesScreen data={data} canEdit={canEdit} currentUserDisplayName={currentUserDisplayName} />
       )}
+      {/* ENG-1332 — a client reads their brand as a card; staff keep it current. */}
+      {!canEdit && (screen === 'identity' || screen === 'styles') && (
+        <p className="mx-auto w-full max-w-[960px] font-sans text-sm text-muted-foreground" data-testid="client-brand-note">
+          This is how your content looks and sounds. Your account manager keeps it up to date.
+        </p>
+      )}
       {screen === 'identity' && <IdentityScreen data={data} canEdit={canEdit} />}
       {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} />}
     </div>
@@ -210,7 +216,7 @@ function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boole
         canEdit={canEdit}
         view="identity"
         colorOverrides={data.colorOverrides ?? null}
-        stylesHref={`${brandSetupHref(data.workspaceId, 'styles')}#sources`}
+        stylesHref={canEdit ? `${brandSetupHref(data.workspaceId, 'styles')}#sources` : undefined}
       />
       <div className="grid gap-4 lg:grid-cols-2">
         <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />

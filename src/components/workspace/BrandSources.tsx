@@ -294,8 +294,8 @@ export function BrandSources({
   const [openSetId, setOpenSetId] = useState<string | null>(null)
   // A link ending in #sources (Identity's "Sources ›") opens the library straight away.
   useEffect(() => {
-    if (view === 'styles' && typeof window !== 'undefined' && window.location.hash === '#sources') setLibraryOpen(true)
-  }, [view])
+    if (view === 'styles' && canEdit && typeof window !== 'undefined' && window.location.hash === '#sources') setLibraryOpen(true)
+  }, [view, canEdit])
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [makingSet, setMakingSet] = useState(false)
   /** ENG-772 — the server holds more pictures than one response carries; said under the header. */
@@ -1636,10 +1636,12 @@ export function BrandSources({
       <BrandTile
         title="Carousel styles"
         testId="carousel-styles-tile"
-        note={referenceSets.length > 0 || looseStyleIds.length > 0
+        note={!loaded
+          ? 'Loading the styles…'
+          : looseStyleIds.length > 0 || referenceSets.some((set) => isSelectedSet(set)) || (canEdit && referenceSets.length > 0)
           ? 'New carousels and graphics are made in the style marked In use.'
           : 'No styles yet: carousels use the house layout in the brand\'s colours.'}
-        action={<TileAction onClick={() => setLibraryOpen(true)}>Sources &amp; pictures</TileAction>}
+        action={canEdit ? <TileAction onClick={() => setLibraryOpen(true)}>Sources &amp; pictures</TileAction> : undefined}
       >
         {styleAnalysisState && (
           <div
@@ -1652,6 +1654,11 @@ export function BrandSources({
             {styleAnalysisState.message}
           </div>
         )}
+        {!loaded ? (
+          <p className="flex items-center gap-2 font-sans text-sm text-muted-foreground" role="status">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the styles…
+          </p>
+        ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="carousel-styles-gallery">
           {looseStyleIds.length > 0 && (
             <div className="flex min-w-0 flex-col gap-1.5" data-testid="style-thumb-loose">
@@ -1676,7 +1683,8 @@ export function BrandSources({
               </span>
             </div>
           )}
-          {referenceSets.map((set) => {
+          {/* ENG-1332 — a client sees the style in use, not every saved one or the raw pictures. */}
+          {referenceSets.filter((set) => canEdit || isSelectedSet(set)).map((set) => {
             const thumb = setThumb(set)
             const inUse = isSelectedSet(set)
             const open = openSetId === set.id
@@ -1711,6 +1719,7 @@ export function BrandSources({
             </button>
           )}
         </div>
+        )}
         {openSet && (
           <div className="space-y-2 border-t border-border pt-3" data-testid="open-style">
             <div className="flex items-center justify-between">

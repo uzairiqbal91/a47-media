@@ -179,8 +179,9 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
       )}
       {styles && (['reel', 'carousel'] as const).map((format) => {
         const current = styles.defaults[format]
-        const presets = styles.presets.filter((p) => p.format === format)
-        const saved = styles.saved.filter((s) => s.format === format)
+        // ENG-1332 — a client sees the look in use for each kind, not every option.
+        const presets = styles.presets.filter((p) => p.format === format && (canEdit || p.isDefault || (current.house && current.name === p.name)))
+        const saved = styles.saved.filter((s) => s.format === format && (canEdit || s.isDefault))
         return (
           <div key={format} className="space-y-2 border-t border-border pt-3 first:border-t-0 first:pt-0">
             <div className="flex flex-wrap items-baseline justify-between gap-2">

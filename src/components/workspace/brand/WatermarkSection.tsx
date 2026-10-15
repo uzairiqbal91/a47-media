@@ -119,7 +119,11 @@ export function WatermarkSection({ workspaceId, canEdit = true }: { workspaceId:
           </Label>
           <div className="flex items-center gap-2">
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-hidden="true" />}
-            <Switch id="wm-enabled" checked={form.enabled} disabled={!canEdit || saving || loadFailed} onCheckedChange={(v) => void setEnabled(v)} />
+            {canEdit ? (
+              <Switch id="wm-enabled" checked={form.enabled} disabled={saving || loadFailed} onCheckedChange={(v) => void setEnabled(v)} />
+            ) : (
+              <span id="wm-enabled" className="font-sans text-sm font-medium text-foreground">{form.enabled ? 'On' : 'Off'}</span>
+            )}
           </div>
         </div>
       )}

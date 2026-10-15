@@ -44,8 +44,9 @@ describe('WatermarkSection', () => {
     expect(screen.getByRole('switch')).toBeDisabled()
   })
 
-  it('shows the switch read-only to someone who cannot edit', async () => {
+  it('ENG-1332 — tells a client On or Off instead of showing a switch', async () => {
     render(<WatermarkSection workspaceId="ws-1" canEdit={false} />)
-    expect(await screen.findByRole('switch')).toBeDisabled()
+    expect(await screen.findByText('On')).toBeInTheDocument()
+    expect(screen.queryByRole('switch')).toBeNull()
   })
 })
