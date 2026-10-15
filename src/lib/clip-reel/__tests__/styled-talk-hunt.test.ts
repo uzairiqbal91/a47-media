@@ -61,9 +61,9 @@ describe('spares and pages', () => {
     expect(got.slides.map((s) => [s.moment.startSeconds, s.failed])).toEqual([[100, undefined], [400, undefined], [300, 'y']])
     expect(got.spares).toEqual([])
   })
-  it('the cover first, then the slides in the order said; failed slides are left out', () => {
+  it('Andre, 16 Oct — the cover first, then the slides in story order (as picked); failed slides are left out', () => {
     const pages = talkPages(template, [{ moment: moment(3000), clip: clip(3000) }, { moment: moment(900), clip: clip(900) }, { moment: moment(100), clip: clip(100) }, { moment: moment(500), failed: 'x' }])
-    expect(pages.map((p) => [p.role, p.headline])).toEqual([['cover', 'At 3000'], ['inside', 'At 100'], ['inside', 'At 900']])
+    expect(pages.map((p) => [p.role, p.headline])).toEqual([['cover', 'At 3000'], ['inside', 'At 900'], ['inside', 'At 100']])
     expect(pages.every((p) => p.kind === 'video' && p.clip)).toBe(true)
   })
 })
@@ -101,7 +101,8 @@ describe('the hunt', () => {
     const d = deps(async ({ moment: m }) => (m.startSeconds === 500 ? { failed: 'Its moment could not be downloaded: YouTube had no copy.' } : { clip: clip(m.startSeconds) }))
     await huntTalk({ service: {} as never, row, request: base(), ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
     const pages = (h.finish.mock.calls[0] as unknown as [StyledRequest])[0].plan.pages
-    expect(pages.map((p) => p.headline)).toEqual(['At 3000', 'At 100', 'At 900', 'At 1300', 'At 1700', 'At 2100'])
+    // The spare takes the failed slide's place in the story.
+    expect(pages.map((p) => p.headline)).toEqual(['At 3000', 'At 100', 'At 2100', 'At 900', 'At 1300', 'At 1700'])
   })
 
   it('review of #1750 — one moment short of 6: a spare fills the gap before any download', async () => {

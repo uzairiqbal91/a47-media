@@ -2,7 +2,8 @@
  * ENG-1326 (Andre, 15 Oct) — a video carousel of 6–8 moments from a LONG YouTube video (a talk, a
  * podcast, a keynote, up to 3 hours). Nothing can watch or download it whole, so its timed transcript
  * picks the moments: read in parts when long (each part shortlists its best moments), then one call
- * picks the cover (the hook), the slides in the order they are said, and 2 spares for any moment whose
+ * picks the cover (the hook), the slides in the order that tells the story best (Andre, 16 Oct: story
+ * order, not the order said), and 2 spares for any moment whose
  * download fails. Only those parts are then downloaded (Y3).
  *
  * The code checks what the prompt asks: every moment's quote is really said inside its window, each
@@ -112,7 +113,7 @@ const overlaps = (a: Pick<TalkMoment, 'startSeconds' | 'endSeconds'>, b: Pick<Ta
 
 /**
  * The final pick as the code holds it: the cover (its first moment that holds), the slides after it
- * in the order they are said and never overlapping one another or the cover, at most `slides` in all;
+ * in the model's story order and never overlapping one another or the cover, at most `slides` in all;
  * then the spares, each overlapping nothing kept. PURE.
  */
 export function readTalkMoments(raw: unknown, lines: readonly TranscriptLine[], slides: number): { moments: TalkMoment[]; spares: TalkMoment[] } {
@@ -121,7 +122,9 @@ export function readTalkMoments(raw: unknown, lines: readonly TranscriptLine[], 
   if (!cover) return { moments: [], spares: [] }
   const kept: TalkMoment[] = []
   const candidates = listSchema.parse(reply.slides).map((item) => checkMoment(item, lines, TALK_MOMENT_SECONDS.slide)).filter((m): m is TalkMoment => Boolean(m))
-  for (const m of candidates.sort((a, b) => a.startSeconds - b.startSeconds)) {
+  // Andre, 16 Oct — story order: the model's order is kept (the Anwar carousel jumped between 1998 and
+  // today's budget when the slides were put in the order said).
+  for (const m of candidates) {
     if (kept.length >= slides - 1) break
     if (overlaps(m, cover) || kept.some((k) => overlaps(m, k))) continue
     kept.push(m)
@@ -169,7 +172,7 @@ export function finalSystem(slides: number): string {
     '',
     'Rules — each one is checked:',
     `1. The cover is the hook: the single line that makes someone stop scrolling, complete in itself, ${TALK_MOMENT_SECONDS.cover.min}–${TALK_MOMENT_SECONDS.cover.max} seconds.`,
-    `2. The other ${slides - 1} slides are the story's beats, each ${TALK_MOMENT_SECONDS.slide.min}–${TALK_MOMENT_SECONDS.slide.max} seconds, in the order they are said, never overlapping each other or the cover. The last slide closes the story (the conclusion, the payoff, the best final line).`,
+    `2. The other ${slides - 1} slides are the story's beats, each ${TALK_MOMENT_SECONDS.slide.min}–${TALK_MOMENT_SECONDS.slide.max} seconds, never overlapping each other or the cover, in the order that tells the story best: the build-up, then the payoff. That order may differ from the order they are said; group moments about the same thread together rather than jumping back and forth in time. The last slide closes the story (the conclusion, the payoff, the best final line).`,
     '3. Every moment starts where a sentence starts and ends where its sentence ends: never mid-sentence. Never an intro, a sponsor read, small talk or applause.',
     '4. No two slides make the same point. Spread them across the video where the story is.',
     '5. "quote": the first words said in the moment, copied EXACTLY from the transcript (at least six words). Times are plain seconds from the start of the video, as in the transcript.',

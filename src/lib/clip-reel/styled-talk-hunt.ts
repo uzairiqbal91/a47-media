@@ -89,11 +89,11 @@ export function plainReason(reason: string): string {
     : reason
 }
 
-/** The slides' pages: the cover's moment first, then the others in the order they are said. PURE. */
+/** The slides' pages: the cover's moment first, then the others in the storyboard's story order (Andre, 16 Oct). PURE. */
 export function talkPages(template: StyledPage, slides: readonly Slot[]): StyledPage[] {
   const made = slides.map((slot, i) => ({ slot, i })).filter(({ slot }) => slot.clip)
   const cover = made.find(({ i }) => i === 0) ?? made[0]
-  const rest = made.filter((m) => m !== cover).sort((a, b) => a.slot.moment.startSeconds - b.slot.moment.startSeconds)
+  const rest = made.filter((m) => m !== cover)
   // No two slides show the same seconds of the video (staging, 15 Oct: two slides shared 11 s): a later
   // slide starts where the one before it ended, an earlier slide ends where the cover starts.
   const shown: Array<{ startSeconds: number; endSeconds: number }> = []

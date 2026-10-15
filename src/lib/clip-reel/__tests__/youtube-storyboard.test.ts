@@ -44,9 +44,9 @@ describe('a moment holds only when its quote is said inside it', () => {
 })
 
 describe('the final pick', () => {
-  it('the cover, then the slides in the order said, never overlapping; spares overlap nothing kept', () => {
+  it('Andre, 16 Oct — the cover, then the slides in the model\'s story order, never overlapping; spares overlap nothing kept', () => {
     const got = readTalkMoments({ cover: at(30, 10), slides: [at(9), at(2), at(5), { ...at(5), start: 505, end: 525 }, at(30)], spares: [at(2), at(12), at(20), at(25)] }, lines, 8)
-    expect(got.moments.map((m) => m.startSeconds)).toEqual([3000, 200, 500, 900])
+    expect(got.moments.map((m) => m.startSeconds)).toEqual([3000, 900, 200, 500])
     expect(got.spares.map((m) => m.startSeconds)).toEqual([1200, 2000])
   })
   it('at most the slides asked for', () => {
