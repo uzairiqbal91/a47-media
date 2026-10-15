@@ -30,7 +30,7 @@ import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
-import { isYouTubeShortUrl, longVideosEnabled, searchYouTubeClips, youtubeOEmbed } from '@/lib/ingest/youtube-clips'
+import { isYouTubeShortUrl, longVideosEnabled, searchYouTubeClips, youtubeOEmbed, youtubeVideoId } from '@/lib/ingest/youtube-clips'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
@@ -42,6 +42,7 @@ import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
+import { huntTalk } from './styled-talk-hunt'
 import { sourceKindOf } from '@/lib/content/official-account'
 import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
 export { sourceKindOf }
@@ -180,7 +181,7 @@ async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, re
  * Its one-off look from a reference goes too, unless someone saved it. Best effort.
  */
 export async function freePlanClips(service: SupabaseClient, request: StyledRequest): Promise<void> {
-  await freeClips(service, [...request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]), request.moments?.base].filter((c): c is StyledClip => Boolean(c)))
+  await freeClips(service, [...request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]), request.moments?.base, ...(request.moments?.talk?.slides.map((slot) => slot.clip) ?? [])].filter((c): c is StyledClip => Boolean(c)))
   if (request.referenceStyleId) {
     await service.from('brand_reel_styles').delete().eq('id', request.referenceStyleId).eq('origin', 'chat_reference').neq('status', 'confirmed').then(() => undefined, () => undefined)
   }
@@ -376,7 +377,10 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     // video once; its storyboard picks the moments and writes the slides.
     if (request.moments) {
       const m = request.moments
-      const postText = await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
+      // ENG-1326 — a YouTube video's own words are its title (its transcript is read by the hunt).
+      const postText = youtubeVideoId(m.url)
+        ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.title || null
+        : await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
       const handle = handleFromPostUrl(m.url) ?? ''
       // The slides' words come from the video, but a piece whose only source is one social post can never
       // publish as fact (staging, 14 Oct: the 7-slide Videoclaw carousel was refused at posting, "researched
@@ -716,7 +720,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     await service.from('editorial_reels').update({ status: 'queued', claimed_at: null }).eq('id', reelId).eq('status', 'making')
     return planStyledVideo(service, reelId, deps)
   }
-  const longSlot = request.plan.pages.some((p) => p.pendingLong && !p.pendingShort)
+  // ENG-1326 — a carousel from a long YouTube video: every slot downloads and shrinks its parts.
+  const longSlot = request.plan.pages.some((p) => p.pendingLong && !p.pendingShort) || isTalkCarousel(request)
   const deadline = Date.now() + (longSlot ? LONG_VIDEO_SLOT_BUDGET_MS : STEP_BUDGET_MS)
   const timeLeft = () => deadline - Date.now()
   const costRefs = existingCosts(row)
@@ -988,6 +993,12 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
   }
 }
 
+/** ENG-1326 — a one-video carousel from a YouTube video that is not a Short: cut from its transcript's moments. PURE. */
+export function isTalkCarousel(request: Pick<StyledRequest, 'moments'>): boolean {
+  const url = request.moments?.url
+  return Boolean(url && youtubeVideoId(url) && !isYouTubeShortUrl(url))
+}
+
 /** ENG-1297 — a storyboard needs this much of a slot: one look at the whole video, maybe asked again. */
 const STORYBOARD_NEEDS_MS = 160_000
 /**
@@ -1018,13 +1029,33 @@ async function huntMoments(p: {
   const { service, row, ctx, costRefs, fresh, timeLeft, deps } = p
   let request = p.request
   const m = request.moments!
+  // ENG-1326 — a long YouTube video: its transcript picks the moments; each slide is its own part.
+  if (isTalkCarousel(request)) {
+    await huntTalk({
+      service, row, request, ctx, costRefs, fresh, timeLeft,
+      hooks: {
+        save: async (next) => {
+          if (await saveAndQueue(service, row.id, next, costRefs, 'planning')) { await deps.dispatchHunt?.(row.id); return true }
+          await freeClips(service, fresh)
+          return false
+        },
+        fail: (reason, next) => failStyled(service, row, reason, costRefs, next),
+        finish: async (next) => { await finishPlan(service, row, next, costRefs, fresh, timeLeft) },
+      },
+    })
+    return
+  }
   let local: { path: string; bytes: number } | null = null
   if (!m.base) {
     const target = classifyReelSourceUrl(m.url)
-    if (!target.ok || target.platform === 'youtube' || !isReelPlatform(target.platform)) {
-      return failStyled(service, row, 'That link is not a video post the slides can be cut from (an Instagram, TikTok or X post).', costRefs, request)
+    // ENG-1326 — a YouTube Short is watched and kept whole, as any short clip (credited to its channel).
+    const short = target.ok && target.platform === 'youtube' && isYouTubeShortUrl(m.url)
+    if (!target.ok || (target.platform === 'youtube' && !short) || (!short && !isReelPlatform(target.platform))) {
+      return failStyled(service, row, 'That link is not a video post the slides can be cut from (an Instagram, TikTok or X post, or a YouTube video).', costRefs, request)
     }
-    const watched = await p.watch({ ...ctx, keepWhole: true }, { postUrl: m.url, account: handleFromPostUrl(m.url) ?? '', platform: target.platform, caption: '' }, null, true).catch(() => null)
+    const account = short ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.handle ?? '' : handleFromPostUrl(m.url) ?? ''
+    if (short && !account) return failStyled(service, row, 'The YouTube video\'s channel could not be named, so it cannot be credited.', costRefs, request)
+    const watched = await p.watch({ ...ctx, keepWhole: true }, { postUrl: m.url, account, platform: target.platform as ChatCandidate['platform'], caption: '' }, null, true).catch(() => null)
     if (!watched) return failStyled(service, row, `The video could not be used: ${ctx.reasons.slice(0, 2).join(' ') || 'it could not be watched.'}`, costRefs, request)
     const seconds = watched.probed.durationSeconds
     const workDir = await mkdtemp(join(tmpdir(), `styled-moments-${row.id.slice(0, 8)}-`))

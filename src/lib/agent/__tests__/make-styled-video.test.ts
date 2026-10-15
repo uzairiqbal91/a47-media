@@ -339,7 +339,7 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     }
   })
 
-  it('Andre, 15 Oct — with long videos on, a pasted YouTube video is footage (its moment is cut); never slides', async () => {
+  it('Andre, 15 Oct — with long videos on, a pasted YouTube video is footage (its moment is cut); ENG-1326: its slides come from its transcript', async () => {
     vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
     try {
       const yt = 'https://youtu.be/eRrc1pUY5oU'
@@ -352,10 +352,17 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
       expect(asked).toMatchObject({ success: true })
       expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], findVideo: "Garry Tan's best advice for founders" })
       const slides = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt }, SCOPE, chat(`make a 6 slide carousel from ${yt}`), 'key-yt-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
-      expect(slides).toMatchObject({ success: false, error: expect.stringMatching(/only cut to one moment.*offer a reel of its best moment/) })
+      expect(slides).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], moments: { url: yt, slides: 6, focus: 'make a 6 slide carousel from' } })
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+
+  it('ENG-1326 — with long videos off, slides from a YouTube video are refused plainly, before any charge', async () => {
+    const yt = 'https://youtu.be/eRrc1pUY5oU'
+    const out = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt }, SCOPE, chat(`make a 6 slide carousel from ${yt}`), 'key-yt-off-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, error: expect.stringMatching(/Nothing was started or charged/) })
   })
 
   it('youtubeLinkIn (PURE)', async () => {

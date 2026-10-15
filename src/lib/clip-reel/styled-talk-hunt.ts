@@ -1,0 +1,300 @@
+/**
+ * ENG-1326 (Andre, 15 Oct) — the hunt of a video carousel cut from a LONG YouTube video (up to 3 h).
+ *
+ * Slot 1 reads its transcript and picks the moments (`pickTalkMoments`: the cover, the slides in the
+ * order said, 2 spares). Then each slide's own part of the video is downloaded (`downloadYouTubeSection`,
+ * a few side by side), placed on its quote and on clean sentence edges by its words, kept and framed.
+ * A slide whose part fails takes a spare. Slots repeat until every slide has its clip or has failed;
+ * fewer than 6 (or all asked, when under 6) fails the carousel, refunded.
+ *
+ * Never throws past its caller's catch: every way out saves (the next slot carries on), finishes the
+ * plan, or fails it (refunded).
+ */
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
+import { neverRepostKey } from '@/lib/editorial/never-repost'
+import { youtubeOEmbed } from '@/lib/ingest/youtube-clips'
+import { downloadYouTubeSection, readYouTubeTranscript, sectionStartSeconds, shrinkSection, YOUTUBE_SECTION_NEEDS_MS, YOUTUBE_TRANSCRIPT_WAIT_MS } from '@/lib/ingest/youtube-moment'
+
+import type { WatchContext } from './chat-reel'
+import { cleanWindow, clipBreaks } from './clip-edges'
+import { probeMedia } from './compose-seventy-thirty'
+import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
+import { withRenderSlot } from './render-gate'
+import type { ReelCostRef } from './reel-watch'
+import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
+import type { StyledClip, StyledPage, StyledRequest } from './styled-request'
+import {
+  pickTalkMoments,
+  placeTalkMoment,
+  talkSlidesNeeded,
+  TALK_MOMENT_SECONDS,
+  transcriptSeconds,
+  useSpares,
+  YOUTUBE_CAROUSEL_MAX_SECONDS,
+  type TalkMoment,
+} from './youtube-storyboard'
+
+/** What a slide needs after its part is downloaded: its words, the keep and its framing. */
+const AFTER_DOWNLOAD_MS = 50_000
+/** A slide is only started with the time to download, shrink, keep and frame it inside the slot. */
+export const TALK_SLIDE_NEEDS_MS = YOUTUBE_SECTION_NEEDS_MS + AFTER_DOWNLOAD_MS
+/** The transcript and the pick (a long talk is read in parts side by side, then one final call). */
+const STORYBOARD_NEEDS_MS = YOUTUBE_TRANSCRIPT_WAIT_MS.max + 150_000
+/**
+ * Parts downloaded side by side: the downloads wait on Apify (remote); each 4K copy is then shrunk one
+ * at a time (the render slot: two at once on ~1.7 cores only made each slower; review of #1750).
+ */
+export const TALK_SLIDES_AT_ONCE = 2
+/** A slide that ran out of time (not a failed download) is tried again this many times, in a later slot. */
+const TALK_RETRIES = 2
+/** Time-bound reasons: the slide is tried again, not failed (review of #1750). PURE. */
+export function outOfTime(reason: string): boolean {
+  return /no time left|took too long|too large to store/i.test(reason)
+}
+
+type Talk = NonNullable<NonNullable<StyledRequest['moments']>['talk']>
+type Slot = Talk['slides'][number]
+
+export interface TalkHuntHooks {
+  /** Saved for the next slot (which the caller dispatches); false when the row moved on. */
+  save: (request: StyledRequest) => Promise<boolean>
+  /** Failed with a plain reason, refunded, the chat told. */
+  fail: (reason: string, request: StyledRequest) => Promise<void>
+  /** The plan, finished as any other. */
+  finish: (request: StyledRequest) => Promise<void>
+}
+
+const hoursOf = (seconds: number) => {
+  const h = seconds / 3600
+  return h >= 1 ? `${Math.round(h * 10) / 10} hours` : `${Math.round(seconds / 60)} minutes`
+}
+
+/** The slides' pages: the cover's moment first, then the others in the order they are said. PURE. */
+export function talkPages(template: StyledPage, slides: readonly Slot[]): StyledPage[] {
+  const made = slides.map((slot, i) => ({ slot, i })).filter(({ slot }) => slot.clip)
+  const cover = made.find(({ i }) => i === 0) ?? made[0]
+  const rest = made.filter((m) => m !== cover).sort((a, b) => a.slot.moment.startSeconds - b.slot.moment.startSeconds)
+  return [cover, ...rest].filter(Boolean).map(({ slot }, k) => ({
+    ...template,
+    role: k === 0 ? 'cover' : 'inside',
+    kind: 'video',
+    headline: slot.moment.headline,
+    body: slot.moment.body,
+    clipMoment: slot.moment.shows,
+    clip: slot.clip,
+    moreClips: [],
+    alternates: [],
+    useClipOfPage: undefined,
+  }))
+}
+
+export async function huntTalk(p: {
+  service: SupabaseClient
+  row: { id: string; client_workspace_id: string; requested_by: string }
+  request: StyledRequest
+  ctx: WatchContext
+  costRefs: ReelCostRef[]
+  fresh: StyledClip[]
+  timeLeft: () => number
+  hooks: TalkHuntHooks
+  deps?: { pick?: typeof pickTalkMoments; transcript?: typeof readYouTubeTranscript; section?: typeof downloadYouTubeSection; oembed?: typeof youtubeOEmbed; cutSlide?: typeof cutTalkSlide }
+}): Promise<void> {
+  const { service, row, ctx, costRefs, fresh, timeLeft, hooks } = p
+  let request = p.request
+  const m = request.moments!
+  let found: Talk | undefined = m.talk
+
+  // 1. The moments, from the transcript (once).
+  if (!found) {
+    const info = await (p.deps?.oembed ?? youtubeOEmbed)(m.url).catch(() => null)
+    if (!info?.handle) return hooks.fail('The YouTube video\'s channel could not be named, so it cannot be credited.', request)
+    const account = info.handle
+    // A YouTube channel is blocked by its handle on any platform (the never-repost list has no YouTube of its own).
+    if ((['instagram', 'tiktok', 'x', 'youtube'] as const).some((pl) => ctx.blocked.has(neverRepostKey(pl, account)))) return hooks.fail(`${account} is on your never-repost list.`, request)
+    const transcript = await (p.deps?.transcript ?? readYouTubeTranscript)(m.url, { waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, timeLeft() - 150_000), sink: ctx.sink })
+    if (!transcript.ok) return hooks.fail(`The video's moments could not be found: ${transcript.failed.reason}`, request)
+    const seconds = transcriptSeconds(transcript.lines)
+    if (seconds > YOUTUBE_CAROUSEL_MAX_SECONDS) return hooks.fail(`The video runs about ${hoursOf(seconds)}; a carousel can be cut from a YouTube video of up to 3 hours.`, request)
+    const picked = await (p.deps?.pick ?? pickTalkMoments)({
+      service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, lines: transcript.lines, slides: m.slides,
+      title: `${info.title} (${account})`, ...(m.focus ? { focus: m.focus } : {}), avoid: ctx.brief.offLimits, costRefs, timeLeft,
+    })
+    if ('failed' in picked) return hooks.fail(`The video could not be cut into slides: ${picked.failed}.`, request)
+    // One short of the slides asked (the re-ask accepts it): a spare fills the gap; too few even with the
+    // spares fails here, before any part is paid for (review of #1750).
+    const fill = picked.spares.slice(0, Math.max(0, m.slides - picked.moments.length))
+    const spares = picked.spares.slice(fill.length)
+    if (picked.moments.length + fill.length < talkSlidesNeeded(m.slides)) {
+      return hooks.fail(`The video could not be cut into slides: only ${picked.moments.length + fill.length} usable moments were found in its transcript.`, request)
+    }
+    found = { title: info.title, account, seconds, slides: [...picked.moments, ...fill].map((moment) => ({ moment })), spares }
+    console.info('[styled-talk] moments picked', { reelId: row.id, seconds, slides: found.slides.length, spares: found.spares.length, timeLeftMs: timeLeft() })
+  }
+  let talk: Talk = found
+
+  // 2. Each slide's own part, a few side by side, while the slot has time; a failed one takes a spare.
+  const workDir = await mkdtemp(join(tmpdir(), `styled-talk-${row.id.slice(0, 8)}-`))
+  ctx.workDirs.push(workDir)
+  const deadline = Date.now() + timeLeft()
+  const cut = p.deps?.cutSlide ?? cutTalkSlide
+  // Slides that ran out of time in this slot: not started again in it.
+  const retryLater = new Set<number>()
+  for (;;) {
+    const spared: { slides: Slot[]; spares: TalkMoment[] } = useSpares(talk.slides, talk.spares)
+    talk = { ...talk, ...spared }
+    const pending = talk.slides.map((slot, i) => ({ slot, i })).filter(({ slot, i }) => !slot.clip && !slot.failed && !retryLater.has(i))
+    if (!pending.length || timeLeft() < TALK_SLIDE_NEEDS_MS) break
+    const batch = pending.slice(0, TALK_SLIDES_AT_ONCE)
+    const done = await Promise.all(batch.map(({ slot, i }) => cut({
+      service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, moment: slot.moment, index: i, section: p.deps?.section,
+    }).catch((error: unknown) => ({ failed: error instanceof Error ? error.message : 'it could not be cut' }))))
+    const slides: Slot[] = [...talk.slides]
+    for (const [k, { slot, i }] of batch.entries()) {
+      const result = done[k]
+      if ('clip' in result) {
+        fresh.push(result.clip)
+        slides[i] = { ...slot, clip: result.clip, failed: undefined }
+      } else if (outOfTime(result.failed) && (slot.attempts ?? 0) < TALK_RETRIES) {
+        // Out of time, not a failed download: left for a later slot (its tries counted, so it ends).
+        console.warn('[styled-talk] a slide ran out of time; tried again later', { reelId: row.id, slide: i, reason: result.failed, attempts: (slot.attempts ?? 0) + 1 })
+        slides[i] = { ...slot, attempts: (slot.attempts ?? 0) + 1 }
+        retryLater.add(i)
+      } else {
+        console.warn('[styled-talk] a slide could not be cut', { reelId: row.id, slide: i, at: slot.moment.startSeconds, reason: result.failed })
+        slides[i] = { ...slot, failed: result.failed }
+      }
+    }
+    talk = { ...talk, slides }
+  }
+  talk = { ...talk, ...useSpares(talk.slides, talk.spares) }
+  request = { ...request, moments: { ...m, talk } }
+
+  // Slides still to cut: the next slot carries on.
+  if (talk.slides.some((slot) => !slot.clip && !slot.failed)) {
+    await hooks.save(request)
+    return
+  }
+
+  // 3. Every slide has its clip or has failed.
+  const made = talk.slides.filter((slot) => slot.clip)
+  const needed = talkSlidesNeeded(m.slides)
+  if (made.length < needed) {
+    const why = [...new Set(talk.slides.flatMap((slot) => (slot.failed ? [slot.failed] : [])))].slice(0, 2).join(' ')
+    return hooks.fail(`Only ${made.length} of the ${m.slides} moments could be cut from the YouTube video (at least ${needed} are needed). ${why}`.trim(), request)
+  }
+  const pages = talkPages(request.plan.pages[0], talk.slides)
+  await hooks.finish({ ...request, plan: { ...request.plan, pages } })
+}
+
+/** One slide: its part downloaded, placed on its quote and clean edges, kept and framed. */
+export async function cutTalkSlide(p: {
+  service: SupabaseClient
+  row: { id: string; client_workspace_id: string; requested_by: string }
+  ctx: WatchContext
+  costRefs: ReelCostRef[]
+  timeLeft: () => number
+  deadline: number
+  workDir: string
+  url: string
+  account: string
+  title: string
+  moment: TalkMoment
+  index: number
+  section?: typeof downloadYouTubeSection
+}): Promise<{ clip: StyledClip } | { failed: string }> {
+  const slideDir = await mkdtemp(join(p.workDir, `slide-${p.index}-`))
+  // Its files go as soon as it is stored or failed: a slot's slides would otherwise fill the function's
+  // small temp disk (a 4K part, its 1080p copy and the kept copy each; review of #1750).
+  try {
+    return await cutInto(p, slideDir)
+  } finally {
+    await rm(slideDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string): Promise<{ clip: StyledClip } | { failed: string }> {
+  const { service, row, ctx, costRefs, timeLeft, moment, index } = p
+  const path = join(slideDir, 'part.mp4')
+  const shrinkBy = p.deadline - AFTER_DOWNLOAD_MS
+  // One 4K copy shrunk at a time on this server (the render slot), each with the time left when its turn comes.
+  const shrink = (file: string) => withRenderSlot(Math.max(0, shrinkBy - Date.now() - 30_000), async () => {
+    const room = shrinkBy - Date.now()
+    return room < 30_000 ? { ok: false as const, reason: 'there was no time left to convert it' } : shrinkSection(file, Math.min(150_000, room))
+  })
+  const got = await (p.section ?? downloadYouTubeSection)(p.url, moment, { destPath: path, maxBytes: MAX_SOURCE_VIDEO_BYTES, deadline: shrinkBy, sink: ctx.sink, deps: { shrink } })
+  if (got.runId) costRefs.push(apifyRef(got))
+  if (!got.ok) return { failed: got.reason }
+  const probed = await probeMedia(path).catch(() => null)
+  if (!probed?.durationSeconds || !probed.width || !probed.height || probed.hasAudio === false) return { failed: 'Its part came back with no usable video or sound.' }
+  const fileSeconds = probed.durationSeconds
+  const { width, height } = probed
+
+  // Its words with their true times: the quote's place in the file, and the sentence edges (ENG-1317).
+  const { transcribeReelWindow } = await import('./reel-subtitles')
+  const heard = timeLeft() > 45_000
+    ? await transcribeReelWindow(service, {
+      clipPath: path, startSeconds: 0, durationSeconds: fileSeconds, workDir: slideDir,
+      workspaceId: row.client_workspace_id, ownerUserId: row.requested_by, planItemId: null,
+      externalId: `${row.id}:talk-${index}-${Math.round(moment.startSeconds)}`, budgetMs: Math.min(30_000, timeLeft() - 30_000),
+    }).catch(() => null)
+    : null
+  if (heard) costRefs.push(...heard.costs)
+  const words = heard?.ok ? heard.words : []
+  const limits = { min: index === 0 ? TALK_MOMENT_SECONDS.cover.min : TALK_MOMENT_SECONDS.slide.min, max: 60 }
+  const breaks = words.length ? clipBreaks(words, []) : null
+  const window = placeTalkMoment(moment, sectionStartSeconds(moment), fileSeconds, words, limits,
+    breaks ? (w) => cleanWindow(w, breaks, { duration: fileSeconds, min: limits.min, max: limits.max }) : undefined)
+
+  // Kept (a copy cut to its window when the part is too large to store whole).
+  const keepName = `styled-talk-${row.id}-${randomUUID()}`
+  const keeping = await keepSource(service, row.requested_by, keepName, path, {
+    durationSeconds: fileSeconds,
+    window,
+    budgetMs: () => timeLeft() - 25_000,
+    onCompute: async (seconds) => {
+      costRefs.push(await recordComposeCost(service, { workspaceId: row.client_workspace_id, ownerUserId: row.requested_by, externalId: keepName, seconds, planItemId: null, taskId: ctx.sink.taskId ?? null }))
+    },
+  })
+  if (!keeping.kept) return { failed: keeping.why === 'too_large' ? 'Its part is too large to store.' : 'Its part could not be kept.' }
+  const kept = keeping.cut
+    ? { startSeconds: Math.max(0, window.startSeconds - keeping.cut.fromSeconds), endSeconds: Math.min(keeping.cut.seconds, window.endSeconds - keeping.cut.fromSeconds) }
+    : window
+
+  // ENG-1322 — framed for what is on screen in this moment; no time left: the whole frame.
+  const area: CleanArea | null = timeLeft() > 30_000
+    ? await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: keeping.path, workDir: slideDir, width, height, window: kept, costRefs, account: p.account, timeoutMs: Math.min(20_000, timeLeft() - 15_000), retries: 0 }).catch(() => null)
+    : null
+  const frame = area ?? wholeFrame(width, height)
+  const share = (r: { x: number; y: number; width: number; height: number }) => ({ x: r.x / width, y: r.y / height, width: r.width / width, height: r.height / height })
+  return {
+    clip: {
+      postUrl: p.url,
+      platform: 'youtube',
+      account: p.account,
+      caption: p.title,
+      storagePath: keeping.kept.source_storage_path,
+      storageProvider: keeping.kept.source_storage_provider,
+      ...(keeping.kept.source_video_url ? { storageUrl: keeping.kept.source_video_url } : {}),
+      width,
+      height,
+      hasAudio: true,
+      window: kept,
+      clean: share(frame.clean),
+      focus: { x: frame.focus.x / width, y: frame.focus.y / height },
+      croppedAround: frame.clutter,
+      content: share(frame.content),
+      ...(frame.patches.length ? { patches: frame.patches.map(share) } : {}),
+      shows: moment.shows,
+      fitScore: 0,
+      // The operator chose this video: a news clip as any pasted one, its channel credited.
+      sourceKind: 'news',
+      sensitive: false,
+    },
+  }
+}

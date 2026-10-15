@@ -211,9 +211,9 @@ export function shrinkArgs(input: string, output: string): string[] {
 
 const execFileAsync = promisify(execFile)
 
-type Shrunk = { ok: true; bytes: number } | { ok: false; reason: string }
+export type Shrunk = { ok: true; bytes: number } | { ok: false; reason: string }
 
-async function shrinkSection(path: string, timeoutMs: number): Promise<Shrunk> {
+export async function shrinkSection(path: string, timeoutMs: number): Promise<Shrunk> {
   const probed = await probeMedia(path).catch(() => null)
   if (!probed || !needsShrink(probed)) return { ok: true, bytes: (await stat(path)).size }
   const binary = ffmpegBinaryPath()

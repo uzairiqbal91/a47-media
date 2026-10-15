@@ -28,6 +28,16 @@ const fraction = z.number().min(0).max(1)
 const rectSchema = z.object({ x: fraction, y: fraction, width: fraction, height: fraction })
 
 /** A clip chosen for a page: where it is kept, the part used, the clean area to crop from, and who made it. */
+/** ENG-1326 — a moment of a long YouTube video, picked from its transcript (video seconds). */
+const talkMomentSchema = z.object({
+  startSeconds: z.number(),
+  endSeconds: z.number(),
+  quote: z.string(),
+  headline: z.string(),
+  body: z.string(),
+  shows: z.string(),
+})
+
 export const styledClipSchema = z.object({
   postUrl: z.string(),
   platform: z.string(),
@@ -212,6 +222,19 @@ export const styledRequestSchema = z.object({
     subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable() })).default([]),
     /** The video's length in seconds. */
     seconds: z.number().optional(),
+    /** ENG-1326 — what the operator asked the slides to be about, in their words (the storyboard's focus). */
+    focus: z.string().max(300).optional(),
+    /**
+     * ENG-1326 (Andre, 15 Oct) — a LONG YouTube video (up to 3 hours): its transcript picked the
+     * moments; each slide is its own downloaded part of the video. Spares stand in for any that fail.
+     */
+    talk: z.object({
+      title: z.string().default(''),
+      account: z.string(),
+      seconds: z.number(),
+      slides: z.array(z.object({ moment: talkMomentSchema, clip: styledClipSchema.optional(), failed: z.string().optional(), attempts: z.number().int().optional() })),
+      spares: z.array(talkMomentSchema).default([]),
+    }).optional(),
   }).optional(),
   /**
    * ENG-1303 (Andre, 14 Oct) — the only source left is the company's own post the operator pasted,

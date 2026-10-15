@@ -187,13 +187,17 @@ export async function executeMakeStyledVideo(
   // A count of slides sent with a REEL is ignored, never refused (staging, 15 Oct: carried over from the
   // carousel asked just before, the same call was refused 15 times in a row; the model never dropped it).
   const slides = format === 'carousel' && askedSlides ? Math.floor(args.slides_from_video as number) : null
+  // ENG-1326 — the operator's words describe the slides only in the message that carries the video.
+  let slidesLinkInMessage = false
   if (slides !== null) {
     if (slides < STYLED_MOMENT_SLIDES.min || slides > STYLED_MOMENT_SLIDES.max) return { success: false, error: `A carousel from one video has ${STYLED_MOMENT_SLIDES.min} to ${STYLED_MOMENT_SLIDES.max} slides.` }
     const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
     const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
+    slidesLinkInMessage = Boolean(fromMessage)
     if (!url) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (Instagram, TikTok or X), or pass in post_url the link an earlier video in this chat was made from.' }
-    // A long YouTube video is cut to ONE moment, never kept whole: its slides could not be many moments.
-    if (youtubeLinkIn(url)) return { success: false, error: 'Nothing was started or charged: slides are cut from a whole video, and a long YouTube video is only cut to one moment. Tell the operator that in one line, and offer a reel of its best moment instead (make_reel with format reel and that link in post_url).' }
+    // ENG-1326 (Andre, 15 Oct) — a long YouTube video's slides are cut from its transcript's moments (up
+    // to 3 hours); only while long videos are on (with them off, none can be downloaded).
+    if (youtubeLinkIn(url) && !longVideosEnabled()) return { success: false, error: 'Nothing was started or charged: long YouTube videos cannot be used yet. Tell the operator that in one line, and ask for a YouTube Shorts link or the same video on Instagram, TikTok or X.' }
     pastedUrls = [url]
   }
   // Andre, 15 Oct — a particular existing video to FIND (no link): searched for and shown in the plan,
@@ -217,6 +221,10 @@ export async function executeMakeStyledVideo(
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
   const storyLink = slides === null && !pastedTalk && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  // ENG-1326 — what the operator wants the slides to be about ("his best advice for founders"): the
+  // storyboard's focus, never a story to research.
+  // A follow-up ("make it longer") is not what the slides are about (review of #1750).
+  const momentsFocus = slides !== null ? (stories[0] || brief || (slidesLinkInMessage ? turn?.message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '') || '').slice(0, 300) : ''
   if (storyLink || slides !== null) {
     stories = []
     brief = ''
@@ -249,7 +257,7 @@ export async function executeMakeStyledVideo(
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
     ...(findVideo ? { findVideo } : {}),
-    ...(slides !== null ? { moments: { url: pastedUrls[0], slides, subtitles: [] } } : {}),
+    ...(slides !== null ? { moments: { url: pastedUrls[0], slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),

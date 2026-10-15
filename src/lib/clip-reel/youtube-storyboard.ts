@@ -252,3 +252,67 @@ export async function pickTalkMoments(params: {
   if (best.moments.length >= enoughMoments(params.slides)) return best
   return { failed: `its transcript could not be cut into ${params.slides} moments (only ${best.moments.length} held)` }
 }
+
+const wordKey = (w: string) => norm(w)
+
+/**
+ * Where a moment's quote starts in its section's own words (Whisper's true times): the first run of its
+ * opening words, the one nearest `expected`, within 15 s of it. Null when its words were not heard. PURE.
+ */
+export function locateQuote(words: ReadonlyArray<{ text: string; start: number }>, quote: string, expected: number): number | null {
+  const wanted = norm(quote).split(' ').filter(Boolean).slice(0, 4)
+  if (wanted.length < 3) return null
+  // Each heard word as the same tokens the quote is split into ("don't" → "don", "t"), at its start.
+  const heard = words.flatMap((w) => wordKey(w.text).split(' ').filter(Boolean).map((token) => ({ token, start: w.start })))
+  let best: number | null = null
+  for (let i = 0; i + wanted.length <= heard.length; i += 1) {
+    if (!wanted.every((w, k) => heard[i + k].token === w)) continue
+    const at = heard[i].start
+    if (Math.abs(at - expected) <= 15 && (best === null || Math.abs(at - expected) < Math.abs(best - expected))) best = at
+  }
+  return best
+}
+
+/**
+ * The moment's window in its section's file (`0` = the section's start): moved onto where its quote is
+ * heard (a stream cut lands on a keyframe, so the file may start a little off the asked time), then on
+ * clean sentence and scene edges (ENG-1317). Inside the file, at least `min` long. PURE.
+ */
+export function placeTalkMoment(
+  moment: Pick<TalkMoment, 'startSeconds' | 'endSeconds' | 'quote'>,
+  sectionStart: number,
+  fileSeconds: number,
+  words: ReadonlyArray<{ text: string; start: number; end: number }>,
+  limits: { min: number; max: number },
+  clean?: (window: { startSeconds: number; endSeconds: number }) => { startSeconds: number; endSeconds: number },
+): { startSeconds: number; endSeconds: number } {
+  const expected = moment.startSeconds - sectionStart
+  const heardAt = locateQuote(words, moment.quote, expected)
+  const shift = heardAt === null ? 0 : heardAt - expected
+  const start = Math.max(0, Math.min(fileSeconds - limits.min, expected + shift))
+  const end = Math.min(fileSeconds, Math.max(start + limits.min, moment.endSeconds - sectionStart + shift))
+  const window = clean ? clean({ startSeconds: start, endSeconds: end }) : { startSeconds: start, endSeconds: end }
+  const s = Math.max(0, window.startSeconds)
+  const e = Math.min(fileSeconds, s + limits.max, window.endSeconds)
+  const round = (t: number) => Math.round(t * 100) / 100
+  return e - s >= limits.min - 0.01 ? { startSeconds: round(s), endSeconds: round(e) } : { startSeconds: round(start), endSeconds: round(end) }
+}
+
+/**
+ * A slide whose download failed takes the next unused spare (Andre, 15 Oct); none left, it stays
+ * failed. Returns the slides and the spares still unused. PURE.
+ */
+export function useSpares<T extends { moment: TalkMoment; failed?: string; clip?: unknown }>(slides: readonly T[], spares: readonly TalkMoment[]): { slides: T[]; spares: TalkMoment[] } {
+  const left = [...spares]
+  const next = slides.map((slot) => {
+    if (!slot.failed || slot.clip || !left.length) return slot
+    const spare = left.shift()!
+    return { ...slot, moment: spare, failed: undefined }
+  })
+  return { slides: next, spares: left }
+}
+
+/** The least slides a carousel from a long YouTube video is made with (Andre, 15 Oct: under 6 = refund). PURE. */
+export function talkSlidesNeeded(asked: number): number {
+  return Math.min(6, asked)
+}
