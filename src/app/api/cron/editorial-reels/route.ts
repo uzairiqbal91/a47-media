@@ -34,7 +34,8 @@ import { noteMorningExtraFailed, postApprovedMorningSlideshows } from '@/lib/edi
  */
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-export const maxDuration = 300
+// ENG-1323 — a long video's own planning slot runs up to 420 s (LONG_VIDEO_SLOT_BUDGET_MS); under the 8-minute stale line.
+export const maxDuration = 450
 
 /** A watch slot moves its hunt on itself only if the watch ended before this; else the sweep does. */
 const ADVANCE_IN_SLOT_BEFORE_MS = 200_000

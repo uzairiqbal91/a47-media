@@ -54,6 +54,12 @@ import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from './
 export const STYLED_SEARCH_OPERATION = 'styled_video_search' as const
 export const STYLED_WRITER_OPERATION = 'styled_video_writer' as const
 const STEP_BUDGET_MS = 270_000
+/**
+ * A long video's own slot (ENG-1282): its moment's transcript, pick, cut and 4K conversion, then the
+ * watch, measured 15 Oct at ~4 + 10 + 71 + 5 + ~45 s before a ~120 s watch — more than 270 s. Inside
+ * the route's 450 s and the 8-minute stale line (REEL_STALE_AFTER_MS).
+ */
+export const LONG_VIDEO_SLOT_BUDGET_MS = 420_000
 /** Left for the writer after research: two calls at most, each bounded by what is left of the slot. */
 const WRITER_NEEDS_MS = 120_000
 /** ENG-1279 — the photo check stops this long before the slot's budget runs out (the plan must save). */
@@ -677,7 +683,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     await service.from('editorial_reels').update({ status: 'queued', claimed_at: null }).eq('id', reelId).eq('status', 'making')
     return planStyledVideo(service, reelId, deps)
   }
-  const deadline = Date.now() + STEP_BUDGET_MS
+  const longSlot = request.plan.pages.some((p) => p.pendingLong && !p.pendingShort)
+  const deadline = Date.now() + (longSlot ? LONG_VIDEO_SLOT_BUDGET_MS : STEP_BUDGET_MS)
   const timeLeft = () => deadline - Date.now()
   const costRefs = existingCosts(row)
   const workDirs: string[] = []
