@@ -390,23 +390,11 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
         m = { ...m, url: found }
         request = { ...request, moments: m, pastedUrls: [found] }
       }
-      // ENG-1330 (Andre, 16 Oct: "check, then refuse plainly") — some YouTube videos cannot be cut into
-      // parts affordably (staging: 3 s of Kalanick's a16z interview cost 84¢ and never arrived). 3 seconds
-      // are asked for first, before any research or part is paid for; not arriving in time, the request
-      // stops (refunded) and the chat says so plainly. Then a slot of its own for the rest.
-      if (isTalkCarousel(request) && m.cutChecked === undefined) {
-        const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
-        const check = await (deps.checkCuttable ?? checkYouTubeCuttable)(m.url, { waitMs: CUT_CHECK_WAIT_MS, sink }).catch(() => ({ cuttable: null }))
-        if ('runId' in check && check.runId) costRefs.push({ provider: 'apify', externalId: check.runId, costUsd: check.costUsd ?? null, recorded: true })
-        if (check.cuttable === false) {
-          return failStyled(service, row, 'YouTube would not let this video be cut into parts: even 3 seconds of it did not download in time.', costRefs, request, UNCUTTABLE_MESSAGE)
-        }
-        m = { ...m, cutChecked: true }
-        request = { ...request, moments: m }
-        if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
-        await deps.dispatchHunt?.(reelId) // the hunt step hands a plan still researching back to this step
-        return
-      }
+      // R4 (Andre, 16 Oct: plans in under 5 minutes) — the check runs beside the research, not in a slot before it.
+      const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
+      const checking = isTalkCarousel(request) && m.cutChecked === undefined
+        ? (deps.checkCuttable ?? checkYouTubeCuttable)(m.url, { waitMs: CUT_CHECK_WAIT_MS, sink }).catch(() => ({ cuttable: null }))
+        : null
       // ENG-1326 — a YouTube video's own words are its title (its transcript is read by the hunt).
       const postText = youtubeVideoId(m.url)
         ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.title || null
@@ -418,8 +406,20 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       // does, pinned as its source, so the verified sources it finds (the launch's press release) ship with
       // the slides. Research that finds nothing leaves the post alone: the piece is made, and posting
       // says why it cannot go out.
-      const researched = await research({ topic: postText ?? m.url, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - 20_000, recency: storyRecency, posture: 'current_news', sourceUrls: [m.url] })
-        .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message }))
+      const [check, researched] = await Promise.all([
+        checking,
+        research({ topic: postText ?? m.url, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - 20_000, recency: storyRecency, posture: 'current_news', sourceUrls: [m.url] })
+          .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message })),
+      ])
+      // ENG-1330 (Andre, 16 Oct: "check, then refuse plainly") — some YouTube videos cannot be cut into
+      // parts affordably (staging: 3 s of Kalanick's a16z interview cost 84¢ and never arrived): 3 seconds
+      // not arriving in time, the request stops (refunded) and the chat says so plainly.
+      if (check) {
+        if ('runId' in check && check.runId) costRefs.push({ provider: 'apify', externalId: check.runId, costUsd: check.costUsd ?? null, recorded: true })
+        if (check.cuttable === false) return failStyled(service, row, 'YouTube would not let this video be cut into parts: even 3 seconds of it did not download in time.', costRefs, request, UNCUTTABLE_MESSAGE)
+        m = { ...m, cutChecked: true }
+        request = { ...request, moments: m }
+      }
       const sources = researched.ok && researched.article.sources.length
         ? researched.article.sources.map((s) => ({ url: s.url, title: s.title ?? '', source_name: s.source_name ?? '', ...(s.published_date ? { published_date: s.published_date } : {}) }))
         : [{ url: m.url, title: '', source_name: handle }]

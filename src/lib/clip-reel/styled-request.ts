@@ -238,6 +238,8 @@ export const styledRequestSchema = z.object({
       seconds: z.number(),
       slides: z.array(z.object({ moment: talkMomentSchema, clip: styledClipSchema.optional(), failed: z.string().optional(), attempts: z.number().int().optional(), at: z.object({ startSeconds: z.number(), endSeconds: z.number() }).optional() })),
       spares: z.array(talkMomentSchema).default([]),
+      /** ENG-1333 R4 — the Sandbox could not start for this carousel: its later slots cut two at a time. */
+      noSandbox: z.boolean().optional(),
     }).optional(),
   }).optional(),
   /**

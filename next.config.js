@@ -70,6 +70,8 @@ const nextConfig = {
     'unpdf',
     '@volcengine/tos-sdk',
     '@vercel/oidc',
+    // ENG-1333 R4 — the Sandbox SDK (authenticates with @vercel/oidc, kept external above too).
+    '@vercel/sandbox',
     // Tesseract launches its Node worker from a package-relative script. Bundling rewrites
     // __dirname to .next/dev and leaves worker_threads pointing at a file that does not exist.
     'tesseract.js',

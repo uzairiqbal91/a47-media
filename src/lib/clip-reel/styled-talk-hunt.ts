@@ -19,7 +19,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { neverRepostKey } from '@/lib/editorial/never-repost'
 import { youtubeOEmbed } from '@/lib/ingest/youtube-clips'
-import { downloadYouTubeSection, readYouTubeTranscript, sectionStartSeconds, shrinkSection, YOUTUBE_SECTION_NEEDS_MS, YOUTUBE_TRANSCRIPT_WAIT_MS } from '@/lib/ingest/youtube-moment'
+import { downloadYouTubeSection, readYouTubeTranscript, runYouTubeSection, sectionStartSeconds, shrinkSection, YOUTUBE_SECTION_NEEDS_MS, YOUTUBE_TRANSCRIPT_WAIT_MS } from '@/lib/ingest/youtube-moment'
+import { openTalkSandbox, type TalkSandbox } from './talk-sandbox'
 
 import type { WatchContext } from './chat-reel'
 import { cleanWindow, clipBreaks } from './clip-edges'
@@ -51,11 +52,23 @@ const STORYBOARD_NEEDS_MS = YOUTUBE_TRANSCRIPT_WAIT_MS.max + 150_000
  * at a time (the render slot: two at once on ~1.7 cores only made each slower; review of #1750).
  */
 export const TALK_SLIDES_AT_ONCE = 2
+/**
+ * ENG-1333 R4 — every slide cut at once (Andre, 16 Oct: plans in under 5 minutes): the parts are made
+ * side by side, then shrunk together in a Vercel Sandbox. What a slot needs left to start them: the
+ * parts' runs (≤90 s), the Sandbox (start, fetch, shrink), then each slide's words, keep and framing.
+ */
+export const TALK_TOGETHER_NEEDS_MS = 270_000
+/** The Sandbox path is on unless switched off (TALK_SANDBOX=off); a Sandbox that cannot start falls back. */
+export function talkSandboxEnabled(): boolean {
+  return process.env.TALK_SANDBOX?.trim().toLowerCase() !== 'off'
+}
 /** A slide that ran out of time (not a failed download) is tried again this many times, in a later slot. */
 const TALK_RETRIES = 2
 /** Time-bound reasons: the slide is tried again, not failed (review of #1750). PURE. */
 export function outOfTime(reason: string): boolean {
-  return /no time left|took too long|too large to store/i.test(reason)
+  // R4 — a Sandbox part that ran out of time, came back too slowly, or came back low (YouTube's fallback
+  // copy) is tried again too, as the one-at-a-time cut retries a copy under 720p (review of #1764).
+  return /no time left|took too long|too large to store|did not come back|low-quality copy/i.test(reason)
 }
 
 type Talk = NonNullable<NonNullable<StyledRequest['moments']>['talk']>
@@ -134,7 +147,7 @@ export async function huntTalk(p: {
   fresh: StyledClip[]
   timeLeft: () => number
   hooks: TalkHuntHooks
-  deps?: { pick?: typeof pickTalkMoments; transcript?: typeof readYouTubeTranscript; section?: typeof downloadYouTubeSection; oembed?: typeof youtubeOEmbed; cutSlide?: typeof cutTalkSlide }
+  deps?: { pick?: typeof pickTalkMoments; transcript?: typeof readYouTubeTranscript; section?: typeof downloadYouTubeSection; oembed?: typeof youtubeOEmbed; cutSlide?: typeof cutTalkSlide; cutTogether?: typeof cutTalkSlidesTogether; sandbox?: boolean }
 }): Promise<void> {
   const { service, row, ctx, costRefs, fresh, timeLeft, hooks } = p
   let request = p.request
@@ -175,6 +188,9 @@ export async function huntTalk(p: {
   ctx.workDirs.push(workDir)
   const deadline = Date.now() + timeLeft()
   const cut = p.deps?.cutSlide ?? cutTalkSlide
+  const together = p.deps?.cutTogether ?? cutTalkSlidesTogether
+  // R4 — all at once in a Sandbox while it can start; a Sandbox that cannot falls back to two at a time.
+  let useSandbox = (p.deps?.sandbox ?? talkSandboxEnabled()) && !talk.noSandbox
   // Slides that ran out of time in this slot: not started again in it.
   const retryLater = new Set<number>()
   for (;;) {
@@ -184,10 +200,21 @@ export async function huntTalk(p: {
     // Nothing more is paid for once the carousel can no longer be made (staging, 16 Oct: every part of a
     // 4K interview ran out of time at 25–60¢ each, and the hunt kept downloading).
     if (!pending.length || timeLeft() < TALK_SLIDE_NEEDS_MS || !stillPossible(talk, m.slides)) break
-    const batch = pending.slice(0, TALK_SLIDES_AT_ONCE)
-    const done = await Promise.all(batch.map(({ slot, i }) => cut({
+    const all = useSandbox && pending.length > 1 && timeLeft() >= TALK_TOGETHER_NEEDS_MS
+    const batch = all ? pending : pending.slice(0, TALK_SLIDES_AT_ONCE)
+    const done = all
+      ? await together({ service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title }, batch.map(({ slot, i }) => ({ moment: slot.moment, index: i })))
+      : await Promise.all(batch.map(({ slot, i }) => cut({
       service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, moment: slot.moment, index: i, section: p.deps?.section,
     }).catch((error: unknown) => ({ failed: error instanceof Error ? error.message : 'it could not be cut' }))))
+    if ('unavailable' in done) {
+      // The Sandbox did not start: nothing was failed; this slot carries on two at a time.
+      console.warn('[styled-talk] the Sandbox did not start; cutting two at a time', { reelId: row.id })
+      useSandbox = false
+      // Kept for the next slots (saved with the request): they do not try it again.
+      talk = { ...talk, noSandbox: true }
+      continue
+    }
     const slides: Slot[] = [...talk.slides]
     for (const [k, { slot, i }] of batch.entries()) {
       const result = done[k]
@@ -264,6 +291,15 @@ async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string):
   const got = await (p.section ?? downloadYouTubeSection)(p.url, moment, { destPath: path, maxBytes: MAX_SOURCE_VIDEO_BYTES, deadline: shrinkBy, sink: ctx.sink, deps: { shrink } })
   if (got.runId) costRefs.push(apifyRef(got))
   if (!got.ok) return { failed: plainReason(got.reason) }
+  return finishSlide(p, slideDir, path)
+}
+
+/**
+ * A slide whose part is on disk at `path` (≤1080p): placed on its quote and clean edges by its words,
+ * kept and framed. Shared by the one-at-a-time cut and the Sandbox's (R4).
+ */
+export async function finishSlide(p: Parameters<typeof cutTalkSlide>[0], slideDir: string, path: string): Promise<{ clip: StyledClip; at: { startSeconds: number; endSeconds: number } } | { failed: string }> {
+  const { service, row, ctx, costRefs, timeLeft, moment, index } = p
   const probed = await probeMedia(path).catch(() => null)
   if (!probed?.durationSeconds || !probed.width || !probed.height || probed.hasAudio === false) return { failed: 'Its part came back with no usable video or sound.' }
   const fileSeconds = probed.durationSeconds
@@ -333,5 +369,63 @@ async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string):
       sourceKind: 'news',
       sensitive: false,
     },
+  }
+}
+
+type CutCommon = Omit<Parameters<typeof cutTalkSlide>[0], 'moment' | 'index' | 'section'>
+type SlideCut = Awaited<ReturnType<typeof cutTalkSlide>>
+
+/**
+ * ENG-1333 R4 — every slide's part made side by side by the section downloader, then all shrunk at once
+ * in one Vercel Sandbox, then each slide placed, kept and framed (side by side: light work). Results in
+ * the order given; `unavailable` when the Sandbox could not start (nothing is failed for it).
+ */
+export async function cutTalkSlidesTogether(
+  p: CutCommon,
+  items: ReadonlyArray<{ moment: TalkMoment; index: number }>,
+  deps?: { runSection?: typeof runYouTubeSection; open?: (options: { deadline: number }) => Promise<TalkSandbox | null> },
+): Promise<SlideCut[] | { unavailable: true }> {
+  const { ctx, costRefs } = p
+  const shrinkBy = p.deadline - AFTER_DOWNLOAD_MS
+  // The Sandbox is opened and set up FIRST: one that cannot start costs no part (review of #1764).
+  const sandbox = await (deps?.open ?? openTalkSandbox)({ deadline: shrinkBy })
+  if (!sandbox) return { unavailable: true }
+  const dir = await mkdtemp(join(p.workDir, 'together-'))
+  try {
+    // The parts' runs leave the Sandbox its share of the slot (fetch, shrink, bring back).
+    const runs = await Promise.all(items.map(({ moment }) => (deps?.runSection ?? runYouTubeSection)(p.url, moment, { deadline: shrinkBy - 120_000, sink: ctx.sink })
+      .catch((error: unknown) => ({ ok: false as const, code: 'vendor_error' as const, reason: (error as Error).message }))))
+    for (const run of runs) if ('runId' in run && run.runId) costRefs.push(apifyRef(run))
+    const parts = runs.flatMap((run, k) => (run.ok ? [{ key: String(k), fileUrl: run.fileUrl }] : []))
+    const shrunk = await sandbox.shrink(parts, { destDir: dir })
+    // Finished three at a time: each is light (words, keep, framing) but the worker's disk and CPU are small.
+    const results: SlideCut[] = new Array(items.length)
+    const queue = items.map((item, k) => ({ ...item, k }))
+    const finishNext = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const { moment, index, k } = next
+        const run = runs[k]
+        if (!run.ok) { results[k] = { failed: plainReason(run.reason) }; continue }
+        const got = shrunk.get(String(k))
+        if (!got?.ok) { results[k] = { failed: `Its moment could not be used: ${got?.reason ?? 'it was not converted'}.` }; continue }
+        const slideDir = await mkdtemp(join(p.workDir, `slide-${index}-`))
+        try {
+          const probed = await probeMedia(got.path).catch(() => null)
+          // YouTube's fallback copy (360p): tried again in a later slot, as the one-at-a-time cut does.
+          if (probed?.width && probed.height && Math.min(probed.width, probed.height) < 720) { results[k] = { failed: `Its moment could not be used: only a low-quality copy came back (${Math.min(probed.width, probed.height)}p).` }; continue }
+          results[k] = await finishSlide({ ...p, moment, index }, slideDir, got.path)
+        } catch (error) {
+          results[k] = { failed: (error as Error).message || 'it could not be cut' }
+        } finally {
+          await rm(slideDir, { recursive: true, force: true }).catch(() => undefined)
+          await rm(got.path, { force: true }).catch(() => undefined)
+        }
+      }
+    }
+    await Promise.all([finishNext(), finishNext(), finishNext()])
+    return results
+  } finally {
+    await sandbox.stop()
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 }

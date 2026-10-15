@@ -72,6 +72,7 @@
     "@tiptap/suggestion": "3.29.0",
     "@vercel/analytics": "^1.6.1",
     "@vercel/oidc": "3.8.0",
+    "@vercel/sandbox": "3.5.0",
     "@volcengine/tos-sdk": "^2.9.0",
     "@xyflow/react": "^12.11.0",
     "ai": "7.0.44",

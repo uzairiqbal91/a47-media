@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { neverRepostKey } from '@/lib/editorial/never-repost'
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
-import { huntTalk, plainReason, stillPossible, talkPages } from '../styled-talk-hunt'
+import { cutTalkSlidesTogether, huntTalk, plainReason, stillPossible, talkPages } from '../styled-talk-hunt'
+import { isApifyFileUrl, openTalkSandbox, partReason, shrinkScript } from '../talk-sandbox'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
 import { locateQuote, placeTalkMoment, useSpares, type TalkMoment } from '../youtube-storyboard'
 
@@ -84,6 +85,8 @@ describe('the hunt', () => {
     transcript: async () => ({ ok: true as const, lines }),
     pick: vi.fn(async () => picked),
     cutSlide: vi.fn(cutSlide) as never,
+    // These pin the two-at-a-time cut (R4's all-at-once Sandbox cut is tested below).
+    sandbox: false,
   })
 
   it('picks the moments from the transcript (the operator\'s focus, the brand\'s off-limits), cuts every slide and finishes the plan', async () => {
@@ -195,5 +198,100 @@ describe('the hunt', () => {
     await huntTalk({ service: {} as never, row, request: base(), ctx: blocked as never, costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
     expect(h.fail).toHaveBeenCalled()
     expect(d.pick).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1333 R4 — every slide cut at once, shrunk together in a Vercel Sandbox', () => {
+  const lines: TranscriptLine[] = Array.from({ length: 100 }, (_, i) => ({ start: i * 40, end: i * 40 + 40, text: `line ${i}` }))
+  const ctx = () => ({ sink: { service: {}, workspaceId: 'w', actorUserId: 'u' }, blocked: new Set<string>(), brief: { offLimits: [] }, workDirs: [] as string[] }) as never
+  const row = { id: 'reel-r4', client_workspace_id: 'w', requested_by: 'u' }
+  const hooks = () => ({ save: vi.fn(async () => true), fail: vi.fn(async () => undefined), finish: vi.fn(async () => undefined) })
+  const request = { format: 'carousel', moments: { url: 'https://www.youtube.com/watch?v=LCEmiRjPEtQ', slides: 7, subtitles: [] }, plan: { status: 'hunting', pages: [template], dropped: [] } } as unknown as StyledRequest
+  const base = {
+    oembed: async () => ({ handle: '@ycombinator', title: 'Software Is Changing' }),
+    transcript: async () => ({ ok: true as const, lines }),
+    pick: async () => ({ moments: [100, 300, 500, 700, 900, 1100, 1300].map((t) => moment(t)), spares: [moment(1500)] }),
+  }
+
+  it('all 7 slides go to the Sandbox together in one call, and the plan is finished', async () => {
+    const h = hooks()
+    const together = vi.fn(async (_p: unknown, items: ReadonlyArray<{ moment: TalkMoment }>) => items.map(({ moment: m }) => ({ clip: clip(m.startSeconds) })))
+    const cutSlide = vi.fn()
+    await huntTalk({ service: {} as never, row, request, ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: { ...base, cutTogether: together as never, cutSlide: cutSlide as never, sandbox: true } })
+    expect(together).toHaveBeenCalledTimes(1)
+    expect((together.mock.calls[0] as unknown[])[1]).toHaveLength(7)
+    expect(cutSlide).not.toHaveBeenCalled()
+    expect(h.finish).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Sandbox that cannot start fails nothing: the slot carries on two at a time', async () => {
+    const h = hooks()
+    const cutSlide = vi.fn(async ({ moment: m }: { moment: TalkMoment }) => ({ clip: clip(m.startSeconds) }))
+    await huntTalk({ service: {} as never, row, request, ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: { ...base, cutTogether: (async () => ({ unavailable: true })) as never, cutSlide: cutSlide as never, sandbox: true } })
+    expect(cutSlide).toHaveBeenCalledTimes(7)
+    expect(h.finish).toHaveBeenCalledTimes(1)
+  })
+
+  it('cutTalkSlidesTogether: the Sandbox first — one that cannot start costs no part; a failed run said plainly', async () => {
+    const p = { service: {} as never, row, ctx: ctx(), costRefs: [], timeLeft: () => 400_000, deadline: Date.now() + 400_000, workDir: '/tmp', url: 'https://www.youtube.com/watch?v=LCEmiRjPEtQ', account: '@yc', title: 't' }
+    const runSection = vi.fn(async (_u: string, w: { startSeconds: number }) => (w.startSeconds === 300 ? { ok: false as const, code: 'vendor_error' as const, reason: 'Its moment could not be downloaded: YouTube had no copy of that part.' } : { ok: true as const, fileUrl: `https://api.apify.com/f${w.startSeconds}`, runId: `r${w.startSeconds}`, costUsd: 0.05 }))
+    const none = await cutTalkSlidesTogether(p, [{ moment: moment(100), index: 0 }], { runSection: runSection as never, open: async () => null })
+    expect(none).toEqual({ unavailable: true })
+    expect(runSection).not.toHaveBeenCalled()
+    const stop = vi.fn(async () => undefined)
+    const shrink = vi.fn(async (parts: ReadonlyArray<{ key: string }>) => new Map(parts.map((part) => [part.key, { ok: false as const, reason: 'converting its copy took too long' }])))
+    const got = await cutTalkSlidesTogether(p, [{ moment: moment(100), index: 0 }, { moment: moment(300), index: 1 }], { runSection: runSection as never, open: async () => ({ shrink, stop }) as never })
+    expect((shrink.mock.calls[0] as unknown[])[0]).toEqual([{ key: '0', fileUrl: 'https://api.apify.com/f100' }])
+    expect(got).toEqual([{ failed: 'Its moment could not be used: converting its copy took too long.' }, { failed: 'Its moment could not be downloaded: YouTube had no copy of that part.' }])
+    expect(stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('the parts\' script: fetched only with curl holding the token, ffmpeg never sees it, every part side by side', () => {
+    const script = shrinkScript([{ key: '0', fileUrl: 'https://api.apify.com/a.mp4' }, { key: '1', fileUrl: "https://api.apify.com/b'.mp4" }])
+    expect(script.match(/\) &$/gm)).toHaveLength(2)
+    expect(script).toContain('"authorization: Bearer $APIFY_TOKEN"')
+    expect(script).toContain('env -u APIFY_TOKEN /tmp/talk/ffmpeg')
+    expect(script).toMatch(/'https:\/\/api.apify.com\/b'\\''.mp4'/)
+    expect(script.trim().endsWith('wait')).toBe(true)
+    expect(isApifyFileUrl('https://api.apify.com/v2/key-value-stores/k/records/a.mp4')).toBe(true)
+    expect(isApifyFileUrl('https://evil.example/a.mp4')).toBe(false)
+    expect(isApifyFileUrl('http://api.apify.com/a.mp4')).toBe(false)
+  })
+
+  it('a part\'s code in plain words; running out of time is retryable', () => {
+    expect(partReason('f0')).toBeNull()
+    expect(partReason('c28')).toBe('fetching its part took too long')
+    expect(partReason(undefined)).toBe('converting its copy took too long')
+    expect(partReason('c22')).toBe('its part could not be fetched')
+    expect(partReason('f1')).toBe('its copy could not be converted')
+  })
+
+  it('openTalkSandbox: 8 vCPUs; not started or not set up is null (and stopped); unsafe addresses never fetched', async () => {
+    vi.stubEnv('APIFY_TOKEN', 'tok')
+    try {
+      expect(await openTalkSandbox({ deadline: Date.now() + 300_000, deps: { create: (async () => { throw new Error('no OIDC token') }) as never } })).toBeNull()
+      const stopped = vi.fn(async () => undefined)
+      const broken = { runCommand: vi.fn(async () => ({ exitCode: 1 })), readFileToBuffer: vi.fn(), downloadFile: vi.fn(), stop: stopped }
+      expect(await openTalkSandbox({ deadline: Date.now() + 300_000, deps: { create: (async () => broken) as never } })).toBeNull()
+      expect(stopped).toHaveBeenCalledTimes(1)
+      const sandbox = {
+        runCommand: vi.fn(async () => ({ exitCode: 0 })),
+        readFileToBuffer: vi.fn(async ({ path }: { path: string }) => Buffer.from(path.endsWith('rc0') ? 'f0\n' : 'c28\n')),
+        downloadFile: vi.fn(async (_s: unknown, d: { path: string }) => d.path),
+        stop: vi.fn(async () => undefined),
+      }
+      const create = vi.fn(async () => sandbox)
+      const opened = await openTalkSandbox({ deadline: Date.now() + 300_000, deps: { create: create as never } })
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ resources: { vcpus: 8 } }))
+      const got = await opened!.shrink([{ key: 'a', fileUrl: 'https://api.apify.com/a' }, { key: 'b', fileUrl: 'https://api.apify.com/b' }, { key: 'x', fileUrl: 'https://evil.example/x' }], { destDir: '/tmp/x' })
+      const work = sandbox.runCommand.mock.calls[1] as unknown as [{ args: string[]; env: Record<string, string> }]
+      expect(work[0].env).toEqual({ APIFY_TOKEN: 'tok' })
+      expect(work[0].args[1]).not.toContain('evil.example')
+      expect(got.get('a')).toEqual({ ok: true, path: '/tmp/x/a.mp4' })
+      expect(got.get('b')).toEqual({ ok: false, reason: 'fetching its part took too long' })
+      expect(got.get('x')).toEqual({ ok: false, reason: 'its part came from an unexpected address' })
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

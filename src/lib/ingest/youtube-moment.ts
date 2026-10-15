@@ -482,3 +482,41 @@ export async function checkYouTubeCuttable(url: string, options: { waitMs: numbe
   // Stopped for time (the wait ran out): the video cannot be cut affordably.
   return { cuttable: run.indeterminate || /ABORT|TIMED/i.test(run.status) ? false : null, ...paid }
 }
+
+/**
+ * ENG-1333 R4 — one part of a YouTube video, made by the section downloader but NOT fetched here: its
+ * file's address, for a Vercel Sandbox to fetch and shrink beside the others. Asked again once when a run
+ * ends with no file. Never throws.
+ */
+export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>, options: {
+  /** Epoch ms: no run is started that cannot be waited for by then. */
+  deadline: number
+  sink?: CostSink
+  deps?: Pick<Deps, 'runActor' | 'readDataset'>
+}): Promise<{ ok: true; fileUrl: string; runId: string; costUsd: number | null } | (YouTubeDownload & { ok: false })> {
+  const id = youtubeVideoId(url)
+  if (!id) return { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' }
+  const runActor = options.deps?.runActor ?? runActorBounded
+  if (!isApifyConfigured() && !options.deps?.runActor) return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
+  const readDataset = options.deps?.readDataset ?? fetchDatasetItems
+  const left = () => options.deadline - Date.now()
+  let why = 'no copy came back'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (left() < 40_000) { why = 'there was no time left to download it'; break }
+    const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+      url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window),
+      proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left()), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+    if (!run) { why = 'the download could not start'; continue }
+    await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
+    // An unknown end is escalated, never retried blindly (critical invariants).
+    if (run.indeterminate) return escalate(options.sink, run, 'section') as Promise<YouTubeDownload & { ok: false }>
+    if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the download ${run.status.toLowerCase()}`; continue }
+    const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
+    // Only the downloader's own file address is ever fetched with its token (review of #1764).
+    const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
+    if (fileUrl && /^https:\/\/api\.apify\.com\//.test(fileUrl)) return { ok: true, fileUrl, runId: run.runId, costUsd: run.costUsd }
+    why = fileUrl ? 'its copy came from an unexpected address' : 'YouTube had no copy of that part'
+  }
+  return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why}.` }
+}
