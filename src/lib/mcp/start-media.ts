@@ -21,8 +21,7 @@ import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { formatUsageDollars } from '@/lib/usage/prices'
-import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
-import { createServiceClient } from '@/lib/supabase/server'
+import { fetchOwnedAudioPreview } from '@/lib/mcp/audio-preview'
 import {
   getGenerationLink,
   LINK_NOT_FOUND,
@@ -30,6 +29,8 @@ import {
   withCheckLink,
   type MediaLinkResult,
 } from '@/lib/mcp/b2c-media-links'
+import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
+import { createServiceClient } from '@/lib/supabase/server'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 
@@ -269,17 +270,25 @@ export async function startSoundScene(publisherId: string, prompt: string): Prom
   return withCheckLink(`Sound scene started. This used ${usagePhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
 }
 
-export async function getSoundSceneLink(publisherId: string, id: string): Promise<string> {
+export async function getSoundSceneLink(publisherId: string, id: string): Promise<MediaLinkResult> {
   const supabase = await createServiceClient()
   const { data, error } = await supabase
     .from('audio_scene_generations')
     .select('*')
     .eq('id', id)
     .maybeSingle()
-  if (error) return LINK_NOT_FOUND
-  if (!data || data.publisher_id !== publisherId) return LINK_NOT_FOUND
+  if (error) return startText(LINK_NOT_FOUND)
+  if (!data || data.publisher_id !== publisherId) return startText(LINK_NOT_FOUND)
   const scene = await publicAudioScene(supabase, publisherId, data as AudioSceneRow)
-  if (scene.outputUrl) return withCheckLink(`Sound scene ready\n${scene.outputUrl}\nid: ${id}`, id)
-  if (scene.status === 'failed') return withCheckLink(scene.errorMessage ?? LINK_NOT_READY, id)
-  return withCheckLink(`${LINK_NOT_READY}\nid: ${id}`, id)
+  if (scene.outputUrl) {
+    const text = await withCheckLink(`Sound scene ready\n${scene.outputUrl}\nid: ${id}`, id)
+    const preview = await fetchOwnedAudioPreview(scene.outputUrl)
+    const body = preview.note ? `${text}\n${preview.note}` : text
+    if (!preview.audio) return startText(body)
+    return { text: body, audio: preview.audio }
+  }
+  if (scene.status === 'failed') {
+    return startText(await withCheckLink(scene.errorMessage ?? LINK_NOT_READY, id))
+  }
+  return startText(await withCheckLink(`${LINK_NOT_READY}\nid: ${id}`, id))
 }

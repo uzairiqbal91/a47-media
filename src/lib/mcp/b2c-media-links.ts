@@ -5,6 +5,10 @@ import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-lib
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
 import {
+  fetchOwnedAudioPreview,
+  type McpAudioBlock,
+} from '@/lib/mcp/audio-preview'
+import {
   fetchOwnedImagePreview,
   type McpImageBlock,
 } from '@/lib/mcp/image-preview'
@@ -15,12 +19,6 @@ import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
 export const LINK_NONE = 'No ready files.'
-
-/** Optional MCP audio block. Voice and sound scene previews fill this in. */
-export type McpAudioBlock = {
-  data: string
-  mimeType: string
-}
 
 /**
  * MCP tool payload. Text is always present.
@@ -61,6 +59,7 @@ export const MCP_REPLY_GUIDE = [
   'Show each file as a clickable link, with its type (Image, Video, or Voice) as the label.',
   'Put the id on the next line.',
   'If a picture appears in the tool result, leave it visible; still show the link and id.',
+  'If audio appears in the tool result, leave it playable; still show the link and id.',
   'If the text says "Not ready", say the file is still being made and do not invent a link.',
   'If the text says "Not found", say this account does not have that item.',
   'If the text says "No ready files", say that in one sentence.',
@@ -155,6 +154,13 @@ async function withOwnedImagePreview(text: string, url: string): Promise<MediaLi
   return { text: body, image: preview.image }
 }
 
+async function withOwnedAudioPreview(text: string, url: string): Promise<MediaLinkResult> {
+  const preview = await fetchOwnedAudioPreview(url)
+  const body = preview.note ? `${text}\n${preview.note}` : text
+  if (!preview.audio) return textOnly(body)
+  return { text: body, audio: preview.audio }
+}
+
 export async function listLibraryLinks(
   publisherId: string,
   input: { type?: MediaType; limit?: number },
@@ -182,9 +188,12 @@ export async function listLibraryLinks(
   const blocks = urls.map(({ item, url }) => formatFile(item.type, item.id, url, false))
   const text = `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
 
-  // Phase A: one owned image only — never fan out base64 for a multi-item list.
-  if (input.type === 'image' && limit === 1 && urls.length === 1 && urls[0].item.type === 'image') {
+  // One owned file only. Never fan out base64 for a multi-item list.
+  if (limit === 1 && urls.length === 1 && urls[0].item.type === 'image' && input.type === 'image') {
     return withOwnedImagePreview(text, urls[0].url)
+  }
+  if (limit === 1 && urls.length === 1 && urls[0].item.type === 'voice' && input.type === 'voice') {
+    return withOwnedAudioPreview(text, urls[0].url)
   }
   return textOnly(text)
 }
@@ -207,8 +216,9 @@ export async function getGenerationLink(
   if (!url) return textOnly(await withCheckLink(LINK_NOT_READY, input.id))
   const openUrl = await openable(url)
   const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true), input.id)
-  if (input.kind !== 'image') return textOnly(text)
-  return withOwnedImagePreview(text, openUrl)
+  if (input.kind === 'image') return withOwnedImagePreview(text, openUrl)
+  if (input.kind === 'voice') return withOwnedAudioPreview(text, openUrl)
+  return textOnly(text)
 }
 
 export async function getVideoJobLink(publisherId: string, id: string): Promise<MediaLinkResult> {

@@ -58,7 +58,7 @@ function signedStorage() {
   return {
     from: vi.fn(() => ({
       createSignedUrls: vi.fn(async (paths: string[]) => ({
-        data: paths.map((path) => ({ path, signedUrl: `https://signed.example/${path}`, error: null })),
+        data: paths.map((path) => ({ path, signedUrl: `https://proj.supabase.co/storage/v1/object/sign/ai-voice/${path}`, error: null })),
         error: null,
       })),
     })),
@@ -241,13 +241,14 @@ describe('b2c media links', () => {
     expect(result).toEqual({
       text: [
         'Ready files: 3',
-        `Voice\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${VOICE_ID}`,
+        `Voice\nhttps://proj.supabase.co/storage/v1/object/sign/ai-voice/${PUBLISHER_ID}/voice.mp3\nid: ${VOICE_ID}`,
         `Video\nhttps://example.com/video.mp4\nid: ${VIDEO_ID}`,
         `Image\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
       ].join('\n\n'),
     })
     expect(result.text).not.toContain(EMPTY_IMAGE_ID)
     expect(result.image).toBeUndefined()
+    expect(result.audio).toBeUndefined()
   })
 
   it('returns none when every url is empty', async () => {
@@ -322,7 +323,71 @@ describe('b2c media links', () => {
     })
   })
 
+  it('returns an MCP audio block for a ready owned voice file', async () => {
+    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+    const fetchImpl = vi.fn(async () => new Response(mp3, {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: 'https://proj.supabase.co/owned/voice.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toEqual({
+      text: `Voice ready\nhttps://proj.supabase.co/owned/voice.mp3\nid: ${JOB_ID}`,
+      audio: {
+        data: mp3.toString('base64'),
+        mimeType: 'audio/mpeg',
+      },
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/voice.mp3',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+  })
+
+  it('returns not found for another publisher voice without fetching bytes', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: OTHER_PUBLISHER,
+          audio_url: 'https://cdn.example/secret.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toEqual({
+      text: LINK_NOT_FOUND,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('signs a voice file when the row stores a path and no audio url', async () => {
+    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(mp3, {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    })))
     installClient({
       ai_voice_generations: makeChain({
         data: {
@@ -338,8 +403,45 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
+    const voiceUrl = `https://proj.supabase.co/storage/v1/object/sign/ai-voice/${PUBLISHER_ID}/voice.mp3`
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })
+    expect(result.text).toBe(`Voice ready\n${voiceUrl}\nid: ${JOB_ID}`)
+    expect(result.audio).toEqual({
+      data: mp3.toString('base64'),
+      mimeType: 'audio/mpeg',
+    })
+  })
+
+  it('keeps text only when the voice body is over the preview budget', async () => {
+    const { MCP_AUDIO_PREVIEW_MAX_BYTES, MCP_AUDIO_PREVIEW_TOO_LARGE } = await import('@/lib/mcp/audio-preview')
+    const huge = Buffer.alloc(64, 0)
+    huge[0] = 0xff
+    huge[1] = 0xfb
+    const fetchImpl = vi.fn(async () => new Response(huge, {
+      status: 200,
+      headers: {
+        'content-type': 'audio/mpeg',
+        'content-length': String(MCP_AUDIO_PREVIEW_MAX_BYTES + 1),
+      },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: 'https://proj.supabase.co/owned/huge.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toEqual({
-      text: `Voice ready\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${JOB_ID}`,
+      text: `Voice ready\nhttps://proj.supabase.co/owned/huge.mp3\nid: ${JOB_ID}\n${MCP_AUDIO_PREVIEW_TOO_LARGE}`,
     })
   })
 
@@ -395,7 +497,9 @@ describe('b2c media links', () => {
     })
   })
 
-  it('returns a video job link for the key owner', async () => {
+  it('returns a video job link for the key owner without an audio or video content block', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
     installClient({
       ai_video_generations: makeChain({
         data: {
@@ -415,6 +519,7 @@ describe('b2c media links', () => {
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
       text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
     })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('returns not found when the video job belongs to someone else', async () => {
@@ -726,6 +831,49 @@ describe('POST /api/mcp', () => {
         type: 'image',
         data: png.toString('base64'),
         mimeType: 'image/png',
+      },
+    ])
+  })
+
+  it('returns an MCP audio content block for a ready owned voice', async () => {
+    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(mp3, {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    })))
+    installClient({
+      api_keys: keyRow(),
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: 'https://proj.supabase.co/owned/voice.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('get_generation_link', { kind: 'voice', id: JOB_ID }),
+    )
+    expect(res.status).toBe(200)
+    const result = await toolContent(res)
+    expect(result?.structuredContent).toBeUndefined()
+    expect(result?.content).toEqual([
+      {
+        type: 'text',
+        text: `Voice ready\nhttps://proj.supabase.co/owned/voice.mp3\nid: ${JOB_ID}`,
+      },
+      {
+        type: 'audio',
+        data: mp3.toString('base64'),
+        mimeType: 'audio/mpeg',
       },
     ])
   })
