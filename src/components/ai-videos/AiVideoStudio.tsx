@@ -61,6 +61,23 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+function waitUntilVisible(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  if (document.visibilityState !== 'hidden') return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const finish = (abort: boolean) => {
+      document.removeEventListener('visibilitychange', onChange)
+      signal.removeEventListener('abort', onAbort)
+      if (abort) reject(new DOMException('Aborted', 'AbortError'))
+      else resolve()
+    }
+    const onChange = () => { if (document.visibilityState !== 'hidden') finish(false) }
+    const onAbort = () => finish(true)
+    document.addEventListener('visibilitychange', onChange)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export interface VideoGalleryPayload {
   videos: AiVideoGeneration[]
   hasMore: boolean
@@ -218,16 +235,34 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     const controller = new AbortController()
     abortMapRef.current.set(id, controller)
     const { signal } = controller
-    // ENG-1307: every 10 s (30 s after 10 min) so the card turns into its video soon after the job ends.
-    // A hidden tab skips the check. 30 min timeout; the webhook handles the fast path.
+    // ENG-1307: every 10 s (30 s once the row is 10 min old) so the card turns into its video soon
+    // after the job ends. A hidden tab waits instead of checking, and that wait does not count
+    // toward the 30 min timeout. The webhook handles the fast path.
     const started = Date.now()
+    let activeMs = 0
+    let mark = started
     let timedOut = true
+    const ageMs = () => {
+      const created = Date.parse(videosRef.current.find(video => video.id === id)?.created_at ?? '')
+      return Date.now() - (Number.isFinite(created) ? created : started)
+    }
 
     try {
-      while (Date.now() - started < LIVE_STATUS_STOP_MS) {
+      while (activeMs < LIVE_STATUS_STOP_MS) {
         if (signal.aborted) { timedOut = false; break }
 
-        if (document.visibilityState !== 'hidden') try {
+        if (document.visibilityState === 'hidden') {
+          try {
+            await waitUntilVisible(signal)
+          } catch {
+            timedOut = false
+            break
+          }
+          mark = Date.now()
+          continue
+        }
+
+        try {
           const res = await fetch(`/api/v1/ai-videos/${id}`, { signal })
 
           if (res.status === 401) {
@@ -263,13 +298,17 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
         }
 
         try {
-          await cancellableSleep(liveStatusDelayMs(Date.now() - started), signal)
+          await cancellableSleep(liveStatusDelayMs(ageMs()), signal)
         } catch {
           // Aborted — the only thing this rejects with. Unhandled, it escapes `pollJob`,
           // which nothing awaits, and surfaces as an unhandled rejection on every unmount.
           timedOut = false
           break
         }
+
+        const now = Date.now()
+        activeMs += now - mark
+        mark = now
       }
 
       // Timeout — mark as failed in local state

@@ -54,4 +54,39 @@ describe('useLibraryLiveStatus', () => {
     expect(result.current).toEqual([])
     expect(onFailed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'My title', status: 'failed', refunded: true }))
   })
+
+  it('splits image checks into groups of 50 and stops after a signed-out response', async () => {
+    const ids = Array.from({ length: 51 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`)
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) => new Response(JSON.stringify({ items: [] }), { status: 401 }))
+    vi.stubGlobal('fetch', fetcher)
+    renderHook(() => useLibrary(ids.map(id => item({ key: `image:${id}`, id, type: 'image', model: 'seedream' }))))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    const urls = fetcher.mock.calls.map(call => String(call[0]))
+    expect(urls).toHaveLength(2)
+    expect(urls.every(url => url.startsWith('/api/media-library/status?keys='))).toBe(true)
+    expect(new URL(`http://localhost${urls[0]}`).searchParams.get('keys')?.split(',')).toHaveLength(50)
+    expect(new URL(`http://localhost${urls[1]}`).searchParams.get('keys')?.split(',')).toHaveLength(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not check while the tab is hidden, and checks again when it is shown', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: 'processing' })))
+    vi.stubGlobal('fetch', fetcher)
+    const visibility = { state: 'hidden' as DocumentVisibilityState }
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility.state })
+    try {
+      renderHook(() => useLibrary([item({})]))
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(fetcher).not.toHaveBeenCalled()
+
+      visibility.state = 'visible'
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(fetcher).toHaveBeenCalledOnce()
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState')
+    }
+  })
 })

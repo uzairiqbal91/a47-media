@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -179,6 +179,41 @@ describe('AiVideoStudio · Creator New Direction', () => {
     const filtered = screen.getByRole('list', { name: 'Template library' })
     expect(within(filtered).getAllByRole('listitem')).toHaveLength(1)
     expect(within(filtered).getByRole('button', { name: 'Open template: Lifestyle' })).toBeInTheDocument()
+  })
+
+  it('keeps checking a hidden video until the tab is shown, and slows down once the row is 10 minutes old', async () => {
+    vi.useFakeTimers()
+    const visibility = { state: 'hidden' as DocumentVisibilityState }
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility.state })
+    const processing: AiVideoGeneration = {
+      ...completed,
+      id: 'video-live',
+      status: 'processing',
+      video_url: null,
+      created_at: new Date(Date.now() - 11 * 60_000).toISOString(),
+    }
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(processing), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      renderStudio([processing])
+      expect(screen.getByRole('progressbar', { name: 'Generating A lighthouse at dawn' })).toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000) })
+      expect(fetcher).not.toHaveBeenCalled()
+      expect(screen.getByRole('progressbar', { name: 'Generating A lighthouse at dawn' })).toBeInTheDocument()
+
+      visibility.state = 'visible'
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState')
+      vi.useRealTimers()
+    }
   })
 
   it('lists creations as cards that open the video preview', async () => {

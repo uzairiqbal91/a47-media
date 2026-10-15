@@ -39,6 +39,13 @@ describe('GeneratingTile', () => {
     render(<GeneratingTile id="image:1" title="Cup" startedAt={started} estimateSeconds={20} finishing />)
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
   })
+
+  it('clears the shared page clock when the last tile leaves', () => {
+    const { unmount } = render(<GeneratingTile id="image:1" title="Cup" startedAt={started} estimateSeconds={20} />)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
 
 describe('useGenerationFinish', () => {

@@ -24,20 +24,29 @@ function checkable(item: MediaLibraryItem, now: number): boolean {
   return true
 }
 
-async function checkVideo(item: MediaLibraryItem, signal: AbortSignal): Promise<MediaStatusEntry | null> {
+const STATUS_CHUNK = 50 // route refuses more than this; one oversized request would fail every image and voiceover
+
+async function checkVideo(item: MediaLibraryItem, signal: AbortSignal, signedOut: { current: boolean }): Promise<MediaStatusEntry | null> {
   const response = await fetch(`/api/v1/ai-videos/${encodeURIComponent(item.id)}`, { signal })
+  if (response.status === 401) { signedOut.current = true; return null }
   if (!response.ok) return null
   const row = await response.json() as { status?: string; video_url?: string | null; duration_sec?: number | null; credits_refunded?: boolean }
   if (typeof row.status !== 'string') return null
   return { key: item.key, status: row.status, mediaUrl: row.video_url ?? null, durationSeconds: row.duration_sec ?? null, refunded: row.credits_refunded === true }
 }
 
-async function checkOthers(items: MediaLibraryItem[], signal: AbortSignal): Promise<MediaStatusEntry[]> {
-  if (items.length === 0) return []
-  const response = await fetch(`/api/media-library/status?keys=${encodeURIComponent(items.map(item => item.key).join(','))}`, { signal })
-  if (!response.ok) return []
-  const body = await response.json() as { items?: MediaStatusEntry[] }
-  return body.items ?? []
+async function checkOthers(items: MediaLibraryItem[], signal: AbortSignal, signedOut: { current: boolean }): Promise<MediaStatusEntry[]> {
+  const keys = items.map(item => item.key)
+  const chunks: string[][] = []
+  for (let index = 0; index < keys.length; index += STATUS_CHUNK) chunks.push(keys.slice(index, index + STATUS_CHUNK))
+  const groups = await Promise.all(chunks.map(async chunk => {
+    const response = await fetch(`/api/media-library/status?keys=${encodeURIComponent(chunk.join(','))}`, { signal })
+    if (response.status === 401) { signedOut.current = true; return [] }
+    if (!response.ok) return []
+    const body = await response.json() as { items?: MediaStatusEntry[] }
+    return body.items ?? []
+  }))
+  return groups.flat()
 }
 
 export function useLibraryLiveStatus(items: MediaLibraryItem[], setItems: Dispatch<SetStateAction<MediaLibraryItem[]>>, onFailed?: (item: MediaLibraryItem) => void) {
@@ -51,6 +60,7 @@ export function useLibraryLiveStatus(items: MediaLibraryItem[], setItems: Dispat
   useEffect(() => {
     if (!liveKeys) return
     const controller = new AbortController()
+    const signedOut = { current: false }
     let timer: ReturnType<typeof setTimeout> | null = null
     let running = false
 
@@ -69,10 +79,10 @@ export function useLibraryLiveStatus(items: MediaLibraryItem[], setItems: Dispat
       const live = itemsRef.current.filter(item => checkable(item, Date.now()))
       try {
         const results = await Promise.all([
-          ...live.filter(item => item.type === 'video').map(item => checkVideo(item, controller.signal).catch(() => null)),
-          checkOthers(live.filter(item => item.type !== 'video'), controller.signal).catch(() => []),
+          ...live.filter(item => item.type === 'video').map(item => checkVideo(item, controller.signal, signedOut).catch(() => null)),
+          checkOthers(live.filter(item => item.type !== 'video'), controller.signal, signedOut).catch(() => []),
         ])
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || signedOut.current) return
         const updates = new Map(results.flat().filter((entry): entry is MediaStatusEntry => Boolean(entry)).map(entry => [entry.key, entry]))
         if (updates.size === 0) return
         const failed = itemsRef.current.filter(item => updates.get(item.key)?.status === 'failed')
@@ -85,7 +95,7 @@ export function useLibraryLiveStatus(items: MediaLibraryItem[], setItems: Dispat
         for (const item of failed) onFailedRef.current?.({ ...item, status: 'failed', refunded: updates.get(item.key)!.refunded })
       } finally {
         running = false
-        if (!controller.signal.aborted) schedule()
+        if (!controller.signal.aborted && !signedOut.current) schedule()
       }
     }
 
