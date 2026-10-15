@@ -964,6 +964,8 @@ export async function prepareReel(
         const cleaned = await cleanCheckedCover({
           frame,
           watchMask: mask,
+          // ENG-1322 (Andre, 15 Oct) — the poster's own logo stays on the cover.
+          ownCorners: cropAware?.ownLogoCorners ?? [],
           faces: analysis?.keepClear ?? [],
           look: async (png, timeoutMs) => {
             const looked = await lookAtCover(png, { timeoutMs })

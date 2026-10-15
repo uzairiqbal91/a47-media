@@ -449,7 +449,7 @@ describe('prepareReel', () => {
     }
   })
 
-  it('ENG-1177 — the cover is taken at the main action, cleaned of the clip\'s logo, branded, and sent as the cover image', async () => {
+  it('ENG-1177 — the cover is taken at the main action, cleaned (ENG-1322: the poster\'s own logo kept), branded, and sent as the cover image', async () => {
     candidateRow.value = {
       id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'c',
       analysis: { ...okWatch.analysis, main_action_seconds: 10.5, ownLogoCorners: ['bottom_right'], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] },
@@ -459,7 +459,7 @@ describe('prepareReel', () => {
     mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
     mocks.cover.mockResolvedValueOnce({ seconds: 6.4, png: Buffer.from('plain'), sharpness: 900 })
     // Cleaned on the second try: each edit is its own cost row.
-    mocks.clean.mockResolvedValueOnce({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', attemptCosts: [0.016, 0.018], attempts: 2, cleared: { bands: [], corners: ['bottom_right'] } })
+    mocks.clean.mockResolvedValueOnce({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', attemptCosts: [0.016, 0.018], attempts: 2, cleared: { bands: [], corners: [] } })
     mocks.frame.mockResolvedValueOnce(Buffer.from('source-frame')).mockResolvedValueOnce(Buffer.from('branded-cover'))
     try {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
@@ -469,10 +469,12 @@ describe('prepareReel', () => {
       expect(typeof (mocks.cover.mock.calls.at(-1) as unknown[])[5]).toBe('function')
       // The SOURCE frame at that moment is what gets cleaned (not the branded reel).
       expect((mocks.frame.mock.calls[0] as unknown[])[2]).toBeCloseTo(4 + 6.4)
-      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ frame: Buffer.from('source-frame'), watchMask: { bands: [], corners: ['bottom_right'] }, faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
+      // ENG-1322 — the poster's own logo corner is kept, never in what may be cleaned.
+      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ frame: Buffer.from('source-frame'), watchMask: null, ownCorners: ['bottom_right'], faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
       // The brand layer is drawn on the cleaned frame by the same renderer, headline shown.
       expect(mocks.render).toHaveBeenCalledTimes(2)
-      expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 8, ownLogoCorners: [], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] })
+      // Our logo still keeps out of the poster's corner: their logo is still there.
+      expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 8, ownLogoCorners: ['bottom_right'], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] })
       expect(mocks.store).toHaveBeenCalledWith(expect.objectContaining({ stillBytes: Buffer.from('branded-cover') }))
       expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ coverCleaned: true, coverSeconds: 6.4 })
       const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>

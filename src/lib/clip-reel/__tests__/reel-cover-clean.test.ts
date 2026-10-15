@@ -7,7 +7,7 @@
 import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
 
-import { CLEAN_PROMPT, cleanCheckedCover, cleanCoverFrame, closestModelRatio, coverCleanMask, finishCleanedFrame, pictureBox } from '../reel-cover-clean'
+import { CLEAN_PROMPT, cleanCheckedCover, cleanCoverFrame, cleanPrompt, closestModelRatio, coverCleanMask, finishCleanedFrame, inKeep, pictureBox, withLook } from '../reel-cover-clean'
 import { COVER_LOOK_PROMPT, type CoverLook } from '../cover-look'
 
 const W = 180
@@ -43,7 +43,7 @@ async function rgb(png: Buffer) {
 }
 
 describe('what may be cleaned', () => {
-  it('the clutter showing at that moment, the clip\'s own text bands and its logo corners; nothing = no model call', () => {
+  it('the clutter showing at that moment and the clip\'s own text bands, never the poster\'s logo corner (ENG-1322); nothing = no model call', () => {
     const analysis = {
       clutter: [
         { kind: 'captions' as const, top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null },
@@ -52,7 +52,9 @@ describe('what may be cleaned', () => {
       keepClear: [{ top: 0.05, bottom: 0.15, kind: 'text' as const }, FACE],
       ownLogoCorners: ['top_left' as const],
     }
-    expect(coverCleanMask(analysis, 5)).toEqual({ bands: [{ top: 0.8, bottom: 0.9 }, { top: 0.05, bottom: 0.15 }], corners: ['top_left'] })
+    expect(coverCleanMask(analysis, 5)).toEqual({ bands: [{ top: 0.8, bottom: 0.9 }, { top: 0.05, bottom: 0.15 }], corners: [] })
+    // Only the poster's own logo on it: nothing to clean.
+    expect(coverCleanMask({ clutter: [], keepClear: [], ownLogoCorners: ['top_left'] }, 5)).toBeNull()
     expect(coverCleanMask(analysis, 35)?.bands).toContainEqual({ top: 0.1, bottom: 0.2 })
     expect(coverCleanMask({ clutter: [], keepClear: [FACE], ownLogoCorners: [] }, 5)).toBeNull()
     expect(coverCleanMask(null, 5)).toBeNull()
@@ -336,5 +338,32 @@ describe('cleanCheckedCover — review (fail closed)', () => {
     const out = await finishCleanedFrame(original, await frame({}), { bands: [], corners: [], boxes: [BOARD_BOX] }, [FACE])
     // The board sits on the face's rows: with no face box to keep, nothing there is taken.
     expect(out.png).toBeNull()
+  })
+})
+
+describe('ENG-1322 — the poster\'s own logo stays on the cover (Andre, 15 Oct)', () => {
+  it('the edit is told to keep it; its corner never changes; a mark found there is theirs', () => {
+    expect(cleanPrompt([])).toBe(CLEAN_PROMPT)
+    expect(cleanPrompt(['bottom_right'])).toMatch(/KEEP the logo or handle in the bottom-right corner exactly as it is: it is the poster's own\.$/)
+    const mask = { bands: [{ top: 0.8, bottom: 0.95 }], corners: [], ownCorners: ['bottom_right' as const] }
+    expect(inKeep(mask, 0.9, 0.9)).toBe(true)
+    expect(inKeep(mask, 0.3, 0.9)).toBe(false)
+    // The look's mark in the poster's corner is not added to what may change; one elsewhere is.
+    expect(withLook(mask, { marks: [{ kind: 'overlay_logo', ...LOGO_BOX }, { kind: 'overlay_text', ...TAG_BOX }], faces: [], unreadable: 0 })?.boxes).toEqual([TAG_BOX])
+  })
+
+  it('only the poster\'s logo on the frame: no edit, no note; with a caption too, the caption is cleaned and the logo left is not "remained"', async () => {
+    const onlyOwn = lookSays({ marks: [{ kind: 'overlay_logo', ...LOGO_BOX }], faces: [] })
+    const noEdit = modelReturns()
+    const plain = await cleanCheckedCover({ frame: await frame({ logo: true }), watchMask: null, ownCorners: ['bottom_right'], faces: [FACE], look: onlyOwn, editMsLeft: () => 200_000, minEditMs: 45_000, maxEditMs: 90_000, workspaceId: 'ws-1', imageGen: noEdit as never })
+    expect(noEdit).not.toHaveBeenCalled()
+    expect(plain).toMatchObject({ png: null, note: null })
+
+    const look = lookSays({ marks: [{ kind: 'overlay_logo', ...LOGO_BOX }, { kind: 'overlay_text', ...TAG_BOX }], faces: [] }, { marks: [{ kind: 'overlay_logo', ...LOGO_BOX }], faces: [] })
+    const imageGen = modelReturns(await frame({ logo: true }))
+    const result = await cleanCheckedCover({ frame: await frame({ logo: true, tag: true }), watchMask: null, ownCorners: ['bottom_right'], faces: [FACE], look, editMsLeft: () => 200_000, minEditMs: 45_000, maxEditMs: 90_000, workspaceId: 'ws-1', imageGen: imageGen as never })
+    expect((imageGen.mock.calls[0] as unknown[])[0]).toMatch(/bottom-right corner exactly as it is/)
+    expect(result.png).not.toBeNull()
+    expect(result.note).toMatch(/cleaned/i)
   })
 })
