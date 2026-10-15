@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
+import { claimChatReelForMake, refundChatReel, settleChatReelCharge, tellChatVideoFailed } from './chat-reel-store'
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput } from './create-reel-output'
 import { blurGroundSteps } from './blur-ground'
@@ -160,6 +160,7 @@ export async function makeChatRoundup(
     if (stored) await deleteStoredReel(service, stored).catch(() => undefined)
     await updateReel(service, reel.id, { status: 'failed', error: reason }).catch(() => undefined)
     await refundChatReel(service, reel as never, reason)
+    await tellChatVideoFailed(service, reel as never, reason)
     await freeRoundupClips(service, clips)
     return { status: 'failed', reason }
   }

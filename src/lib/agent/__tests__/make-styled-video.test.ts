@@ -292,6 +292,21 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     expect(m.charge).not.toHaveBeenCalled()
   })
 
+  it('Andre, 15 Oct — a video to FIND (no link): searched for, never researched as news', async () => {
+    const ask = 'And find that almost 2-hour-long video of garry tan at Y Combinator and make a highlight reel.'
+    const found = await executeMakeStyledVideo({ find_video: 'Garry Tan talk at Y Combinator, about 2 hours' }, SCOPE, chat(ask), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(found).toMatchObject({ success: true })
+    const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
+    expect(styled).toMatchObject({ format: 'reel', stories: [], pastedUrls: [], findVideo: 'Garry Tan talk at Y Combinator, about 2 hours', hold: { videoPages: 1 } })
+    expect(styled.brief).toBeUndefined()
+    expect((m.inserted.at(-1) as { chat_request?: { story?: string } }).chat_request?.story).toBe('Garry Tan talk at Y Combinator, about 2 hours')
+    // A pasted link wins: the link is the video, nothing is searched for.
+    vi.clearAllMocks()
+    m.inserted = []
+    await executeMakeStyledVideo({ find_video: 'Garry Tan talk', post_url: x }, SCOPE, chat(`make a reel from ${x}`), 'key-find-2', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled.findVideo).toBeUndefined()
+  })
+
   it('a slide count sent with a REEL is ignored, never refused (staging, 15 Oct: carried over, refused 15 times)', async () => {
     const reel = await executeMakeStyledVideo({ format: 'reel', slides_from_video: 7, post_url: x }, SCOPE, chat(`make a reel from ${x}`), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(reel).toMatchObject({ success: true })

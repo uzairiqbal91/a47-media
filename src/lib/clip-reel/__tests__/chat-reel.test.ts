@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   probe: vi.fn(async () => ({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })),
   keep: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ kept: { source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4' }, cut: null, path: '/tmp/x.mp4' })),
   refund: vi.fn(async () => undefined),
+  tell: vi.fn(async () => undefined),
   blocked: new Set<string>(),
 }))
 vi.mock('@/lib/ingest/social-post-media', () => ({
@@ -23,7 +24,7 @@ vi.mock('@/lib/ingest/social-post-media', () => ({
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: m.watch }))
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: m.probe }))
 vi.mock('../prepare-reel', () => ({ keepSource: m.keep, recordComposeCost: vi.fn(async () => ({ provider: 'ffmpeg', externalId: 'k', costUsd: 0.001, recorded: true })), apifyRef: () => ({ provider: 'apify', externalId: 'run', costUsd: 0.01, recorded: false }) }))
-vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund }))
+vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund, tellChatVideoFailed: m.tell }))
 vi.mock('@/lib/editorial/never-repost', async (orig) => ({ ...(await orig<typeof import('@/lib/editorial/never-repost')>()), loadNeverRepostKeys: async () => m.blocked }))
 vi.mock('@/lib/editorial/morning-pack-loader', () => ({ readGuidelineGuardrails: async () => ({ bannedBeats: [], redLines: [], thingsWeNeverDo: [] }) }))
 vi.mock('@/lib/agent/workspace-beat-loader', () => ({ loadWorkspaceBeat: async () => 'Dubai life' }))
@@ -117,6 +118,8 @@ describe('findChatReelClip', () => {
     expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/No clip fit the brand.*advert for a gym/) })
     expect(m.updates.at(-1)).toMatchObject({ status: 'failed' })
     expect(m.refund).toHaveBeenCalledTimes(1)
+    // Andre, 15 Oct — and the chat that asked is told, with the reason.
+    expect(m.tell).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'reel-1' }), expect.stringMatching(/No clip fit the brand/))
   })
 
   it('ENG-1229 — a clip whose watch was held for times past its end is not used, and the reason says why', async () => {

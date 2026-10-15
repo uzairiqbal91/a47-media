@@ -87,8 +87,12 @@ export function parseYouTubeSearchItem(raw: unknown): YouTubeClip | null {
   }
 }
 
-/** The search's date filter for a story's window (YouTube offers today / this week / this month). PURE. */
-export function youtubeDateFilter(sinceHours: number): 'today' | 'week' | 'month' {
+/**
+ * The search's date filter for a story's window (YouTube offers today / this week / this month).
+ * No window (a particular video to find, any date): no filter. PURE.
+ */
+export function youtubeDateFilter(sinceHours: number | null): 'today' | 'week' | 'month' | undefined {
+  if (sinceHours == null) return undefined
   return sinceHours <= 24 ? 'today' : sinceHours <= 24 * 7 ? 'week' : 'month'
 }
 
@@ -98,7 +102,8 @@ export function youtubeDateFilter(sinceHours: number): 'today' | 'week' | 'month
  */
 export async function searchYouTubeClips(params: {
   topic: string
-  sinceHours: number
+  /** Null: any date (Andre, 15 Oct — a particular video to find). */
+  sinceHours: number | null
   sink: CostSink
   now?: Date
   runActor?: typeof runActorBounded
@@ -113,7 +118,7 @@ export async function searchYouTubeClips(params: {
       maxResults: SEARCH_RESULTS,
       maxResultsShorts: SEARCH_RESULTS,
       maxResultStreams: 0,
-      dateFilter: youtubeDateFilter(params.sinceHours),
+      ...(youtubeDateFilter(params.sinceHours) ? { dateFilter: youtubeDateFilter(params.sinceHours) } : {}),
       sortingOrder: 'relevance',
       downloadSubtitles: false,
     }, { timeoutSecs: 90, waitMs: 80_000, maxChargeUsd: SEARCH_MAX_CHARGE_USD, memoryMbytes: RUN_MEMORY_MB })
@@ -124,7 +129,7 @@ export async function searchYouTubeClips(params: {
   await recordApifyCost(params.sink, run, YOUTUBE_SEARCH_OPERATION)
   if (!run.datasetId || !['SUCCEEDED', 'ABORTED', 'TIMED-OUT'].includes(run.status)) return []
   const items = await (params.readDataset ?? fetchDatasetItems)(run.datasetId).catch(() => [] as unknown[])
-  const since = (params.now ?? new Date()).getTime() - params.sinceHours * 3_600_000
+  const since = params.sinceHours == null ? -Infinity : (params.now ?? new Date()).getTime() - params.sinceHours * 3_600_000
   const seen = new Set<string>()
   const found = items
     .map(parseYouTubeSearchItem)

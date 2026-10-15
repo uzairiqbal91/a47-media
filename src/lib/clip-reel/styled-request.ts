@@ -184,6 +184,12 @@ export const styledRequestSchema = z.object({
    */
   storyLink: z.string().optional(),
   /**
+   * Andre, 15 Oct — "find that 2-hour Garry Tan talk at Y Combinator and make a highlight reel": a
+   * particular existing video, described. Searched on YouTube, X and TikTok at any date and shown in
+   * the plan to confirm; no news research (the video is the story and its source).
+   */
+  findVideo: z.string().max(300).optional(),
+  /**
    * ENG-1297 (Andre, 14 Oct) — a carousel of `slides` slides from ONE video: every slide a different
    * moment of it, in story order (the cover is the hook), no end card. The video is watched and kept
    * once (`base`, the whole file); one storyboard call then picks the moments and writes the slides.

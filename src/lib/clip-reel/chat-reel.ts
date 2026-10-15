@@ -38,7 +38,7 @@ import { rebaseOntoCut } from './keep-source'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanByStored } from './clip-edges'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
-import { refundChatReel } from './chat-reel-store'
+import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
 import { handleFromPostUrl } from './reel-limits'
 import { checkOverlayText, mergeClutter } from './overlay-text-check'
@@ -323,6 +323,8 @@ export async function findChatReelClip(
   const fail = async (reason: string): Promise<FindOutcome> => {
     await service.from('editorial_reels').update({ status: 'failed', error: reason, cost_refs: costRefRows(costRefs), updated_at: new Date().toISOString() }).eq('id', reelId)
     await refundChatReel(service, reel, reason)
+    // Nothing was shown yet: the chat says it stopped (Andre, 15 Oct).
+    await tellChatVideoFailed(service, reel, reason)
     return { status: 'failed', reelId, reason }
   }
   const request = reel.chat_request

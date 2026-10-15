@@ -13,6 +13,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { createMessageStore, type AgentMessageStoreClient } from '@/lib/agent/durable/message-store'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { refundWorkspaceCharge, type WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
@@ -119,6 +120,45 @@ export async function refundChatReel(service: SupabaseClient, reel: { id: string
     message: `${what}: the refund may not have gone through. Check the client's usage before giving it back by hand.`,
     context: { reelId: reel.id, chargedTo: charge.chargedTo, cents: charge.cents, usageRef: charge.usageRef, why },
   }).catch(() => undefined)
+}
+
+/**
+ * The chat's own words for a video that stopped before anything was shown: what went wrong (its
+ * first sentence), whether a charge stands, and what to try. PURE.
+ */
+export function videoFailedMessage(reason: string, chargeStatus: string | null): string {
+  const first = reason.replace(/\s+/g, ' ').trim().match(/^.*?[.!?](?=\s|$)/)?.[0] ?? reason.trim()
+  const why = first.length > 220 ? `${first.slice(0, 217).trimEnd()}…` : first
+  const charged = chargeStatus === 'refund_unknown'
+    ? 'If you were charged for it, the team will give it back.'
+    : 'You were not charged for it.'
+  return `I couldn't make that video. ${why} ${charged} To try again, paste the video's link, or tell me the story it should be about.`
+}
+
+/**
+ * Andre, 15 Oct — a chat video that fails before its plan is shown tells the chat it asked in (staging:
+ * "find that 2-hour Garry Tan video…" failed at research, was refunded, and the chat said nothing, so it
+ * looked stuck). Once per video; a chat without its task or conversation, or a failed write, says
+ * nothing (the row still carries the reason).
+ */
+export async function tellChatVideoFailed(
+  service: SupabaseClient,
+  reel: { id: string; client_workspace_id: string; conversation_id?: string | null; chat_request?: unknown },
+  reason: string,
+): Promise<void> {
+  const taskId = (reel.chat_request as { taskId?: unknown } | null)?.taskId
+  if (!reel.conversation_id || typeof taskId !== 'string') return
+  const { data } = await service.from('editorial_reels').select('chat_charge').eq('id', reel.id).maybeSingle()
+  const status = ((data as { chat_charge?: { status?: unknown } | null } | null)?.chat_charge?.status as string | undefined) ?? null
+  await createMessageStore(service as unknown as AgentMessageStoreClient).upsertTaskMessage({
+    taskId,
+    workspaceId: reel.client_workspace_id,
+    conversationId: reel.conversation_id,
+    eventKey: `video-failed:${reel.id}`,
+    role: 'agent',
+    content: videoFailedMessage(reason, status),
+    metadata: {},
+  }).catch((error: unknown) => console.warn('[chat-reel] could not tell the chat the video failed', { reelId: reel.id, error: (error as Error).message }))
 }
 
 /**

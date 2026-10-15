@@ -15,7 +15,7 @@ const m = vi.hoisted(() => ({
   delStored: vi.fn(async (..._a: unknown[]) => ({ ok: true })),
   alert: vi.fn(async () => ({})),
 }))
-vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: m.claim, refundChatReel: m.refund, settleChatReelCharge: m.settle }))
+vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: m.claim, refundChatReel: m.refund, settleChatReelCharge: m.settle, tellChatVideoFailed: vi.fn(async () => undefined) }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), updateReel: m.update }))
 vi.mock('../prepare-reel', () => ({ fetchKeptSource: vi.fn(async (_s: unknown, _c: unknown, dest: string) => ({ path: dest, bytes: 10 })), recordComposeCost: vi.fn(async () => ({ provider: 'ffmpeg', externalId: 'x', costUsd: 0.001, recorded: true })) }))
 vi.mock('../store-reel', () => ({ storeClipReel: vi.fn(async () => ({ videoUrl: 'https://cdn/r.mp4', thumbnailUrl: 'https://cdn/r.png', storagePath: 'p', thumbnailPath: 't', storageProvider: 'supabase' })), deleteStoredReel: m.delStored }))

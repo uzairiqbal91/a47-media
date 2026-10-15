@@ -33,7 +33,7 @@ import { searchTopicVideos } from '@/lib/ingest/video-search'
 import { searchYouTubeClips } from '@/lib/ingest/youtube-clips'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
-import { refundChatReel } from './chat-reel-store'
+import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
 import { interleave, watchListVideosForStory, type WatchListVideo } from './chat-watch-list'
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
@@ -70,6 +70,8 @@ function callTimeout(deadline: number): number {
   return Math.min(60_000, deadline - Date.now() - 15_000)
 }
 const SEARCH_HOURS = 7 * 24
+/** Andre, 15 Oct — a particular video to find is searched over this long on X and TikTok (YouTube: any date). */
+const FIND_SEARCH_HOURS = 2 * 365 * 24
 /** Pages hunted per slot: each may download and watch two clips. */
 const PAGES_PER_SLOT = 2
 
@@ -137,6 +139,8 @@ async function failStyled(service: SupabaseClient, row: StyledRow, reason: strin
   // A plan already shown on its card says it stopped, and leaves the review queue.
   if (request?.draftPieceId) await closeDraftPiece(service, request.draftPieceId, 'failed', reason).catch(() => undefined)
   await refundChatReel(service, row, reason)
+  // Nothing was shown yet: the chat says it stopped (Andre, 15 Oct).
+  if (!request?.draftPieceId) await tellChatVideoFailed(service, row, reason)
 }
 
 /**
@@ -388,6 +392,14 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       return
     }
 
+    // Andre, 15 Oct — a particular video to FIND: no research; its one page hunts the description at any
+    // date and the plan shows what it found, for the person to confirm. The video is its own source.
+    if (request.findVideo) {
+      request = { ...request, plan: { ...request.plan, status: 'hunting', pages: [{ role: request.format === 'reel' ? 'reel' : 'inside', story: request.findVideo, sources: [], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }] } }
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId)
+      return
+    }
     // A brief picks its stories first, in a slot of its own.
     if (!request.stories.length && request.brief) {
       const found = await research({ topic: request.brief, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: briefRecency, posture: 'current_news' })
@@ -753,10 +765,10 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         ]
       } else if (!candidates.length && page.story) {
         const [searched, listed, youtube] = await Promise.all([
-          (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
+          (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: request.findVideo ? FIND_SEARCH_HOURS : SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
           watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: [page.story], blocked, sink }).then((m) => m.get(page.story ?? '') ?? []).catch(() => [] as WatchListVideo[]),
           // ENG-1272 — recent YouTube Shorts and short videos (official channels' launch clips, mostly).
-          (deps.searchYouTube ?? searchYouTubeClips)({ topic: page.story, sinceHours: SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
+          (deps.searchYouTube ?? searchYouTubeClips)({ topic: page.story, sinceHours: request.findVideo ? null : SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
         ])
         const found = [
           ...interleave(listed, searched ? chatShortlist(searched.videos, blocked) : [])
@@ -800,7 +812,9 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       // A long video's own slot keeps the alternates the first slot found (its only candidate is that video).
       const alternates = page.pendingLong ? page.alternates : candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4)
       if (chosen.length) {
-        pages[index] = { ...page, ...longDone, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
+        // A found video is its own source (Andre, 15 Oct: no news articles needed).
+        const found = request.findVideo && !page.sources.length ? { sources: [{ url: chosen[0].postUrl, title: chosen[0].caption.slice(0, 200), source_name: chosen[0].account }] } : {}
+        pages[index] = { ...page, ...longDone, ...found, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
       } else if (deferred.length) {
         // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
         pages[index] = { ...page, ...waitingClips(deferred), alternates }
@@ -814,6 +828,11 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
 
     request = { ...request, plan: { ...request.plan, pages } }
     const remaining = pages.some((p) => p.swapTo || (p.kind === 'video' && !p.clip && !p.clipNote && !p.useClipOfPage))
+    // A video to FIND that was not found ends here, saying so: never a reel of a still photo instead.
+    if (request.findVideo && !remaining && !pages.some((p) => p.clip)) {
+      await freeClips(service, fresh)
+      return failStyled(service, row, `No video matching "${request.findVideo}" could be found or used on YouTube, X or TikTok. ${pages[0]?.clipNote ?? ''}`.trim(), costRefs, request)
+    }
     if (remaining) {
       if (await saveAndQueue(service, reelId, request, costRefs, 'planning')) {
         await freeClips(service, replaced)

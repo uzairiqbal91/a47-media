@@ -21,4 +21,8 @@ export const STYLED_MAKE_REEL_DESCRIPTION =
   + 'each slide a different clip", or "make it longer" about a video carousel made in this chat) → format "carousel", slides_from_video '
   + '(the number of slides, 2–8; for "longer" with no number, 7), and post_url: the video link (from their message, or the link the earlier '
   + 'video in this chat was made from). Every slide is a different moment of that video, in story order, the cover its hook; no end card. '
+  + 'FIND A VIDEO: when the operator asks you to find a particular existing video (a talk, interview, keynote, podcast episode) '
+  + 'with no link ("find that 2-hour Garry Tan talk at Y Combinator and make a highlight reel") → find_video: who, where and what it is in a '
+  + 'few words. It is searched on YouTube, X and TikTok (any date) and shown in the plan for the operator to confirm; no news research runs. '
+  + 'Never put such an ask in story. '
   + 'There is no AI-generated video.'

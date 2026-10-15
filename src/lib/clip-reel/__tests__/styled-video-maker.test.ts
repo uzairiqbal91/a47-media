@@ -22,7 +22,7 @@ const m = vi.hoisted(() => ({
   freePlan: vi.fn(async (..._a: unknown[]) => undefined),
   rpc: vi.fn(async (..._a: unknown[]) => ({ error: null })),
 }))
-vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund, settleChatReelCharge: m.settle }))
+vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund, settleChatReelCharge: m.settle, tellChatVideoFailed: vi.fn(async () => undefined) }))
 vi.mock('../styled-video-planner', async (importOriginal) => ({ ...(await importOriginal<typeof import('../styled-video-planner')>()), freePlanClips: m.freePlan }))
 vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: vi.fn(async () => ({ name: 'Torchlight 10' })) }))
 vi.mock('../reel-brand', () => ({ loadReelBranding: vi.fn(async () => ({ colors: { groundHex: '#000000', accentHex: '#ff0000', inkHex: '#ffffff' }, logo: null })) }))

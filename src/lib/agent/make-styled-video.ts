@@ -172,6 +172,13 @@ export async function executeMakeStyledVideo(
     if (!url) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (Instagram, TikTok or X), or pass in post_url the link an earlier video in this chat was made from.' }
     pastedUrls = [url]
   }
+  // Andre, 15 Oct — a particular existing video to FIND (no link): searched for and shown in the plan,
+  // never researched as news (staging: "find that 2-hour Garry Tan video…" was researched and failed).
+  const findVideo = format === 'reel' && !pastedUrls.length && slides === null ? text(args.find_video).slice(0, 300) : ''
+  if (findVideo) {
+    stories = []
+    brief = ''
+  }
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
   const storyLink = slides === null && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
@@ -179,7 +186,7 @@ export async function executeMakeStyledVideo(
     stories = []
     brief = ''
   }
-  if (!stories.length && !brief && !pastedUrls.length) {
+  if (!stories.length && !brief && !pastedUrls.length && !findVideo) {
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
   }
   // A reel tells one story, also when it is picked from a brief (no research is paid for stories it drops).
@@ -206,6 +213,7 @@ export async function executeMakeStyledVideo(
     ...(brief && !stories.length ? { brief, storyCount } : {}),
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
+    ...(findVideo ? { findVideo } : {}),
     ...(slides !== null ? { moments: { url: pastedUrls[0], slides, subtitles: [] } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
@@ -225,7 +233,7 @@ export async function executeMakeStyledVideo(
       platform: 'x',
       account: '',
       // The link it took is recorded, so another video of this turn takes the next one.
-      chatRequest: { story: stories[0] ?? brief ?? null, postUrl: pastedUrls[0] ?? null, style: request.styleName, ...(referenceUrl ? { reference: referenceUrl } : {}) },
+      chatRequest: { story: stories[0] ?? (brief || findVideo || null), postUrl: pastedUrls[0] ?? null, style: request.styleName, ...(referenceUrl ? { reference: referenceUrl } : {}) },
       chatCharge: metered.charge,
       chatStage: 'planning',
       styled: request as unknown as Record<string, unknown>,

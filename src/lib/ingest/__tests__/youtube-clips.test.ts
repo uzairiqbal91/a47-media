@@ -26,6 +26,8 @@ describe('YouTube search rows', () => {
     expect(youtubeDateFilter(24)).toBe('today')
     expect(youtubeDateFilter(168)).toBe('week')
     expect(youtubeDateFilter(720)).toBe('month')
+    // Andre, 15 Oct — a particular video to find: any date.
+    expect(youtubeDateFilter(null)).toBeUndefined()
   })
 
   it('keeps recent clips once each; a long one (ENG-1282: only its moment is downloaded) is marked and comes last', async () => {
@@ -45,6 +47,14 @@ describe('YouTube search rows', () => {
     } finally {
       delete process.env.YOUTUBE_LONG_VIDEOS_ENABLED
     }
+  })
+
+  it('Andre, 15 Oct — a video to find is searched at any date: no date filter, an old upload kept', async () => {
+    const items = [{ url: 'https://www.youtube.com/watch?v=OLDOLDOLD01', channelUsername: 'ycombinator', title: 'Garry Tan talk', duration: '00:01:30', date: '2024-03-01T00:00:00Z', type: 'video' }]
+    const runActor = vi.fn(run())
+    const found = await searchYouTubeClips({ topic: 'Garry Tan talk at Y Combinator', sinceHours: null, sink, now: new Date('2026-10-15T00:00:00Z'), runActor: runActor as never, readDataset: async () => items })
+    expect(found.map((c) => c.postUrl)).toEqual(['https://www.youtube.com/watch?v=OLDOLDOLD01'])
+    expect((runActor.mock.calls[0] as unknown[])[1]).not.toHaveProperty('dateFilter')
   })
 
   it('a search that could not run finds nothing', async () => {
