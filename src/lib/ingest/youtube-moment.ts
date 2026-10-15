@@ -171,6 +171,8 @@ const DOWNLOAD_NEEDS_MS = 10_000
  */
 const SHRINK_NEEDS_MS = 60_000
 const SECTION_NEEDS_MS = 55_000 + DOWNLOAD_NEEDS_MS + SHRINK_NEEDS_MS
+/** A copy whose short edge is under this is tried again while there is time (a 360p fallback looks blurred). */
+const GOOD_SHORT_EDGE = 720
 const PICK_NEEDS_MS = 15_000
 const TRANSCRIPT_MIN_WAIT_MS = 20_000
 /** The least a long video's moment needs, start to file (the caller's gate). */
@@ -224,7 +226,7 @@ async function shrinkSection(path: string, timeoutMs: number): Promise<Shrunk> {
   }
 }
 
-type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number) => Promise<Shrunk> }
+type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null } | null> }
 
 /**
  * Download only the moment of a long YouTube video that tells `story`. Never throws: the transcript,
@@ -243,7 +245,8 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   const runActor = options.deps?.runActor ?? runActorBounded
   if (!isApifyConfigured() && !options.deps?.runActor) return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
   const readDataset = options.deps?.readDataset ?? fetchDatasetItems
-  const deadline = Date.now() + Math.max(60_000, Math.min(220_000, options.waitMs ?? 220_000))
+  // Up to 300 s: a long video's own slot (420 s) leaves about that before its watch, room for a second try.
+  const deadline = Date.now() + Math.max(60_000, Math.min(300_000, options.waitMs ?? 220_000))
   const left = () => deadline - Date.now()
   const watchUrl = `https://www.youtube.com/watch?v=${id}`
 
@@ -278,12 +281,18 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   }
   if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
 
-  // 3. Only that part: "best", then 1080 (15 Oct: every set quality came back with no file; "best"
-  // still works). The actor bills platform usage, which `maxChargeUsd` does not cap: the run's time and
-  // the section's length bound it (a 4K 30 s section: 6¢).
+  // 3. Only that part: "best", once more, then 1080 (15 Oct: every set quality came back with no file;
+  // "best" still works). The actor bills platform usage, which `maxChargeUsd` does not cap: the run's
+  // time and the section's length bound it (a 4K 30 s section: 6¢).
+  // Staging, 15 Oct — "best" is not always the best: when YouTube blocks the actor's first client it
+  // falls back to one that offers only 360p (a KiniTV talk came back 640×360; a second run got its
+  // 720p), and a run can end with no file. So a copy under 720p, or none, is tried again while there is
+  // time, and the better copy kept.
   // Why a section could not be had, said plainly (staging, 13 Oct: a start that failed was swallowed).
   let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
-  for (const quality of ['best', '1080'] as const) {
+  const probe = options.deps?.probe ?? ((path: string) => probeMedia(path).catch(() => null))
+  let kept: { path: string; shortEdge: number; runId: string; costUsd: number | null } | null = null
+  for (const [attempt, quality] of (['best', 'best', '1080'] as const).entries()) {
     if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(moment),
@@ -303,20 +312,37 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
     const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
     if (!fileUrl) { why = `YouTube had no ${label} copy of that part`; continue }
     const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+    const tryPath = `${options.destPath}.try${attempt}.mp4`
     const download = await (options.deps?.download ?? downloadBoundedVideo)(fileUrl, {
-      destPath: options.destPath,
+      destPath: tryPath,
       maxBytes: options.maxBytes,
       allowHostSuffixes: APIFY_FILE_HOSTS,
       connectTimeIpCheck: true,
       timeoutMs: Math.max(10_000, Math.min(60_000, left() - SHRINK_NEEDS_MS)),
       ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
     })
-    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
+    if (!download.ok) {
+      if (kept) break
+      return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
+    }
+    const probed = await probe(tryPath)
+    // Unreadable dimensions are taken as they are (the later steps refuse a broken file).
+    const shortEdge = probed?.width && probed?.height ? Math.min(probed.width, probed.height) : Infinity
+    if (!kept || shortEdge > kept.shortEdge) {
+      if (kept) await rm(kept.path, { force: true }).catch(() => undefined)
+      kept = { path: tryPath, shortEdge, runId: run.runId, costUsd: run.costUsd }
+    } else await rm(tryPath, { force: true }).catch(() => undefined)
+    if (kept.shortEdge >= GOOD_SHORT_EDGE) break
+    why = `only a ${kept.shortEdge}p copy came back`
+    console.warn('[youtube-moment] low copy, trying again', { url: watchUrl, attempt, shortEdge })
+  }
+  if (kept) {
+    await rename(kept.path, options.destPath)
     // Bounded by the caller's slot: a 4K copy that cannot be converted in time is "no clip", said plainly.
     const shrunk = await (options.deps?.shrink ?? shrinkSection)(options.destPath, Math.max(30_000, Math.min(150_000, left())))
-    if (!shrunk.ok) return { ok: false, code: 'vendor_error', reason: `Its moment could not be used: ${shrunk.reason}.`, runId: run.runId, costUsd: run.costUsd }
+    if (!shrunk.ok) return { ok: false, code: 'vendor_error', reason: `Its moment could not be used: ${shrunk.reason}.`, runId: kept.runId, costUsd: kept.costUsd }
     const seconds = moment.endSeconds - moment.startSeconds + 2 * SECTION_MARGIN_SECONDS
-    return { ok: true, path: options.destPath, bytes: shrunk.bytes, durationSeconds: seconds, runId: run.runId, costUsd: run.costUsd, moment }
+    return { ok: true, path: options.destPath, bytes: shrunk.bytes, durationSeconds: seconds, runId: kept.runId, costUsd: kept.costUsd, moment }
   }
   console.error('[youtube-moment] no section', { url: watchUrl, moment, why })
   return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why || 'no copy came back'}.` }
