@@ -294,6 +294,7 @@ export async function renderGraphicForRun(params: {
         allowed: brandName ? [brandName] : [],
         wordless: brief.wordless,
         timeoutMs: Math.max(checkBudget, 0) >= WORD_CHECK_MIN_TIMEOUT_MS ? checkBudget : 0,
+        attribution: runCostAttribution(params.runId, { ...run, client_workspace_id: workspaceId }),
       })
       return { result, normalized, check }
     }

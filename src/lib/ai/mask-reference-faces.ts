@@ -7,6 +7,7 @@ import {
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import { readRenderPrep, writeRenderPrep } from '@/lib/ai/render-prep-cache'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
  * Destroy every human likeness in a STYLE/LAYOUT reference before it reaches an image model.
@@ -112,6 +113,8 @@ function isUsableBox(box: unknown): box is ReferenceFaceBox {
 export async function detectReferenceFaces(
   bytes: Buffer,
   mimeType: string,
+  /** ENG-1141 — the run and workspace the scan is spent on. */
+  attribution?: CostAttribution,
 ): Promise<ReferenceFaceBox[]> {
   const key = createHash('sha256').update(bytes).digest('hex')
   const cached = detectionCache.get(key)
@@ -135,6 +138,8 @@ export async function detectReferenceFaces(
         temperature: 0,
         maxTokens: DETECTION_MAX_TOKENS,
         timeout: DETECTION_TIMEOUT_MS,
+        tag: 'graphic.reference-faces',
+        attribution,
       },
     )
     // gemini-3.8-flash spends this budget on reasoning, so a length stop is a cut-off
@@ -230,10 +235,12 @@ export async function mosaicFaces(
 export async function maskReferenceFaces(
   bytes: Buffer,
   mimeType: string,
+  /** ENG-1141 — the run and workspace the face scan is spent on. */
+  attribution?: CostAttribution,
 ): Promise<MaskedReference> {
   let boxes: ReferenceFaceBox[]
   try {
-    boxes = await detectReferenceFaces(bytes, mimeType)
+    boxes = await detectReferenceFaces(bytes, mimeType, attribution)
   } catch {
     return { bytes, mimeType, facesDetected: 0, facesMasked: 0, detectionFailed: true }
   }

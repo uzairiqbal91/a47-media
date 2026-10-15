@@ -814,6 +814,7 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
           responseFormat: { type: 'json_object' },
           ...anglesCall.modelOptions,
           tag: retry ? writerRetryTag('writer.angles', retry) : 'writer.angles',
+          attribution: runCostAttribution(runId, run),
         },
       )
       const value = parseAIResponse(aiResponse)
@@ -1153,6 +1154,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         responseFormat: { type: 'json_object' },
         ...storyboardCall.modelOptions,
         tag: retry ? writerRetryTag(storyboardTag, retry) : storyboardTag,
+        attribution: runCostAttribution(runId, run),
       },
     )
 

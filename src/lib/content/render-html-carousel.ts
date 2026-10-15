@@ -2532,9 +2532,12 @@ export async function loadHtmlCarouselContext(
       : []
     return { deskAssignment, otherAssignments }
   }
+  // ENG-1141 — the photo matcher's calls are spent on this run.
+  const matcherAttribution = runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null)
   const photoDesk = photoDeskOn && deskWindows
     ? await runPhotoDeskSearch({
         articleTitle,
+        attribution: matcherAttribution,
         slides: matchSlides,
         verifiedCandidates,
         requirements: subjectRequirements,
@@ -2570,7 +2573,7 @@ export async function loadHtmlCarouselContext(
         },
       })
     : undefined
-  const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements)
+  const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { attribution: matcherAttribution })
   const initiallyCoveredSlides = initialMatch.status === 'matched'
     ? initialMatch.assignments.length
     : 0
@@ -2628,6 +2631,7 @@ export async function loadHtmlCarouselContext(
         previousCandidates: verifiedCandidates,
         newCandidates: realImageCandidates.filter((candidate) => !verifiedCandidateIds.has(candidate.id)),
         requirements: subjectRequirements,
+        attribution: matcherAttribution,
       })
     : initialMatch
   // Fail closed: an unavailable matcher must never approve candidates in source order. That path
