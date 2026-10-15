@@ -170,13 +170,16 @@ describe('findChatReelClip', () => {
     expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/graphics burned in/) })
   })
 
-  it('ENG-1317 — a pasted clip is still dropped for another outlet\'s logo', async () => {
+  it('ENG-1317 — a pasted clip is never dropped: another outlet\'s logo that cannot be cropped stays, flagged', async () => {
     const logo = { kind: 'outlet_logo', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }
     m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
     m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
     m.watch.mockResolvedValueOnce((() => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [logo] } } })())
-    const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [] })) as never, watchList: vi.fn(async () => new Map()) as never })
-    expect(out.status).not.toBe('found')
+    expect((await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })).status).toBe('found')
+    const analysis = (m.updates.find((u) => u.analysis) as { analysis: { clutter: unknown[]; graphics_kept?: boolean; clean_plan?: unknown } }).analysis
+    expect(analysis.clutter).toEqual([logo])
+    expect(analysis.graphics_kept).toBe(true)
+    expect(analysis.clean_plan).toBeUndefined()
   })
 
   it('review: a pasted link from an account on the never-repost list is not used', async () => {

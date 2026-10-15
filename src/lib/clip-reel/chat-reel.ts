@@ -245,10 +245,14 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // logo or a watermark counts (staging, 15 Oct: the 7-slide Videoclaw carousel was dropped whole when
   // the overlay check called the app demo's on-screen prompt "captions"; the day before it passed).
   const clutter = operatorChose ? found.filter((item) => item.kind === 'outlet_logo' || item.kind === 'watermark') : found
-  const graphicsKept = clutter.length < found.length
+  let graphicsKept = clutter.length < found.length
   analysis.clutter = clutter
+  let plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
+  // ENG-1317 — nor is it ever dropped: a logo that cannot be cropped or cut off stays, flagged for a
+  // person to check (staging, 15 Oct: the next run dropped the same Videoclaw video for "another outlet's
+  // logo", its only clip; the page crop still crops around another outlet's logo where it can).
+  if (plan.kind === 'drop' && operatorChose) { plan = { kind: 'clean' }; graphicsKept = true }
   if (graphicsKept) analysis.graphics_kept = true
-  const plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
   if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
   // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
   if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, watched.analysis.breaks ?? null, { duration: probed.durationSeconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, plan.note] }
