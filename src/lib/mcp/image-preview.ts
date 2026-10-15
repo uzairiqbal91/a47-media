@@ -1,6 +1,14 @@
 import sharp from 'sharp'
+import {
+  fitsEncodedPreviewBudget,
+  readAllowlistedPreview,
+  type PreviewFetch,
+} from '@/lib/mcp/preview-fetch'
 
-/** Raw byte budget for one MCP image content block (~1 MB). */
+/**
+ * Encoded budget for one MCP image content block (~1 MB of base64).
+ * The download stops at this many raw bytes, and the returned block must fit after base64.
+ */
 export const MCP_IMAGE_PREVIEW_MAX_BYTES = 1_048_576
 
 export const MCP_IMAGE_PREVIEW_TOO_LARGE = 'Preview too large; open the link.'
@@ -12,10 +20,7 @@ export type McpImageBlock = {
 
 const ALLOWED_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
-export type ImagePreviewFetch = (
-  input: string | URL | Request,
-  init?: RequestInit,
-) => Promise<Response>
+export type ImagePreviewFetch = PreviewFetch
 
 function normalizeMime(value: string | null): string | null {
   if (!value) return null
@@ -64,14 +69,14 @@ function sniffMime(bytes: Uint8Array): string | null {
   return null
 }
 
-async function shrinkToBudget(bytes: Buffer): Promise<McpImageBlock | null> {
+async function shrinkToBudget(bytes: Buffer, maxBytes: number): Promise<McpImageBlock | null> {
   try {
     const out = await sharp(bytes)
       .rotate()
       .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 80 })
       .toBuffer()
-    if (out.byteLength > MCP_IMAGE_PREVIEW_MAX_BYTES) return null
+    if (!fitsEncodedPreviewBudget(out.byteLength, maxBytes)) return null
     return { data: out.toString('base64'), mimeType: 'image/webp' }
   } catch {
     return null
@@ -88,45 +93,29 @@ export async function fetchOwnedImagePreview(
     fetchImpl?: ImagePreviewFetch
     maxBytes?: number
   },
-): Promise<{ image: McpImageBlock } | { image: null; note?: string }> {
+): Promise<{ image: McpImageBlock | null; note?: string }> {
   const trimmed = url.trim()
   if (!trimmed) return { image: null }
   const maxBytes = options?.maxBytes ?? MCP_IMAGE_PREVIEW_MAX_BYTES
-  const fetchImpl = options?.fetchImpl ?? fetch
-
-  let response: Response
-  try {
-    response = await fetchImpl(trimmed, {
-      redirect: 'follow',
-      headers: { accept: 'image/*,*/*;q=0.8' },
-    })
-  } catch {
+  const downloaded = await readAllowlistedPreview(trimmed, {
+    fetchImpl: options?.fetchImpl,
+    maxBytes,
+    accept: 'image/*,*/*;q=0.8',
+  })
+  if (!downloaded.ok) {
+    if (downloaded.reason === 'too_large') return { image: null, note: MCP_IMAGE_PREVIEW_TOO_LARGE }
     return { image: null }
   }
-  if (!response.ok) return { image: null }
 
-  const declared = Number(response.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > maxBytes * 4) {
-    return { image: null, note: MCP_IMAGE_PREVIEW_TOO_LARGE }
-  }
-
-  let buffer: Buffer
-  try {
-    const ab = await response.arrayBuffer()
-    buffer = Buffer.from(ab)
-  } catch {
-    return { image: null }
-  }
-  if (buffer.byteLength === 0) return { image: null }
-
-  const mime = normalizeMime(response.headers.get('content-type')) ?? sniffMime(buffer)
+  const buffer = downloaded.bytes
+  const mime = normalizeMime(downloaded.contentType) ?? sniffMime(buffer)
   if (!mime) return { image: null }
 
-  if (buffer.byteLength <= maxBytes) {
+  if (fitsEncodedPreviewBudget(buffer.byteLength, maxBytes)) {
     return { image: { data: buffer.toString('base64'), mimeType: mime } }
   }
 
-  const shrunk = await shrinkToBudget(buffer)
+  const shrunk = await shrinkToBudget(buffer, maxBytes)
   if (shrunk) return { image: shrunk }
   return { image: null, note: MCP_IMAGE_PREVIEW_TOO_LARGE }
 }

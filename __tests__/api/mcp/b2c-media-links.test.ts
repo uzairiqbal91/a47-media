@@ -271,7 +271,7 @@ describe('b2c media links', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/image.png',
+          image_url: 'https://proj.supabase.co/owned/image.png',
           created_at: '2026-09-23T05:00:00.000Z',
           error_message: null,
         },
@@ -279,15 +279,15 @@ describe('b2c media links', () => {
       }),
     })
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
-      text: `Image ready\nhttps://cdn.example/image.png\nid: ${JOB_ID}`,
+      text: `Image ready\nhttps://proj.supabase.co/owned/image.png\nid: ${JOB_ID}`,
       image: {
         data: png.toString('base64'),
         mimeType: 'image/png',
       },
     })
     expect(fetchImpl).toHaveBeenCalledWith(
-      'https://cdn.example/image.png',
-      expect.objectContaining({ redirect: 'follow' }),
+      'https://proj.supabase.co/owned/image.png',
+      expect.objectContaining({ redirect: 'manual' }),
     )
   })
 
@@ -382,7 +382,7 @@ describe('b2c media links', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/huge.jpg',
+          image_url: 'https://proj.supabase.co/owned/huge.jpg',
           created_at: '2026-09-23T05:00:00.000Z',
           error_message: null,
         },
@@ -391,7 +391,7 @@ describe('b2c media links', () => {
     })
     const { MCP_IMAGE_PREVIEW_TOO_LARGE } = await import('@/lib/mcp/image-preview')
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
-      text: `Image ready\nhttps://cdn.example/huge.jpg\nid: ${JOB_ID}\n${MCP_IMAGE_PREVIEW_TOO_LARGE}`,
+      text: `Image ready\nhttps://proj.supabase.co/owned/huge.jpg\nid: ${JOB_ID}\n${MCP_IMAGE_PREVIEW_TOO_LARGE}`,
     })
   })
 
@@ -702,7 +702,7 @@ describe('POST /api/mcp', () => {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/image.png',
+          image_url: 'https://proj.supabase.co/owned/image.png',
           created_at: '2026-09-23T05:00:00.000Z',
           error_message: null,
         },
@@ -720,7 +720,7 @@ describe('POST /api/mcp', () => {
     expect(result?.content).toEqual([
       {
         type: 'text',
-        text: `Image ready\nhttps://cdn.example/image.png\nid: ${JOB_ID}`,
+        text: `Image ready\nhttps://proj.supabase.co/owned/image.png\nid: ${JOB_ID}`,
       },
       {
         type: 'image',

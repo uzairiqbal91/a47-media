@@ -64,7 +64,7 @@ beforeEach(() => {
 describe('start media', () => {
   it('reports the usage held for the image and returns the finished link', async () => {
     vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
-      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://proj.supabase.co/owned/image.png' }],
     }))
     vi.mocked(createServiceClient).mockResolvedValue({
       from: () => makeChain({
@@ -72,7 +72,7 @@ describe('start media', () => {
           id: IMAGE_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/image.png',
+          image_url: 'https://proj.supabase.co/owned/image.png',
           created_at: '2026-09-30T00:00:00Z',
           error_message: null,
         },
@@ -82,7 +82,7 @@ describe('start media', () => {
 
     const result = await startImage(PUBLISHER_ID, 'a red paper boat')
     expect(result).toEqual({
-      text: `Started. This used up to ${formatUsageDollars(imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'medium'))} of usage; what it did not use comes back.\nImage ready\nhttps://cdn.example/image.png\nid: ${IMAGE_ID}`,
+      text: `Started. This used up to ${formatUsageDollars(imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'medium'))} of usage; what it did not use comes back.\nImage ready\nhttps://proj.supabase.co/owned/image.png\nid: ${IMAGE_ID}`,
       image: {
         data: TINY_PNG.toString('base64'),
         mimeType: 'image/png',
@@ -96,7 +96,7 @@ describe('start media', () => {
 
   it('passes the chosen shape, model, and quality', async () => {
     vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
-      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://proj.supabase.co/owned/image.png' }],
     }))
     vi.mocked(createServiceClient).mockResolvedValue({
       from: () => makeChain({
@@ -104,7 +104,7 @@ describe('start media', () => {
           id: IMAGE_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/image.png',
+          image_url: 'https://proj.supabase.co/owned/image.png',
           created_at: '2026-09-30T00:00:00Z',
           error_message: null,
         },
@@ -132,7 +132,7 @@ describe('start media', () => {
 
   it('accepts advertised shape and quality labels and plans Auto or a missing field', async () => {
     vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
-      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://proj.supabase.co/owned/image.png' }],
     }))
 
     const rejected = await startImage(PUBLISHER_ID, { prompt: 'a red paper boat', shape: 'Triangle' })

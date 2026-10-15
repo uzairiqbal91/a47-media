@@ -11,6 +11,7 @@ import {
   getVideoJobLink,
   LINK_NOT_FOUND,
   listLibraryLinks,
+  mcpMediaContent,
   MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
   type MediaLinkResult,
@@ -184,15 +185,9 @@ function textResult(text: string) {
   return { content: [{ type: 'text' as const, text }] }
 }
 
-/** Text + optional MCP image block. Never set structuredContent (Claude Code drops/dumps content). */
+/** Text plus optional image and audio blocks. Never set structuredContent (Claude Code drops or dumps content). */
 function mediaResult(result: MediaLinkResult) {
-  if (!result.image) return textResult(result.text)
-  return {
-    content: [
-      { type: 'text' as const, text: result.text },
-      { type: 'image' as const, data: result.image.data, mimeType: result.image.mimeType },
-    ],
-  }
+  return { content: mcpMediaContent(result) }
 }
 
 async function readText(read: Promise<string>) {

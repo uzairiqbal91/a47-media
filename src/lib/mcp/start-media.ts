@@ -217,10 +217,12 @@ export async function startImage(
   if (imageStatus === 'failed') return startText(`The image failed.\n${LINK_NOT_READY}\nid: ${id}`)
   if (imageStatus === 'completed') {
     const link = await getGenerationLink(publisherId, { kind: 'image', id })
-    return {
+    const preview: MediaLinkResult = {
       text: `Started. This used ${spent}.\n${link.text}`,
-      image: link.image,
     }
+    if (link.image) preview.image = link.image
+    if (link.audio) preview.audio = link.audio
+    return preview
   }
   return startText(`Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`)
 }

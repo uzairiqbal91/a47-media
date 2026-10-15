@@ -16,10 +16,38 @@ export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
 export const LINK_NONE = 'No ready files.'
 
-/** MCP tool payload: text always; optional image content block for owned ready images. */
+/** Optional MCP audio block. Voice and sound scene previews fill this in. */
+export type McpAudioBlock = {
+  data: string
+  mimeType: string
+}
+
+/**
+ * MCP tool payload. Text is always present.
+ * `image` is a ready owned image (or, later, a video poster).
+ * `audio` is a ready owned voice or sound scene.
+ */
 export type MediaLinkResult = {
   text: string
   image?: McpImageBlock
+  audio?: McpAudioBlock
+}
+
+type McpContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string }
+  | { type: 'audio'; data: string; mimeType: string }
+
+/** Text plus any image and audio blocks. No structuredContent. */
+export function mcpMediaContent(result: MediaLinkResult): McpContentBlock[] {
+  const content: McpContentBlock[] = [{ type: 'text', text: result.text }]
+  if (result.image) {
+    content.push({ type: 'image', data: result.image.data, mimeType: result.image.mimeType })
+  }
+  if (result.audio) {
+    content.push({ type: 'audio', data: result.audio.data, mimeType: result.audio.mimeType })
+  }
+  return content
 }
 
 function textOnly(text: string): MediaLinkResult {
