@@ -292,6 +292,24 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     expect(m.charge).not.toHaveBeenCalled()
   })
 
+  it('ENG-1326 — a carousel of a video to FIND (no link): the slides wait for the search; never a story to research', async () => {
+    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
+    try {
+      const out = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, find_video: 'Garry Tan talk at Y Combinator, about 2 hours' }, SCOPE, chat("find Garry Tan's 2-hour YC talk and make a carousel of it"), 'key-find-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: true })
+      const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
+      expect(styled).toMatchObject({ format: 'carousel', stories: [], pastedUrls: [], moments: { url: '', slides: 7, find: 'Garry Tan talk at Y Combinator, about 2 hours' }, hold: { videoPages: 7 } })
+      expect(styled.findVideo).toBeUndefined()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    // Long videos off: a long talk is asked for as a shorter cut's link, before any charge.
+    m.charge.mockClear()
+    const off = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, find_video: 'Garry Tan talk at Y Combinator, about 2 hours' }, SCOPE, chat("find Garry Tan's 2-hour YC talk and make a carousel of it"), 'key-find-slides-off', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(off).toMatchObject({ success: false, error: expect.stringMatching(/long talk/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
   it('Andre, 15 Oct — a video to FIND (no link): searched for, never researched as news', async () => {
     const found = await executeMakeStyledVideo({ find_video: 'Garry Tan explaining how to beat Google like Amazon' }, SCOPE, chat('find that Garry Tan clip about beating Google like Amazon and make a reel'), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(found).toMatchObject({ success: true })

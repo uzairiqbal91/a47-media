@@ -376,7 +376,15 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     // ENG-1297 — slides from one video: no research and no writer. The hunt watches and keeps the
     // video once; its storyboard picks the moments and writes the slides.
     if (request.moments) {
-      const m = request.moments
+      let m = request.moments
+      // ENG-1326 (Andre, 15 Oct) — "find that talk and make a carousel of it": the video is searched for
+      // first (YouTube and X, any date); the plan shows it, credited, for the operator to confirm.
+      if (!m.url && m.find) {
+        const found = await findSlidesVideo(m.find, { service, row, deps })
+        if (!found) return failStyled(service, row, `No video matching "${m.find}" was found on YouTube or X. Paste its link and ask again.`, costRefs, request)
+        m = { ...m, url: found }
+        request = { ...request, moments: m, pastedUrls: [found] }
+      }
       // ENG-1326 — a YouTube video's own words are its title (its transcript is read by the hunt).
       const postText = youtubeVideoId(m.url)
         ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.title || null
@@ -991,6 +999,24 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
     const first = pages.find((p) => p.role === 'inside' && p.photo)
     pages[i] = first?.photo ? { ...page, photo: first.photo } : { ...page, kind: 'text', photoNote: 'No story has a checked photo, so the cover shows text.' }
   }
+}
+
+/**
+ * ENG-1326 — the video a "find that talk and make a carousel" names: YouTube first (a talk, a keynote,
+ * a podcast is usually there; a long one only while long videos are on), then X, by the clip ranking.
+ * Null when nothing was found.
+ */
+export async function findSlidesVideo(find: string, p: { service: SupabaseClient; row: StyledRow; deps: Deps }): Promise<string | null> {
+  const sink = { service: p.service, workspaceId: p.row.client_workspace_id, actorUserId: p.row.requested_by, taskId: reelLedgerLink(p.row).taskId }
+  const [youtube, searched] = await Promise.all([
+    (p.deps.searchYouTube ?? searchYouTubeClips)({ topic: find, sinceHours: null, sink, now: p.deps.now }).catch(() => []),
+    (p.deps.search ?? searchTopicVideos)({ topic: find, platforms: ['x'], sinceHours: FIND_SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: p.deps.now }).catch(() => null),
+  ])
+  const candidates = [
+    ...rankClipCandidates(youtube.filter((v) => !v.long || longVideosEnabled()), find),
+    ...rankClipCandidates(searched?.videos ?? [], find),
+  ]
+  return candidates[0]?.postUrl ?? null
 }
 
 /** ENG-1326 — a one-video carousel from a YouTube video that is not a Short: cut from its transcript's moments. PURE. */

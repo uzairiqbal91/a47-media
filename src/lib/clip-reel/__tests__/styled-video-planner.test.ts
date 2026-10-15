@@ -213,3 +213,30 @@ describe('ENG-1303 — a pasted company\'s own post as the only source', () => {
     expect(companyPostOnly({ storyLink: reel }, [{ ...page([reel]), clip: { postUrl: reel, account: '@videoclaw' } as never }])).toBe(true)
   })
 })
+
+describe('ENG-1326 — a carousel from a long YouTube video', () => {
+  it('is a YouTube video that is not a Short', async () => {
+    const { isTalkCarousel } = await import('../styled-video-planner')
+    const at = (url: string) => isTalkCarousel({ moments: { url, slides: 6, subtitles: [] } })
+    expect(at('https://www.youtube.com/watch?v=PkxR1Y41T-M')).toBe(true)
+    expect(at('https://youtu.be/PkxR1Y41T-M')).toBe(true)
+    expect(at('https://www.youtube.com/shorts/abcdefghijk')).toBe(false)
+    expect(at('https://x.com/a/status/1')).toBe(false)
+    expect(isTalkCarousel({})).toBe(false)
+  })
+
+  it('a video to find: YouTube first (a long one only while long videos are on), then X; nothing found is null', async () => {
+    const { findSlidesVideo } = await import('../styled-video-planner')
+    const row = { id: 'r', client_workspace_id: 'w', requested_by: 'u', cost_refs: [] } as never
+    const yt = [{ platform: 'youtube', postUrl: 'https://www.youtube.com/watch?v=long1', account: '@ycombinator', channelName: 'Y Combinator', caption: 'Garry Tan talk', postedAt: null, durationSeconds: 7000, views: 1, short: false, long: true }]
+    const x = { videos: [{ postUrl: 'https://x.com/garrytan/status/1', account: 'garrytan', platform: 'x', caption: 'clip' }], searches: [] }
+    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
+    try {
+      expect(await findSlidesVideo('Garry Tan YC talk', { service: {} as never, row, deps: { searchYouTube: async () => yt as never, search: async () => x as never } })).toBe('https://www.youtube.com/watch?v=long1')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(await findSlidesVideo('Garry Tan YC talk', { service: {} as never, row, deps: { searchYouTube: async () => yt as never, search: async () => x as never } })).toBe('https://x.com/garrytan/status/1')
+    expect(await findSlidesVideo('nothing', { service: {} as never, row, deps: { searchYouTube: async () => [], search: async () => ({ videos: [], searches: [] }) as never } })).toBeNull()
+  })
+})

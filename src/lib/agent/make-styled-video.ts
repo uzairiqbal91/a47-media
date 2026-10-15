@@ -189,16 +189,24 @@ export async function executeMakeStyledVideo(
   const slides = format === 'carousel' && askedSlides ? Math.floor(args.slides_from_video as number) : null
   // ENG-1326 — the operator's words describe the slides only in the message that carries the video.
   let slidesLinkInMessage = false
+  let slidesFind = ''
   if (slides !== null) {
     if (slides < STYLED_MOMENT_SLIDES.min || slides > STYLED_MOMENT_SLIDES.max) return { success: false, error: `A carousel from one video has ${STYLED_MOMENT_SLIDES.min} to ${STYLED_MOMENT_SLIDES.max} slides.` }
     const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
     const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
-    slidesLinkInMessage = Boolean(fromMessage)
-    if (!url) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (Instagram, TikTok or X), or pass in post_url the link an earlier video in this chat was made from.' }
+    // ENG-1326 (Andre, 15 Oct) — "find Garry Tan's YC talk and make a carousel of it": no link, the video
+    // is searched for (YouTube and X) and shown in the plan to confirm.
+    slidesFind = url ? '' : text(args.find_video).slice(0, 300)
+    if (slidesFind && !longVideosEnabled() && isLongTalk(`${slidesFind} ${turn?.message ?? ''}`)) {
+      return { success: false, error: 'Nothing was started or charged: the video they want is a long talk, and long videos cannot be used yet. Tell them that in one line, and ask them to paste a link to a shorter cut of it (a clip on X, TikTok or Instagram, or a YouTube Short).' }
+    }
+    // The message that names the video (its link, or what to find) says what the slides are about.
+    slidesLinkInMessage = Boolean(fromMessage) || Boolean(slidesFind)
+    if (!url && !slidesFind) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (YouTube, Instagram, TikTok or X), pass in post_url the link an earlier video in this chat was made from, or, when they named a particular video with no link, describe it in find_video.' }
     // ENG-1326 (Andre, 15 Oct) — a long YouTube video's slides are cut from its transcript's moments (up
     // to 3 hours); only while long videos are on (with them off, none can be downloaded).
-    if (youtubeLinkIn(url) && !longVideosEnabled()) return { success: false, error: 'Nothing was started or charged: long YouTube videos cannot be used yet. Tell the operator that in one line, and ask for a YouTube Shorts link or the same video on Instagram, TikTok or X.' }
-    pastedUrls = [url]
+    if (url && youtubeLinkIn(url) && !longVideosEnabled()) return { success: false, error: 'Nothing was started or charged: long YouTube videos cannot be used yet. Tell the operator that in one line, and ask for a YouTube Shorts link or the same video on Instagram, TikTok or X.' }
+    pastedUrls = url ? [url] : []
   }
   // Andre, 15 Oct — a particular existing video to FIND (no link): searched for and shown in the plan,
   // never researched as news (staging: "find that 2-hour Garry Tan video…" was researched and failed).
@@ -229,7 +237,7 @@ export async function executeMakeStyledVideo(
     stories = []
     brief = ''
   }
-  if (!stories.length && !brief && !pastedUrls.length && !findVideo) {
+  if (!stories.length && !brief && !pastedUrls.length && !findVideo && !slidesFind) {
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
   }
   // A reel tells one story, also when it is picked from a brief (no research is paid for stories it drops).
@@ -257,7 +265,7 @@ export async function executeMakeStyledVideo(
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
     ...(findVideo ? { findVideo } : {}),
-    ...(slides !== null ? { moments: { url: pastedUrls[0], slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}) } } : {}),
+    ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),

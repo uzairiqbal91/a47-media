@@ -222,6 +222,8 @@ export const styledRequestSchema = z.object({
     subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable() })).default([]),
     /** The video's length in seconds. */
     seconds: z.number().optional(),
+    /** ENG-1326 — a particular video to FIND (no link): searched for in the plan step; `url` is empty until found. */
+    find: z.string().max(300).optional(),
     /** ENG-1326 — what the operator asked the slides to be about, in their words (the storyboard's focus). */
     focus: z.string().max(300).optional(),
     /**
