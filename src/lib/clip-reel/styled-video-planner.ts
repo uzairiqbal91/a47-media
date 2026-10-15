@@ -30,7 +30,7 @@ import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
-import { searchYouTubeClips } from '@/lib/ingest/youtube-clips'
+import { isYouTubeShortUrl, searchYouTubeClips, youtubeChannelHandle } from '@/lib/ingest/youtube-clips'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
@@ -101,6 +101,8 @@ type Deps = {
   learnReference?: typeof learnVideoKitFromLinks
   referenceBudgetMs?: number
   searchYouTube?: typeof searchYouTubeClips
+  /** Andre, 15 Oct — who posted a pasted YouTube Short (test seam). */
+  youtubeChannel?: typeof youtubeChannelHandle
   now?: Date
 }
 
@@ -750,11 +752,19 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       }
       // The operator's links first: a reel uses them all (joined), a carousel one per story page, in order.
       const pasted = request.format === 'reel' ? request.pastedUrls : request.pastedUrls.slice(insideIndex(index), insideIndex(index) + 1)
-      const pastedCandidates: ChatCandidate[] = pasted.map((url): ChatCandidate | null => {
+      const pastedCandidates: ChatCandidate[] = (await Promise.all(pasted.map(async (url): Promise<ChatCandidate | null> => {
         const target = classifyReelSourceUrl(url)
-        // A pasted YouTube link is not a clip source (its creator cannot be named from the link).
-        return target.ok && target.platform !== 'youtube' && isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
-      }).filter((c): c is ChatCandidate => Boolean(c))
+        if (!target.ok) return null
+        if (target.platform === 'youtube') {
+          // Andre, 15 Oct — a pasted YouTube Short is footage, credited to the channel YouTube names. Any
+          // other YouTube link is not (its length cannot be checked first; make_reel refuses those).
+          if (!isYouTubeShortUrl(url)) return null
+          const account = await (deps.youtubeChannel ?? youtubeChannelHandle)(url).catch(() => null)
+          if (!account) { pageCtx.reasons.push('The YouTube Short\'s channel could not be named, so it cannot be credited.'); return null }
+          return { postUrl: url, account, platform: 'youtube', caption: '' }
+        }
+        return isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
+      }))).filter((c): c is ChatCandidate => Boolean(c))
       let candidates: ChatCandidate[] = pastedCandidates
       if (page.pendingLong) {
         // The page's own slot: only the clips put off for want of time, in order — a pasted clip already

@@ -18,6 +18,7 @@ import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { chatReelCents } from '@/lib/usage/prices'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
+import { isYouTubeShortUrl } from '@/lib/ingest/youtube-clips'
 
 export { chatReelsEnabled }
 
@@ -171,13 +172,15 @@ export function sourceSentence(postUrl: string | null, roundup: readonly string[
 }
 
 /** ENG-1236 — the Instagram, TikTok and X video links in the operator's words, in order, once each. PURE. */
-export function pastedVideoLinks(text: string): string[] {
+export function pastedVideoLinks(text: string, options: { youtubeShorts?: boolean } = {}): string[] {
   const links: string[] = []
   for (const raw of text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? []) {
     // A link at the end of a sentence or in brackets keeps none of the punctuation around it.
     const url = raw.replace(/[.,;:!?)\]}>]+$/, '')
     const target = classifyReelSourceUrl(url)
-    if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x')) continue
+    // Andre, 15 Oct — a pasted YouTube Short is footage too, where the caller can credit its channel.
+    const short = options.youtubeShorts && target.ok && target.platform === 'youtube' && isYouTubeShortUrl(url)
+    if (!target.ok || (!short && target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x')) continue
     const key = postKey(url)
     if (key && !links.some((link) => postKey(link) === key)) links.push(url)
   }

@@ -67,6 +67,11 @@ export function referenceLink(message: string, links: readonly string[], offered
   return introduced.length === 1 ? introduced[0] : null
 }
 
+/** Whether the text holds a YouTube video link that is not a Short (youtube.com/watch, /live, youtu.be). PURE. */
+export function youtubeLinkIn(text: string): boolean {
+  return /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?|live\/)|youtu\.be\/)/i.test(text)
+}
+
 /** A talk, episode or keynote that runs long ("the 2-hour talk", "the full podcast", "a 45-minute keynote"). PURE. */
 export function isLongTalk(text: string): boolean {
   const t = text.toLowerCase()
@@ -145,7 +150,13 @@ export async function executeMakeStyledVideo(
   // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
   // takes the one the model named or the next unused one; a carousel every unused one, a page each),
   // an earlier link only once the operator answered our question about it, never a link nobody pasted.
-  const messageLinks = turn ? pastedVideoLinks(turn.message) : []
+  const messageLinks = turn ? pastedVideoLinks(turn.message, { youtubeShorts: true }) : []
+  // Staging, 15 Oct — a YouTube link the operator pasted was sent as a style reference and refused, and
+  // the answer confused them. A YouTube link is not footage yet (its length cannot be checked first, and
+  // long ones cannot be downloaded): said plainly, before anything is started or charged.
+  if (turn && !messageLinks.length && youtubeLinkIn(turn.message)) {
+    return { success: false, error: 'Nothing was started or charged: a YouTube video link cannot be used as footage yet (long YouTube videos cannot be downloaded, and a link\'s length cannot be checked first); only YouTube Shorts links can. Tell the operator that in one line; never treat the link as a style or reference. Ask them for a YouTube Shorts link, or the same clip on X, TikTok or Instagram, or, if they named a story, offer to search for a clip of it instead.' }
+  }
   // V11 — a link to copy the look of is a style for this video, never one of its clips or sources.
   const offered = text(args.reference_url) || null
   // A reference nobody pasted is ignored, never refused (staging, 13 Oct: "in the A47 News style" was

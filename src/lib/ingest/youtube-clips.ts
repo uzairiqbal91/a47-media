@@ -58,6 +58,23 @@ export interface YouTubeClip {
   long?: boolean
 }
 
+/** A YouTube Short's link (youtube.com/shorts/<id>): short by definition, so it can be fetched whole. PURE. */
+export function isYouTubeShortUrl(url: string): boolean {
+  return /^https?:\/\/(?:www\.|m\.)?youtube\.com\/shorts\/[\w-]{6,}/i.test(url.trim())
+}
+
+/**
+ * The @handle of the channel that posted a YouTube video, from YouTube's public oEmbed (free, no key):
+ * what a pasted Short is credited to (Andre, 15 Oct). Null when YouTube names no @handle.
+ */
+export async function youtubeChannelHandle(url: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  const res = await fetchImpl(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(8_000) })
+  if (!res.ok) return null
+  const body = await res.json().catch(() => null) as { author_url?: unknown } | null
+  const handle = typeof body?.author_url === 'string' ? body.author_url.match(/youtube\.com\/@([\w.-]+)/i)?.[1] : null
+  return handle ? `@${handle}` : null
+}
+
 /** "1:02:03" / "01:36" / "58" → seconds; null when unreadable. PURE. */
 export function parseYouTubeDuration(value: unknown): number | null {
   if (typeof value !== 'string' || !/^\d{1,2}(:\d{1,2}){0,2}$/.test(value.trim())) return null

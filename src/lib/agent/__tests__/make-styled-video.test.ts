@@ -309,9 +309,43 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
   it('Andre, 15 Oct — a LONG talk to find: ask for a shorter cut\'s link, never searched or charged (long videos are off)', async () => {
     const ask = 'And find that almost 2-hour-long video of garry tan at Y Combinator and make a highlight reel.'
     const long = await executeMakeStyledVideo({ find_video: 'Garry Tan at Y Combinator, almost 2-hour-long talk' }, SCOPE, chat(ask), 'key-long', 'conv-1', 'task-1', { dispatch: dispatch() })
-    expect(long).toMatchObject({ success: false, error: expect.stringMatching(/long talk.*paste a link to a shorter cut/) })
+    expect(long).toMatchObject({ success: false, error: expect.stringMatching(/long talk.*paste a link to a shorter cut of it \(a clip on X, TikTok or Instagram, or a YouTube Short\)/) })
     expect(m.charge).not.toHaveBeenCalled()
     expect(m.inserted).toHaveLength(0)
+  })
+
+  it('staging, 15 Oct — a pasted YouTube link: said plainly before any charge, never taken as a style', async () => {
+    const yt = 'https://youtu.be/eRrc1pUY5oU'
+    for (const args of [{ reference_url: yt }, { post_url: yt }, { story: 'Garry Tan highlights' }]) {
+      const out = await executeMakeStyledVideo(args, SCOPE, chat(`Make a highlight reel from this Garry Tan video: ${yt}`), `key-yt-${Object.keys(args)[0]}`, 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: false, error: expect.stringMatching(/YouTube video link cannot be used as footage yet.*only YouTube Shorts links can.*never treat the link as a style/) })
+    }
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+    // An X link beside it is footage as before.
+    const both = await executeMakeStyledVideo({ post_url: x }, SCOPE, chat(`make a reel from ${x} (also on ${yt})`), 'key-yt-both', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(both).toMatchObject({ success: true })
+  })
+
+  it('Andre, 15 Oct — a pasted YouTube SHORT is footage, like an X, Instagram or TikTok link', async () => {
+    const short = 'https://www.youtube.com/shorts/yD4hVSRanuY'
+    const out = await executeMakeStyledVideo({ post_url: short }, SCOPE, chat(`make a reel from this short ${short}`), 'key-short', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+    expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [short] })
+    for (const [i, link] of ['https://www.instagram.com/reel/DeeYd64MWi2/', 'https://x.com/a16z/status/2108287764303372392', 'https://www.tiktok.com/@user/video/7300000000000000000'].entries()) {
+      const pasted = await executeMakeStyledVideo({ post_url: link }, SCOPE, chat(`make a reel from ${link}`), `key-pasted-${i}`, 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(pasted).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [link] })
+    }
+  })
+
+  it('youtubeLinkIn (PURE)', async () => {
+    const { youtubeLinkIn } = await import('@/lib/agent/make-styled-video')
+    expect(youtubeLinkIn('see https://youtu.be/eRrc1pUY5oU')).toBe(true)
+    expect(youtubeLinkIn('https://www.youtube.com/watch?v=abc')).toBe(true)
+    // A Short is footage (Andre, 15 Oct): not the link refused.
+    expect(youtubeLinkIn('https://youtube.com/shorts/abc')).toBe(false)
+    expect(youtubeLinkIn('https://x.com/a/status/1 and youtube is great')).toBe(false)
   })
 
   it('isLongTalk: hours, minutes over three, "the full talk" (PURE)', async () => {

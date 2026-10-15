@@ -6,7 +6,7 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () =>
 const download = vi.hoisted(() => vi.fn(async () => ({ ok: true as const, path: '/tmp/x.mp4', bytes: 1000, contentType: 'video/mp4' })))
 vi.mock('@/lib/net/download-bounded-video', () => ({ downloadBoundedVideo: download }))
 
-import { YOUTUBE_CLIP_MIN_SECONDS, downloadedFileUrl, downloadYouTubeClip, parseYouTubeDuration, parseYouTubeSearchItem, searchYouTubeClips, youtubeDateFilter, youtubeVideoId } from '../youtube-clips'
+import { YOUTUBE_CLIP_MIN_SECONDS, downloadedFileUrl, downloadYouTubeClip, isYouTubeShortUrl, parseYouTubeDuration, parseYouTubeSearchItem, searchYouTubeClips, youtubeChannelHandle, youtubeDateFilter, youtubeVideoId } from '../youtube-clips'
 import { REEL_MIN_SOURCE_SECONDS } from '@/lib/clip-reel/reel-watch'
 
 const sink = { service: {} as never, workspaceId: 'ws-1', actorUserId: 'u1' }
@@ -102,5 +102,23 @@ describe('YouTube download', () => {
     expect(await downloadYouTubeClip('https://www.youtube.com/@MuseMeta', { destPath: '/tmp/x', maxBytes: 1, runActor: run() as never })).toMatchObject({ ok: false, code: 'unavailable' })
     expect(await downloadYouTubeClip('https://www.youtube.com/watch?v=BB49x_uMlGA', { destPath: '/tmp/x', maxBytes: 1, runActor: run() as never, readDataset: async () => [{ status: 'failed', error: 'C001' }] }))
       .toMatchObject({ ok: false, code: 'unavailable', runId: 'run-1' })
+  })
+})
+
+describe('Andre, 15 Oct — a pasted YouTube Short', () => {
+  it('is told from other YouTube links', () => {
+    expect(isYouTubeShortUrl('https://www.youtube.com/shorts/yD4hVSRanuY')).toBe(true)
+    expect(isYouTubeShortUrl('https://youtube.com/shorts/yD4hVSRanuY?feature=share')).toBe(true)
+    expect(isYouTubeShortUrl('https://youtu.be/eRrc1pUY5oU')).toBe(false)
+    expect(isYouTubeShortUrl('https://www.youtube.com/watch?v=eRrc1pUY5oU')).toBe(false)
+  })
+
+  it('is credited to the @handle YouTube names for its channel; none when it names no handle', async () => {
+    const reply = (body: unknown, ok = true) => vi.fn(async () => new Response(JSON.stringify(body), { status: ok ? 200 : 404 }))
+    const named = reply({ author_name: 'Y Combinator', author_url: 'https://www.youtube.com/@ycombinator' })
+    expect(await youtubeChannelHandle('https://www.youtube.com/shorts/abcdefg', named as never)).toBe('@ycombinator')
+    expect(String((named.mock.calls[0] as unknown[])[0])).toMatch(/^https:\/\/www\.youtube\.com\/oembed\?format=json&url=https%3A%2F%2Fwww\.youtube\.com%2Fshorts%2Fabcdefg$/)
+    expect(await youtubeChannelHandle('x', reply({ author_url: 'https://www.youtube.com/channel/UC123' }) as never)).toBeNull()
+    expect(await youtubeChannelHandle('x', reply({}, false) as never)).toBeNull()
   })
 })

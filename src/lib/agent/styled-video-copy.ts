@@ -24,5 +24,5 @@ export const STYLED_MAKE_REEL_DESCRIPTION =
   + 'FIND A VIDEO: when the operator asks you to find a particular existing video (a talk, interview, keynote, podcast episode) '
   + 'with no link ("find that 2-hour Garry Tan talk at Y Combinator and make a highlight reel") → find_video: who, where and what it is in a '
   + 'few words. It is searched on YouTube, X and TikTok (any date) and shown in the plan for the operator to confirm; no news research runs. '
-  + 'Never put such an ask in story. '
+  + 'Never put such an ask in story. A YouTube SHORTS link the operator pastes is footage like an X or Instagram link (post_url); any other YouTube link is not footage yet: call make_reel with it in post_url and it says so; never send a YouTube link as reference_url. '
   + 'There is no AI-generated video.'
