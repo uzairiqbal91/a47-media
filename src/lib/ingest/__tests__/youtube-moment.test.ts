@@ -59,9 +59,10 @@ describe('downloading only the moment', () => {
   const dest = () => join(dir, `${Math.random().toString(36).slice(2)}.mp4`)
   const writes = (bytes = 1000) => vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes, path: o.destPath } })
   const run = (id: string) => ({ status: 'SUCCEEDED', datasetId: id, costUsd: 0.02, runId: `run-${id}`, indeterminate: false })
-  it('transcript → pick → the section as "best", then 1080 when best brings no file (15 Oct: set qualities come back empty); its copy shrunk to 1080p', async () => {
-    // "best" has no file here: the run succeeds with no downloadUrl, as the set qualities did on 15 Oct.
-    const runActor = vi.fn(async (actor: string, input: Record<string, unknown>) => (actor.includes('transcript') ? run('t') : input.videoQuality === 'best' ? run('empty') : run('s2')))
+  it('transcript → pick → the section as "best", asked again when a run brings no file; its copy shrunk to 1080p', async () => {
+    // The first two runs succeed with no downloadUrl (staging, 15 Oct: a run can end with no file).
+    let sectionRuns = 0
+    const runActor = vi.fn(async (actor: string) => (actor.includes('transcript') ? run('t') : ++sectionRuns < 3 ? run('empty') : run('s2')))
     const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : id === 'empty' ? [{}] : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/clip.mp4' }]))
     const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
     const download = writes()
@@ -72,8 +73,8 @@ describe('downloading only the moment', () => {
     expect(shrink).toHaveBeenCalledWith(out, expect.any(Number))
     expect(existsSync(out)).toBe(true)
     const sections = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')
-    // "best" came back empty twice (asked again once), then 1080.
-    expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['best', 'best', '1080'])
+    // "best" came back empty twice, then a copy: never a set quality (all came back empty on 15 Oct).
+    expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['best', 'best', 'best'])
     expect(sections[0][1]).toMatchObject({ timeframe: '00:29:51-00:30:34', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
     expect((sections[0] as unknown[])[2]).toMatchObject({ build: '0.0.14' })
     // Staging, 15 Oct — the video's own caption language, never English only (a KiniTV talk has only Malay).
@@ -97,6 +98,18 @@ describe('downloading only the moment', () => {
     const once = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe: async () => ({ width: 1280, height: 720 }) } })
     expect(once).toMatchObject({ ok: true })
     expect(runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')).toHaveLength(1)
+  })
+
+  it('staging, 15 Oct — a cut-off copy (unreadable) or one with no sound is tried again, never kept', async () => {
+    const runActor = vi.fn(async (actor: string) => (actor.includes('transcript') ? run('t') : run(`s${runActor.mock.calls.length}`)))
+    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : [{ downloadUrl: `https://api.apify.com/v2/key-value-stores/k/records/${id}.mp4` }]))
+    const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
+    const probes = [null, { width: 1280, height: 720, hasAudio: false }, { width: 1280, height: 720, hasAudio: true }]
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe: async () => probes.shift() ?? null } })
+    expect(got).toMatchObject({ ok: true, runId: 'run-s4' })
+    // All broken: no clip, and the reason says so.
+    const broken = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe: async () => null } })
+    expect(broken).toMatchObject({ ok: false, reason: expect.stringMatching(/came back broken/) })
   })
 
   it('a copy that cannot be shrunk is no clip, said plainly', async () => {

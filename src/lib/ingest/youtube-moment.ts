@@ -226,7 +226,7 @@ async function shrinkSection(path: string, timeoutMs: number): Promise<Shrunk> {
   }
 }
 
-type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null } | null> }
+type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null; hasAudio?: boolean } | null> }
 
 /**
  * Download only the moment of a long YouTube video that tells `story`. Never throws: the transcript,
@@ -281,7 +281,7 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   }
   if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
 
-  // 3. Only that part: "best", once more, then 1080 (15 Oct: every set quality came back with no file;
+  // 3. Only that part, as "best", up to three times (15 Oct: every set quality came back with no file;
   // "best" still works). The actor bills platform usage, which `maxChargeUsd` does not cap: the run's
   // time and the section's length bound it (a 4K 30 s section: 6¢).
   // Staging, 15 Oct — "best" is not always the best: when YouTube blocks the actor's first client it
@@ -292,7 +292,8 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
   const probe = options.deps?.probe ?? ((path: string) => probeMedia(path).catch(() => null))
   let kept: { path: string; shortEdge: number; runId: string; costUsd: number | null } | null = null
-  for (const [attempt, quality] of (['best', 'best', '1080'] as const).entries()) {
+  // Never a set quality: on 15 Oct every one (1080 to 360) came back with no file, on every video tried.
+  for (const [attempt, quality] of (['best', 'best', 'best'] as const).entries()) {
     if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(moment),
@@ -306,7 +307,7 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).
     if (run.indeterminate) return escalate(options.sink, run, 'section')
-    const label = quality === 'best' ? 'best-quality' : `${quality}p`
+    const label = 'best-quality'
     if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the ${label} download ${run.status.toLowerCase()}`; continue }
     const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
     const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
@@ -326,8 +327,15 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
       return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
     }
     const probed = await probe(tryPath)
-    // Unreadable dimensions are taken as they are (the later steps refuse a broken file).
-    const shortEdge = probed?.width && probed?.height ? Math.min(probed.width, probed.height) : Infinity
+    // Staging, 15 Oct — a run can end SUCCEEDED with a cut-off file (no moov atom: its ffmpeg died), and
+    // a copy with no sound is no clip either: both are no copy, tried again.
+    if (!probed?.width || !probed?.height || probed.hasAudio === false) {
+      await rm(tryPath, { force: true }).catch(() => undefined)
+      why = probed?.width ? `the ${label} copy came back with no sound` : `the ${label} copy came back broken`
+      console.warn('[youtube-moment] unusable copy, trying again', { url: watchUrl, attempt, probed })
+      continue
+    }
+    const shortEdge = Math.min(probed.width, probed.height)
     if (!kept || shortEdge > kept.shortEdge) {
       if (kept) await rm(kept.path, { force: true }).catch(() => undefined)
       kept = { path: tryPath, shortEdge, runId: run.runId, costUsd: run.costUsd }
