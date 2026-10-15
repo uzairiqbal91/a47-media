@@ -775,7 +775,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
           { ...page.pendingLong, platform: page.pendingLong.platform as ChatCandidate['platform'], ...(page.pendingShort ? {} : { long: true }) },
           ...(page.pendingMore ?? []).map(({ long, ...c }) => ({ ...c, platform: c.platform as ChatCandidate['platform'], ...(long ? { long: true } : {}) })),
         ]
-      } else if (!candidates.length && page.story) {
+      // A pasted talk that cannot be used is said so, never swapped for a search (it is the video asked for).
+      } else if (!candidates.length && page.story && !(request.findVideo && request.pastedUrls.length)) {
         const [searched, listed, youtube] = await Promise.all([
           (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: request.findVideo ? FIND_SEARCH_HOURS : SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
           watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: [page.story], blocked, sink }).then((m) => m.get(page.story ?? '') ?? []).catch(() => [] as WatchListVideo[]),
@@ -811,8 +812,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         if (mayWaitForOwnSlot(page, tried.size) && timeLeft() < watchNeedsMs(candidate)) { deferred.push(candidate); tried.add(candidate.postUrl); continue }
         taken.add(candidate.postUrl)
         tried.add(candidate.postUrl)
-        // A pasted long video is still cut for a story: the page's, else its own title (the pick needs one).
-        const story = operatorChose ? (candidate.long ? page.story || candidate.caption || null : null) : (page.story ?? null)
+        // A pasted long video is still cut for a story: what the operator asked for, and its own title.
+        const story = operatorChose ? (candidate.long ? [page.story, candidate.caption].filter(Boolean).join(' — ') || null : null) : (page.story ?? null)
         const watched = await watch(pageCtx, candidate, story, operatorChose).catch(() => null)
         if (!watched) continue
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
@@ -845,7 +846,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     // A video to FIND that was not found ends here, saying so: never a reel of a still photo instead.
     if (request.findVideo && !remaining && !pages.some((p) => p.clip)) {
       await freeClips(service, fresh)
-      return failStyled(service, row, `No video matching "${request.findVideo}" could be found or used on YouTube, X or TikTok. ${pages[0]?.clipNote ?? ''}`.trim(), costRefs, request)
+      const lead = request.pastedUrls.length ? 'The video you pasted could not be used.' : `No video matching "${request.findVideo}" could be found or used on YouTube, X or TikTok.`
+      return failStyled(service, row, `${lead} ${pages[0]?.clipNote ?? ''}`.trim(), costRefs, request)
     }
     if (remaining) {
       if (await saveAndQueue(service, reelId, request, costRefs, 'planning')) {

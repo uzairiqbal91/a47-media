@@ -198,7 +198,13 @@ export async function executeMakeStyledVideo(
   }
   // Andre, 15 Oct — a particular existing video to FIND (no link): searched for and shown in the plan,
   // never researched as news (staging: "find that 2-hour Garry Tan video…" was researched and failed).
-  const findVideo = format === 'reel' && !pastedUrls.length && slides === null ? text(args.find_video).slice(0, 300) : ''
+  // Staging, 15 Oct — a pasted YouTube video (a talk) is its own source in the same way: its words name
+  // the moment to cut ("Garry Tan's best advice for founders"), never a story to research (it was
+  // researched, found no articles, and the reel failed before the video was read).
+  const pastedTalk = format === 'reel' && slides === null && pastedUrls.length === 1 && youtubeLinkIn(pastedUrls[0])
+  const findVideo = pastedTalk
+    ? (stories[0] || brief || text(args.find_video) || 'the best moment of this video').slice(0, 300)
+    : format === 'reel' && !pastedUrls.length && slides === null ? text(args.find_video).slice(0, 300) : ''
   // Andre, 15 Oct — a long talk (hours) cannot be cut yet (long YouTube videos are off: the downloader
   // offers no usable copy). Ask for a shorter cut's link instead of searching, before any charge.
   if (findVideo && !longVideosEnabled() && isLongTalk(`${findVideo} ${turn?.message ?? ''}`)) {
@@ -210,7 +216,7 @@ export async function executeMakeStyledVideo(
   }
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
-  const storyLink = slides === null && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  const storyLink = slides === null && !pastedTalk && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
   if (storyLink || slides !== null) {
     stories = []
     brief = ''

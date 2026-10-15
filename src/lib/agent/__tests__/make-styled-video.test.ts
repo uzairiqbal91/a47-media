@@ -345,7 +345,12 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
       const yt = 'https://youtu.be/eRrc1pUY5oU'
       const out = await executeMakeStyledVideo({ post_url: yt }, SCOPE, chat(`Make a highlight reel from this Garry Tan video: ${yt}`), 'key-yt-on', 'conv-1', 'task-1', { dispatch: dispatch() })
       expect(out).toMatchObject({ success: true })
-      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt] })
+      // Its own source: the words name the moment to cut, never a story to research (staging, 15 Oct).
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], findVideo: expect.any(String) })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled.storyLink).toBeUndefined()
+      const asked = await executeMakeStyledVideo({ post_url: yt, story: "Garry Tan's best advice for founders" }, SCOPE, chat(`Make a highlight reel of Garry Tan's best advice for founders from this video: ${yt}`), 'key-yt-on-2', 'conv-2', 'task-2', { dispatch: dispatch() })
+      expect(asked).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], findVideo: "Garry Tan's best advice for founders" })
       const slides = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt }, SCOPE, chat(`make a 6 slide carousel from ${yt}`), 'key-yt-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
       expect(slides).toMatchObject({ success: false, error: expect.stringMatching(/only cut to one moment.*offer a reel of its best moment/) })
     } finally {
