@@ -575,7 +575,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       notes.push('main action ignored: it repeated the example')
     }
     let repaired = repairReelWindow(reply, params.durationSeconds)
-    const fit = params.brandFit ? readBrandFit((raw as { brand_fit?: unknown } | null)?.brand_fit, { operatorChose: params.brandFit.operatorChose }) : undefined
+    const fit = params.brandFit ? readBrandFit((raw as { brand_fit?: unknown } | null)?.brand_fit, { operatorChose: params.brandFit.operatorChose, styledPaste: params.brandFit.styledPaste }) : undefined
     let breaks: StoredBreaks | null = null
     const cleanBudget = params.cleanEdgesBudgetMs?.() ?? 0
     // A clip the brand refuses is never made: its edges are not worth a transcript.

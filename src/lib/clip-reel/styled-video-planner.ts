@@ -673,6 +673,7 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     sensitive: false,
     promo: operatorChose && Boolean(watched.promo),
     ...(operatorChose && watched.graphicsKept ? { graphics: true } : {}),
+    ...(operatorChose && watched.offLimits ? { offLimits: watched.offLimits } : {}),
     ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
     ...withCleanEnds(cleanEndsOf(storedBreaksOf(watched.analysis), watched.window)),
     ...withTextBands(watched.analysis.keepClear),
@@ -1226,7 +1227,7 @@ export async function recoverStalledSwap(service: SupabaseClient, row: { id: str
 
 /** What the draft piece shows of each plan page. PURE. */
 export function planPieceSummary(pages: readonly StyledPage[]): Array<Record<string, unknown>> {
-  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics) } }))
+  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics), off_limits: [p.clip, ...p.moreClips].find((c) => c?.offLimits)?.offLimits ?? null } }))
 }
 
 /**

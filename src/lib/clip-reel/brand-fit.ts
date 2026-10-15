@@ -63,8 +63,9 @@ export interface BrandFitBrief {
    * A style-matched video's PASTED clip (Andre, 14 Oct): a company's own promo or launch video is
    * used, flagged for a person to check ("promo"); and the brand's banned beats do not block it (the
    * operator chose the topic and the clip; T10's "Founder profiles" refused a founder's launch demo).
-   * The client's routine off-limits, red lines and the safety rules still apply. Searched clips and
-   * chat-reel reposts are unchanged.
+   * Red lines and the safety rules still apply. Andre, 15 Oct: the brand's off-limits topics (T10:
+   * party politics, refusing a pasted Anwar talk) no longer refuse it either: they are named, so the
+   * plan card flags the clip for a person to check. Searched clips and chat-reel reposts are unchanged.
    */
   styledPaste?: boolean
 }
@@ -80,6 +81,8 @@ export interface BrandFitVerdict {
   viralScore: number
   /** A company's own promo or launch video, allowed only because the operator pasted it: a person checks it. */
   promo: boolean
+  /** The brand's off-limits topic a pasted video touches (Andre, 15 Oct): made, and flagged for a person. */
+  offLimits: string | null
 }
 
 const score = z.union([z.number(), z.string().trim().regex(/^\d+(\.\d+)?$/).transform(Number)])
@@ -92,6 +95,7 @@ export const brandFitReplySchema = z.object({
   hard_rule: z.union([z.enum(BRAND_FIT_HARD_RULES), z.literal('none'), z.null()]).catch(null).transform((v) => (v === 'none' ? null : v)),
   viral_score: score.catch(0),
   promo: z.boolean().optional().catch(false).transform((v) => v === true),
+  off_limits: z.string().optional().catch('').transform((v) => (v ?? '').trim().slice(0, 120)),
 })
 
 export const BRAND_FIT_EXAMPLE = {
@@ -145,13 +149,19 @@ function operatorChoseBlock(brief: BrandFitBrief): string {
   // A style-matched video's pasted clip keeps only the client's routine off-limits (war, politics,
   // religion, private people in crime), not the beats the brand chose not to cover (Andre, 14 Oct).
   const neverCovered = brief.styledPaste ? brief.bannedBeats.filter((line) => line.startsWith(ROUTINE_OFF_LIMITS_PREFIX)) : brief.bannedBeats
+  // Andre, 15 Oct — a style-matched video's pasted clip is made even on an off-limits topic, flagged.
+  const flagged = brief.styledPaste ? [...brief.offLimits, ...neverCovered] : []
   return [
     `ALSO judge whether this video may be reposted on ${brief.brandName}'s Instagram, credited to its creator.`,
     'The operator chose this video themselves: do NOT judge whether its topic is on the brand\'s beat or for its audience.',
     'Judge what the video SHOWS and SAYS, not its caption.',
     ...brief.regionLines,
-    brief.offLimits.length > 0 ? `Off limits: ${brief.offLimits.join('; ')}` : '',
-    neverCovered.length > 0 ? `Never covered: ${neverCovered.join('; ')}` : '',
+    ...(brief.styledPaste
+      ? [flagged.length > 0 ? `Sensitive topics for this brand: ${flagged.join('; ')}. The operator pasted this video, so a sensitive topic does NOT refuse it: fits stays true, and "off_limits" names the topic it touches ("party politics") so a person checks it; otherwise "off_limits": "".` : '']
+      : [
+          brief.offLimits.length > 0 ? `Off limits: ${brief.offLimits.join('; ')}` : '',
+          neverCovered.length > 0 ? `Never covered: ${neverCovered.join('; ')}` : '',
+        ]),
     brief.redLines.length > 0 ? `Red lines: ${brief.redLines.join('; ')}` : '',
     brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
     ...(brief.styledPaste
@@ -167,11 +177,13 @@ function operatorChoseBlock(brief: BrandFitBrief): string {
         ]),
     'The "we never" rules are mostly about how we WRITE stories (voice, punctuation, metaphors, sourcing, layout): a reposted clip cannot break those; apply only a "we never" rule the video itself can break.',
     'Never refuse for relevance, newsworthiness, quality, taste or audience: those are the operator\'s call.',
-    'fits is true unless the video breaks a hard rule, the off-limits, the never-covered topics, a red line or a "we never" rule.',
+    brief.styledPaste
+      ? 'fits is true unless the video breaks a hard rule, a red line or a "we never" rule.'
+      : 'fits is true unless the video breaks a hard rule, the off-limits, the never-covered topics, a red line or a "we never" rule.',
     `score is 0–10 brand fit; viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence: the rule it breaks, or that it breaks none.',
     // The flag is in the shape the model copies, or it is left out and the promo goes unflagged.
-    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(brief.styledPaste ? { ...BRAND_FIT_EXAMPLE, promo: false } : BRAND_FIT_EXAMPLE)}`,
+    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(brief.styledPaste ? { ...BRAND_FIT_EXAMPLE, promo: false, off_limits: '' } : BRAND_FIT_EXAMPLE)}`,
     hardRuleChoices(BEAT_HARD_RULES),
   ].filter((line) => line !== '').join('\n')
 }
@@ -210,12 +222,12 @@ function storyChosenBlock(brief: BrandFitBrief, story: string): string {
 }
 
 /** The model's verdict, or null when it gave none we can use (the caller fails closed). */
-export function readBrandFit(raw: unknown, options: { operatorChose?: boolean } = {}): BrandFitVerdict | null {
+export function readBrandFit(raw: unknown, options: { operatorChose?: boolean; styledPaste?: boolean } = {}): BrandFitVerdict | null {
   const parsed = brandFitReplySchema.safeParse(raw)
   if (!parsed.success) return null
   const reply = parsed.data
   // The code enforces what the prompt asks: a hard rule or a low score is never a fit — except that
   // a video the operator chose is not held to the beat's score (its rules still decide `fits`).
   const fits = reply.fits && reply.hard_rule === null && (options.operatorChose || reply.score >= BRAND_FIT_MIN_SCORE)
-  return { fits, score: reply.score, reason: reply.reason, hardRule: reply.hard_rule, viralScore: reply.viral_score, promo: Boolean(options.operatorChose) && reply.promo }
+  return { fits, score: reply.score, reason: reply.reason, hardRule: reply.hard_rule, viralScore: reply.viral_score, promo: Boolean(options.operatorChose) && reply.promo, offLimits: options.styledPaste && reply.off_limits ? reply.off_limits : null }
 }

@@ -64,6 +64,8 @@ export const styledClipSchema = z.object({
   promo: z.boolean().optional(),
   /** ENG-1294 — a pasted clip shows its own graphics, kept: a person checks it (Andre, 14 Oct). */
   graphics: z.boolean().optional(),
+  /** The brand's off-limits topic a pasted clip touches: made, a person checks it (Andre, 15 Oct). */
+  offLimits: z.string().max(120).optional(),
   /** Seconds since the clip was posted, when known — a "this week" story needs a recent clip. */
   postedAt: z.string().optional(),
   /**

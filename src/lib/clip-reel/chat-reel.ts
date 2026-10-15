@@ -118,6 +118,8 @@ export interface Watched {
   promo?: boolean
   /** ENG-1294 — a pasted clip shows its own graphics, kept (never cropped or dropped for): a person checks it. */
   graphicsKept?: boolean
+  /** Andre, 15 Oct — the brand's off-limits topic a pasted clip touches: made, flagged for a person. */
+  offLimits?: string
 }
 
 /** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
@@ -292,6 +294,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     local,
     ...(watched.fit.promo ? { promo: true } : {}),
     ...(graphicsKept ? { graphicsKept: true } : {}),
+    ...(operatorChose && watched.fit.offLimits ? { offLimits: watched.fit.offLimits } : {}),
   }
 }
 
