@@ -383,38 +383,6 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     expect(out).toMatchObject({ success: false, error: expect.stringMatching(/Nothing was started or charged/) })
   })
 
-  it('ENG-1330 — $1.50 a slide only after THIS chat asked that price for THIS video (review of #1758)', async () => {
-    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
-    try {
-      const yt = 'https://www.youtube.com/watch?v=z6gH_v0buUc'
-      // The model's flag alone (no question asked): the usual 55¢, and the plan step checks and asks.
-      m.charge.mockClear()
-      await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, post_url: yt, confirm_high_quality: true }, SCOPE, chat(`make a carousel from ${yt}`), 'key-4k-unasked', 'conv-1', 'task-1', { dispatch: dispatch() })
-      expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 385 }))
-      expect((m.inserted.at(-1) as { styled: { moments: Record<string, unknown> } }).styled.moments.highQuality).toBeUndefined()
-      // The "yes" to the question this chat asked: 150¢ a page, the earlier ask's focus kept.
-      m.charge.mockClear()
-      const asked = [{ status: 'failed', styled: { moments: { url: yt, slides: 7, heavyAsked: 2160, focus: 'his advice on stealth' } } }]
-      const out = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, post_url: yt, confirm_high_quality: true }, SCOPE, chat('yes', asked), 'key-4k', 'conv-1', 'task-1', { dispatch: dispatch() })
-      expect(out).toMatchObject({ success: true })
-      expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 1050 }))
-      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ hold: { videoPages: 7, cents: 1050, pageCents: 150 }, moments: { highQuality: 'confirmed', focus: 'his advice on stealth' } })
-      // A question asked about ANOTHER video never prices this one.
-      m.charge.mockClear()
-      await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, post_url: yt, confirm_high_quality: true }, SCOPE, chat(`make a carousel from ${yt}`, [{ status: 'failed', styled: { moments: { url: 'https://www.youtube.com/watch?v=LCEmiRjPEtQ', heavyAsked: 2160 } } }]), 'key-4k-other', 'conv-1', 'task-1', { dispatch: dispatch() })
-      expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 385 }))
-    } finally {
-      vi.unstubAllEnvs()
-    }
-  })
-
-  it('ENG-1330 — two YouTube videos are never the same post; one video\'s link forms are', async () => {
-    const { postKey } = await import('@/lib/agent/make-reel-tool')
-    expect(postKey('https://www.youtube.com/watch?v=z6gH_v0buUc')).not.toBe(postKey('https://www.youtube.com/watch?v=LCEmiRjPEtQ'))
-    expect(postKey('https://youtu.be/LCEmiRjPEtQ')).toBe(postKey('https://www.youtube.com/watch?v=LCEmiRjPEtQ&t=30'))
-    expect(postKey('https://x.com/a/status/1')).toBe('x.com/a/status/1')
-  })
-
   it('ENG-1333 — "a reel about X" is a news story; only an ask to find a particular video searches for one', async () => {
     const { asksToFindVideo } = await import('@/lib/agent/make-styled-video')
     expect(asksToFindVideo('create a video reel about opus 5.5')).toBe(false)
@@ -428,6 +396,13 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
     expect(styled.findVideo).toBeUndefined()
     expect(styled.stories).toEqual(['Opus 5.5 launch video'])
+  })
+
+  it('ENG-1330 — two YouTube videos are never the same post; one video\'s link forms are', async () => {
+    const { postKey } = await import('@/lib/agent/make-reel-tool')
+    expect(postKey('https://www.youtube.com/watch?v=z6gH_v0buUc')).not.toBe(postKey('https://www.youtube.com/watch?v=LCEmiRjPEtQ'))
+    expect(postKey('https://youtu.be/LCEmiRjPEtQ')).toBe(postKey('https://www.youtube.com/watch?v=LCEmiRjPEtQ&t=30'))
+    expect(postKey('https://x.com/a/status/1')).toBe('x.com/a/status/1')
   })
 
   it('youtubeLinkIn (PURE)', async () => {

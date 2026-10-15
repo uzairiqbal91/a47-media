@@ -248,3 +248,10 @@ describe('ENG-1333 — no clip shows the reel\'s story', () => {
     expect(noClipMessage('', '')).toMatch(/^I couldn't find a clip that actually shows this story\. Nothing was made/)
   })
 })
+
+describe('ENG-1330 — a YouTube video that cannot be cut into parts', () => {
+  it('is refused in plain words: why, nothing charged, what to do instead', async () => {
+    const { UNCUTTABLE_MESSAGE } = await import('../styled-video-planner')
+    expect(UNCUTTABLE_MESSAGE).toBe("YouTube won't let us cut this video into parts (even a 3-second piece didn't download in time). Nothing was made or charged. Paste the same video from X, TikTok or Instagram, or try a different YouTube video.")
+  })
+})

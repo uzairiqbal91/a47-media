@@ -23,7 +23,7 @@ import {
 } from '@/lib/agent/tool-costs'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
-import { CHAT_REEL_MAX_CENTS, STYLED_VIDEO_HEAVY_MAX_CENTS, STYLED_VIDEO_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+import { CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
 
 /**
  * The most one agent video can hold: every scene at the dearest routed 720p model (Seedance 2.0)
@@ -1191,7 +1191,6 @@ export function createAgentToolRegistry(
           brief: z.string().trim().max(300).optional().describe('ONLY for a vague ask that names no stories ("the top 5 tech stories this week"): the ask in the operator\'s words. The stories are picked from dated sources in the background. Use with story_count.'),
           story_count: z.number().int().min(1).max(STYLED_MAX_STORIES).optional().describe('With brief: how many stories (pages) the operator asked for.'),
           slides_from_video: z.number().int().min(2).max(8).optional().describe('ONLY for a carousel of several slides cut from ONE video (each slide a different moment of it): how many slides. Put the video link in post_url (from this message, or the link an earlier video in this chat was made from).'),
-          confirm_high_quality: z.boolean().optional().describe('ONLY true after this chat said a YouTube video is filmed in very high quality and costs $1.50 a slide, AND the operator replied yes: call make_reel again with the same post_url and slides_from_video. Never set it otherwise.'),
           subtitles: z.boolean().optional().describe('false ONLY when the operator asked for no subtitles. Subtitles are on by default wherever someone speaks.'),
           find_video: z.string().trim().max(300).optional().describe('ONLY when the operator asks you to FIND a particular existing video (a talk, interview, keynote, episode) with no link: who, where and what it is, in a few words (e.g. "Garry Tan talk at Y Combinator, about 2 hours"). Searched at any date and shown in the plan to confirm. Leave story out.'),
           reference_url: workflowHttpUrl('ONLY when the operator pasted a link to copy the LOOK of ("in the style of <link>", "following this reference <link>", "make it look like <link>"): that link, exactly as they pasted it in THIS message. It is a style, never footage or a source: do not also put it in post_url. A style NAME ("the A47 News style", "my Evolving style") goes in style, never here.').max(2_048).optional(),
@@ -1200,7 +1199,7 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-1182 — offered only where switched on: the price awaits Andre's written OK.
       catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
-      maxCredits: styledVideoEnabled() ? Math.max(CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS, STYLED_VIDEO_HEAVY_MAX_CENTS) : CHAT_REEL_MAX_CENTS, timeoutMs: 60_000,
+      maxCredits: styledVideoEnabled() ? Math.max(CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS) : CHAT_REEL_MAX_CENTS, timeoutMs: 60_000,
       retry: 'proven_pre_submit_only', operationKeys: ['start_reel'],
     }),
     register({

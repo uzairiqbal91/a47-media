@@ -31,7 +31,7 @@ import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repos
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
 import { isYouTubeShortUrl, longVideosEnabled, searchYouTubeClips, youtubeOEmbed, youtubeVideoId } from '@/lib/ingest/youtube-clips'
-import { HEAVY_SHORT_EDGE, probeYouTubeQuality } from '@/lib/ingest/youtube-moment'
+import { checkYouTubeCuttable } from '@/lib/ingest/youtube-moment'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
@@ -43,7 +43,7 @@ import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
-import { heavyPriceQuestion, huntTalk } from './styled-talk-hunt'
+import { huntTalk } from './styled-talk-hunt'
 import { sourceKindOf } from '@/lib/content/official-account'
 import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
 export { sourceKindOf }
@@ -111,8 +111,8 @@ type Deps = {
   searchYouTube?: typeof searchYouTubeClips
   /** Andre, 15 Oct — who posted a pasted YouTube Short (test seam). */
   youtubeInfo?: typeof youtubeOEmbed
-  /** ENG-1330 — test seam: the 4K check. */
-  probeQuality?: typeof probeYouTubeQuality
+  /** ENG-1330 — test seam: whether a YouTube video can be cut into parts. */
+  checkCuttable?: typeof checkYouTubeCuttable
   now?: Date
 }
 
@@ -388,23 +388,18 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
         m = { ...m, url: found }
         request = { ...request, moments: m, pastedUrls: [found] }
       }
-      // ENG-1330 (Andre, 16 Oct: "check first, then ask") — a very-high-quality (4K) YouTube video costs
-      // $1.50 a slide: 3 seconds of it tell, before any research or download is paid for. Above 1080p the
-      // request stops (refunded) and the chat asks the price; the question is kept on the row so only a
-      // "yes" to it can be charged at that price (review of #1758). Then a slot of its own for the rest.
-      if (isTalkCarousel(request) && !m.highQuality && m.qualityChecked === undefined) {
-        const probeDir = await mkdtemp(join(tmpdir(), `styled-probe-${reelId.slice(0, 8)}-`))
+      // ENG-1330 (Andre, 16 Oct: "check, then refuse plainly") — some YouTube videos cannot be cut into
+      // parts affordably (staging: 3 s of Kalanick's a16z interview cost 84¢ and never arrived). 3 seconds
+      // are asked for first, before any research or part is paid for; not arriving in time, the request
+      // stops (refunded) and the chat says so plainly. Then a slot of its own for the rest.
+      if (isTalkCarousel(request) && m.cutChecked === undefined) {
         const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
-        const quality = await (deps.probeQuality ?? probeYouTubeQuality)(m.url, { destPath: join(probeDir, 'probe.mp4'), waitMs: 90_000, sink })
-          .catch(() => ({ shortEdge: null }))
-          .finally(() => rm(probeDir, { recursive: true, force: true }).catch(() => undefined))
-        if ('runId' in quality && quality.runId) costRefs.push({ provider: 'apify', externalId: quality.runId, costUsd: quality.costUsd ?? null, recorded: true })
-        if (quality.shortEdge !== null && quality.shortEdge > HEAVY_SHORT_EDGE) {
-          const asked: StyledRequest = { ...request, moments: { ...m, heavyAsked: quality.shortEdge } }
-          await service.from('editorial_reels').update({ styled: asked }).eq('id', reelId).eq('status', 'making')
-          return failStyled(service, row, `The video is filmed in very high quality (${quality.shortEdge}p): the operator is asked to agree to its price first.`, costRefs, asked, heavyPriceQuestion(m.slides, m.url))
+        const check = await (deps.checkCuttable ?? checkYouTubeCuttable)(m.url, { waitMs: CUT_CHECK_WAIT_MS, sink }).catch(() => ({ cuttable: null }))
+        if ('runId' in check && check.runId) costRefs.push({ provider: 'apify', externalId: check.runId, costUsd: check.costUsd ?? null, recorded: true })
+        if (check.cuttable === false) {
+          return failStyled(service, row, 'YouTube would not let this video be cut into parts: even 3 seconds of it did not download in time.', costRefs, request, UNCUTTABLE_MESSAGE)
         }
-        m = { ...m, qualityChecked: quality.shortEdge ?? 0 }
+        m = { ...m, cutChecked: true }
         request = { ...request, moments: m }
         if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
         await deps.dispatchHunt?.(reelId) // the hunt step hands a plan still researching back to this step
@@ -1054,6 +1049,11 @@ export function noClipMessage(story: string, why: string): string {
   return `I couldn't find a clip that actually shows ${about}${closest ? ` (${closest.replace(/[.]+$/, '')})` : ''}. Nothing was made or charged. Paste a video link (YouTube, Instagram, TikTok or X), or I can make it as a photo carousel instead.`
 }
 
+/** ENG-1330 — how long the 3-second check waits (a part this small is ready in about half that). */
+const CUT_CHECK_WAIT_MS = 50_000
+/** ENG-1330 (Andre, 16 Oct) — the chat's words for a YouTube video that cannot be cut into parts. */
+export const UNCUTTABLE_MESSAGE = 'YouTube won\'t let us cut this video into parts (even a 3-second piece didn\'t download in time). Nothing was made or charged. Paste the same video from X, TikTok or Instagram, or try a different YouTube video.'
+
 /** ENG-1326 — a one-video carousel from a YouTube video that is not a Short: cut from its transcript's moments. PURE. */
 export function isTalkCarousel(request: Pick<StyledRequest, 'moments'>): boolean {
   const url = request.moments?.url
@@ -1100,7 +1100,7 @@ async function huntMoments(p: {
           await freeClips(service, fresh)
           return false
         },
-        fail: (reason, next, chatMessage) => failStyled(service, row, reason, costRefs, next, chatMessage),
+        fail: (reason, next) => failStyled(service, row, reason, costRefs, next),
         finish: async (next) => { await finishPlan(service, row, next, costRefs, fresh, timeLeft) },
       },
     })

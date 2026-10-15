@@ -436,17 +436,10 @@ export const CHAT_REEL_MAX_CENTS = chatReelCents(4)
 export const STYLED_VIDEO_PAGE_CENTS = PIECE_CENTS.video
 /** The most video pages one styled video can have: an Instagram carousel holds 10 items. */
 export const STYLED_VIDEO_MAX_VIDEO_PAGES = 10
-export function styledVideoCents(videoPages: number, pageCents: number = STYLED_VIDEO_PAGE_CENTS): number {
-  return pageCents * Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, Math.max(1, Math.floor(videoPages)))
+export function styledVideoCents(videoPages: number): number {
+  return STYLED_VIDEO_PAGE_CENTS * Math.min(STYLED_VIDEO_MAX_VIDEO_PAGES, Math.max(1, Math.floor(videoPages)))
 }
 export const STYLED_VIDEO_MAX_CENTS = styledVideoCents(STYLED_VIDEO_MAX_VIDEO_PAGES)
-/**
- * ENG-1330 (Andre, 16 Oct) — a carousel cut from a very-high-quality (4K) YouTube video: $1.50 a
- * slide, asked for in the chat before anything starts. Its parts cost 25¢–$1.50 each to download.
- */
-export const STYLED_VIDEO_HEAVY_PAGE_CENTS = 150
-/** The most such a carousel holds: 8 slides (a one-video carousel has 2–8). */
-export const STYLED_VIDEO_HEAVY_MAX_CENTS = STYLED_VIDEO_HEAVY_PAGE_CENTS * 8
 /** A chat message or scheduled agent run: exact cost × 2.25, about this much typically. */
 export const CHAT_MESSAGE_TYPICAL_CENTS = 22
 /**
