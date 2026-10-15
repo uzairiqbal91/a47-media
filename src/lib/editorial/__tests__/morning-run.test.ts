@@ -226,7 +226,7 @@ describe('runMorningPlan — the happy path', () => {
     expect(run.summary).toMatchObject({ outcome: 'proposed', picks: 1, backups: 1 })
   })
 
-  it('ENG-1144 — charges the workspace 149 cents for the morning, once, keyed on the day\'s plan', async () => {
+  it('ENG-1144 — charges the workspace 198 cents for the morning, once, keyed on the day\'s plan', async () => {
     usageMocks.charge.mockClear()
     await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
 
@@ -234,7 +234,7 @@ describe('runMorningPlan — the happy path', () => {
     expect(usageMocks.charge).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: WS,
       kind: 'morning_run',
-      cents: 149,
+      cents: 198,
       dedupeKey: `morning:${db.rows('daily_plans')[0].id}`,
     }))
   })

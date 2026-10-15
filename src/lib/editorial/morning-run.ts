@@ -165,7 +165,7 @@ export async function runMorningPlan(
     }
   }
 
-  // ENG-1144 — the client account pays for the morning (149 cents, its two scans included). When it
+  // ENG-1144 — the client account pays for the morning (198 cents, its two scans included). When it
   // cannot, the day is NOT claimed: the next minute's sweep asks again, so the morning runs as soon
   // as extra usage is added inside the window, and every morning after the weekly reset.
   let gate: BackgroundGate = await backgroundWorkGate(client, {

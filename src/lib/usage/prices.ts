@@ -442,8 +442,11 @@ export function styledVideoCents(videoPages: number): number {
 export const STYLED_VIDEO_MAX_CENTS = styledVideoCents(STYLED_VIDEO_MAX_VIDEO_PAGES)
 /** A chat message or scheduled agent run: exact cost × 2.25, about this much typically. */
 export const CHAT_MESSAGE_TYPICAL_CENTS = 22
-/** Morning editorial run including its two trend scans (estimate). */
-export const MORNING_RUN_CENTS = usageCents(0.66)
+/**
+ * Morning editorial run including its two trend scans: 88¢, the measured median of 40 production
+ * runs, 8–14 Oct (ENG-1141; Andre, 15 Oct). Busy watch-list workspaces run up to $1.37.
+ */
+export const MORNING_RUN_CENTS = usageCents(0.88)
 /** ENG-1144 — a morning video reel (repost and trim a clip): up to 1.6¢ measured. */
 export const REEL_CENTS = usageCents(0.016)
 /** ENG-1144 — brand research or a brand-kit re-run: up to 50¢ (its built-in cap). The first is free. */
