@@ -415,6 +415,21 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     expect(postKey('https://x.com/a/status/1')).toBe('x.com/a/status/1')
   })
 
+  it('ENG-1333 — "a reel about X" is a news story; only an ask to find a particular video searches for one', async () => {
+    const { asksToFindVideo } = await import('@/lib/agent/make-styled-video')
+    expect(asksToFindVideo('create a video reel about opus 5.5')).toBe(false)
+    expect(asksToFindVideo('make a reel about the Dubai Metro blue line')).toBe(false)
+    expect(asksToFindVideo('find that 2-hour Garry Tan talk at Y Combinator and make a highlight reel')).toBe(true)
+    expect(asksToFindVideo("make a carousel of Karpathy's YC keynote")).toBe(true)
+    expect(asksToFindVideo('a reel from the interview Anwar gave Al Jazeera')).toBe(true)
+    // The model's find_video for a topic ask is researched as the story.
+    const out = await executeMakeStyledVideo({ find_video: 'Opus 5.5 launch video' }, SCOPE, chat('create a video reel about opus 5.5'), 'key-opus', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+    const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
+    expect(styled.findVideo).toBeUndefined()
+    expect(styled.stories).toEqual(['Opus 5.5 launch video'])
+  })
+
   it('youtubeLinkIn (PURE)', async () => {
     const { youtubeLinkIn } = await import('@/lib/agent/make-styled-video')
     expect(youtubeLinkIn('see https://youtu.be/eRrc1pUY5oU')).toBe(true)

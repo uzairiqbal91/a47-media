@@ -1044,6 +1044,16 @@ export async function findSlidesVideo(find: string, p: { service: SupabaseClient
   return candidates[0]?.postUrl ?? null
 }
 
+/**
+ * ENG-1333 (Andre, 16 Oct: "say why + offer options") — the chat's message when no clip shows the
+ * reel's story: what the closest clips were, that nothing was charged, and what to do next. PURE.
+ */
+export function noClipMessage(story: string, why: string): string {
+  const about = story.trim() ? story.trim().replace(/[.!?]+$/, '').slice(0, 120) : 'this story'
+  const closest = why.replace(/\s+/g, ' ').trim().slice(0, 240)
+  return `I couldn't find a clip that actually shows ${about}${closest ? ` (${closest.replace(/[.]+$/, '')})` : ''}. Nothing was made or charged. Paste a video link (YouTube, Instagram, TikTok or X), or I can make it as a photo carousel instead.`
+}
+
 /** ENG-1326 — a one-video carousel from a YouTube video that is not a Short: cut from its transcript's moments. PURE. */
 export function isTalkCarousel(request: Pick<StyledRequest, 'moments'>): boolean {
   const url = request.moments?.url
@@ -1224,7 +1234,10 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
     pages[i] = firstWithClip >= 0 ? { ...page, kind: 'video', useClipOfPage: firstWithClip + 1 } : { ...page, kind: 'photo', useClipOfPage: undefined, clipNote: 'No story has a clip, so the cover is a photo.' }
   }
   if (request.format === 'reel' && !pages[0]?.clip) {
-    await failStyled(service, row, `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`, costRefs, request)
+    // ENG-1333 (Andre, 16 Oct) — a reel is made only of a clip that shows its story; none did: no reel,
+    // and the chat says why and what to do next.
+    const reason = `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`
+    await failStyled(service, row, reason, costRefs, request, noClipMessage(pages[0]?.story ?? request.stories[0] ?? '', pages[0]?.clipNote ?? ''))
     return false
   }
   await withCheckedPhotos(service, row, request, pages, timeLeft)

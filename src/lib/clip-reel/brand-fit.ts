@@ -213,6 +213,9 @@ function storyChosenBlock(brief: BrandFitBrief, story: string): string {
     // own account: the subject posted it and it named Muse, but it was not footage of the news.
     'Footage of the story only ("not_the_story" otherwise, fits false, score 0): never a song or music video, a cartoon or animation made for entertainment, a meme, a fan edit, a compilation of other clips, a reaction or commentary video, or footage of something else — even when the story\'s own subject posted it or it names the story.',
     'A product\'s own launch or demo video IS footage of the story, animated product shots included; so is a news report or broadcast package about it, an interview with the people in it, or a hands-on review showing the product, even edited from several shots or set to music.',
+    // ENG-1333 (staging, 16 Oct) — a "Fable 5.5" reel used an animation of a human life cycle that a user
+    // had made and tagged "opus 5.5": something made WITH a product, and a different product at that.
+    'Something a person MADE WITH the product (an animation, a game, an app or a picture a user generated with it) is "not_the_story" unless the story is about that very creation. A different product, model or version than the story names (Opus 5.5 for a story about Fable 5.5, iPhone 16 for iPhone 17) is "not_the_story".',
     'Never refuse for newsworthiness, quality, taste or audience: those are the operator\'s call.',
     `score is 0–10 how clearly the video shows the story; viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence: what it shows of the story, or the rule it breaks (for "not_the_story", what it is instead: "an animated music video, not footage of the launch").',

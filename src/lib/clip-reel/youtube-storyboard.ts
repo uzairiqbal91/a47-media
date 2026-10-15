@@ -31,7 +31,8 @@ const PART_MAX_CHARS = 60_000
 /** Each part of a long transcript offers this many moments to the final pick. */
 const SHORTLIST_PER_PART = 8
 /** A talk's moment: long enough to land a point, short enough for a slide (Instagram allows 60 s). */
-export const TALK_MOMENT_SECONDS = { cover: { min: 4, max: 30 }, slide: { min: 6, max: 60 } } as const
+// Andre, 16 Oct — the cover is a hook: one short line (4–12 s), not a passage.
+export const TALK_MOMENT_SECONDS = { cover: { min: 4, max: 12 }, slide: { min: 6, max: 60 } } as const
 const HEADLINE_MAX = 60
 const BODY_MAX = 200
 
@@ -158,7 +159,7 @@ const brandRules = (p: { focus?: string; avoid?: readonly string[] }) => [
 export function shortlistSystem(): string {
   return [
     'You read one part of a long video\'s transcript (a talk, an interview, a podcast, a keynote) for a news brand\'s Instagram video carousel.',
-    `List up to ${SHORTLIST_PER_PART} of this part's strongest moments: a point made, a claim, an answer, a story, a striking line. Never an intro, a sponsor read, small talk or applause.`,
+    `List up to ${SHORTLIST_PER_PART} of this part's strongest moments: a point made, a claim, an answer, a story, a striking line. Include this part's single most surprising or provocative line if it has one (it may become the cover). Never an intro, a sponsor read, small talk or applause.`,
     `Each moment is ${TALK_MOMENT_SECONDS.cover.min}–${TALK_MOMENT_SECONDS.slide.max} seconds, starts where a sentence starts and ends where a sentence ends.`,
     'The transcript may be in any language: pick by what is said.',
     'Reply with JSON only: {"moments": [{"start": seconds, "end": seconds, "quote": "the first words said in it, copied exactly from the transcript", "shows": "one line on what it says"}]}',
@@ -171,7 +172,7 @@ export function finalSystem(slides: number): string {
     `Pick exactly ${slides} moments that, in order, tell one coherent story, and ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any slide.`,
     '',
     'Rules — each one is checked:',
-    `1. The cover is the hook: the single line that makes someone stop scrolling, complete in itself, ${TALK_MOMENT_SECONDS.cover.min}–${TALK_MOMENT_SECONDS.cover.max} seconds.`,
+    `1. The cover is the hook (Andre, 16 Oct): the single most SURPRISING or provocative line in the whole video — a bold claim, a striking number, a confession, a reversal — the one that makes someone stop scrolling. Not a summary, not an intro. Complete in itself, ${TALK_MOMENT_SECONDS.cover.min}–${TALK_MOMENT_SECONDS.cover.max} seconds. It may come from anywhere in the video, and it is not also one of the slides.`,
     `2. The other ${slides - 1} slides are the story's beats, each ${TALK_MOMENT_SECONDS.slide.min}–${TALK_MOMENT_SECONDS.slide.max} seconds, never overlapping each other or the cover, in the order that tells the story best: the build-up, then the payoff. That order may differ from the order they are said; group moments about the same thread together rather than jumping back and forth in time. The last slide closes the story (the conclusion, the payoff, the best final line).`,
     '3. Every moment starts where a sentence starts and ends where its sentence ends: never mid-sentence. Never an intro, a sponsor read, small talk or applause.',
     '4. No two slides make the same point. Spread them across the video where the story is.',

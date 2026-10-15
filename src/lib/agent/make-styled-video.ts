@@ -72,6 +72,18 @@ export function youtubeLinkIn(text: string): boolean {
   return /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?|live\/)|youtu\.be\/)/i.test(text)
 }
 
+/**
+ * ENG-1333 — the operator asked to FIND a particular existing video ("find that Garry Tan talk", "look
+ * for the keynote", "Karpathy's YC talk"), not a reel about a topic ("a video reel about opus 5.5"). PURE.
+ */
+export function asksToFindVideo(text: string): boolean {
+  const t = text.toLowerCase()
+  if (/\b(find|look(?:ing)? for|search(?:ing)? for|track down|dig up|pull up)\b/.test(t)) return true
+  const kinds = '(?:video|talk|interview|keynote|podcast|episode|speech|panel|lecture|clip)'
+  return new RegExp(`\\b(?:that|this|the|his|her|their)\\s+(?:[\\w.-]+\\s+){0,3}${kinds}\\b`).test(t)
+    || new RegExp(`['’]s\\s+(?:[\\w.-]+\\s+){0,3}${kinds}\\b`).test(t)
+}
+
 /** A talk, episode or keynote that runs long ("the 2-hour talk", "the full podcast", "a 45-minute keynote"). PURE. */
 export function isLongTalk(text: string): boolean {
   const t = text.toLowerCase()
@@ -214,9 +226,14 @@ export async function executeMakeStyledVideo(
   // the moment to cut ("Garry Tan's best advice for founders"), never a story to research (it was
   // researched, found no articles, and the reel failed before the video was read).
   const pastedTalk = format === 'reel' && slides === null && pastedUrls.length === 1 && youtubeLinkIn(pastedUrls[0])
+  // ENG-1333 (Andre, 16 Oct) — "a reel about X" is always a news story: find_video only when the
+  // operator asked to find a particular video (staging: "create a video reel about opus 5.5" was sent as
+  // find_video "Opus 5.5 launch video" and found an unrelated demo, with no news research).
+  const askedToFind = Boolean(turn && asksToFindVideo(turn.message))
+  if (!askedToFind && text(args.find_video) && !stories.length && !brief && !pastedUrls.length) stories = [text(args.find_video).slice(0, 300)]
   const findVideo = pastedTalk
     ? (stories[0] || brief || text(args.find_video) || 'the best moment of this video').slice(0, 300)
-    : format === 'reel' && !pastedUrls.length && slides === null ? text(args.find_video).slice(0, 300) : ''
+    : format === 'reel' && !pastedUrls.length && slides === null && askedToFind ? text(args.find_video).slice(0, 300) : ''
   // Andre, 15 Oct — a long talk (hours) cannot be cut yet (long YouTube videos are off: the downloader
   // offers no usable copy). Ask for a shorter cut's link instead of searching, before any charge.
   if (findVideo && !longVideosEnabled() && isLongTalk(`${findVideo} ${turn?.message ?? ''}`)) {

@@ -240,3 +240,11 @@ describe('ENG-1326 — a carousel from a long YouTube video', () => {
     expect(await findSlidesVideo('nothing', { service: {} as never, row, deps: { searchYouTube: async () => [], search: async () => ({ videos: [], searches: [] }) as never } })).toBeNull()
   })
 })
+
+describe('ENG-1333 — no clip shows the reel\'s story', () => {
+  it('the chat says why, that nothing was charged, and what to do next', async () => {
+    const { noClipMessage } = await import('../styled-video-planner')
+    expect(noClipMessage('Fable 5.5', '@chetaslua: an animation made with Opus 5.5, not footage of Fable 5.5.')).toBe("I couldn't find a clip that actually shows Fable 5.5 (@chetaslua: an animation made with Opus 5.5, not footage of Fable 5.5). Nothing was made or charged. Paste a video link (YouTube, Instagram, TikTok or X), or I can make it as a photo carousel instead.")
+    expect(noClipMessage('', '')).toMatch(/^I couldn't find a clip that actually shows this story\. Nothing was made/)
+  })
+})
