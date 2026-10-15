@@ -530,7 +530,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
           externalId: `${row.id}:styled-subtitles:${index}:${i}`,
           budgetMs: Math.min(45_000, ctx.timeLeft() - 90_000),
         })
-        if (heard.cost) ctx.costRefs.push(heard.cost)
+        ctx.costRefs.push(...heard.costs)
         return heard.ok ? heard.words : null
       },
     } : null,

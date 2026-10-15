@@ -335,7 +335,7 @@ async function subtitleRoundup(params: {
     language: null,
     budgetMs: Math.min(90_000, params.timeLeft() - SUBTITLE_PASS_NEEDS_MS / 2 - AFTER_RENDER_MS),
   })
-  if (heard.cost) params.costs.push(heard.cost)
+  params.costs.push(...heard.costs)
   const words = heard.ok ? wordsOutside(heard.words, params.ownSpans) : []
   if (words.length === 0) return null
   const boxes = (await Promise.all(params.headlinePaths.map(async (path) => opaqueBounds(await readFile(path))))).filter((box): box is NonNullable<typeof box> => Boolean(box))

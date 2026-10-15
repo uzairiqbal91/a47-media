@@ -21,7 +21,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 
 import { planReelLayout } from '../brand-reel-layout'
 import { buildBrandReelArgs } from '../compose-brand-reel'
-import { cachedSubtitleWords, clearSubtitleBand, joinedSubtitleSkipReason, ownSubtitleSpans, wordsOutside, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
+import { cachedSubtitleWords, clearSubtitleBand, joinedSubtitleSkipReason, ownSubtitleSpans, wordsOutside, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, garbledWords, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
 import { BUILT_IN_RECIPES, describeRecipe, reelStyleRecipeSchema } from '../reel-style-recipe'
 import { REEL_SAFE_RECT, boxesOverlap, boxBottom } from '../reel-safe-zone'
 
@@ -165,12 +165,23 @@ describe('transcribeReelWindow', () => {
   }
   const params = { clipPath: '/clip.mp4', startSeconds: 12, durationSeconds: 20, workDir: '/tmp', workspaceId: 'ws-1', ownerUserId: 'u-1', planItemId: 'pi-1', externalId: 'reel-1:reel-subtitles:1:1', language: 'en', budgetMs: 120_000 }
 
-  it('the window\'s audio to Whisper (word chunks), its cost recorded, the upload deleted', async () => {
-    process.env.FAL_KEY = 'test'
+  const or = (words: unknown[], cost = 0.0005) => new Response(JSON.stringify({ text: 'x', words, usage: { cost, seconds: 20 } }))
+  const route = (handlers: Record<string, () => Response | Promise<Response>>) => vi.fn(async (url: string) => {
+    const hit = Object.entries(handlers).find(([host]) => url.includes(host))
+    if (!hit) throw new Error(`unexpected ${url}`)
+    return hit[1]()
+  })
+  const keys = () => { process.env.OPENROUTER_API_KEY = 'or'; process.env.FAL_KEY = 'fal'; process.env.ELEVENLABS_API_KEY = 'el' }
+
+  const garbled = [{ word: 'The', start: 18.52, end: 18.54 }, { word: 'President', start: 18.54, end: 18.56 }, { word: 'President', start: 18.56, end: 18.58 }, { word: 'Trump', start: 18.58, end: 18.6 }]
+
+  it('ENG-1317 — fal\'s Whisper first: the signed link, its cost recorded, the upload deleted', async () => {
+    keys()
     const s = service()
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ chunks: [{ text: 'Hi', timestamp: [0.2, 0.5] }] })))
+    const fetchImpl = route({ 'fal.run': () => new Response(JSON.stringify({ chunks: [{ text: 'Hi', timestamp: [0.2, 0.5] }] })) })
     const out = await transcribeReelWindow(s.client, params, { fetchImpl: fetchImpl as never })
-    expect(out).toMatchObject({ ok: true, words: [{ text: 'Hi', start: 0.2, end: 0.5 }], cost: { provider: 'fal', recorded: true } })
+    expect(out).toMatchObject({ ok: true, words: [{ text: 'Hi', start: 0.2, end: 0.5 }], costs: [{ provider: 'fal', recorded: true }] })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(io.execArgs[0]).toEqual(expect.arrayContaining(['-ss', '12.000', '-t', '20.000', '-vn']))
     expect(JSON.parse((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toMatchObject({ audio_url: 'https://signed/audio.m4a', chunk_level: 'word', language: 'en' })
     expect(s.inserted[0]).toMatchObject({ provider: 'fal', operation: 'reel_subtitles', external_id: 'reel-1:reel-subtitles:1:1', plan_item_id: 'pi-1' })
@@ -180,20 +191,60 @@ describe('transcribeReelWindow', () => {
     expect(io.execArgs[0]).toContain('pcm_s16le')
   })
 
-  it('a call that timed out is still recorded; with no time left, none is made', async () => {
+  it('ENG-1317 — fal locked for a top-up (15 Oct): Whisper through OpenRouter, the audio inline, its reported cost', async () => {
+    keys()
     const s = service()
-    const out = await transcribeReelWindow(s.client, params, { fetchImpl: vi.fn(async () => { throw new Error('The operation was aborted due to timeout') }) as never })
-    expect(out).toMatchObject({ ok: false, cost: { provider: 'fal' } })
+    const fetchImpl = route({ 'fal.run': () => new Response('{"detail":"User is locked. Reason: TOP_UP."}', { status: 403 }), 'openrouter.ai': () => or([{ word: 'Hi', start: 0.2, end: 0.5 }]) })
+    const out = await transcribeReelWindow(s.client, params, { fetchImpl: fetchImpl as never })
+    expect(out).toMatchObject({ ok: true, words: [{ text: 'Hi', start: 0.2, end: 0.5 }] })
+    expect(out.costs.map((c) => c.provider)).toEqual(['fal', 'openrouter'])
+    const body = JSON.parse((fetchImpl.mock.calls[1] as unknown as [string, RequestInit])[1].body as string)
+    expect(body).toMatchObject({ model: 'openai/whisper-large-v3', input_audio: { format: 'wav' }, response_format: 'verbose_json', timestamp_granularities: ['word'], language: 'en', provider: { order: ['together'], allow_fallbacks: false } })
+    expect(s.inserted[1]).toMatchObject({ provider: 'openrouter', basis: 'reported', cost_usd: 0.0005 })
+  })
+
+  it('ENG-1317 — a garbled OpenRouter answer is not used: ElevenLabs Scribe v2 hears it', async () => {
+    keys()
+    const fetchImpl = route({
+      'fal.run': () => new Response('{"detail":"User is locked. Reason: TOP_UP."}', { status: 403 }),
+      'openrouter.ai': () => or(garbled, 0.0006),
+      'api.elevenlabs.io': () => new Response(JSON.stringify({ words: [{ text: 'Hi', start: 0.2, end: 0.5, type: 'word' }, { text: ' ', start: 0.5, end: 0.6, type: 'spacing' }] })),
+    })
+    const out = await transcribeReelWindow(service().client, params, { fetchImpl: fetchImpl as never })
+    expect(out).toMatchObject({ ok: true, words: [{ text: 'Hi', start: 0.2, end: 0.5 }] })
+    expect(out.ok && out.words).toHaveLength(1)
+    expect(out.costs.map((c) => c.provider)).toEqual(['fal', 'openrouter', 'elevenlabs'])
+    const form = (fetchImpl.mock.calls[2] as unknown as [string, RequestInit])[1].body as FormData
+    expect(form.get('model_id')).toBe('scribe_v2')
+    expect(form.get('timestamps_granularity')).toBe('word')
+  })
+
+  it('ENG-1317 — garbledWords: blinks or one word over and over; ordinary speech passes (PURE)', () => {
+    expect(garbledWords(garbled.map((g) => ({ text: g.word, start: g.start, end: g.end })))).toBe(true)
+    expect(garbledWords([w('no', 1), w('no', 1.3), w('no', 1.6), w('no', 1.9)])).toBe(true)
+    expect(garbledWords([w('That\'s', 0), w('another', 0.3), w('thing', 0.6), w('we', 0.9), w('discussed', 1.2)])).toBe(false)
+    expect(garbledWords([w('Hi', 0)])).toBe(false)
+  })
+
+  it('ENG-1317 — all three failing: each says why; a long window is not sent inline', async () => {
+    keys()
+    const fetchImpl = route({ 'fal.run': () => new Response('{"detail":"User is locked. Reason: TOP_UP."}', { status: 403 }), 'openrouter.ai': () => new Response('x', { status: 500 }), 'api.elevenlabs.io': () => new Response('quota', { status: 401 }) })
+    const out = await transcribeReelWindow(service().client, params, { fetchImpl: fetchImpl as never })
+    expect(out).toMatchObject({ ok: false, reason: expect.stringMatching(/fal: HTTP 403 .*TOP_UP.*openrouter: HTTP 500.*elevenlabs: HTTP 401/) })
+    const long = route({ 'fal.run': () => new Response('locked', { status: 403 }), 'api.elevenlabs.io': () => new Response(JSON.stringify({ words: [] })) })
+    expect(await transcribeReelWindow(service().client, { ...params, durationSeconds: 900 }, { fetchImpl: long as never })).toMatchObject({ ok: true })
+    expect(long.mock.calls.map((c) => (c as unknown as [string])[0])).not.toContainEqual(expect.stringContaining('openrouter'))
+  })
+
+  it('a call that timed out is still recorded; with no time left, none is made', async () => {
+    keys()
+    delete process.env.OPENROUTER_API_KEY
+    delete process.env.ELEVENLABS_API_KEY
+    const out = await transcribeReelWindow(service().client, params, { fetchImpl: vi.fn(async () => { throw new Error('The operation was aborted due to timeout') }) as never })
+    expect(out).toMatchObject({ ok: false, costs: [{ provider: 'fal' }] })
     const fetchImpl = vi.fn()
     expect(await transcribeReelWindow(service().client, { ...params, budgetMs: 1_000 }, { fetchImpl: fetchImpl as never })).toMatchObject({ ok: false, reason: expect.stringMatching(/no time/) })
     expect(fetchImpl).not.toHaveBeenCalled()
-  })
-
-  it('a failed call is still recorded (it may be billed) and the upload deleted', async () => {
-    const s = service()
-    const out = await transcribeReelWindow(s.client, params, { fetchImpl: vi.fn(async () => new Response('no', { status: 500 })) as never })
-    expect(out).toMatchObject({ ok: false, reason: expect.stringMatching(/HTTP 500/), cost: { provider: 'fal' } })
-    expect(s.removed).toHaveLength(1)
   })
 })
 

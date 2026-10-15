@@ -62,7 +62,7 @@ export async function cleanEdgesOf(params: {
         language: params.language ?? null,
         budgetMs: Math.max(5_000, params.budgetMs - 8_000),
       })
-      if (heard.cost) costRefs.push(heard.cost)
+      costRefs.push(...heard.costs)
       // Words not heard is not silence: with speech unknown, a scene change could cut a sentence, so
       // the window stays as it was (review of #1704).
       if (!heard.ok) {

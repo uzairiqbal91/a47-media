@@ -777,8 +777,8 @@ export async function prepareReel(
             // The render must still fit: whatever the transcription does not use is the render's.
             budgetMs: timeLeft() - RENDER_NEEDS_MS - 5_000,
           })
-          if (heard.cost) {
-            costRefs.push(heard.cost)
+          if (heard.costs.length) {
+            costRefs.push(...heard.costs)
             await saveCosts()
           }
           // Subtitles are an extra: a failed transcription makes the reel without them, never fails it.

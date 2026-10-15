@@ -51,7 +51,7 @@ vi.mock('../reel-subtitles', async (importOriginal) => ({
     const all = (JSON.parse(readFileSync(path.join(E2E!, 'words_agent.json'), 'utf8')) as Array<[number, string]>).map(([t, w]) => [t - 1254.9, w] as [number, string])
     const end = params.startSeconds + params.durationSeconds
     const words = all.filter(([t]) => t >= params.startSeconds && t <= end).map(([t, text], i, list) => ({ text, start: t - params.startSeconds, end: (list[i + 1]?.[0] ?? t + 0.4) - params.startSeconds }))
-    return words.length ? { ok: true, words, cost: { provider: 'fal', externalId: null, costUsd: 0, recorded: true } } : { ok: false, reason: 'no speech' }
+    return words.length ? { ok: true, words, costs: [{ provider: 'fal', externalId: null, costUsd: 0, recorded: true }] } : { ok: false, reason: 'no speech', costs: [] }
   }),
 }))
 vi.mock('@/lib/net/safe-fetch', () => ({

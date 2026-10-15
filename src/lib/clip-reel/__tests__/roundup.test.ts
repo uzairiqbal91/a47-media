@@ -24,7 +24,7 @@ vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { gro
 const styleRecipe = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 vi.mock('../reel-style-store', () => ({ resolveReelStyle: async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: styleRecipe.value, styleId: null, name: 'H' }) }))
 const subs = vi.hoisted(() => ({
-  transcribe: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hi', start: 3, end: 3.4 }], cost: { provider: 'fal', externalId: 'reel-1:roundup-subtitles', costUsd: 0.003, recorded: true } })),
+  transcribe: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hi', start: 3, end: 3.4 }], costs: [{ provider: 'fal', externalId: 'reel-1:roundup-subtitles', costUsd: 0.003, recorded: true }] })),
   track: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ listPath: '/tmp/subs.ffconcat', y: 1000, cues: 1, spans: [{ from: 3, to: 3.6 }] })),
 }))
 vi.mock('../reel-subtitles', async (orig) => {
