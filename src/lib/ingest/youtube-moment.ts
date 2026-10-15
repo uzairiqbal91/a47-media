@@ -125,7 +125,8 @@ export function momentPrompt(lines: readonly TranscriptLine[], story: string): {
     system: [
       'You pick the moment of a long video (an interview, a keynote, a talk) that tells one news story, for a short news video.',
       `Pick ${MOMENT_MIN_SECONDS + 5}–${MOMENT_MAX_SECONDS - 5} seconds where the story itself is said or shown: the announcement, the claim, the answer — not an intro, a joke, a sponsor read or applause.`,
-      'Answer JSON only: {"start": seconds, "end": seconds, "quote": "words said inside that window, copied exactly from the transcript"}.',
+      'The transcript may be in any language (Malay, Arabic…): pick by what is said, whatever the language of the story.',
+      'Answer JSON only: {"start": seconds, "end": seconds, "quote": "words said inside that window, copied exactly from the transcript, in its own language"}.',
       'If the transcript never tells this story, answer {"start": null, "end": null, "quote": ""}.',
     ].join('\n'),
     user: `The story: "${story.slice(0, 300)}"\n\nThe transcript (each line starts with its time in seconds; "…" between parts left out):\n${transcript}`,
@@ -250,8 +251,9 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   // wait left is aborted at once, billed and useless). The transcript keeps room for a pick and a cut.
   if (left() - SECTION_NEEDS_MS - PICK_NEEDS_MS < TRANSCRIPT_MIN_WAIT_MS) return { ok: false, code: 'vendor_error', reason: 'There was no time left to find its moment.' }
 
-  // 1. The transcript, with its times.
-  const transcriptRun = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl, language: 'en' }, { timeoutSecs: 70, waitMs: Math.min(60_000, left() - SECTION_NEEDS_MS - PICK_NEEDS_MS), maxChargeUsd: 0.02, memoryMbytes: 512 })
+  // 1. The transcript, with its times, in the video's own language (staging, 15 Oct: a KiniTV talk has
+  // only Malay auto-captions; asking for English got "language_not_available" and the reel failed).
+  const transcriptRun = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl }, { timeoutSecs: 70, waitMs: Math.min(60_000, left() - SECTION_NEEDS_MS - PICK_NEEDS_MS), maxChargeUsd: 0.02, memoryMbytes: 512 })
     .catch((error: unknown) => {
       console.error('[youtube-moment] transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
       return null

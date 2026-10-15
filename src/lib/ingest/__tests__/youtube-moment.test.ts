@@ -65,6 +65,9 @@ describe('downloading only the moment', () => {
     expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['best', '1080'])
     expect(sections[0][1]).toMatchObject({ timeframe: '00:29:51-00:30:34', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
     expect((sections[0] as unknown[])[2]).toMatchObject({ build: '0.0.14' })
+    // Staging, 15 Oct — the video's own caption language, never English only (a KiniTV talk has only Malay).
+    const transcript = runActor.mock.calls.find(([actor]) => actor === 'starvibe/youtube-video-transcript')
+    expect(transcript?.[1]).toEqual({ youtube_url: 'https://www.youtube.com/watch?v=RXeOiIDNNek' })
   })
 
   it('a copy that cannot be shrunk is no clip, said plainly', async () => {
