@@ -18,6 +18,7 @@ import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRe
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
+import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
 import { chooseTurnLink, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
 
@@ -64,6 +65,15 @@ export function referenceLink(message: string, links: readonly string[], offered
   const footageKey = footage ? postKey(footage) : null
   const introduced = links.filter((l) => postKey(l) !== footageKey).filter(introducedAsStyle)
   return introduced.length === 1 ? introduced[0] : null
+}
+
+/** A talk, episode or keynote that runs long ("the 2-hour talk", "the full podcast", "a 45-minute keynote"). PURE. */
+export function isLongTalk(text: string): boolean {
+  const t = text.toLowerCase()
+  if (/\b\d+(\.\d+)?\s*-?\s*(hours?|hrs?)\b/.test(t) || /\b(an?|one|two|three)\s*-?\s*hours?\b/.test(t)) return true
+  const minutes = t.match(/\b(\d{1,3})\s*-?\s*(minutes?|mins?)\b/)
+  if (minutes && Number(minutes[1]) > 3) return true
+  return /\b(full|whole|entire)\s+(talk|episode|interview|keynote|podcast|lecture|speech|video)\b/.test(t)
 }
 
 /** Words that only say "make a video of this": with nothing else, the pasted link IS the subject. */
@@ -175,6 +185,11 @@ export async function executeMakeStyledVideo(
   // Andre, 15 Oct — a particular existing video to FIND (no link): searched for and shown in the plan,
   // never researched as news (staging: "find that 2-hour Garry Tan video…" was researched and failed).
   const findVideo = format === 'reel' && !pastedUrls.length && slides === null ? text(args.find_video).slice(0, 300) : ''
+  // Andre, 15 Oct — a long talk (hours) cannot be cut yet (long YouTube videos are off: the downloader
+  // offers no usable copy). Ask for a shorter cut's link instead of searching, before any charge.
+  if (findVideo && !longVideosEnabled() && isLongTalk(`${findVideo} ${turn?.message ?? ''}`)) {
+    return { success: false, error: 'Nothing was started or charged: the video they want is a long talk, and long videos cannot be used yet. Tell them that in one line, and ask them to paste a link to a shorter cut of it (a clip on X, TikTok or Instagram, or a YouTube Short); then make the reel from that link with post_url.' }
+  }
   if (findVideo) {
     stories = []
     brief = ''

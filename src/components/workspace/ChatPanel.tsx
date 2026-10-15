@@ -127,6 +127,27 @@ export function mapDbMessage(m: DbMessage): ChatMessageData {
   }
 }
 
+/** The chat tools whose video is made in the background after the turn ends. */
+const BACKGROUND_VIDEO_TOOLS = new Set(['make_reel', 'make_slideshow'])
+/** How often, and for how long, a chat waiting on such a video looks for what it says next. */
+export const BACKGROUND_VIDEO_POLL_MS = 20_000
+export const BACKGROUND_VIDEO_WATCH_MS = 15 * 60_000
+
+/**
+ * Andre, 15 Oct — a video started in this chat is made after the turn ends, and when it fails early the
+ * chat is told in a message written minutes later (staging: it showed only once the chat was reopened).
+ * True while the last tool of the chat started such a video and at most the agent's own note on it
+ * has come since: the chat keeps looking until the next message lands. PURE.
+ */
+export function awaitsBackgroundVideo(messages: readonly ChatMessageData[]): boolean {
+  const toolOf = (m: ChatMessageData) => (typeof m.metadata?.toolName === 'string' ? m.metadata.toolName : m.messageType === 'tool_call' ? m.content.split(':')[0].trim() : '')
+  let last = -1
+  messages.forEach((m, i) => { if (m.messageType === 'tool_call') last = i })
+  if (last < 0 || !BACKGROUND_VIDEO_TOOLS.has(toolOf(messages[last]))) return false
+  const after = messages.slice(last + 1)
+  return after.length <= 1 && after.every((m) => m.role === 'agent')
+}
+
 /**
  * #360.2 (R7) — end-of-turn reconcile MERGES by DB id instead of swapping the whole list.
  *
@@ -1732,6 +1753,21 @@ export function ChatPanel() {
       clearInterval(timer)
     }
   }, [conversationId, workspace.id, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
+
+  // Andre, 15 Oct — a video this chat started is still being made after the turn: look for its next
+  // message (a failure note) every so often, for a while, so it appears without reopening the chat.
+  const waitingOnVideo = !activeTask && awaitsBackgroundVideo(dbMessages)
+  useEffect(() => {
+    if (!waitingOnVideo) return
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void refreshPersistedMessages()
+    }, BACKGROUND_VIDEO_POLL_MS)
+    const stop = setTimeout(() => clearInterval(timer), BACKGROUND_VIDEO_WATCH_MS)
+    return () => {
+      clearInterval(timer)
+      clearTimeout(stop)
+    }
+  }, [waitingOnVideo, refreshPersistedMessages])
 
   // A feed INSERT while a producing tool is still spinning: the piece landed, the stream never said so.
   const seenFeedKeyRef = useRef(feedRefreshKey)

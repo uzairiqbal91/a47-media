@@ -38,10 +38,10 @@ describe('chat reels', () => {
 describe('Andre, 15 Oct — a chat video that stops before anything is shown says so in the chat', () => {
   const reason = 'None of the stories could be researched with dated sources. "Highlight reel from the nearly two-hour Garry Tan video": I searched going back 30 days and found nothing.'
   it('one sentence of why, whether a charge stands, what to try', () => {
-    expect(videoFailedMessage(reason, 'refunded')).toBe("I couldn't make that video. None of the stories could be researched with dated sources. You were not charged for it. To try again, paste the video's link, or tell me the story it should be about.")
+    expect(videoFailedMessage('No video matching "Garry Tan talk" could be found or used on YouTube, X or TikTok. @GarryTan: Its moment could not be downloaded: YouTube had no 720p copy of that part.', 'refunded')).toBe('I couldn\'t make that video. No video matching "Garry Tan talk" could be found or used on YouTube, X or TikTok. @GarryTan: Its moment could not be downloaded: YouTube had no 720p copy of that part. You were not charged for it. To try again, paste the video\'s link, or tell me the story it should be about.')
     expect(videoFailedMessage('The clip could not be kept', null)).toMatch(/^I couldn't make that video\. The clip could not be kept You were not charged/)
     expect(videoFailedMessage(reason, 'refund_unknown')).toMatch(/If you were charged for it, the team will give it back\./)
-    expect(videoFailedMessage(`${'x'.repeat(400)}.`, null)).toMatch(/x…/)
+    expect(videoFailedMessage(`${'x'.repeat(400)}.`, null)).toMatch(/x… You were not charged/)
   })
 
   it('written once per video, on the task and conversation that asked; none without them', async () => {

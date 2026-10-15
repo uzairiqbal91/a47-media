@@ -293,18 +293,35 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
   })
 
   it('Andre, 15 Oct — a video to FIND (no link): searched for, never researched as news', async () => {
-    const ask = 'And find that almost 2-hour-long video of garry tan at Y Combinator and make a highlight reel.'
-    const found = await executeMakeStyledVideo({ find_video: 'Garry Tan talk at Y Combinator, about 2 hours' }, SCOPE, chat(ask), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    const found = await executeMakeStyledVideo({ find_video: 'Garry Tan explaining how to beat Google like Amazon' }, SCOPE, chat('find that Garry Tan clip about beating Google like Amazon and make a reel'), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
     expect(found).toMatchObject({ success: true })
     const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
-    expect(styled).toMatchObject({ format: 'reel', stories: [], pastedUrls: [], findVideo: 'Garry Tan talk at Y Combinator, about 2 hours', hold: { videoPages: 1 } })
+    expect(styled).toMatchObject({ format: 'reel', stories: [], pastedUrls: [], findVideo: 'Garry Tan explaining how to beat Google like Amazon', hold: { videoPages: 1 } })
     expect(styled.brief).toBeUndefined()
-    expect((m.inserted.at(-1) as { chat_request?: { story?: string } }).chat_request?.story).toBe('Garry Tan talk at Y Combinator, about 2 hours')
+    expect((m.inserted.at(-1) as { chat_request?: { story?: string } }).chat_request?.story).toBe('Garry Tan explaining how to beat Google like Amazon')
     // A pasted link wins: the link is the video, nothing is searched for.
     vi.clearAllMocks()
     m.inserted = []
     await executeMakeStyledVideo({ find_video: 'Garry Tan talk', post_url: x }, SCOPE, chat(`make a reel from ${x}`), 'key-find-2', 'conv-1', 'task-1', { dispatch: dispatch() })
     expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled.findVideo).toBeUndefined()
+  })
+
+  it('Andre, 15 Oct — a LONG talk to find: ask for a shorter cut\'s link, never searched or charged (long videos are off)', async () => {
+    const ask = 'And find that almost 2-hour-long video of garry tan at Y Combinator and make a highlight reel.'
+    const long = await executeMakeStyledVideo({ find_video: 'Garry Tan at Y Combinator, almost 2-hour-long talk' }, SCOPE, chat(ask), 'key-long', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(long).toMatchObject({ success: false, error: expect.stringMatching(/long talk.*paste a link to a shorter cut/) })
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+  })
+
+  it('isLongTalk: hours, minutes over three, "the full talk" (PURE)', async () => {
+    const { isLongTalk } = await import('@/lib/agent/make-styled-video')
+    expect(isLongTalk('that almost 2-hour-long video of garry tan')).toBe(true)
+    expect(isLongTalk('the one-hour keynote')).toBe(true)
+    expect(isLongTalk('a 45 minute interview')).toBe(true)
+    expect(isLongTalk('the full podcast episode')).toBe(true)
+    expect(isLongTalk('his 2 min clip about Amazon')).toBe(false)
+    expect(isLongTalk('Garry Tan clip about beating Google')).toBe(false)
   })
 
   it('a slide count sent with a REEL is ignored, never refused (staging, 15 Oct: carried over, refused 15 times)', async () => {

@@ -127,8 +127,11 @@ export async function refundChatReel(service: SupabaseClient, reel: { id: string
  * first sentence), whether a charge stands, and what to try. PURE.
  */
 export function videoFailedMessage(reason: string, chargeStatus: string | null): string {
-  const first = reason.replace(/\s+/g, ' ').trim().match(/^.*?[.!?](?=\s|$)/)?.[0] ?? reason.trim()
-  const why = first.length > 220 ? `${first.slice(0, 217).trimEnd()}…` : first
+  // Two sentences: what failed, and the clip's own reason (staging, 15 Oct: "No video matching … could be
+  // used." alone hid that YouTube had no copy to download).
+  const sentences = reason.replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [reason.trim()]
+  const two = sentences.slice(0, 2).map((x) => x.trim()).join(' ')
+  const why = two.length > 320 ? `${two.slice(0, 317).trimEnd()}…` : two
   const charged = chargeStatus === 'refund_unknown'
     ? 'If you were charged for it, the team will give it back.'
     : 'You were not charged for it.'
