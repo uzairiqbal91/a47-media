@@ -19,13 +19,18 @@
 
 import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contract'
 import { type ReactNode } from 'react'
-import { AudioWaveform, ChevronRight, Heart, ImageIcon, Search, Video } from 'lucide-react'
+import { Heart, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { a47Button } from '@/components/creation/button-types'
 import { MediaCard, type MediaCardDownload } from '@/components/creation/media-card'
+import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { imageDownloadName, useBlobDownload, videoDownloadName } from '@/components/creation/use-blob-download'
 import { audioFormat } from './NewDirectionMediaPreview'
-import { StageGrid } from '@/components/creation/stage-header'
+import { GeneratingTile, useGenerationFinish } from '@/components/creation/generating-tile'
+import { CreationCard, LiveRegion } from '@/components/creation/creation-card'
+import { estimateGenerationSeconds, videoClipSeconds } from '@/lib/studio/generation-estimate'
+import { LIBRARY_GENERATING } from './use-library-live-status'
+import { SAVED_GRID_CLASS, StageGrid } from '@/components/creation/stage-header'
 import { StageSortSelect, StageViewToggle } from '@/components/creation/stage-header'
 import { formatAudioTime } from '@/components/creation/audio-player'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
@@ -33,7 +38,6 @@ import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 import { StageMesh } from '@/components/shell/stage-mesh'
 import type { LibraryFilters } from './LibraryToolbar'
-import { useLibraryVideoTile } from './use-library-video-tile'
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
@@ -58,11 +62,25 @@ function itemMeta(item: MediaLibraryItem) {
   return [TYPE_LABEL[item.type] ?? item.type, model].filter(Boolean).join(' · ')
 }
 
+/** ENG-1308: every status says what it is. A status this doesn't know never reads "Generating…". */
 function itemSpec(item: MediaLibraryItem) {
-  if (item.status !== 'completed') return item.status === 'failed' ? (item.refunded ? 'Didn’t work · refunded' : 'Didn’t work') : 'Generating…'
-  if (item.type === 'image') return ''
-  return item.durationSeconds ? formatAudioTime(item.durationSeconds) : ''
+  if (item.status === 'completed') return item.type === 'image' || !item.durationSeconds ? '' : formatAudioTime(item.durationSeconds)
+  if (item.status === 'cancelled') return item.refunded ? 'Cancelled · Credits returned' : 'Cancelled'
+  if (item.status === 'failed') return item.refunded ? 'Didn’t work · refunded' : 'Didn’t work'
+  if (LIBRARY_GENERATING.has(item.status)) return 'Generating…'
+  return ''
 }
+
+const isGenerating = (item: MediaLibraryItem) => LIBRARY_GENERATING.has(item.status)
+const isReady = (item: MediaLibraryItem) => item.status === 'completed'
+const titleOf = (item: MediaLibraryItem) => item.title
+const noAnnounce = () => {}
+
+function itemEstimate(item: MediaLibraryItem): number {
+  if (item.type === 'video') return estimateGenerationSeconds({ kind: 'video', model: item.model, clipSeconds: videoClipSeconds(item.videoOptions, item.durationSeconds) })
+  return estimateGenerationSeconds({ kind: item.type === 'voice' ? 'audio' : 'image', model: item.model })
+}
+
 
 function socialLabel(item: MediaLibraryItem) {
   if (!isCreatorSocialPostingEnabled() || !item.socialEligible || !item.social) return null
@@ -74,70 +92,39 @@ function socialLabel(item: MediaLibraryItem) {
   return item.social.hasDraft ? 'Draft' : null
 }
 
-function Thumb({ item, className }: { item: MediaLibraryItem; className?: string }) {
-  const Icon = item.type === 'video' ? Video : item.type === 'voice' ? AudioWaveform : ImageIcon
-  const showVideo = item.type === 'video' && Boolean(item.mediaUrl) && item.status === 'completed' && !item.posterUrl
-  const videoTile = useLibraryVideoTile(showVideo ? item.mediaUrl : null)
-  return (
-    <span className={cn('relative block overflow-hidden bg-stage-card', className)}>
-      {item.type === 'voice' ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src="/studio/voice-cover.jpg" alt="" className="absolute inset-0 size-full object-cover" />
-      ) : item.type === 'image' && item.mediaUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={item.mediaUrl} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
-      ) : item.type === 'video' && item.posterUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={item.posterUrl} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
-      ) : videoTile.frame ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={videoTile.frame} alt="" className="absolute inset-0 size-full object-cover" />
-      ) : showVideo ? (
-        <video ref={videoTile.ref} crossOrigin="anonymous" src={videoTile.src} muted playsInline preload={videoTile.preload} aria-hidden="true" className="absolute inset-0 size-full object-cover" />
-      ) : (
-        <span className="absolute inset-0 flex items-center justify-center text-stage-muted">
-          <Icon aria-hidden="true" className="size-6" strokeWidth={1.75} />
-        </span>
-      )}
-      {socialLabel(item) && <span className="type-label-sm absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate rounded-pill bg-stage/90 px-2.5 py-1 text-stage-foreground">{socialLabel(item)}</span>}
-    </span>
-  )
-}
 
-/** Library row (Figma 98:1373: Kind = Image / Video / Audio). */
-export function LibraryRow({ item, onOpen, onFavorite }: { item: MediaLibraryItem; onOpen: () => void; onFavorite: () => void }) {
-  const spec = itemSpec(item)
+/** Library row (ENG-1311): the shared 64 px CreationRow. Duration and posting status join the second line; the
+ *  heart follows Download. Generating rows show the bar; cancelled rows leave the slot empty. */
+export function LibraryRow({ item, onOpen, onFavorite, download, selected }: { item: MediaLibraryItem; onOpen: () => void; onFavorite: () => void; download?: MediaCardDownload; selected?: boolean }) {
+  const settled = !isGenerating(item) && item.status !== 'cancelled'
   return (
-    <div className="flex items-center gap-4 border-b border-stage-border py-2">
-      <button
-        type="button"
-        data-media-key={item.key}
-        aria-label={`Open ${item.type}: ${item.title}`}
-        onClick={onOpen}
-        className={cn('a47-press flex min-w-0 flex-1 items-center gap-4 rounded-control text-left', stageFocus)}
-      >
-        <Thumb item={item} className="h-16 w-[88px] shrink-0 rounded-control" />
-        <span className="min-w-0 flex-1">
-          <span className="type-title-md block truncate text-stage-foreground">{item.title}</span>
-          <span className="type-body-sm block truncate text-stage-muted">{itemMeta(item)}</span>
-        </span>
-        {spec && <span className="type-body-sm hidden w-32 shrink-0 sm:inline text-stage-muted">{spec}</span>}
-        <ChevronRight aria-hidden="true" className="size-5 shrink-0 text-stage-muted" strokeWidth={1.75} />
-      </button>
-      <button
-        type="button"
-        aria-label={`Favourite ${item.title}`}
-        aria-pressed={item.isFavorite}
-        onClick={onFavorite}
-        className={cn(
-          'a47-press-icon flex size-10 shrink-0 items-center justify-center rounded-control hover-fine:bg-stage-control',
-          item.isFavorite ? 'text-stage-accent' : 'text-stage-foreground',
-          stageFocus,
-        )}
-      >
-        <Heart aria-hidden="true" className={cn('size-5', item.isFavorite && 'fill-current')} strokeWidth={1.75} />
-      </button>
-    </div>
+    <CreationRow
+      id={item.key}
+      kind={item.type === 'voice' ? 'audio' : item.type}
+      title={item.title}
+      detail={[itemMeta(item), itemSpec(item), socialLabel(item)].filter(Boolean).join(' · ')}
+      createdAt={item.createdAt}
+      selected={selected}
+      onOpen={onOpen}
+      openLabel={`Open ${item.type}: ${item.title}`}
+      generating={isGenerating(item) ? { startedAt: item.createdAt, estimateSeconds: itemEstimate(item) } : undefined}
+      download={download}
+      extraAction={settled ? (
+        <button
+          type="button"
+          aria-label={`Favourite ${item.title}`}
+          aria-pressed={item.isFavorite}
+          onClick={onFavorite}
+          className={cn(
+            'a47-press-icon flex size-10 shrink-0 items-center justify-center rounded-control hover-fine:bg-stage-control',
+            item.isFavorite ? 'text-stage-accent' : 'text-stage-foreground',
+            stageFocus,
+          )}
+        >
+          <Heart aria-hidden="true" className={cn('size-5', item.isFavorite && 'fill-current')} strokeWidth={1.75} />
+        </button>
+      ) : undefined}
+    />
   )
 }
 
@@ -152,7 +139,11 @@ function libraryDownload(item: MediaLibraryItem): { url: string; filename: strin
 }
 
 /** Grid tile (L12b): square media, title, meta, Download (ENG-1309) and the favourite heart. */
-function LibraryTile({ item, onOpen, download, onFavorite, paused }: { item: MediaLibraryItem; onOpen: () => void; download?: MediaCardDownload; onFavorite: () => void; paused: boolean }) {
+function LibraryTile({ item, onOpen, download, onFavorite, paused, finishing, selected }: { item: MediaLibraryItem; onOpen: () => void; download?: MediaCardDownload; onFavorite: () => void; paused: boolean; finishing: boolean; selected: boolean }) {
+  if (item.status === 'cancelled') return <CreationCard id={item.key} state="cancelled" title={item.title} meta={itemSpec(item)}
+    kind={item.type === 'voice' ? 'audio' : item.type} refunded={item.refunded} onOpen={onOpen} />
+  if (isGenerating(item) || finishing) return <GeneratingTile id={item.key} title={item.title} kind={item.type === 'voice' ? 'audio' : item.type}
+    startedAt={item.createdAt} estimateSeconds={itemEstimate(item)} finishing={finishing} onOpen={onOpen} />
   return <MediaCard
     title={item.title}
     detail={[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}
@@ -165,7 +156,13 @@ function LibraryTile({ item, onOpen, download, onFavorite, paused }: { item: Med
     onOpen={onOpen}
     download={download}
     paused={paused}
-    actions={<button type="button" aria-label={`Favourite ${item.title}`} aria-pressed={item.isFavorite} onClick={onFavorite} className={cn('flex size-9 items-center justify-center rounded-full bg-black/30 text-white', stageFocus)}><Heart aria-hidden="true" className={cn('size-4', item.isFavorite && 'fill-current')} /></button>}
+    selected={selected}
+    className="library-tile"
+    // ENG-1313: the favourite is a filled stage-accent heart, as in the list; 32 px beside Download from 700 px up.
+    actions={<button type="button" aria-label={`Favourite ${item.title}`} aria-pressed={item.isFavorite} onClick={onFavorite}
+      className={cn('a47-press-icon flex size-9 items-center justify-center rounded-full bg-black/30 min-[700px]:size-8', item.isFavorite ? 'text-stage-accent' : 'text-white', stageFocus)}>
+      <Heart aria-hidden="true" className={cn('size-4', item.isFavorite && 'fill-current')} />
+    </button>}
   />
 }
 
@@ -241,12 +238,18 @@ export interface NewDirectionLibraryViewProps {
   onFavorite: (item: MediaLibraryItem) => void
   onOpen: (item: MediaLibraryItem) => void
   previewOpen?: boolean
+  /** The item open in the preview: its list row is marked selected (ENG-1311). */
+  openKey?: string | null
+  /** The page's polite live region: "… is ready", "… didn't work." (MediaLibrary owns it). */
+  liveMessage?: string
+  announce?: (message: string) => void
   /** The preview (MediaDetailDialog with appearance="new-direction"). */
   dialog: ReactNode
 }
 
 export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
   const { filters, onFiltersChange, view, onViewChange, state, error, loadMoreError, loadingMore, items, hasMore, filtered } = props
+  const isFinishing = useGenerationFinish(items, isGenerating, isReady, titleOf, props.announce ?? noAnnounce)
   const { download, busyKeys } = useBlobDownload()
   const tileDownload = (item: MediaLibraryItem): MediaCardDownload | undefined => {
     const file = libraryDownload(item)
@@ -275,9 +278,24 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
 
       <div className="relative">
         {state === 'loading' && (
-          <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-6">
-            {Array.from({ length: 8 }, (_, index) => <div key={index} className="aspect-square rounded-card bg-stage-card" />)}
-          </div>
+          // ENG-1313: the skeleton matches the view it is loading (the compact grid, or 64 px rows). No shimmer.
+          view === 'list' ? (
+            <div role="status" aria-live="polite" aria-label="Loading library" className="flex flex-col">
+              {Array.from({ length: 8 }, (_, index) => (
+                <div key={index} className="flex h-16 items-center gap-4 border-b border-stage-border">
+                  <span className="size-10 shrink-0 rounded-control bg-stage-control" />
+                  <span className="flex min-w-0 flex-1 flex-col gap-2">
+                    <span className="h-3 w-48 max-w-full rounded-pill bg-stage-card" />
+                    <span className="h-3 w-32 max-w-full rounded-pill bg-stage-card" />
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div role="status" aria-live="polite" aria-label="Loading library" className={SAVED_GRID_CLASS}>
+              {Array.from({ length: 8 }, (_, index) => <div key={index} className="aspect-square rounded-card bg-stage-card" />)}
+            </div>
+          )
         )}
         {state === 'error' && (
           <div role="alert" className="flex flex-col items-start gap-3">
@@ -300,16 +318,15 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
               <section key={label} aria-labelledby={`library-${label.toLowerCase()}`} className="flex flex-col gap-3">
                 <h2 id={`library-${label.toLowerCase()}`} className="type-eyebrow text-stage-muted">{label}</h2>
                 {view === 'list' ? (
-                  <ul role="list" aria-label="Library list" className="flex flex-col">
+                  <StageList label="Library list">
                     {group.map((item) => (
-                      <li key={item.key}>
-                        <LibraryRow item={item} onOpen={() => props.onOpen(item)} onFavorite={() => props.onFavorite(item)} />
-                      </li>
+                      <LibraryRow key={item.key} item={item} onOpen={() => props.onOpen(item)} onFavorite={() => props.onFavorite(item)}
+                        download={tileDownload(item)} selected={item.key === props.openKey} />
                     ))}
-                  </ul>
+                  </StageList>
                 ) : (
                   <StageGrid compact label="Library grid">
-                    {group.map((item) => <LibraryTile key={item.key} item={item} onOpen={() => props.onOpen(item)} download={tileDownload(item)} onFavorite={() => props.onFavorite(item)} paused={props.previewOpen === true} />)}
+                    {group.map((item) => <LibraryTile key={item.key} item={item} onOpen={() => props.onOpen(item)} download={tileDownload(item)} onFavorite={() => props.onFavorite(item)} paused={props.previewOpen === true} finishing={isFinishing(item.id)} selected={item.key === props.openKey} />)}
                   </StageGrid>
                 )}
               </section>
@@ -330,6 +347,7 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
           </div>
         )}
       </div>
+      <LiveRegion message={props.liveMessage ?? ''} />
       {props.dialog}
     </div>
   )

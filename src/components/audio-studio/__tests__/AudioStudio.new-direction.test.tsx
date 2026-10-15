@@ -90,22 +90,36 @@ describe('AudioStudio · Creator New Direction', () => {
     expect(screen.getByRole('button', { name: /Generate sound scene/ })).toHaveTextContent('$0.30')
   })
 
-  it('lists a finished scene as a row that plays, downloads and opens the A47 preview', async () => {
+  it('shows a finished scene on the Image/Video card: Download only, playback in the preview (ENG-1312)', async () => {
     renderStudio({ scenes: [scene] })
     const stage = await screen.findByRole('region', { name: 'Sound scene media panel' })
     const list = within(stage).getByRole('list', { name: 'Sound scene library' })
-    expect(within(list).getByRole('button', { name: `Play ${scene.prompt}` })).toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: `Play ${scene.prompt}` })).not.toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: /^Delete|^Recreate|^More actions/ })).not.toBeInTheDocument()
     expect(within(list).getByRole('button', { name: `Download ${scene.prompt}, MP3` })).toHaveTextContent('Download MP3')
-    expect(within(list).queryByRole('button', { name: /^Recreate/ })).not.toBeInTheDocument()
-    const open = within(list).getByRole('button', { name: `Open sound scene: ${scene.prompt}` })
+    expect(within(list).getByText(/^Seed Audio 1\.0 · .*MP3$/)).toBeInTheDocument()
+    expect(list.querySelector('img')).toHaveAttribute('src', '/studio/voice-cover.jpg')
+    const open = within(list).getByRole('button', { name: `Preview ${scene.prompt}` })
     expect(open).toHaveAttribute('data-media-key', `voice:sound-scene:${scene.id}`)
 
     await userEvent.click(open)
     const dialog = await screen.findByRole('dialog', { name: scene.prompt })
     expect(within(dialog).getByRole('group', { name: 'Audio viewer' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: `Play ${scene.prompt}` })).toHaveFocus()
     expect(within(dialog).getByRole('button', { name: 'Edit scene' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download MP3' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Recreate' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: /Delete/ })).toBeInTheDocument()
+  })
+
+  it('gives every audio studio the Sort and grid/list header, with list rows (ENG-1312)', async () => {
+    renderStudio({ scenes: [scene] })
+    const stage = await screen.findByRole('region', { name: 'Sound scene media panel' })
+    expect(within(stage).getByRole('combobox', { name: 'Sort sound scenes' })).toBeInTheDocument()
+    await userEvent.click(within(stage).getByRole('radio', { name: 'List view' }))
+    const list = within(stage).getByRole('list', { name: 'Sound scene library' })
+    expect(list.querySelector('img, video, audio')).toBeNull()
+    expect(within(list).getByRole('button', { name: `Download ${scene.prompt}, MP3` })).toBeInTheDocument()
   })
 
   it('shows a voiceover skeleton before starter voices when the gallery promise is still loading', async () => {
@@ -199,6 +213,54 @@ describe('AudioStudio · Creator New Direction', () => {
     renderStudio({ generations: [voiceover] })
     const withRows = await screen.findByRole('region', { name: 'Voice creations library' })
     expect(within(withRows).getByRole('button', { name: `Download ${voiceover.input_text}, WAV` })).toHaveTextContent('Download WAV')
-    expect(within(withRows).getByRole('button', { name: `Open voiceover: ${voiceover.input_text}` })).toHaveAttribute('data-media-key', 'voice:voice-1')
+    expect(within(withRows).getByRole('button', { name: `Preview ${voiceover.input_text}` })).toHaveAttribute('data-media-key', 'voice:voice-1')
+    expect(within(withRows).getByRole('combobox', { name: 'Sort voiceovers' })).toBeInTheDocument()
+    expect(within(withRows).getByRole('radio', { name: 'List view' })).toBeInTheDocument()
+  })
+
+  it('steps the sound scene preview in gallery order, newest first', async () => {
+    const older = { ...scene, id: '11111111-1111-4111-8111-111111111111', prompt: 'Older rain', createdAt: '2026-09-01T00:00:00Z' }
+    const newer = { ...scene, id: '22222222-2222-4222-8222-222222222222', prompt: 'Newer rain', createdAt: '2026-10-01T00:00:00Z' }
+    renderStudio({ scenes: [older, newer] })
+    const stage = await screen.findByRole('region', { name: 'Sound scene media panel' })
+    const previews = within(stage).getAllByRole('button', { name: /^Preview / })
+    expect(previews[0]).toHaveAccessibleName('Preview Newer rain')
+
+    await userEvent.click(previews[0])
+    const dialog = await screen.findByRole('dialog', { name: 'Newer rain' })
+    expect(within(dialog).getByText('1 of 2')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('dialog', { name: 'Older rain' })).toBeInTheDocument()
+  })
+
+  it('keeps a failed voiceover out of the preview, matching the gallery', async () => {
+    navigation.mode = 'voiceover'
+    const failed = { ...voiceover, id: 'voice-failed', status: 'failed' as const, input_text: 'Hidden failure', created_at: '2026-10-01T00:00:00Z' }
+    const visible = { ...voiceover, id: 'voice-ok', input_text: 'Visible line', created_at: '2026-09-01T00:00:00Z' }
+    renderStudio({ generations: [failed, visible] })
+    const stage = await screen.findByRole('region', { name: 'Voice creations library' })
+    expect(within(stage).queryByRole('button', { name: 'Preview Hidden failure' })).not.toBeInTheDocument()
+
+    await userEvent.click(within(stage).getByRole('button', { name: 'Preview Visible line' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Visible line' })
+    expect(within(dialog).queryByText('2 of 2')).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
+  })
+
+  it('does not step a sound scene list preview into a failed scene the list hides', async () => {
+    const failed = { ...scene, id: '33333333-3333-4333-8333-333333333333', prompt: 'Broken scene', status: 'failed' as const, creditsRefunded: true }
+    const ready = { ...scene, id: '44444444-4444-4444-8444-444444444444', prompt: 'Good scene' }
+    renderStudio({ scenes: [failed, ready] })
+    const stage = await screen.findByRole('region', { name: 'Sound scene media panel' })
+    await userEvent.click(within(stage).getByRole('radio', { name: 'List view' }))
+    const list = within(stage).getByRole('list', { name: 'Sound scene library' })
+    expect(within(list).queryByText('Broken scene')).not.toBeInTheDocument()
+    const open = within(list).getByRole('button', { name: /^Good scene/ })
+    expect(open).toHaveAttribute('data-media-key', `voice:sound-scene:${ready.id}`)
+
+    await userEvent.click(open)
+    const dialog = await screen.findByRole('dialog', { name: 'Good scene' })
+    expect(within(dialog).queryByText('2 of 2')).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
   })
 })

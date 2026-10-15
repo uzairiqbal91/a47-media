@@ -91,7 +91,8 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
     if (socialFilter === 'all') add('video', 'avatar', (supabase.from('ai_avatar_generations' as never) as any)
       .select('id,script,created_at,status,video_url,duration_sec:final_duration_sec,credits_refunded')
       .eq('publisher_id', user.id)
-      .neq('status', 'failed'))
+      // ENG-1308: nothing updates AI Avatar rows any more, so only finished ones are real Library items.
+      .eq('status', 'completed'))
   }
   if (active.includes('voice')) {
     const service = await createServiceClient()
@@ -209,7 +210,8 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
         id: row.id,
         input_text: row.script_text ?? 'Story narration',
         created_at: row.created_at,
-        status: row.narration_status === 'ready' ? 'completed' : row.narration_status,
+        // ENG-1308: the query keeps rows with audio only, and nothing updates them any more.
+        status: row.narration_audio_url ? 'completed' : row.narration_status,
         duration_sec: null,
         credits_refunded: false,
         model: 'Story Studio narration',
@@ -219,7 +221,7 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
       id: row.id,
       input_text: row.script ?? 'Reel voiceover',
       created_at: row.created_at,
-      status: row.status === 'ready' ? 'completed' : row.status,
+      status: row.voice_audio_path ? 'completed' : row.status,
       duration_sec: null,
       credits_refunded: false,
       model: 'Reels voiceover',

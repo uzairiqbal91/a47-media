@@ -13,6 +13,8 @@ import { animateImageToVideoPrefill, saveCreationPrefill } from '@/lib/dashboard
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 import { NewDirectionLibraryView } from './NewDirectionLibrary'
+import { useLibraryLiveStatus } from './use-library-live-status'
+import { useAnnouncer } from '@/components/creation/creation-card'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
 const MAX_EMPTY_LIBRARY_PAGES = 8
@@ -150,6 +152,8 @@ export function MediaLibrary({
     }, 8000)
     return () => { controller.abort(); window.removeEventListener('creator-video-social-updated', onUpdate); window.clearInterval(timer) }
   }, [requestFilters.social])
+  const { message: liveMessage, announce } = useAnnouncer()
+  useLibraryLiveStatus(items, setItems, (item) => announce(`${item.title} didn’t work.${item.refunded ? ' Credits returned.' : ''}`))
   const changeFilters = (next: LibraryFilters) => { setFilters(next); if (next.query === filters.query) setDebouncedQuery(next.query) }
   const retry = () => void load(requestFilters)
   const toggleFavorite = async (item: MediaLibraryItem) => {
@@ -175,7 +179,9 @@ export function MediaLibrary({
   const cancelVideo = async (item: MediaLibraryItem) => {
     const response = await fetch(`/api/v1/ai-videos/${item.id}`, { method: 'DELETE' })
     if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not cancel generation.') }
-    setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, status: 'cancelled', mediaUrl: null } : candidate))
+    // ENG-1308: the DELETE succeeds even when the refund fails, so draw the tile from the re-read row.
+    const row = await fetch(`/api/v1/ai-videos/${item.id}`).then(r => r.ok ? r.json() as Promise<{ status?: string; credits_refunded?: boolean }> : null).catch(() => null)
+    setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, status: row?.status ?? 'cancelled', refunded: row?.credits_refunded === true, mediaUrl: null } : candidate))
   }
   const createWith = (item: MediaLibraryItem, mode: MediaLibraryItem['type'] = item.type) => {
     if (mode === 'voice') {
@@ -228,7 +234,7 @@ export function MediaLibrary({
       items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
       onRetry={retry} onLoadMore={() => void load(requestFilters, nextCursor)} onClearFilters={clearFilters}
       onStartCreating={() => router.push('/dashboard/create')}
-      previewOpen={Boolean(openItem)}
+      previewOpen={Boolean(openItem)} openKey={openKey} liveMessage={liveMessage} announce={announce}
       onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
       dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} />}
     />

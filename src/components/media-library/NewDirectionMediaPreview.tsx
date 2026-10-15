@@ -253,6 +253,7 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
       status={`${kind} · ${statusLabel}`}
       media={media}
       backdropSrc="/studio/voice-cover.jpg"
+      initialFocus="[data-audio-play]"
       index={index}
       total={items.length}
       onPrevious={previous && onOpenItem ? () => onOpenItem(previous) : undefined}
@@ -275,11 +276,12 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
       onRename={meta.startRename}
       titleContent={meta.titleContent}
       error={meta.error}
-      onDelete={async () => {
+      // ENG-1312: cards open the preview while audio is still running; Delete waits until it has settled.
+      onDelete={item.status === 'completed' || (item.status === 'failed' && item.refunded) ? async () => {
         meta.setError(null)
         await onDelete(item)
         onOpenChange(false)
-      }}
+      } : undefined}
       onEscapeKeyDown={meta.onEscapeKeyDown}
     />
   )

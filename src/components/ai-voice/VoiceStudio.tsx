@@ -8,7 +8,7 @@ import { AudioLines, ChevronDown, Loader2, Play, Plus, Square, X } from 'lucide-
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { CreationResultsToolbar, type CreationResultSort } from '@/components/creation/CreationResultsToolbar'
+import { CreationResultsToolbar, type CreationResultSort, type CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
@@ -35,13 +35,12 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import { normalizeVoice } from '@/lib/media-library/normalize'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageHeader, StagePanel, SAVED_GRID_CLASS } from '@/components/creation/stage-header'
+import { StageHeader, StagePanel } from '@/components/creation/stage-header'
 import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
-import { SavedAudioCard } from '@/components/creation/saved-audio-card'
+import { AudioCreations, audioDetail, type AudioCreation } from '@/components/creation/audio-creations'
 import { VoiceCard } from '@/components/creation/audio-cards'
-import { useBlobDownload } from '@/components/creation/use-blob-download'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
@@ -153,12 +152,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   const [voicePickerOpen, setVoicePickerOpen] = useState(false)
   const [voicePickerTab, setVoicePickerTab] = useState<'mine' | 'stock'>('stock')
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
+  const [resultView, setResultView] = useState<CreationResultView>('grid')
   const voicePickerDialogRef = useRef<HTMLDivElement>(null)
   const [creationOpen, setCreationOpen] = useState(false)
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   const prefillAutoOpenedRef = useRef(false)
-  const [expiredVoiceovers, setExpiredVoiceovers] = useState<Record<string, boolean>>({})
-  const { download: downloadVoiceover, busyKeys: downloadingKeys } = useBlobDownload()
 
   useEffect(() => {
     if (!isPhone && voicePickerOpen) voicePickerDialogRef.current?.focus()
@@ -1063,6 +1061,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
 
   if (newDirection) {
     const listed = visibleGenerations.filter((generation) => generation.status !== 'failed')
+    // The gallery hides failed voiceovers, so preview arrows must not step into them.
+    const previewItems = listed.flatMap((generation) => {
+      const item = mediaItems.find((candidate) => candidate.id === generation.id)
+      return item ? [item] : []
+    })
     const starterVoices = [
       ...STARTER_VOICE_LABELS.map((label) => catalogVoices.find((voice) => voice.label === label)),
       ...catalogVoices,
@@ -1133,7 +1136,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     </>
     const stage = voiceGallery(
       <Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
-        <StageHeader tab="creations" count={listed.length} noun="voiceover" templatesLabel={null} sort={resultSort} onSortChange={setResultSort} />
+        <StageHeader tab="creations" count={listed.length} noun="voiceover" templatesLabel={null} sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
         <StagePanel value="creations">
           {listed.length === 0 ? (
             <StudioEmptyState studio="audio" title="Audio Studio" subtitle="Find your voice. Hear each one before you pick.">
@@ -1155,50 +1158,23 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
               </StarterRow>
             </StudioEmptyState>
           ) : (
-            <ul role="list" aria-label="Voiceover library" className={SAVED_GRID_CLASS}>
-              {listed.map((generation) => {
-                const working = generation.status === 'pending' || generation.status === 'processing'
+            <AudioCreations label="Voiceover library" view={resultView} sort={resultSort} selectedKey={openVoiceoverId ? `voice:${openVoiceoverId}` : null}
+              onOpen={(item) => setOpenVoiceoverId(item.id)}
+              items={listed.map((generation): AudioCreation => {
                 const format = generation.audio_format === 'wav' ? 'WAV' : 'MP3'
-                const title = voiceoverMetadata[generation.id]?.title
                 const voiceLabel = generation.voice_label ?? catalogVoices.find((voice) => voice.id === generation.voice_id)?.label ?? generation.voice_id
-                const characters = generation.char_count ?? Array.from(generation.input_text.trim()).length
-                const key = `voice:${generation.id}`
-                return (
-                  <li key={generation.id}>
-                    <SavedAudioCard
-                      mediaKey={key}
-                      title={title ?? generation.input_text}
-                      description={title ? generation.input_text : null}
-                      meta={[
-                        voiceLabel,
-                        `${characters.toLocaleString()} characters`,
-                        formatUsageDollars(generation.credits_charged),
-                        generation.duration_sec ? `~${Math.round(generation.duration_sec)} s` : null,
-                        generation.audio_format ? format : null,
-                        new Date(generation.created_at).toLocaleString(),
-                      ].filter(Boolean).join(' · ')}
-                      openLabel={`Open voiceover: ${generation.input_text}`}
-                      onOpen={() => setOpenVoiceoverId(generation.id)}
-                      state={working ? 'working' : 'ready'}
-                      statusLabel="Generating…"
-                      note={expiredVoiceovers[generation.id] ? 'This playback link has expired. Refresh the page to get a fresh one.' : null}
-                      audioUrl={generation.status === 'completed' && !expiredVoiceovers[generation.id] ? generation.audioUrl ?? null : null}
-                      active={active}
-                      durationHint={generation.duration_sec}
-                      onAudioError={() => setExpiredVoiceovers((value) => ({ ...value, [generation.id]: true }))}
-                      download={generation.status === 'completed' && generation.audioUrl ? {
-                        label: `Download ${format}`, format,
-                        busy: downloadingKeys.has(key),
-                        onDownload: () => void downloadVoiceover(key, generation.audioUrl!, `voiceover-${generation.id.slice(0, 8)}.${format.toLowerCase()}`),
-                      } : undefined}
-                      onDelete={working ? undefined : () => void handleDeleteGeneration(generation.id)}
-                      deleteLabel="Delete generation"
-                      extra={generation.sourceLabel ? <p className="type-caption text-stage-muted">{generation.sourceLabel}</p> : undefined}
-                    />
-                  </li>
-                )
-              })}
-            </ul>
+                return {
+                  id: generation.id,
+                  key: `voice:${generation.id}`,
+                  title: voiceoverMetadata[generation.id]?.title ?? generation.input_text,
+                  detail: audioDetail(voiceLabel, generation.duration_sec, format),
+                  createdAt: generation.created_at,
+                  state: generation.status === 'completed' ? 'ready' : 'generating',
+                  url: generation.audioUrl ?? null,
+                  filename: `voiceover-${generation.id.slice(0, 8)}.${format.toLowerCase()}`,
+                  format,
+                }
+              })} />
           )}
         </StagePanel>
       </Tabs>,
@@ -1207,7 +1183,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
       <>
         <StudioShell responsive panelLabel="Voice creation controls" stageLabel="Voice creations library" panel={panel} stage={stage} />
         {backgroundVoiceLibrary}
-        <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
+        <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
       </>
     )
   }

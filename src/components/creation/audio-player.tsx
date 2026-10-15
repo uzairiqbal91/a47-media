@@ -111,6 +111,7 @@ export function AudioPlayer({ src, label, durationHint, active = true, surface =
       />
       <button
         type="button"
+        data-audio-play
         aria-label={`${playing ? 'Pause' : 'Play'} ${label}`}
         onClick={() => void toggle()}
         className={cn(

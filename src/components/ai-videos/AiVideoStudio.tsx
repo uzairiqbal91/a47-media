@@ -31,6 +31,7 @@ import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
+import { LIVE_STATUS_STOP_MS, liveStatusDelayMs } from '@/lib/studio/generation-estimate'
 
 export interface SubmitFormData {
   prompt: string
@@ -217,18 +218,21 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     const controller = new AbortController()
     abortMapRef.current.set(id, controller)
     const { signal } = controller
-    let attempts = 0
-    const maxAttempts = 30   // 30 × 60s = 30 min timeout (webhook handles fast path)
+    // ENG-1307: every 10 s (30 s after 10 min) so the card turns into its video soon after the job ends.
+    // A hidden tab skips the check. 30 min timeout; the webhook handles the fast path.
+    const started = Date.now()
+    let timedOut = true
 
     try {
-      while (attempts < maxAttempts) {
-        if (signal.aborted) break
+      while (Date.now() - started < LIVE_STATUS_STOP_MS) {
+        if (signal.aborted) { timedOut = false; break }
 
-        try {
+        if (document.visibilityState !== 'hidden') try {
           const res = await fetch(`/api/v1/ai-videos/${id}`, { signal })
 
           if (res.status === 401) {
             toast.error('Session expired. Please log in again.')
+            timedOut = false
             break
           }
 
@@ -251,27 +255,25 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               } : v))
             }
 
-            if (['completed', 'failed', 'cancelled'].includes(video.status)) break
+            if (['completed', 'failed', 'cancelled'].includes(video.status)) { timedOut = false; break }
           }
         } catch (err) {
-          if ((err as Error).name === 'AbortError') break
+          if ((err as Error).name === 'AbortError') { timedOut = false; break }
           // Transient network error — continue polling
         }
 
-        attempts++
-        if (attempts < maxAttempts) {
-          try {
-            await cancellableSleep(60_000, signal)
-          } catch {
-            // Aborted — the only thing this rejects with. Unhandled, it escapes `pollJob`,
-            // which nothing awaits, and surfaces as an unhandled rejection on every unmount.
-            break
-          }
+        try {
+          await cancellableSleep(liveStatusDelayMs(Date.now() - started), signal)
+        } catch {
+          // Aborted — the only thing this rejects with. Unhandled, it escapes `pollJob`,
+          // which nothing awaits, and surfaces as an unhandled rejection on every unmount.
+          timedOut = false
+          break
         }
       }
 
       // Timeout — mark as failed in local state
-      if (attempts >= maxAttempts) {
+      if (timedOut) {
         setVideos(prev => prev.map(v =>
           v.id === id
             ? { ...v, status: 'failed' as const, error_message: 'Generation timed out after 30 minutes' }
@@ -482,9 +484,11 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       if (controller) controller.abort()
 
       if (wasInProgress) {
-        // Soft-cancel: keep row visible with cancelled status
+        // Soft-cancel: keep the row visible. ENG-1308: the DELETE succeeds even when the refund fails, so
+        // re-read the row for its real status and refund before drawing the Cancelled tile.
+        const row = await fetch(`/api/v1/ai-videos/${id}`).then(r => r.ok ? r.json() as Promise<AiVideoGeneration> : null).catch(() => null)
         setVideos(prev => prev.map(v =>
-          v.id === id ? { ...v, status: 'cancelled', credits_refunded: true } : v
+          v.id === id ? { ...v, status: row?.status ?? 'cancelled', credits_refunded: row?.credits_refunded === true } : v
         ))
       } else {
         // Hard-delete: remove from list

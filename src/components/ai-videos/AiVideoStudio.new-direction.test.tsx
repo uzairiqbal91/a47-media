@@ -127,7 +127,8 @@ describe('AiVideoStudio · Creator New Direction', () => {
 
     await user.click(within(preview).getByRole('button', { name: 'Use template' }))
     expect(prompt()).toHaveValue(template.prompt)
-    expect(screen.getByRole('status')).toHaveTextContent(`Template applied: ${template.title}`)
+    // The stage's own polite region (ENG-1307: "… is ready") is a second status; find the banner by its text.
+    expect(screen.getAllByRole('status').find(region => region.textContent?.includes('Template applied'))).toHaveTextContent(`Template applied: ${template.title}`)
     expect(fetch).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole('button', { name: 'Undo' }))
@@ -189,5 +190,23 @@ describe('AiVideoStudio · Creator New Direction', () => {
 
     await user.click(card)
     expect(screen.getByRole('dialog', { name: 'Video preview' })).toHaveTextContent('A lighthouse at dawn')
+  })
+
+  it('labels a cancelled video Cancelled, not "Didn’t work" (ENG-1308)', async () => {
+    renderStudio([{ ...completed, id: 'video-2', status: 'cancelled', video_url: null, credits_refunded: true }])
+    expect(await screen.findByText('Cancelled')).toBeInTheDocument()
+    expect(screen.getByText('Credits returned')).toBeInTheDocument()
+    expect(screen.queryByText('Didn’t work')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Open ${completed.prompt}, cancelled` })).toBeInTheDocument()
+  })
+
+  it('shows list view as compact rows with no video files (ENG-1311)', async () => {
+    const user = userEvent.setup()
+    renderStudio([completed])
+    await user.click(await screen.findByRole('radio', { name: 'List view' }))
+    const list = screen.getByRole('list', { name: 'Creations' })
+    expect(list.querySelector('video, img')).toBeNull()
+    expect(within(list).getByText('Seedance 2.0 · 5 s · 1080p')).toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: `Download ${completed.prompt}` })).toBeInTheDocument()
   })
 })

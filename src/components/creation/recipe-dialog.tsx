@@ -56,13 +56,15 @@ export interface RecipeDialogFrameProps {
    * Desktop already does this. Other dialogs keep the full-page scroll.
    */
   pinPanelActions?: boolean
+  /** A selector inside the dialog to focus on open instead of the close button (falls back to it). */
+  initialFocus?: string
   /** The panel. It renders DialogTitle and DialogDescription. */
   children: ReactNode
 }
 
 export function RecipeDialogFrame({
   open, onOpenChange, media, backdropSrc, mediaLabel = 'Example', mediaFooter, onPrevious, onNext,
-  previousLabel = 'Previous', nextLabel = 'Next', returnFocus, onEscapeKeyDown, onCloseAutoFocus, closeLabel = 'Close', pinPanelActions = false, children,
+  previousLabel = 'Previous', nextLabel = 'Next', returnFocus, onEscapeKeyDown, onCloseAutoFocus, closeLabel = 'Close', pinPanelActions = false, initialFocus, children,
 }: RecipeDialogFrameProps) {
   // ← → between items. Ignored while typing (rename field) or using a player.
   useEffect(() => {
@@ -93,10 +95,12 @@ export function RecipeDialogFrame({
           onEscapeKeyDown={onEscapeKeyDown}
           onOpenAutoFocus={(event) => {
             // Start on the close button, not the player: no focus ring on the clip, Esc / Enter close.
-            const close = (event.target as HTMLElement | null)?.querySelector<HTMLElement>('[data-recipe-close]')
-            if (close) {
+            // `initialFocus` overrides it (ENG-1312: audio opens on Play, so one Enter or Space plays).
+            const root = event.target as HTMLElement | null
+            const target = (initialFocus && root?.querySelector<HTMLElement>(initialFocus)) || root?.querySelector<HTMLElement>('[data-recipe-close]')
+            if (target) {
               event.preventDefault()
-              close.focus()
+              target.focus()
             }
           }}
           onCloseAutoFocus={(event) => {

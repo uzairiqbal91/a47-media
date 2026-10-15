@@ -112,7 +112,8 @@ describe('GET /api/media-library', () => {
 
     expect(image.neq).toHaveBeenCalledWith('status', 'failed')
     expect(video.neq).toHaveBeenCalledWith('status', 'failed')
-    expect(avatar.neq).toHaveBeenCalledWith('status', 'failed')
+    // ENG-1308: nothing updates AI Avatar rows any more, so the Library lists finished ones only.
+    expect(avatar.eq).toHaveBeenCalledWith('status', 'completed')
     expect(voice.neq).toHaveBeenCalledWith('status', 'failed')
     expect(story.neq).toHaveBeenCalledWith('narration_status', 'failed')
     expect(reel.neq).toHaveBeenCalledWith('status', 'failed')

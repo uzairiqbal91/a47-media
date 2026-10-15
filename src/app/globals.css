@@ -864,14 +864,26 @@
 
 @layer utilities {
   .media-card-surface { container-type: inline-size; }
-  .saved-card-more { display: none; }
+  /* ENG-1311: list rows. Below 480 px of list width the date joins the second line and Download is a 40×40 icon. */
+  .creation-list { container-type: inline-size; }
+  /* ENG-1313: a Library tile scales to .97 while its open button is pressed (the README press curve). */
+  .library-tile { transition: transform 160ms cubic-bezier(0, 0, 0.2, 1), box-shadow 180ms ease-out; }
+  .library-tile:has(> .media-card-open:active) { transform: scale(0.97); }
+  @media (prefers-reduced-motion: reduce) {
+    .library-tile { transition: none; }
+    .library-tile:has(> .media-card-open:active) { transform: none; }
+  }
+  .creation-row-date-inline { display: none; }
+  @container (max-width: 479px) {
+    .creation-row-date { display: none; }
+    .creation-row-date-inline { display: inline; }
+    .creation-row-actions { width: auto; }
+    .creation-row [data-row-download] { width: 40px; padding: 0; justify-content: center; }
+    .creation-row [data-row-download] > span { display: none; }
+  }
   @container (max-width: 220px) {
     .media-card-actions [data-card-primary] { width: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
     .media-card-actions [data-card-primary] > span { display: none; }
-    /* Small audio tiles open the existing preview for playback and secondary actions. */
-    .saved-card-audio-player, .saved-audio-card [data-card-secondary] { display: none; }
-    .saved-card-more { display: flex; min-width: 44px; }
-    .saved-audio-card .media-card-overlay > span:last-child:not(:first-child) { display: none; }
   }
   @media (hover: none), (pointer: coarse), (max-width: 700px) {
     .media-card-actions > button { min-width: 44px; }

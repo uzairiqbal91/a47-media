@@ -22,8 +22,11 @@ import { Button } from '@/components/ui/button'
 import { Tabs } from '@/components/ui/tabs'
 import { STARTER_COVER_RATIO, StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { TemplateCard } from '@/components/creation/template-card'
-import { CreationCard } from '@/components/creation/creation-card'
+import { CreationCard, LiveRegion, useAnnouncer } from '@/components/creation/creation-card'
+import { useGenerationFinish } from '@/components/creation/generating-tile'
+import { estimateGenerationSeconds, videoClipSeconds } from '@/lib/studio/generation-estimate'
 import { useBlobDownload, videoDownloadName } from '@/components/creation/use-blob-download'
+import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
 import { a47Button } from '@/components/creation/button-types'
@@ -36,9 +39,12 @@ import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
 export const VIDEO_TEMPLATES = VIDEO_STUDIO_TEMPLATES
 
 const IN_PROGRESS = new Set(['pending', 'processing', 'downloading'])
+const isGenerating = (video: AiVideoGeneration) => IN_PROGRESS.has(video.status)
+const isReady = (video: AiVideoGeneration) => video.status === 'completed'
 
-function cardState(video: AiVideoGeneration, selectedId: string | null): 'default' | 'selected' | 'generating' | 'failed' {
-  if (video.status === 'failed' || video.status === 'cancelled') return 'failed'
+function cardState(video: AiVideoGeneration, selectedId: string | null): 'default' | 'selected' | 'generating' | 'failed' | 'cancelled' {
+  if (video.status === 'failed') return 'failed'
+  if (video.status === 'cancelled') return 'cancelled'
   if (IN_PROGRESS.has(video.status)) return 'generating'
   if (video.id === selectedId) return 'selected'
   return 'default'
@@ -48,9 +54,9 @@ function cardTitle(video: AiVideoGeneration): string {
   return video.display_name?.trim() || video.prompt?.trim() || 'Untitled video'
 }
 
-/** "Seedance 2.0 · 5 s · 1080p", or "Cancelled · credits returned" (the list never shows failed rows). */
+/** "Seedance 2.0 · 5 s · 1080p", or "Cancelled · Credits returned" (the list never shows failed rows). */
 export function videoCardMeta(video: AiVideoGeneration): string {
-  if (video.status === 'cancelled') return video.credits_refunded ? 'Cancelled · credits returned' : 'Cancelled'
+  if (video.status === 'cancelled') return video.credits_refunded ? 'Cancelled · Credits returned' : 'Cancelled'
   const seconds = video.duration_sec ?? (typeof video.options?.duration === 'number' ? video.options.duration : null)
   const resolution = typeof video.options?.resolution === 'string' ? video.options.resolution : null
   return [
@@ -96,6 +102,8 @@ export function NewDirectionVideoStage({
   const [query, setQuery] = useState('')
   const { download, busyKeys } = useBlobDownload()
   const creations = videos.filter((video) => video.status !== 'failed')
+  const { message, announce } = useAnnouncer()
+  const isFinishing = useGenerationFinish(videos, isGenerating, isReady, cardTitle, announce)
 
   const templates = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -146,27 +154,52 @@ export function NewDirectionVideoStage({
           </StudioEmptyState>
         ) : (
           <div className="flex flex-col items-center gap-6">
-            <StageGrid label="Creations" compact={view === 'grid'} className={view === 'list' ? 'w-full grid-cols-1' : 'w-full'}>
+            {view === 'list' ? (
+              // ENG-1311: compact rows, no thumbnails or video files loading.
+              <StageList label="Creations">
+                {creations.map((video) => (
+                  <CreationRow
+                    key={video.id}
+                    id={`video:${video.id}`}
+                    kind="video"
+                    title={cardTitle(video)}
+                    detail={videoCardMeta(video)}
+                    createdAt={video.created_at}
+                    selected={video.id === selectedId}
+                    onOpen={() => onOpen(video)}
+                    generating={isGenerating(video) ? { startedAt: video.created_at, estimateSeconds: estimateGenerationSeconds({ kind: 'video', model: video.model, clipSeconds: videoClipSeconds(video.options, video.duration_sec) }) } : undefined}
+                    download={video.status === 'completed' && video.video_url ? {
+                      busy: busyKeys.has(video.id),
+                      onDownload: () => void download(video.id, video.video_url!, videoDownloadName(video.id)),
+                    } : undefined}
+                  />
+                ))}
+              </StageList>
+            ) : (
+            <StageGrid label="Creations" compact className="w-full">
               {creations.map((video) => (
                 <CreationCard
                   key={video.id}
                   id={`video:${video.id}`}
                   kind="video"
-                  state={cardState(video, selectedId)}
+                  state={isFinishing(video.id) ? 'generating' : cardState(video, selectedId)}
                   title={cardTitle(video)}
                   meta={IN_PROGRESS.has(video.status) ? 'Generating…' : videoCardMeta(video)}
                   videoSrc={video.video_url}
-                  progress={IN_PROGRESS.has(video.status) ? 0.35 : null}
+                  startedAt={video.created_at}
+                  estimateSeconds={estimateGenerationSeconds({ kind: 'video', model: video.model, clipSeconds: videoClipSeconds(video.options, video.duration_sec) })}
+                  finishing={isFinishing(video.id)}
+                  refunded={video.credits_refunded === true}
                   onOpen={() => onOpen(video)}
                   download={video.status === 'completed' && video.video_url ? {
                     busy: busyKeys.has(video.id),
                     onDownload: () => void download(video.id, video.video_url!, videoDownloadName(video.id)),
                   } : undefined}
                   paused={paused}
-                  variant={view}
                 />
               ))}
             </StageGrid>
+            )}
             {hasMore && (
               <Button type="button" disabled={isLoadingMore} className={a47Button({ type: 'outlinePill' })} onClick={onLoadMore}>
                 {isLoadingMore ? 'Loading…' : 'Load more videos'}
@@ -214,6 +247,7 @@ export function NewDirectionVideoStage({
           )}
         </div>
       </StagePanel>
+      <LiveRegion message={message} />
     </Tabs>
   )
 }

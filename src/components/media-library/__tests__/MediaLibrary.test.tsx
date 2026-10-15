@@ -229,12 +229,15 @@ describe('MediaLibrary', () => {
     fetchMock()
       .mockResolvedValueOnce(response(libraryResponse([processing])))
       .mockResolvedValueOnce(response({ status: 'cancelled' }))
+      .mockResolvedValueOnce(response({ status: 'cancelled', credits_refunded: false }))
     render(<MediaLibrary />)
 
     await user.click(await screen.findByRole('button', { name: `Open video: ${VIDEO.title}` }))
     await user.click(screen.getByRole('button', { name: 'Cancel generation' }))
 
-    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/v1/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/v1/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
+    // ENG-1308: the row is re-read after the DELETE, because the cancel can succeed while the refund fails.
+    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/v1/ai-videos/${VIDEO.id}`))
     expect(await screen.findByText('Generation cancelled')).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: VIDEO.title })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Close video preview' }))

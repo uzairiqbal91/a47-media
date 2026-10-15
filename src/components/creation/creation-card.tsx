@@ -1,13 +1,13 @@
 'use client'
 
-/** Saved square grid cards share media, hover actions and visible playback; list cards retain their existing presentation. */
+/** Saved square grid cards share media, hover actions and visible playback. List view is CreationRow (ENG-1311). */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AudioWaveform, ImageIcon, Video } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { MediaCard, type MediaCardDownload } from './media-card'
+import { GeneratingTile } from './generating-tile'
 
-export type CreationCardState = 'default' | 'selected' | 'generating' | 'failed'
+export type CreationCardState = 'default' | 'selected' | 'generating' | 'failed' | 'cancelled'
 export type CreationKind = 'image' | 'video' | 'audio'
 
 export interface CreationCardProps {
@@ -24,28 +24,32 @@ export interface CreationCardProps {
   kind?: CreationKind
   /** Image or poster, kept behind a video until its first playable frame. */
   src?: string | null
-  /** Grid clips loop while visible; list thumbnails retain a paused first frame. */
+  /** Grid clips loop while visible (list view uses CreationRow, ENG-1311). */
   videoSrc?: string | null
-  /**
-   * Generating only, 0–1. TBC (jobs API): no real progress yet. Until there is, pass
-   * min(elapsed / estimate, 0.95) with the same estimate the meta line shows ("about 20 s").
-   */
+  /** Generating only: real progress (0–1) from a jobs API. Without it the bar fills with time (ENG-1307). */
   progress?: number | null
+  /** Generating only: the row's created_at and the usual duration (`estimateGenerationSeconds`). */
+  startedAt?: string
+  estimateSeconds?: number
+  /** Generating only: the 200 ms run to 100% before the media replaces the tile. */
+  finishing?: boolean
+  /** Generating only: leads the time line, e.g. "1 of 4". */
+  lead?: string
+  /** Cancelled only: the credits came back (`credits_refunded`), read from the row after the cancel. */
+  refunded?: boolean
   onOpen?: () => void
   onRetry?: () => void
   /** Completed with a file only (ENG-1309). Own creations never show Recreate; it lives in the preview. */
   download?: MediaCardDownload
   paused?: boolean
-  variant?: 'grid' | 'list'
   className?: string
 }
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
 
-const KIND_ICON = { image: ImageIcon, video: Video, audio: AudioWaveform } as const
 
-export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, onOpen, onRetry, download, paused, variant = 'grid', className }: CreationCardProps) {
+export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, startedAt, estimateSeconds = 60, finishing, lead, refunded = false, onOpen, onRetry, download, paused, className }: CreationCardProps) {
   const text = (
     <>
       <span className="type-title-md block truncate text-stage-foreground">{title}</span>
@@ -53,42 +57,31 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, vide
     </>
   )
 
-  if (state === 'generating' || state === 'failed') {
-    const failed = state === 'failed'
-    const value = Math.min(Math.max(progress ?? 0, 0), 1)
+  if (state === 'generating') return <GeneratingTile id={id} title={title} kind={kind} startedAt={startedAt ?? ''}
+    estimateSeconds={estimateSeconds} finishing={finishing} progress={progress} lead={lead} onOpen={onOpen} className={className} />
+
+  // ENG-1308: a still tile with no bar. It opens the preview, which offers "Create again"; no Download.
+  if (state === 'cancelled') return <MediaCard title={title} kind={kind} aspectRatio={1} mediaKey={id} onOpen={onOpen}
+    openLabel={`Open ${title}, cancelled`} className={className}
+    body={<span className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-4 text-center">
+      <span className="type-title-md text-stage-foreground">Cancelled</span>
+      {refunded && <span className="type-body-sm text-stage-muted">Credits returned</span>}
+    </span>} />
+
+  if (state === 'failed') {
     return (
-      <div className={cn('flex flex-col gap-2', className)} aria-busy={failed ? undefined : true}>
+      <div className={cn('flex flex-col gap-2', className)}>
         <div className="flex aspect-square w-full flex-col items-center justify-center gap-3 overflow-hidden rounded-card border border-stage-border bg-stage-card">
-          <span className={cn('type-body-sm', failed ? 'text-stage-foreground' : 'text-stage-muted')}>
-            {failed ? 'Didn’t work' : 'Generating…'}
-          </span>
-          {failed ? (
-            onRetry && (
-              <button
-                type="button"
-                onClick={onRetry}
-                aria-label={`Try again: ${title}`}
-                className={cn('a47-press type-title-md rounded-control text-stage-accent', stageFocus)}
-              >
-                Try again
-              </button>
-            )
-          ) : (
-            <span
-              role="progressbar"
-              aria-label={`Generating ${title}`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(value * 100)}
-              aria-valuetext={meta}
-              className="relative block h-1 w-[120px] overflow-hidden rounded-pill bg-stage-control"
+          <span className="type-body-sm text-stage-foreground">Didn’t work</span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              aria-label={`Try again: ${title}`}
+              className={cn('a47-press type-title-md rounded-control text-stage-accent', stageFocus)}
             >
-              {/* translateX, not width: transform-only, and the rounded end keeps its shape. */}
-              <span
-                className="absolute inset-0 rounded-pill bg-stage-accent transition-transform duration-1000 ease-linear motion-reduce:transition-none"
-                style={{ transform: `translateX(${(value - 1) * 100}%)` }}
-              />
-            </span>
+              Try again
+            </button>
           )}
         </div>
         {text}
@@ -96,47 +89,8 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, vide
     )
   }
 
-  if (variant === 'grid') return <MediaCard title={title} detail={meta} kind={kind} posterSrc={src} videoSrc={videoSrc}
+  return <MediaCard title={title} detail={meta} kind={kind} posterSrc={src} videoSrc={videoSrc}
     mediaKey={id} selected={state === 'selected'} aspectRatio={1} onOpen={onOpen} download={download} paused={paused} className={className} />
-
-  const Icon = KIND_ICON[kind]
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      data-media-key={id}
-      className={cn('a47-press flex w-full flex-col gap-2 rounded-card text-left', stageFocus, className)}
-    >
-      <span
-        className={cn(
-          'relative block aspect-square w-full overflow-hidden rounded-card bg-stage-card',
-          state === 'selected' &&
-            "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border-2 after:border-stage-accent after:content-['']",
-        )}
-      >
-        {src ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={src} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
-        ) : videoSrc ? (
-          // #t=0.1 asks for the first frame; muted + no autoplay, and hidden from AT (the button names it).
-          <video
-            src={`${videoSrc}#t=0.1`}
-            muted
-            playsInline
-            preload="metadata"
-            aria-hidden="true"
-            tabIndex={-1}
-            className="pointer-events-none absolute inset-0 size-full object-cover"
-          />
-        ) : (
-          <span className="absolute inset-0 flex items-center justify-center text-stage-muted">
-            <Icon aria-hidden="true" className="size-6" strokeWidth={1.75} />
-          </span>
-        )}
-      </span>
-      {text}
-    </button>
-  )
 }
 
 /**
