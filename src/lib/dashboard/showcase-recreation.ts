@@ -267,7 +267,7 @@ async function portraitAssetUrl(service: SupabaseClient, row: WorkRow, uploadUrl
 }
 
 async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: string | null): Promise<void> {
-  const prompt = showcaseVideoPrompt(row.prompt, posterUrl !== null)
+  const prompt = showcaseVideoPrompt(row.prompt, posterUrl !== null, row.settings.referenceElementNames)
   const taskId = await submitSeedance2Job(SEEDANCE_MODEL_ID, prompt, {
     ratio: seedanceRatio(row),
     duration: showcaseVideoDuration(row.settings.prefillDuration),

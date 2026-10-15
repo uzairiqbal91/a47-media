@@ -16,6 +16,8 @@ import {
   showcaseStorageObjectPath,
   showcaseVideoDuration,
   showcaseVideoPrompt,
+  fitShowcasePrompt,
+  rewriteShowcaseReferences,
   suggestShowcaseTitle,
   toShowcaseDraft,
   calculateShowcaseCreditCost,
@@ -168,6 +170,39 @@ describe('showcase intake', () => {
       .toBe('Dancer Motion Transfer')
     expect(suggestShowcaseTitle('.', null, 'genjutsu-motion-transfer'))
       .toBe('Motion Transfer')
+  })
+
+  it('keeps number settings and a leading article out of titles (ENG-1299)', () => {
+    expect(suggestShowcaseTitle('Create a 30-second first-person POV video: On a rainy evening'))
+      .toBe('First-person Pov Rainy')
+    expect(suggestShowcaseTitle('Prompt:\nLocation: Authentic hillside residential neighborhood in Busan'))
+      .toBe('Authentic Hillside Residential')
+  })
+
+  it('rewrites Higgsfield references to the assets we send (ENG-1299)', () => {
+    const prompt = 'The woman in @image_1 sits in a scene similar to @image_2. <<<image_1>>> again, moves like @Video1.'
+    expect(rewriteShowcaseReferences(prompt, true))
+      .toBe('The woman in @Image1 sits in a scene similar to @Image1. @Image1 again, moves like.')
+    expect(rewriteShowcaseReferences(prompt, false))
+      .toBe('The woman in sits in a scene similar to. again, moves like.')
+    const id = '5cbfc1ae-3348-41f4-8153-30d5543ef018'
+    expect(rewriteShowcaseReferences(`<<<${id}>>> eats with <<<${id.replace('5', '6')}>>>`, true, { [id]: 'girl' }))
+      .toBe('girl eats with')
+    const draft = toShowcaseDraft(video({ params: { prompt: `<<<${id}>>> runs`, duration: 8, reference_elements: [{ id, name: 'girl' }] } }))
+    expect(draft?.settings.referenceElementNames).toEqual({ [id]: 'girl' })
+  })
+
+  it('fits a long prompt by cutting the middle so the ending survives (ENG-1299)', () => {
+    const long = `Opening scene. ${'Middle detail. '.repeat(600)}No subtitles, no logo, no watermark.`
+    const fitted = fitShowcasePrompt(long, 5000)
+    expect(fitted.length).toBeLessThanOrEqual(5000)
+    expect(fitted.startsWith('Opening scene.')).toBe(true)
+    expect(fitted.endsWith('No subtitles, no logo, no watermark.')).toBe(true)
+    expect(fitShowcasePrompt('short', 5000)).toBe('short')
+    const sent = showcaseVideoPrompt(long)
+    expect(sent.length).toBeLessThanOrEqual(5000)
+    expect(sent).toMatch(/^The person on screen must match/)
+    expect(sent.endsWith('no watermark.')).toBe(true)
   })
 
   it('calculates credit costs for showcase re-runs accurately', () => {
