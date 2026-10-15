@@ -263,4 +263,44 @@ describe('AudioStudio · Creator New Direction', () => {
     expect(within(dialog).queryByText('2 of 2')).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
   })
+
+  it('opens an audio inspiration in the shared template preview, like Video and Image templates', async () => {
+    const item = inspirationCatalog.find((entry) => entry.type === 'audio')
+    if (!item || item.type !== 'audio') throw new Error('Missing audio inspiration fixture')
+    renderStudio()
+    const stage = await screen.findByRole('region', { name: 'Sound scene media panel' })
+    await userEvent.click(within(stage).getByRole('button', { name: `Explore ${item.title}` }))
+
+    const dialog = await screen.findByRole('dialog', { name: item.title })
+    expect(within(dialog).getByText('Audio template')).toBeInTheDocument()
+    expect(within(dialog).getByRole('group', { name: 'Audio viewer' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: `Play ${item.title}` })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Copy prompt' })).toBeInTheDocument()
+    expect(within(dialog).getByTitle(`Length: ${item.durationSeconds} s`)).toBeInTheDocument()
+    for (const reference of item.references) {
+      expect(within(dialog).getByTitle(`Reference: ${reference.label}`)).toBeInTheDocument()
+    }
+    expect(within(dialog).getByRole('button', { name: 'Use template' })).toBeInTheDocument()
+    expect(within(dialog).getByText('It fills the studio. You review, then Generate.')).toBeInTheDocument()
+    // The old white "Inspiration" card is gone in the new look.
+    expect(within(dialog).queryByRole('button', { name: 'Create audio' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Start from scratch' })).not.toBeInTheDocument()
+  })
+
+  it('fills the sound scene editor from Use template without generating', async () => {
+    const item = inspirationCatalog.find((entry) => entry.type === 'audio')
+    if (!item || item.type !== 'audio') throw new Error('Missing audio inspiration fixture')
+    const fetcher = vi.fn()
+    vi.stubGlobal('fetch', fetcher)
+    renderStudio()
+    const stage = await screen.findByRole('region', { name: 'Sound scene media panel' })
+    await userEvent.click(within(stage).getByRole('button', { name: `Explore ${item.title}` }))
+    await userEvent.click(within(await screen.findByRole('dialog', { name: item.title })).getByRole('button', { name: 'Use template' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const firstText = item.promptParts.find((part) => part.type === 'text')
+    expect(screen.getByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent(firstText && firstText.type === 'text' ? firstText.text.slice(0, 40) : '')
+    expect(fetcher).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
 })

@@ -21,17 +21,20 @@ import { cn } from '@/lib/utils'
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
 
-export function SoundCard({ title, coverSrc, onOpen, openLabel, className }: {
+export function SoundCard({ title, coverSrc, onOpen, openLabel, templateId, className }: {
   title: string
   coverSrc: string
   onOpen: () => void
   /** Today's label is "Explore {title}"; kept so the old tests' names still match. */
   openLabel?: string
+  /** The template preview returns focus here when it closes (data-template-id). */
+  templateId?: string
   className?: string
 }) {
   return (
     <button
       type="button"
+      data-template-id={templateId}
       aria-label={openLabel ?? `Explore ${title}`}
       onClick={onOpen}
       className={cn('a47-press flex w-full flex-col gap-2 rounded-card text-left', stageFocus, className)}

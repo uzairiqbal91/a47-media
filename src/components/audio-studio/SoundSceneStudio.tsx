@@ -15,6 +15,7 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { InspirationVariationSheet, type InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
+import { AudioTemplatePreview, soundSceneVariation } from '@/components/audio-studio/AudioTemplatePreview'
 import { inspirationCatalog, type AudioInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -417,7 +418,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     const previewItems = sortAudioCreations(mediaItems, resultSort)
       .filter(item => resultView === 'grid' || item.status !== 'failed' || item.id === openSceneId)
     const starterSounds = audioInspirations.slice(0, 3)
-    const soundCards = (items: AudioInspirationItem[]) => items.map(item => <SoundCard key={item.id} title={item.title} coverSrc={item.posterSrc} onOpen={() => setSelectedInspiration(item)} />)
+    const soundCards = (items: AudioInspirationItem[]) => items.map(item => <SoundCard key={item.id} templateId={item.id} title={item.title} coverSrc={item.posterSrc} onOpen={() => setSelectedInspiration(item)} />)
     const stage = sceneGallery(<Tabs value={stageTab} onValueChange={value => setLibraryTab(value === 'templates' ? 'inspirations' : 'creations')} className="flex min-h-0 flex-1 flex-col">
       <StageHeader tab={stageTab} count={generations.filter(scene => scene.status !== 'failed').length} noun="sound scene" templatesLabel="Inspirations"
         sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
@@ -453,7 +454,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     return <>
       <StudioShell responsive panelLabel="Sound scene creation controls" stageLabel="Sound scene media panel" panel={panel} stage={stage} />
       <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
-      <InspirationVariationSheet item={selectedInspiration} open={selectedInspiration !== null} onOpenChange={open => { if (!open) setSelectedInspiration(null) }} onCreate={useInspiration} onStartFromScratch={startFromScratch} />
+      <AudioTemplatePreview template={selectedInspiration} onClose={() => setSelectedInspiration(null)} onUse={item => useInspiration(soundSceneVariation(item))} />
     </>
   }
 
