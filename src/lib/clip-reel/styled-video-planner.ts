@@ -40,7 +40,7 @@ import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
-import { findCleanArea } from './styled-clean-area'
+import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
 import { sourceKindOf } from '@/lib/content/official-account'
 import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
@@ -619,9 +619,11 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     height,
     hasAudio: true,
     window: { startSeconds: watched.window.startSeconds, endSeconds: watched.window.endSeconds },
-    clean: { x: clean.clean.x / width, y: clean.clean.y / height, width: clean.clean.width / width, height: clean.clean.height / height },
+    clean: share(clean.clean, width, height),
     focus: { x: clean.focus.x / width, y: clean.focus.y / height },
     croppedAround: clean.clutter,
+    content: share(clean.content, width, height),
+    ...(clean.patches.length ? { patches: clean.patches.map((r) => share(r, width, height)) } : {}),
     shows: String((watched.analysis as { story_point?: unknown }).story_point ?? '').slice(0, 200),
     fitScore: watched.fitScore,
     sourceKind: operatorChose ? 'news' : sourceKindOf(watched.video.account, story),
@@ -634,6 +636,20 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
 }
 
 const withCleanEnds = (cleanEnds: number[] | undefined) => (cleanEnds ? { cleanEnds } : {})
+/** A slide's own framing on its clip (fractions); none: the clip keeps the one it has. PURE. */
+function framingOf(area: CleanArea | null, width: number, height: number): Partial<StyledClip> {
+  if (!area) return {}
+  return {
+    clean: share(area.clean, width, height),
+    focus: { x: area.focus.x / width, y: area.focus.y / height },
+    croppedAround: area.clutter,
+    content: share(area.content, width, height),
+    patches: area.patches.length ? area.patches.map((r) => share(r, width, height)) : undefined,
+  }
+}
+
+/** A rectangle in source pixels as fractions of the frame. PURE. */
+const share = (r: { x: number; y: number; width: number; height: number }, width: number, height: number) => ({ x: r.x / width, y: r.y / height, width: r.width / width, height: r.height / height })
 
 export async function huntStyledClips(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claim(service, reelId)
@@ -708,7 +724,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         taken.add(pick.postUrl)
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)
-        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, ...(pastedPick ? { keepGraphics: true } : {}) })
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, account: watched.video.account })
         const clip = asClip(watched, clean, page.story, pastedPick)
         fresh.push(clip)
         swapped.add(index)
@@ -773,7 +789,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         if (!watched) continue
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)
-        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, ...(operatorChose ? { keepGraphics: true } : {}) })
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, account: watched.video.account })
         const clip = asClip(watched, clean, page.story, operatorChose)
         chosen.push(clip)
         fresh.push(clip)
@@ -889,6 +905,13 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
 
 /** ENG-1297 — a storyboard needs this much of a slot: one look at the whole video, maybe asked again. */
 const STORYBOARD_NEEDS_MS = 160_000
+/**
+ * ENG-1322 — framing the slides (three frames and one short vision call each, in parallel): needs this
+ * much left in the slot, the call itself capped so the finish after it still fits (review of #1723: a
+ * storyboard re-ask leaves ~30–70 s, and a 75 s floor skipped every slide).
+ */
+const SLIDE_FRAMING_NEEDS_MS = 40_000
+const SLIDE_FRAMING_CALL_MS = 20_000
 
 /**
  * ENG-1297 — the hunt of a one-video carousel. Slot 1 watches the operator's video (their clip:
@@ -921,9 +944,9 @@ async function huntMoments(p: {
     const seconds = watched.probed.durationSeconds
     const workDir = await mkdtemp(join(tmpdir(), `styled-moments-${row.id.slice(0, 8)}-`))
     ctx.workDirs.push(workDir)
-    // Where the picture is clean, looked at across the whole video (every slide is a different part of it).
-    const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: { startSeconds: 0, endSeconds: seconds }, costRefs, keepGraphics: true })
-    const base = asClip(watched, clean, undefined, true)
+    // ENG-1322 — framed per slide once the moments are picked (one framing for the whole video cut the
+    // Videoclaw prompt box off all 7 slides, staging 15 Oct): the whole frame until then.
+    const base = asClip(watched, wholeFrame(watched.probed.width, watched.probed.height), undefined, true)
     fresh.push(base)
     const subtitles = ((watched.analysis as { subtitles?: TimedBand[] }).subtitles ?? []).map((band) => ({ from_seconds: band.from_seconds ?? null, to_seconds: band.to_seconds ?? null }))
     request = { ...request, moments: { ...m, base, subtitles, seconds } }
@@ -968,6 +991,19 @@ async function huntMoments(p: {
   })
   if ('failed' in picked) return failStyled(service, row, `The video could not be cut into slides: ${picked.failed}.`, costRefs, request)
   const { ownSubtitles: _whole, ...clip } = base
+  // ENG-1322 (Andre, 15 Oct) — each slide framed for what is on screen in its own moment, in parallel;
+  // no time left: the whole frame (when unsure, nothing is cut).
+  const videoPath = local.path
+  const framed = await Promise.all(picked.moments.map(async (moment, i): Promise<CleanArea | null> => {
+    if (timeLeft() < SLIDE_FRAMING_NEEDS_MS) return null
+    const callMs = Math.min(SLIDE_FRAMING_CALL_MS, timeLeft() - 25_000)
+    const slideDir = await mkdtemp(join(tmpdir(), `styled-frame-${row.id.slice(0, 8)}-${i}-`))
+    ctx.workDirs.push(slideDir)
+    return findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath, workDir: slideDir, width: base.width, height: base.height, window: { startSeconds: moment.startSeconds, endSeconds: moment.endSeconds }, costRefs, account: base.account, timeoutMs: callMs, retries: 0 }).catch(() => null)
+  }))
+  const unframed = framed.filter((f) => !f?.checked).length
+  // Unframed slides show the whole picture on a blurred copy: nothing is cut, but nothing is cleaned either.
+  if (unframed) console.warn('[styled-moments] slides not framed; shown whole', { reelId: row.id, unframed, of: framed.length, timeLeftMs: timeLeft() })
   const template = request.plan.pages[0]
   const pages: StyledPage[] = picked.moments.map((moment, i) => {
     const window = { startSeconds: moment.startSeconds, endSeconds: moment.endSeconds }
@@ -979,7 +1015,7 @@ async function huntMoments(p: {
       body: moment.body,
       clipMoment: moment.shows,
       // Their own subtitles in this moment: ours stay off this slide (ENG-1294).
-      clip: { ...clip, window, shows: moment.shows, ...(hasOwnSubtitles({ subtitles: moments.subtitles }, window) ? { ownSubtitles: true } : {}) },
+      clip: { ...clip, ...framingOf(framed[i], base.width, base.height), window, shows: moment.shows, ...(hasOwnSubtitles({ subtitles: moments.subtitles }, window) ? { ownSubtitles: true } : {}) },
       moreClips: [],
       alternates: [],
       useClipOfPage: undefined,

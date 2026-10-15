@@ -59,6 +59,82 @@ export interface KitClipSegment {
   endSeconds: number
   crop: SourceRect
   hasAudio: boolean
+  /**
+   * ENG-1322 — 'fill' (the default): the crop fills the box. 'blur': the crop is shown whole, fitted
+   * inside the box, over a blurred, zoomed copy of itself (Andre, 15 Oct: never cut what matters).
+   */
+  fit?: 'fill' | 'blur'
+  /** ENG-1322 — clutter blurred where it is, in source pixels. */
+  patches?: SourceRect[]
+}
+
+/** How much of what matters a crop may lose at an edge before the whole picture is shown instead. */
+const CONTENT_SLACK = 0.03
+
+/** Does the crop hold the content, give or take a sliver at its edges? PURE. */
+export function holdsContent(crop: SourceRect, content: SourceRect): boolean {
+  const sx = content.width * CONTENT_SLACK
+  const sy = content.height * CONTENT_SLACK
+  return crop.x <= content.x + sx && crop.y <= content.y + sy
+    && crop.x + crop.width >= content.x + content.width - sx && crop.y + crop.height >= content.y + content.height - sy
+}
+
+/** An even-sided rectangle on even pixels inside it (what the encoder needs). PURE. */
+function evenRect(r: SourceRect): SourceRect {
+  const x = Math.ceil(r.x / 2) * 2
+  const y = Math.ceil(r.y / 2) * 2
+  return { x, y, width: Math.max(2, Math.floor((r.x + r.width - x) / 2) * 2), height: Math.max(2, Math.floor((r.y + r.height - y) / 2) * 2) }
+}
+
+/**
+ * ENG-1322 (Andre, 15 Oct) — how a clip goes into its box: the box-shaped crop when it holds
+ * everything that matters; otherwise the whole clean area, fitted, over a blurred copy of itself.
+ * Clutter inside what matters is blurred where it is. A clip with no content known fills, as before. PURE.
+ */
+export function framingForBox(
+  clip: { clean: SourceRect; focus: { x: number; y: number }; content?: SourceRect; patches?: readonly SourceRect[] },
+  box: { width: number; height: number },
+): Pick<KitClipSegment, 'crop' | 'fit' | 'patches'> {
+  const patches = (clip.patches ?? []).map(evenRect).filter((r) => r.width >= 2 && r.height >= 2)
+  const withPatches = patches.length ? { patches } : {}
+  const crop = cropForBox(clip.clean, clip.focus, box)
+  if (!clip.content || holdsContent(crop, clip.content)) return { crop, fit: 'fill', ...withPatches }
+  // Centred on what matters rather than on the subject, the crop may still hold all of it.
+  const c = clip.content
+  const centred = cropForBox(clip.clean, { x: c.x + c.width / 2, y: c.y + c.height / 2 }, box)
+  if (holdsContent(centred, c)) return { crop: centred, fit: 'fill', ...withPatches }
+  return { crop: evenRect(clip.clean), fit: 'blur', ...withPatches }
+}
+
+/**
+ * One clip's picture filter, from its input to `[v<i>]`: blurred patches, then the crop, then either
+ * filling the box or fitted over a blurred copy of itself. PURE.
+ */
+export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches'>, i: number, box: { width: number; height: number }): string[] {
+  const steps: string[] = []
+  let from = `[${i}:v]`
+  for (const [k, p] of (s.patches ?? []).entries()) {
+    // A soft patch: that rectangle blurred and laid back where it was.
+    const blur = Math.max(4, Math.round(Math.min(p.width, p.height) / 4))
+    steps.push(`${from}split[s${i}p${k}a][s${i}p${k}b]`)
+    steps.push(`[s${i}p${k}b]crop=${p.width}:${p.height}:${p.x}:${p.y},gblur=sigma=${blur}[s${i}p${k}c]`)
+    steps.push(`[s${i}p${k}a][s${i}p${k}c]overlay=${p.x}:${p.y}[s${i}p${k}]`)
+    from = `[s${i}p${k}]`
+  }
+  const c = s.crop
+  const tail = `setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
+  if (s.fit !== 'blur') {
+    steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
+    return steps
+  }
+  // The ground: the same picture filling the box, shrunk, blurred and dimmed a little, then the picture whole on top.
+  const smallW = Math.max(2, Math.round(box.width / 8) * 2)
+  const smallH = Math.max(2, Math.round(box.height / 8) * 2)
+  steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},setsar=1,split[s${i}f][s${i}g]`)
+  steps.push(`[s${i}g]scale=${box.width}:${box.height}:force_original_aspect_ratio=increase,crop=${box.width}:${box.height},scale=${smallW}:${smallH},gblur=sigma=6,eq=brightness=-0.06,scale=${box.width}:${box.height}[s${i}bg]`)
+  steps.push(`[s${i}f]scale=${box.width}:${box.height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos[s${i}fg]`)
+  steps.push(`[s${i}bg][s${i}fg]overlay=(W-w)/2:(H-h)/2,${tail}`)
+  return steps
 }
 
 export interface KitVideoArgsParams {
@@ -87,8 +163,7 @@ export function buildKitVideoArgs(params: KitVideoArgsParams): string[] {
   const steps: string[] = []
   segments.forEach((s, i) => {
     inputs.push('-ss', s.startSeconds.toFixed(3), '-t', (s.endSeconds - s.startSeconds).toFixed(3), '-i', s.path)
-    const c = s.crop
-    steps.push(`[${i}:v]crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`)
+    steps.push(...segmentVideoFilter(s, i, box))
   })
   let next = segments.length
   segments.forEach((s, i) => {

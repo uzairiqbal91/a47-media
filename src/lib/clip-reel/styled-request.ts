@@ -48,6 +48,10 @@ export const styledClipSchema = z.object({
   focus: z.object({ x: fraction, y: fraction }),
   /** What was cropped around ("timing tower, left"), for the plan card. */
   croppedAround: z.array(z.string()).default([]),
+  /** ENG-1322 — everything that matters in the picture (fractions): never cut; absent on older plans. */
+  content: rectSchema.optional(),
+  /** ENG-1322 — clutter inside what matters, blurred where it is (fractions). */
+  patches: z.array(rectSchema).max(8).optional(),
   /** What the clip shows, in one line, for the plan card. */
   shows: z.string().default(''),
   fitScore: z.number().default(0),

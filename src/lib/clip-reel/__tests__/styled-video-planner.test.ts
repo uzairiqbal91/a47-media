@@ -64,13 +64,20 @@ describe('checks', () => {
     expect(sourceKindOf('@DigitalTrends', 'Apple sets October 13 launch')).toBe('news') // staging, 13 Oct: flagged a fan upload
   })
 
-  it('reads a clean area as source pixels and refuses nonsense', () => {
-    const area = cleanAreaFromReply({ clean: { left: 0.17, top: 0.05, right: 1, bottom: 0.86 }, subject: { x: 0.05, y: 0.5 }, clutter: ['timing tower, left'] }, 1920, 1080)!
-    expect(area.clean.x).toBe(326)
-    expect(area.focus.x).toBeGreaterThanOrEqual(area.clean.x) // subject pulled inside the clean part
-    expect(cleanAreaFromReply({ clean: { left: 0.6, top: 0, right: 0.5, bottom: 1 }, subject: { x: 0.5, y: 0.5 } }, 1920, 1080)).toBeNull()
-    expect(cleanAreaFromReply({ clean: { left: 0, top: 0, right: 0.3, bottom: 0.3 }, subject: { x: 0.1, y: 0.1 } }, 1920, 1080)).toBeNull()
-    expect(wholeFrame(1080, 1920).checked).toBe(false)
+  it('ENG-1322 — reads what matters and the clutter as source pixels; refuses nonsense', () => {
+    // A timing tower down the left is another channel's mark here: cut off, the content kept whole.
+    const area = cleanAreaFromReply({ content: { left: 0.2, top: 0.05, right: 1, bottom: 0.95 }, subject: { x: 0.05, y: 0.5 }, clutter: [{ kind: 'outlet_logo', what: 'timing tower', left: 0, top: 0.1, right: 0.17, bottom: 0.9 }] }, 1920, 1080)!
+    expect(area.clean.x).toBe(346) // 0.17 + 1% margin
+    expect(area.content).toMatchObject({ x: 384, y: 54 })
+    expect(area.focus.x).toBeGreaterThanOrEqual(area.clean.x) // subject pulled inside what may be shown
+    expect(area.clutter).toEqual(['timing tower'])
+    expect(area.patches).toEqual([])
+    expect(cleanAreaFromReply({ content: { left: 0.6, top: 0, right: 0.5, bottom: 1 }, subject: { x: 0.5, y: 0.5 } }, 1920, 1080)).toBeNull()
+    // An unknown kind of "clutter" is not clutter (when unsure, keep it).
+    expect(cleanAreaFromReply({ content: { left: 0, top: 0, right: 1, bottom: 1 }, subject: { x: 0.5, y: 0.5 }, clutter: [{ kind: 'graphic', what: 'name banner', left: 0, top: 0.7, right: 0.5, bottom: 0.9 }] }, 1920, 1080)!.clean).toEqual({ x: 0, y: 0, width: 1920, height: 1080 })
+    const whole = wholeFrame(1080, 1920)
+    expect(whole.checked).toBe(false)
+    expect(whole.content).toEqual(whole.clean) // unsure: everything matters
   })
 })
 
@@ -152,13 +159,38 @@ describe('V11 — learning the operator\'s reference link', () => {
   })
 })
 
-describe('ENG-1294 — the clean-area check keeps a pasted clip\'s graphics', () => {
-  it('asked only for a pasted clip; other outlets\' logos are still cropped around', async () => {
+describe('ENG-1322 — the framing check: only real clutter, never the poster\'s own marks', () => {
+  it('names the poster; clutter is only another outlet\'s logo, a platform watermark or a reposter\'s captions', async () => {
     const { cleanAreaPrompt } = await import('../styled-clean-area')
-    expect(cleanAreaPrompt()).not.toMatch(/NOT cropped around either/)
-    const kept = cleanAreaPrompt({ keepGraphics: true })
-    expect(kept).toMatch(/NOT cropped around either: name banners/)
-    expect(kept).toMatch(/only another outlet's or channel's logo or watermark is cropped around/)
+    const prompt = cleanAreaPrompt({ account: '@a16z' })
+    expect(prompt).toMatch(/posted by @a16z/)
+    expect(prompt).toMatch(/NOT @a16z's own logo or handle/)
+    expect(prompt).toMatch(/chat or prompt boxes/)
+    expect(prompt).toMatch(/When unsure, it is not clutter/)
+    expect(prompt).not.toMatch(/name banner \(lower third\), a news ticker/)
+  })
+
+  it('crops off clutter outside what matters, blurs clutter inside it, never below the smallest share', async () => {
+    const { frameAroundClutter } = await import('../styled-clean-area')
+    const content = { x: 400, y: 100, width: 1100, height: 880 }
+    // A watermark in the bottom-right corner, right of the content: cut from the right.
+    expect(frameAroundClutter(content, [{ x: 1600, y: 950, width: 300, height: 100 }], 1920, 1080)).toEqual({ clean: { x: 0, y: 0, width: 1600, height: 1080 }, patches: [] })
+    // A logo over the content: blurred where it is, nothing cut.
+    const over = { x: 900, y: 500, width: 200, height: 100 }
+    expect(frameAroundClutter(content, [over], 1920, 1080)).toEqual({ clean: { x: 0, y: 0, width: 1920, height: 1080 }, patches: [over] })
+    // Cutting would keep under 30% of the frame: blurred instead.
+    // A small logo that cannot be cut off without going under 30% is blurred...
+    expect(frameAroundClutter({ x: 100, y: 0, width: 1700, height: 1080 }, [{ x: 0, y: 0, width: 80, height: 80 }, { x: 1840, y: 1000, width: 80, height: 80 }], 1920, 1080).clean.width).toBeGreaterThan(1700)
+    // ...but a big piece over what matters is left in, never a blurred slab (review of #1723).
+    expect(frameAroundClutter(content, [{ x: 400, y: 300, width: 1100, height: 600 }], 1920, 1080)).toEqual({ clean: { x: 0, y: 0, width: 1920, height: 1080 }, patches: [] })
+  })
+
+  it('an edge a hair past the frame is the frame\'s edge; a piece left in is not named on the card', async () => {
+    const { cleanAreaFromReply } = await import('../styled-clean-area')
+    const area = cleanAreaFromReply({ content: { left: 0, top: 0, right: 0.8, bottom: 1 }, subject: { x: 0.4, y: 0.5 }, clutter: [{ kind: 'watermark', what: 'TikTok watermark', left: 0.85, top: 0.9, right: 1.01, bottom: 1.02 }, { kind: 'captions', what: 'meme caption', left: 0.1, top: 0.2, right: 0.75, bottom: 0.8 }] }, 1920, 1080)!
+    expect(area.clean.width).toBeLessThan(1920) // the watermark was cut off, not lost
+    expect(area.clutter).toEqual(['TikTok watermark'])
+    expect(area.patches).toEqual([])
   })
 })
 

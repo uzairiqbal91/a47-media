@@ -91,6 +91,9 @@ type Deps = {
   now?: Date
 }
 
+/** A rectangle given as fractions of the frame, in its pixels. PURE. */
+const pixels = (r: { x: number; y: number; width: number; height: number }, width: number, height: number) => ({ x: r.x * width, y: r.y * height, width: r.width * width, height: r.height * height })
+
 export type PlanDecision = { ok: true; message: string } | { ok: false; status: number; error: string }
 
 // ── Approve / reject (a person) ────────────────────────────────────────────────────────────────
@@ -499,6 +502,8 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       ...window,
       clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
       focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
+      ...(clip.content ? { content: pixels(clip.content, clip.width, clip.height) } : {}),
+      ...(clip.patches?.length ? { patches: clip.patches.map((r) => pixels(r, clip.width, clip.height)) } : {}),
       hasAudio: clip.hasAudio,
       ...(clip.ownSubtitles ? { ownSubtitles: true } : {}),
     })
