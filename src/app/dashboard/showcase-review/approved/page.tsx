@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { loadApprovedShowcasePosts } from '@/lib/dashboard/showcase-intake-store'
 import { canOpenShowcaseReview, SHOWCASE_REVIEW_HREF } from '@/lib/dashboard/showcase-reviewers'
+import { showcaseCreateDuration } from '@/lib/dashboard/showcase-intake'
 import { openShowcaseCanvas, takeDownShowcasePost, unpublishToQueueAction } from '../actions'
 import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainDialog'
 import { ShowcaseTitleEditor } from '@/components/dashboard/ShowcaseTitleEditor'
@@ -61,7 +62,7 @@ export default async function ApprovedShowcasePage() {
                       referenceImageUrl={post.referenceImageUrl}
                       sourceVideoUrl={post.sourceVideoUrl || post.reviewVideoUrl}
                       currentResolution={post.resolution}
-                      currentDuration={post.duration}
+                      currentDuration={showcaseCreateDuration({ duration: post.duration }, post.modelKey)}
                       currentAspectRatio={post.aspectRatio}
                       buttonText="Run Again"
                     />

@@ -54,9 +54,10 @@ export function ShowcaseRunAgainDialog({
 
   const { balance, refresh: refreshCredits } = useCreditBalance()
 
+  const seedanceFinal = !modelKey?.includes('genjutsu')
   const cost1080 = calculateShowcaseCreditCost(modelKey, currentDuration, '1080p')
   const cost720 = calculateShowcaseCreditCost(modelKey, currentDuration, '720p')
-  const cost = resolution === '1080p' ? cost1080 : cost720
+  const cost = seedanceFinal || resolution === '1080p' ? cost1080 : cost720
   const hasEnoughCredits = balance !== null ? balance >= cost : true
 
   const handleRun = () => {
@@ -210,36 +211,43 @@ export function ShowcaseRunAgainDialog({
                 Cost: <strong className="text-foreground">{cost} credits</strong>
               </span>
             </div>
-            <div className="mt-1.5 grid grid-cols-2 gap-2">
+            <div className={`mt-1.5 grid gap-2 ${seedanceFinal ? 'grid-cols-1' : 'grid-cols-2'}`}>
               <button
                 type="button"
                 onClick={() => setResolution('1080p')}
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border p-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                  resolution === '1080p'
+                  seedanceFinal || resolution === '1080p'
                     ? 'border-foreground bg-foreground text-background'
                     : 'border-border bg-card text-muted-foreground hover:text-foreground'
                 }`}
               >
                 <span className="font-semibold">1080p HD (Master Render)</span>
-                <span className={`text-[11px] font-mono ${resolution === '1080p' ? 'text-background/80' : 'text-muted-foreground'}`}>
+                <span className={`text-[11px] font-mono ${seedanceFinal || resolution === '1080p' ? 'text-background/80' : 'text-muted-foreground'}`}>
                   {cost1080} credits
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setResolution('720p')}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border p-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                  resolution === '720p'
-                    ? 'border-foreground bg-foreground text-background'
-                    : 'border-border bg-card text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <span className="font-semibold">720p (Fast Draft)</span>
-                <span className={`text-[11px] font-mono ${resolution === '720p' ? 'text-background/80' : 'text-muted-foreground'}`}>
-                  {cost720} credits
-                </span>
-              </button>
+              {seedanceFinal ? null : (
+                <button
+                  type="button"
+                  onClick={() => setResolution('720p')}
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border p-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                    resolution === '720p'
+                      ? 'border-foreground bg-foreground text-background'
+                      : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <span className="font-semibold">720p (Fast Draft)</span>
+                  <span className={`text-[11px] font-mono ${resolution === '720p' ? 'text-background/80' : 'text-muted-foreground'}`}>
+                    {cost720} credits
+                  </span>
+                </button>
+              )}
             </div>
+            {seedanceFinal ? (
+              <p className="mt-1.5 text-[11px] text-muted-foreground">
+                Seedance finishes at 1080p. The price is for {currentDuration ?? 5}s, the length this run makes.
+              </p>
+            ) : null}
             {!hasEnoughCredits && balance !== null ? (
               <p className="mt-1.5 text-[11px] text-destructive">
                 Insufficient credits: you have {balance.toLocaleString()} credits, but {cost} credits are required.
@@ -296,10 +304,10 @@ export function ShowcaseRunAgainDialog({
             {isPending ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Starting {resolution} Run…</span>
+                <span>Starting {seedanceFinal ? '1080p' : resolution} Run…</span>
               </>
             ) : (
-              <span>Start {resolution} Run ({cost} credits)</span>
+              <span>Start {seedanceFinal ? '1080p' : resolution} Run ({cost} credits)</span>
             )}
           </button>
         </DialogFooter>

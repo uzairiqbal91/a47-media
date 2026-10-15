@@ -1,6 +1,6 @@
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds } from '@/lib/ai/genjutsu-rules'
-import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
 /**
@@ -17,7 +17,8 @@ export const SHOWCASE_INTAKE_START_MS = Date.parse('2026-09-25T02:00:00.000Z')
 export const OWNED_SHOWCASE_POSTER = '/inspiration/posters/showcase-recipe.webp'
 const SEEDANCE_JOB = 'seedance_2_5'
 const SEEDANCE_MODEL = 'seedance-2-5'
-const SEEDANCE_DURATION = { min: 4, max: 15 }
+/** ENG-1296: Create's own Seedance 2.5 range (4–30s), so a 30s source is remade at 30s. */
+const SEEDANCE_DURATION = AI_VIDEO_MODELS[SEEDANCE_MODEL].options.duration
 const SEEDANCE_PROMPT_MAX = 5000
 export const SEEDANCE_RATIOS = new Set(['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'])
 /** Seedance 2.5 accepts at most nine pictures. */
@@ -68,6 +69,10 @@ export type ShowcaseDraft = {
     attachedVideoUrl?: string | null
     /** BytePlus keeps a Seedance draft on the account that made it. Set when the draft came from a library video. */
     draftAccount?: { taskId: string; index: number }
+    /** Seconds actually sent for the Seedance draft. Absent on rows made before ENG-1296. */
+    madeDuration?: number
+    /** Run Again paid for a new draft and the 1080p finish of that draft. */
+    rerunFinal?: boolean
   }
   reviewVideoUrl: string | null
   referenceImageUrl: string | null
@@ -326,6 +331,52 @@ export function showcaseVideoDuration(duration: number | null): number {
   return Math.min(SEEDANCE_DURATION.max, Math.max(SEEDANCE_DURATION.min, Math.round(duration)))
 }
 
+/**
+ * The length a showcase row is made at. Source length wins over the stored prefill, so rows
+ * imported under the old 15s cap still get their full length. Genjutsu follows its clip
+ * (whole seconds, at most 30), not the Seedance range.
+ */
+export function showcaseCreateDuration(
+  settings: { duration?: unknown; prefillDuration?: unknown } | null | undefined,
+  modelKey?: string | null,
+): number {
+  const source = number(settings?.duration) ?? number(settings?.prefillDuration)
+  if (modelKey && isGenjutsuModel(modelKey)) {
+    if (source === null) return 10
+    const billed = genjutsuBillableSeconds(source)
+    if (billed !== null) return billed
+    return Math.min(30, Math.max(1, Math.ceil(source)))
+  }
+  return showcaseVideoDuration(source)
+}
+
+/**
+ * What Run Again charges and which job it starts.
+ * Seedance promotes an existing draft only when that draft was made at this length.
+ * A shorter draft (the old 15s cap) is started over, because promoting it would
+ * charge the new length and deliver the old file. Seedance's finish is always 1080p.
+ * Genjutsu sends the source clip again, so 720p is a real choice.
+ */
+export function showcaseRerunPlan(input: {
+  modelKey: string | null | undefined
+  settings: { duration?: unknown; prefillDuration?: unknown; madeDuration?: unknown } | null | undefined
+  draftTaskId: string | null | undefined
+  requestedResolution: string | null | undefined
+}): { duration: number; resolution: '720p' | '1080p'; restartDraft: boolean } {
+  const duration = showcaseCreateDuration(input.settings, input.modelKey)
+  const genjutsu = Boolean(input.modelKey && isGenjutsuModel(input.modelKey))
+  if (genjutsu) {
+    return {
+      duration,
+      resolution: input.requestedResolution === '720p' ? '720p' : '1080p',
+      restartDraft: false,
+    }
+  }
+  const made = number(input.settings?.madeDuration) ?? number(input.settings?.prefillDuration)
+  const canPromote = Boolean(input.draftTaskId) && made === duration
+  return { duration, resolution: '1080p', restartDraft: !canPromote }
+}
+
 /** Source stills for the character sheet. Older rows only stored the first url. */
 export function showcaseReferenceUrls(
   referenceImageUrl: string | null,
@@ -480,7 +531,7 @@ export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number
   }
 
   const prefillOptions: Record<string, unknown> = {
-    duration: showcaseVideoDuration(row.settings.prefillDuration ?? row.settings.duration),
+    duration: showcaseCreateDuration(row.settings, row.model_key),
     ratio: row.settings.aspectRatio,
     generateAudio: row.settings.generateAudio,
   }
@@ -513,7 +564,7 @@ export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number
     assets: assets.length > 0 ? assets : undefined,
     videoPrefill: {
       model: row.model_key || 'seedance-2-5',
-      duration: showcaseVideoDuration(row.settings.prefillDuration ?? row.settings.duration),
+      duration: showcaseCreateDuration(row.settings, row.model_key),
       ratio: row.settings.aspectRatio,
       generateAudio: row.settings.generateAudio,
       options: prefillOptions,

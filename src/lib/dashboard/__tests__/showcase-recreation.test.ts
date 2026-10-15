@@ -71,7 +71,9 @@ import { advanceShowcaseRecreations, hasShowcaseRecreationWork, referencePhotoTy
 type Row = Record<string, unknown>
 
 function client(rows: Row[]) {
+  const rpc = vi.fn().mockResolvedValue({ error: null })
   return {
+    rpc,
     from() {
       const filters: Array<(row: Row) => boolean> = []
       let op: 'select' | 'update' = 'select'
@@ -185,6 +187,7 @@ describe('showcase recreation', () => {
       expect.objectContaining({
         draft: true,
         resolution: '480p',
+        duration: 9,
         watermark: false,
         references: [{ type: 'image', role: 'reference_image', url: 'https://cdn.example/our-still.png' }],
       }),
@@ -194,6 +197,7 @@ describe('showcase recreation', () => {
     expect(stored.byteplus_task_id).toBe('draft-task-1')
     expect(stored.draft_task_id).toBe('draft-task-1')
     expect(stored.owned_video_url).toBeNull()
+    expect((stored.settings as { madeDuration?: number }).madeDuration).toBe(9)
   })
 
   it('retries a real-person block once through a virtual portrait', async () => {
@@ -434,6 +438,56 @@ describe('showcase recreation', () => {
   it('does not treat a held file without a logo as work', async () => {
     const stored = row({ status: 'held', final_video_url: 'https://cdn.example/final.mp4' })
     await expect(hasShowcaseRecreationWork(client([stored]) as never)).resolves.toBe(false)
+  })
+
+  it('refunds a charged rerun once when the render fails', async () => {
+    pollSeedanceJob.mockResolvedValue({ status: 'failed', errorMessage: 'nope' })
+    const stored = row({
+      status: 'finalizing',
+      byteplus_task_id: 'task-1',
+      draft_task_id: 'draft-1',
+      settings: {
+        aspectRatio: '16:9',
+        prefillDuration: 30,
+        generateAudio: true,
+        creditCost: 5539,
+        usageChargeRef: 'dd:abc',
+      },
+    })
+    const db = client([stored])
+    await advanceShowcaseRecreations(db as never)
+    expect(stored.status).toBe('failed')
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+    expect(db.rpc).toHaveBeenCalledWith('refund_credits', expect.objectContaining({
+      p_amount: 5539,
+      p_usage_ref: 'dd:abc',
+      p_publisher_id: 'user-1',
+    }))
+    await advanceShowcaseRecreations(db as never)
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+  })
+
+  it('continues a paid remake from the new draft into the 1080p finish', async () => {
+    pollSeedanceJob.mockResolvedValue({ status: 'succeeded', videoUrl: 'https://vendor.example/draft.mp4' })
+    const stored = row({
+      status: 'generating',
+      byteplus_task_id: 'draft-task-1',
+      draft_task_id: 'draft-task-1',
+      settings: {
+        aspectRatio: '9:16',
+        duration: 30,
+        prefillDuration: 15,
+        madeDuration: 30,
+        generateAudio: true,
+        rerunFinal: true,
+        creditCost: 5539,
+      },
+    })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(stored.status).toBe('finalizing')
+    expect(stored.byteplus_task_id).toBeNull()
+    expect(stored.draft_task_id).toBe('draft-task-1')
+    expect((stored.settings as { rerunFinal?: boolean }).rerunFinal).toBe(false)
   })
 })
 

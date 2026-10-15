@@ -4,7 +4,7 @@ import { Loader2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/server'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 import { loadStaffShowcaseQueue } from '@/lib/dashboard/showcase-intake-store'
-import { showcaseCardResolution, showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
+import { showcaseCardResolution, showcaseCreateDuration, showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
 import { loadStaffCompletedGenerations } from '@/lib/dashboard/showcase-manual-promote'
 import { ShowcaseReviewTabsContainer } from '@/components/dashboard/ShowcaseReviewTabsContainer'
 import { ShowcaseDecisionButtons } from '@/components/dashboard/ShowcaseDecisionButtons'
@@ -14,8 +14,8 @@ import { openShowcaseCanvas } from './actions'
 
 function reviewLength(row: Awaited<ReturnType<typeof loadStaffShowcaseQueue>>[number]): string {
   const source = row.settings.duration
-  const create = row.settings.prefillDuration
-  if (row.runnable && typeof create === 'number') {
+  if (row.runnable && typeof row.settings.prefillDuration === 'number') {
+    const create = showcaseCreateDuration(row.settings, row.model_key)
     return source !== null && source !== create
       ? `Create uses ${create}s (source ${source}s)`
       : `Create uses ${create}s`
@@ -261,7 +261,7 @@ export default async function ShowcaseReviewPage() {
                             referenceImageUrl={row.reference_image_url || sources[0] || (sheetReady ? row.owned_poster_path : null)}
                             sourceVideoUrl={row.settings?.sourceVideoUrl || row.settings?.attachedVideoUrl || row.settings?.videoUrl || row.review_video_url}
                             currentResolution={(row.settings?.resolution as string) || (row.settings?.height ? `${row.settings.height}p` : null)}
-                            currentDuration={row.settings?.duration ?? row.settings?.prefillDuration ?? null}
+                            currentDuration={showcaseCreateDuration(row.settings, row.model_key)}
                             currentAspectRatio={row.settings?.aspectRatio ?? null}
                             buttonClassName={
                               row.status === 'rejected'
