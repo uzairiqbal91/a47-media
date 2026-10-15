@@ -97,6 +97,8 @@ function socialLabel(item: MediaLibraryItem) {
  *  heart follows Download. Generating rows show the bar; cancelled rows leave the slot empty. */
 export function LibraryRow({ item, onOpen, onFavorite, download, selected }: { item: MediaLibraryItem; onOpen: () => void; onFavorite: () => void; download?: MediaCardDownload; selected?: boolean }) {
   const settled = !isGenerating(item) && item.status !== 'cancelled'
+  // A status other than completed (Cancelled, Generating…) is part of the row's name, not only its second line.
+  const status = item.status === 'completed' ? '' : itemSpec(item)
   return (
     <CreationRow
       id={item.key}
@@ -106,7 +108,7 @@ export function LibraryRow({ item, onOpen, onFavorite, download, selected }: { i
       createdAt={item.createdAt}
       selected={selected}
       onOpen={onOpen}
-      openLabel={`Open ${item.type}: ${item.title}`}
+      openLabel={status ? `Open ${item.type}: ${item.title}, ${status}` : `Open ${item.type}: ${item.title}`}
       generating={isGenerating(item) ? { startedAt: item.createdAt, estimateSeconds: itemEstimate(item) } : undefined}
       download={download}
       extraAction={settled ? (

@@ -36,5 +36,6 @@ describe('Library status (ENG-1308)', () => {
     renderLibrary([item({ key: 'video:v2', id: 'v2', title: 'Odd', status: 'archived' }), item({ key: 'video:v3', id: 'v3', title: 'Listed', status: 'cancelled' })], 'list')
     expect(screen.queryByText('Generating…')).not.toBeInTheDocument()
     expect(screen.getByText(/Cancelled · Credits returned/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open video: Listed, Cancelled · Credits returned' })).toBeInTheDocument()
   })
 })
