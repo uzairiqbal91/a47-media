@@ -11,8 +11,9 @@
  * one-line description, Flodesk's per-card menu.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, Film, Loader2 } from 'lucide-react'
+import { Film, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { BrandTile, TileAction } from './BrandTile'
 
 type Format = 'carousel' | 'reel'
 interface PresetCard { id: string; name: string; format: Format; styleId: string | null; isDefault: boolean; subtitles: boolean; preview: string | null }
@@ -40,6 +41,8 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
   const [busy, setBusy] = useState<string | null>(null)
   const [learning, setLearning] = useState(false)
   const [linksOpen, setLinksOpen] = useState(false)
+  // ENG-1332 — the two ways to learn a look sit behind one "Learn a look" action.
+  const [learnOpen, setLearnOpen] = useState(false)
   const [linkFormat, setLinkFormat] = useState<Format>('carousel')
   const [linksText, setLinksText] = useState('')
 
@@ -127,15 +130,14 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
   }
 
   return (
-    <section className="space-y-3" aria-label="Video styles">
-      <div className="flex items-center gap-2">
-        <Film className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-display text-base font-semibold text-foreground">Video styles</h3>
-      </div>
-      <p className="font-sans text-sm text-muted-foreground">
-        How reels and video carousels made in chat look. Each look uses your logo, colours and font. Pick one for new
-        carousels and one for new reels; asking for another look in chat (&ldquo;in my Evolving style&rdquo;) uses it once.
-      </p>
+    <BrandTile
+      title="Video styles"
+      testId="video-styles-tile"
+      note={<>Every new video is made in the style marked In use: morning and chat reels, video carousels and photo slideshows. Asking for another look in chat (&ldquo;in my Evolving style&rdquo;) uses it once.</>}
+      action={canEdit ? <TileAction onClick={() => setLearnOpen((v) => !v)}>{learnOpen ? 'Close' : 'Learn a look'}</TileAction> : undefined}
+    >
+      {canEdit && learnOpen && (
+      <div className="space-y-3 rounded-md border border-dashed border-border p-3" data-testid="learn-a-look">
       {canEdit && (
         <label className="flex w-fit cursor-pointer items-center gap-2 rounded border border-dashed border-foreground/30 px-3 py-2 text-sm hover:border-foreground">
           {learning ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Film className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
@@ -167,18 +169,20 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
           )}
         </div>
       )}
+      </div>
+      )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {!styles && !error && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Drawing your video styles…
         </p>
       )}
-      {styles && (['carousel', 'reel'] as const).map((format) => {
+      {styles && (['reel', 'carousel'] as const).map((format) => {
         const current = styles.defaults[format]
         const presets = styles.presets.filter((p) => p.format === format)
         const saved = styles.saved.filter((s) => s.format === format)
         return (
-          <div key={format} className="space-y-2 rounded-xl border p-3">
+          <div key={format} className="space-y-2 border-t border-border pt-3 first:border-t-0 first:pt-0">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <p className="text-sm font-semibold text-foreground">{FORMAT_COPY[format].title} <span className="font-normal text-muted-foreground">· {FORMAT_COPY[format].line}</span></p>
               <p className="text-xs text-muted-foreground">
@@ -233,7 +237,7 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
           </div>
         )
       })}
-    </section>
+    </BrandTile>
   )
 }
 
@@ -260,12 +264,9 @@ function StyleCard(props: {
   const [draft, setDraft] = useState(props.name)
   const [confirmDelete, setConfirmDelete] = useState(false)
   return (
-    <div className={`relative flex flex-col rounded-lg border p-2.5 ${props.active ? 'border-foreground ring-1 ring-foreground' : 'border-border'}`}>
+    <div className={`relative flex flex-col rounded-lg border p-2.5 ${props.active ? 'border-primary ring-1 ring-primary' : 'border-border'}`}>
       {props.active && (
-        <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-foreground text-background">
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="sr-only">In use</span>
-        </span>
+        <span className="absolute left-3.5 top-3.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">In use</span>
       )}
       {props.preview
         // eslint-disable-next-line @next/next/no-img-element -- a data URL drawn by the server

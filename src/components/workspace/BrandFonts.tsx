@@ -40,10 +40,11 @@ export function BrandFonts({ workspaceId, canEdit = true, learned }: { workspace
   const [licenseName, setLicenseName] = useState('Client-provided licence')
   const [attested, setAttested] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const refresh = useCallback(async () => {
-    const response = await fetch(`/api/w/${workspaceId}/brand-kit/fonts`)
+    const response = await fetch(`/api/w/${workspaceId}/brand-kit/fonts`).finally(() => setLoaded(true))
     if (!response.ok) return
     const payload = await response.json()
     setFonts(payload.fonts ?? [])
@@ -114,7 +115,7 @@ export function BrandFonts({ workspaceId, canEdit = true, learned }: { workspace
     <BrandTile
       title="Fonts"
       testId="fonts-tile"
-      note={picked.length > 0 ? 'Carousels, graphics and videos are set in these.' : 'None picked yet.'}
+      note={!loaded ? 'Loading…' : picked.length > 0 ? 'Carousels, graphics and videos are set in these.' : 'None picked yet.'}
       action={canEdit ? <TileAction onClick={() => setEditing((on) => !on)}>{editing ? 'Done' : 'Change'}</TileAction> : undefined}
     >
       <dl className="space-y-1.5">

@@ -4,7 +4,7 @@
  * copy, the dimmed "AI ref off" state, and the empty state.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), warning: vi.fn() } }))
 // The upload path's client-side compressor is irrelevant here — keep it out of the test.
@@ -68,10 +68,12 @@ function mockFetch() {
 }
 
 beforeEach(() => {
+  window.location.hash = '#sources'
   vi.clearAllMocks()
   mockFetch()
 })
-afterEach(() => vi.restoreAllMocks())
+// ENG-1332 — the pictures live in the Sources & pictures panel; #sources opens it.
+afterEach(() => { vi.restoreAllMocks(); window.location.hash = '' })
 
 describe('BrandSources management (U6)', () => {
   it('no longer offers Website — that field moved to Basics (ENG-404 R16) — and never offered YouTube', async () => {
@@ -149,8 +151,11 @@ describe('BrandSources management (U6)', () => {
 
     // ENG-1332 — the logo lives on the Identity view.
     render(<BrandSources workspaceId={WS} view="identity" />)
-    // The logo input is the single-file one, not a multiple-file references input.
-    const input = document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]:not([multiple])') as HTMLInputElement
+    // The logo input is the single-file one, not a multiple-file references input. The Identity
+    // view shows a loading line until the first read lands, so wait for the input.
+    const LOGO_INPUT = 'input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]:not([multiple])'
+    await waitFor(() => expect(document.querySelector(LOGO_INPUT)).not.toBeNull())
+    const input = document.querySelector(LOGO_INPUT) as HTMLInputElement
     const logo = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'brand-logo.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [logo] } })
 
@@ -306,26 +311,21 @@ describe('BrandSources management (U6)', () => {
   })
 
   // ENG-706 — a reference slide with no words makes the matching output slide picture-only; the
-  // Look screen says so after the scan and again on the selected style's row after a reload.
+  // Look screen says so after the scan and again after a reload. ENG-1332 — a style is picked
+  // through a set's "Use this style"; the note sits in that set's open card, or under the gallery
+  // when no card is open.
   describe('warns when a selected style has a text-free slide (ENG-706)', () => {
-    const carouselSlides = () => [1, 2, 3].map((n) => ({
-      ...ASSETS[0],
-      id: `slide-${n}`,
-      usable: true,
-      source: {
-        ingestRunId: 'run-1', postUrl: 'https://instagram.com/p/LOVIN01/', postKey: 'post-1',
-        timestamp: '2026-07-27T10:00:00.000Z', caption: 'Lovin', slideIndex: n - 1, slideCount: 3,
-      },
-    }))
-    const carouselPayload = (visualIdentity: unknown) => ({
-      assets: carouselSlides(),
-      carousels: [{
-        ingestRunId: 'run-1', postUrl: 'https://instagram.com/p/LOVIN01/', postKey: 'post-1',
-        timestamp: '2026-07-27T10:00:00.000Z', caption: 'Lovin', slideCount: 3, slides: carouselSlides(),
-      }],
-      runs: [],
-      visualIdentity,
-    })
+    const SET_ID = '22222222-2222-2222-2222-222222222222'
+    const slideAssets = () => [1, 2, 3].map((n) => ({ ...ASSETS[0], id: `slide-${n}`, usable: true }))
+    const styleSet = {
+      id: SET_ID, name: 'Lovin', origin: 'upload', sourcePostUrl: null, ingestRunId: null, createdAt: 't', updatedAt: 't',
+      items: [
+        { assetId: 'slide-1', position: 0, role: 'cover', enabled: true, restoredFromGrader: false },
+        { assetId: 'slide-2', position: 1, role: null, enabled: true, restoredFromGrader: false },
+        { assetId: 'slide-3', position: 2, role: 'closing', enabled: true, restoredFromGrader: false },
+      ],
+    }
+    const setPayload = (visualIdentity: unknown) => ({ assets: slideAssets(), referenceSets: [styleSet], runs: [], visualIdentity })
     // Spelled the way the renderer reads a READY profile: a kind, a per-entry analysed layout with
     // both slots, and archetypes with both slots.
     const slots = (headline: string, body: string) => ({ headline: { presence: headline }, body: { presence: body } })
@@ -347,67 +347,85 @@ describe('BrandSources management (U6)', () => {
       ],
     })
     const NOTE = 'Slide 2 of this style carries no text — the matching output slide will be picture-only.'
+    const SELECTED_SET = {
+      style_reference_asset_ids: ['slide-1', 'slide-2', 'slide-3'],
+      style_reference_kind: 'reference_set',
+      style_reference_set_id: SET_ID,
+    }
 
-    function mockCarouselFetch(scanProfile: unknown, visualIdentity: unknown = null) {
+    function mockSetFetch(scan: { profile?: unknown; fail?: boolean }, visualIdentity: unknown = null) {
       global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
         const u = String(url)
         const method = init?.method ?? 'GET'
         if (method === 'GET' && u.includes('/brand-kit/assets')) {
-          return new Response(JSON.stringify(carouselPayload(visualIdentity)), { status: 200 })
+          return new Response(JSON.stringify(setPayload(visualIdentity)), { status: 200 })
         }
         if (method === 'PATCH') {
-          const body = init?.body ? JSON.parse(String(init.body)) : {}
-          return new Response(JSON.stringify({ success: true, ...body }), { status: 200 })
+          // A set is selected by id; the server answers with the selection it derived.
+          return new Response(JSON.stringify({ success: true, ...SELECTED_SET, style_reference_slide_count: 3, style_reference_complete: true }), { status: 200 })
         }
         if (method === 'POST' && u.endsWith('/brand-kit/style-analysis')) {
-          return new Response(JSON.stringify({ status: 'ready', profile: scanProfile }), { status: 200 })
+          return scan.fail
+            ? new Response(JSON.stringify({ error: 'scan failed' }), { status: 422 })
+            : new Response(JSON.stringify({ status: 'ready', profile: scan.profile }), { status: 200 })
         }
         return new Response('{}', { status: 200 })
       }) as unknown as typeof fetch
     }
-
-    it('names slide 2 under the scan result when its archetype forbids a headline', async () => {
-      mockCarouselFetch(profileWith('textFree'))
-      render(<BrandSources workspaceId={WS} />)
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Use this style' })).toBeInTheDocument())
-
+    // The set card lives on the page itself; keep the library panel shut.
+    beforeEach(() => { window.location.hash = '' })
+    async function useSetAsStyle() {
+      fireEvent.click(await screen.findByTestId(`style-thumb-${SET_ID}`))
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Use this style' })) })
+    }
+
+    it('names slide 2 in the chosen style\'s card after the scan when its archetype forbids a headline', async () => {
+      mockSetFetch({ profile: profileWith('textFree') })
+      render(<BrandSources workspaceId={WS} />)
+      await useSetAsStyle()
 
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.'))
-      // Once under the status line, once on the selected style's row.
-      expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE, NOTE])
+      // Once, on the open card of the style just chosen — not again under the gallery.
+      expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE])
+      expect(within(screen.getByTestId('open-style')).getByRole('note')).toHaveTextContent(NOTE)
     })
 
-    it('says nothing for a fully-texted carousel', async () => {
-      mockCarouselFetch(profileWith('texted'))
+    it('says nothing for a fully-texted style', async () => {
+      mockSetFetch({ profile: profileWith('texted') })
       render(<BrandSources workspaceId={WS} />)
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Use this style' })).toBeInTheDocument())
-
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Use this style' })) })
+      await useSetAsStyle()
 
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.'))
       expect(screen.queryByRole('note')).not.toBeInTheDocument()
     })
 
-    it('is still there after a reload — read from the stored profile on the selected style\'s row', async () => {
-      mockCarouselFetch(profileWith('textFree'), {
-        style_reference_asset_ids: ['slide-1', 'slide-2', 'slide-3'],
-        style_reference_kind: 'complete_carousel',
-        carousel_style_profile: profileWith('textFree'),
-      })
+    it('is still there after a reload — under the gallery, and on the card once it is opened', async () => {
+      mockSetFetch({}, { ...SELECTED_SET, carousel_style_profile: profileWith('textFree') })
       render(<BrandSources workspaceId={WS} />)
 
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument())
-      // At the top of the references (the selected row sits inside a collapsed group on a reload)
-      // and on the row itself; no scan-time status line.
-      expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE, NOTE])
+      await waitFor(() => expect(screen.getByTestId(`style-thumb-${SET_ID}`)).toHaveTextContent('In use'))
+      expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE])
       expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+      // Opening the chosen style moves the note onto its card: still said once.
+      fireEvent.click(screen.getByTestId(`style-thumb-${SET_ID}`))
+      expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE])
+      expect(within(screen.getByTestId('open-style')).getByRole('note')).toHaveTextContent(NOTE)
     })
 
     it('names the PICTURE the operator sees and the OUTPUT slide it costs when a switched-off picture shifts the numbering', async () => {
-      // Slide 2 is switched off for AI, so the selection is [slide-1, slide-3]: profile position 2
-      // is the third picture in the row, and output slide 2 is the one that goes picture-only.
-      const slides = carouselSlides().map((slide) => (slide.id === 'slide-2' ? { ...slide, usable: false } : slide))
+      // A scraped carousel chosen before the gallery had sets ("Picked pictures"). Slide 2 is
+      // switched off for AI, so the selection is [slide-1, slide-3]: profile position 2 is the
+      // third picture in the row, and output slide 2 is the one that goes picture-only.
+      const slides = [1, 2, 3].map((n) => ({
+        ...ASSETS[0],
+        id: `slide-${n}`,
+        usable: n !== 2,
+        source: {
+          ingestRunId: 'run-1', postUrl: 'https://instagram.com/p/LOVIN01/', postKey: 'post-1',
+          timestamp: '2026-07-27T10:00:00.000Z', caption: 'Lovin', slideIndex: n - 1, slideCount: 3,
+        },
+      }))
       const profile = {
         ...profileWith('textFree'),
         referenceKind: 'partial_carousel',
@@ -428,121 +446,56 @@ describe('BrandSources management (U6)', () => {
       }), { status: 200 })) as unknown as typeof fetch
       render(<BrandSources workspaceId={WS} />)
 
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument())
-      for (const note of screen.getAllByRole('note')) {
-        expect(note).toHaveTextContent('Picture 3 of this style carries no text — output slide 2 will be picture-only.')
-      }
+      const PICTURE_NOTE = 'Picture 3 of this style carries no text — output slide 2 will be picture-only.'
+      const loose = await screen.findByTestId('style-thumb-loose')
+      expect(loose).toHaveTextContent('In use')
+      expect(loose).toHaveTextContent('2 slides')
+      await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent(PICTURE_NOTE))
+
+      // The carousel's own row in the library says the same.
+      fireEvent.click(screen.getByRole('button', { name: 'Sources & pictures' }))
+      const library = await screen.findByTestId('reference-library')
+      expect(within(library).getByRole('note')).toHaveTextContent(PICTURE_NOTE)
     })
 
     it('a new selection drops the previous style\'s note at once — the old profile does not outlive it', async () => {
-      // A fully-texted carousel is selected while the stored profile (from an earlier style) has a
+      // A fully-texted set is chosen while the stored profile (from an earlier style) has a
       // text-free slide; the scan for the new style then fails. No note may survive from the old one.
-      global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-        const u = String(url)
-        const method = init?.method ?? 'GET'
-        if (method === 'GET' && u.includes('/brand-kit/assets')) {
-          return new Response(JSON.stringify(carouselPayload({
-            style_reference_asset_ids: ['other-1', 'other-2'], style_reference_kind: 'complete_carousel',
-            carousel_style_profile: profileWith('textFree'),
-          })), { status: 200 })
-        }
-        if (method === 'PATCH') {
-          const body = init?.body ? JSON.parse(String(init.body)) : {}
-          return new Response(JSON.stringify({ success: true, ...body }), { status: 200 })
-        }
-        if (method === 'POST' && u.endsWith('/brand-kit/style-analysis')) {
-          return new Response(JSON.stringify({ error: 'scan failed' }), { status: 422 })
-        }
-        return new Response('{}', { status: 200 })
-      }) as unknown as typeof fetch
+      mockSetFetch({ fail: true }, {
+        style_reference_asset_ids: ['other-1', 'other-2'], style_reference_kind: 'complete_carousel',
+        carousel_style_profile: profileWith('textFree'),
+      })
       render(<BrandSources workspaceId={WS} />)
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Use this style' })).toBeInTheDocument())
-      // Before the click the OLD style is the selected one, so its note shows once at the top of
-      // the references — and not on this carousel's row, which is not the selected style.
-      expect(screen.getAllByRole('note')).toHaveLength(1)
+      // Before the click the OLD style is the chosen one, so its note shows under the gallery.
+      await waitFor(() => expect(screen.getAllByRole('note')).toHaveLength(1))
 
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Use this style' })) })
+      await useSetAsStyle()
 
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('layout analysis failed'))
+      expect(screen.queryByRole('note')).not.toBeInTheDocument()
+      // Closing the card does not bring the old note back under the gallery.
+      fireEvent.click(within(screen.getByTestId('open-style')).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByTestId('open-style')).not.toBeInTheDocument()
       expect(screen.queryByRole('note')).not.toBeInTheDocument()
     })
   })
 
-  it('lets an ungrouped image become an explicit one-slide style', async () => {
+  it('the eye turns a switched-off picture back on for AI', async () => {
     const { calls } = mockFetch()
     render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTitle('Allow AI image generation to use this raw image'))
 
-    await waitFor(() =>
-      expect(screen.getAllByText('Single-image styles and references')[0]).toBeInTheDocument(),
-    )
-    // ENG-705 — only the tile that is on offers "Use as style"; a-2 is switched off for AI.
-    const styleButtons = screen.getAllByRole('button', { name: 'Use as style' })
-    expect(styleButtons).toHaveLength(1)
-
-    await act(async () => {
-      fireEvent.click(styleButtons[0])
-    })
-
-    await waitFor(() =>
-      expect(
-        calls.some(
-          (call) =>
-            call.method === 'PATCH' &&
-            JSON.stringify(call.body) ===
-              JSON.stringify({
-                style_reference_asset_ids: ['a-1'],
-                style_reference_slide_count: 1,
-                style_reference_complete: true,
-                style_reference_kind: 'single_image_seed',
-              }),
-        ),
-      ).toBe(true),
-    )
-    expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument()
-    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Selected style' }))
-    expect(screen.getByRole('button', { name: 'Rescan' })).toBeInTheDocument()
-    fireEvent.mouseLeave(screen.getByRole('button', { name: 'Rescan' }))
-    expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument()
-    expect(calls.some((call) =>
-      call.method === 'POST' && call.url.endsWith('/brand-kit/style-analysis'),
-    )).toBe(true)
-    expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.')
-    expect(vi.mocked(toast.success)).toHaveBeenCalledWith(
-      expect.stringMatching(/single-image style selected/i),
-    )
-  })
-
-  it('assigns independent cover and content seeds while declaring an ending fallback', async () => {
-    const { calls } = mockFetch()
-    render(<BrandSources workspaceId={WS} />)
-
-    const cover = await screen.findByRole('combobox', { name: 'Style role for a-1' })
-    fireEvent.change(cover, { target: { value: 'cover' } })
-    await waitFor(() => expect(calls.some((call) =>
-      call.method === 'PATCH' &&
-      (call.body as { style_reference_kind?: string })?.style_reference_kind === 'multi_seed_set'
-    )).toBe(true))
-
-    // ENG-705 — a-2 is switched off for AI, so it has no role control until its eye is turned
-    // back on; turning it on re-enables the control.
-    expect(screen.queryByRole('combobox', { name: 'Style role for a-2' })).not.toBeInTheDocument()
     await act(async () => {
       fireEvent.click(screen.getByTitle('Allow AI image generation to use this raw image'))
     })
-    const content = await screen.findByRole('combobox', { name: 'Style role for a-2' })
-    await waitFor(() => expect(content).not.toBeDisabled())
-    fireEvent.change(content, { target: { value: 'content' } })
-    await waitFor(() => expect(calls.some((call) =>
-      call.method === 'PATCH' &&
-      JSON.stringify((call.body as { style_reference_assignments?: unknown }).style_reference_assignments) ===
-        JSON.stringify([
-          { asset_id: 'a-1', slide_class: 'cover' },
-          { asset_id: 'a-2', slide_class: 'content' },
-        ])
-    )).toBe(true))
 
-    expect(screen.getAllByText(/Missing roles use brand-safe fallback layouts/i)[0]).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Rescan styles' })[0]).toBeInTheDocument()
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === 'PATCH' && JSON.stringify(c.body) === JSON.stringify({ id: 'a-2', is_usable: true }))).toBe(true),
+    )
+    await waitFor(() =>
+      expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Reference enabled for future AI image generation'),
+    )
+    expect(screen.queryByText('AI ref off')).not.toBeInTheDocument()
   })
 
   it('the usable toggle PATCHes is_usable and flips the tile optimistically (R17)', async () => {
@@ -611,7 +564,7 @@ describe('BrandSources management (U6)', () => {
       new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: null }), { status: 200 }),
     ) as unknown as typeof fetch
     render(<BrandSources workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByText(/No references yet/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/No pictures yet\. Add their Instagram or a post link above/)).toBeInTheDocument())
   })
 })
 
@@ -771,8 +724,9 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     })
     expect(screen.getByText(/Nothing to clear/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    // Scoped: the Sources & pictures panel has its own Close (the X).
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      fireEvent.click(within(screen.getByTestId('clear-loose')).getByRole('button', { name: 'Close' }))
     })
     // ENG-807 leftover — "Remove all" with nothing to remove no longer asks "Remove 0 …?".
     await act(async () => {

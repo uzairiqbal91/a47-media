@@ -6,7 +6,6 @@ import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCar
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import { BrandSources } from '@/components/workspace/BrandSources'
-import { ReelStyleSection } from './ReelStyleSection'
 import { VideoStylesSection } from './VideoStylesSection'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
@@ -211,7 +210,7 @@ function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boole
         canEdit={canEdit}
         view="identity"
         colorOverrides={data.colorOverrides ?? null}
-        stylesHref={brandSetupHref(data.workspaceId, 'styles')}
+        stylesHref={`${brandSetupHref(data.workspaceId, 'styles')}#sources`}
       />
       <div className="grid gap-4 lg:grid-cols-2">
         <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
@@ -221,16 +220,18 @@ function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boole
   )
 }
 
-/** ENG-1332 — Styles: the looks videos are made in (and, from step 5, the carousel styles gallery). */
+/**
+ * ENG-1332 — Styles: the looks content is made in, one in use per kind. The old Reel style (and its
+ * learned styles) left the page: every video now follows Video styles; a brand's saved reel look is
+ * still the fallback when a video style cannot be drawn.
+ */
 function StylesScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[960px] space-y-4">
-      {/* The sources and pictures styles are learned from, and the carousel styles (steps 4–5 redesign these). */}
+      {/* The carousel styles gallery; the sources and pictures they are learned from open from it. */}
       <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} view="styles" />
       {/* ENG-1273 — the looks of every new video: morning and chat reels, video carousels, slideshows. */}
       <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      {/* ENG-1036 — the old reel look; only a fallback now. Leaves the page in ENG-1332 step 5. */}
-      <ReelStyleSection workspaceId={data.workspaceId} canEdit={canEdit} />
     </div>
   )
 }
