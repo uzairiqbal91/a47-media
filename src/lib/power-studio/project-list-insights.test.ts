@@ -23,7 +23,7 @@ describe('extractProjectListInsights', () => {
         {
           id: 'prompt-1',
           position: { x: 0, y: 40 },
-          data: { kind: 'prompt', label: 'Script', previewUrl: null },
+          data: { kind: 'prompt', label: 'Script', text: '  A car leaves\n the pit lane  ', previewUrl: null },
         },
         {
           id: 'imageGen-1',
@@ -58,6 +58,7 @@ describe('extractProjectListInsights', () => {
         id: 'prompt-1',
         kind: 'prompt',
         label: 'Script',
+        text: 'A car leaves the pit lane',
         x: 0,
         y: 40,
         previewUrl: null,
@@ -67,6 +68,7 @@ describe('extractProjectListInsights', () => {
         id: 'imageGen-1',
         kind: 'imageGen',
         label: 'GPT Image 2',
+        text: '',
         x: 280,
         y: 0,
         previewUrl: 'https://cdn/a.png',
@@ -76,6 +78,7 @@ describe('extractProjectListInsights', () => {
         id: 'videoGen-1',
         kind: 'videoGen',
         label: 'Seedance 2.5',
+        text: '',
         x: 560,
         y: 80,
         previewUrl: 'https://cdn/b.mp4',
@@ -87,5 +90,19 @@ describe('extractProjectListInsights', () => {
       { id: 'e2', source: 'imageGen-1', target: 'videoGen-1' },
     ])
     expect(insights.coverUrls).toEqual(['https://cdn/a.png', 'https://cdn/b.mp4'])
+  })
+
+  it('keeps a short prompt on prompt blocks only', () => {
+    const long = 'word '.repeat(80)
+    const insights = extractProjectListInsights({
+      nodes: [
+        { id: 'prompt-1', position: { x: 0, y: 0 }, data: { kind: 'prompt', label: 'Script', text: long } },
+        { id: 'videoGen-1', position: { x: 300, y: 0 }, data: { kind: 'videoGen', label: 'Seedance', text: 'Slow push-in' } },
+      ],
+      edges: [],
+    })
+
+    expect(insights.nodes[0].text).toHaveLength(140)
+    expect(insights.nodes[1].text).toBe('')
   })
 })

@@ -18,6 +18,8 @@ export type ProjectPreviewNode = {
   id: string
   kind: ProjectPreviewNodeKind
   label: string
+  /** Start of the prompt on prompt blocks, so the thumbnail reads like the board. */
+  text: string
   x: number
   y: number
   previewUrl: string | null
@@ -39,6 +41,7 @@ export type ProjectListInsights = {
 }
 
 const MAX_PREVIEW_NODES = 24
+const MAX_PREVIEW_TEXT = 140
 const MAX_PREVIEW_EDGES = 40
 const KINDS = new Set<ProjectPreviewNodeKind>([
   'prompt',
@@ -114,14 +117,19 @@ export function extractProjectListInsights(graphState: unknown): ProjectListInsi
         : kind === 'prompt'
           ? 'Prompt'
           : 'Cube'
+    const text =
+      kind === 'prompt' && typeof data.text === 'string'
+        ? data.text.trim().replace(/\s+/g, ' ').slice(0, MAX_PREVIEW_TEXT)
+        : ''
     const previewUrl = firstPreviewUrl(data)
-    if (previewUrl && !coverUrls.includes(previewUrl) && coverUrls.length < 16) {
+    if (previewUrl && !coverUrls.includes(previewUrl) && coverUrls.length < MAX_PREVIEW_NODES) {
       coverUrls.push(previewUrl)
     }
     nodes.push({
       id: node.id.slice(0, 80),
       kind,
       label,
+      text,
       x,
       y,
       previewUrl,

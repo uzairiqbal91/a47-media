@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { MoreHorizontal, Plus } from 'lucide-react'
@@ -16,10 +16,10 @@ import type { ProjectPreviewEdge, ProjectPreviewNode } from '@/lib/power-studio/
 import { EXTEND_TEMPLATE_ID, EXTEND_TEMPLATE_NAME } from '@/lib/power-studio/extend-graph'
 import { UGC_AD_TEMPLATE_ID } from '@/lib/power-studio/templates/ugc-ad'
 import { TemplatePage } from '@/components/power-studio/TemplatePage'
+import { ExtendTemplatePage } from '@/components/power-studio/ExtendTemplatePage'
+import { ProjectCanvasPreview } from '@/components/power-studio/ProjectCanvasPreview'
 import { cn } from '@/lib/utils'
 import { StageMesh } from '@/components/shell/stage-mesh'
-import { TemplateCard } from '@/components/creation/template-card'
-import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { VisibleCardVideo } from '@/components/creation/visible-card-video'
 
 const MODES = [
@@ -36,7 +36,6 @@ const TEMPLATES = [
     line: 'A person holds your product and talks to camera.',
     src: '/power-studio/ugc/dry-hair-girl.mp4',
     poster: '/power-studio/ugc/dry-hair-girl.jpg',
-    ratio: 720 / 1280,
     video: true,
   },
   {
@@ -45,7 +44,6 @@ const TEMPLATES = [
     line: 'Your product only, in soft light. A slow push-in.',
     src: '/power-studio/showreel/product-hero-tommy.mp4',
     poster: '/power-studio/showreel/product-hero-tommy.jpg',
-    ratio: 480 / 854,
     video: true,
   },
   {
@@ -54,7 +52,6 @@ const TEMPLATES = [
     line: 'Keep a finished clip going: your original plus 5 or 10 new seconds.',
     src: '/power-studio/showreel/extend-f1.mp4',
     poster: '/power-studio/showreel/extend-f1.jpg',
-    ratio: 854 / 480,
     video: true,
   },
 ] as const
@@ -75,135 +72,15 @@ type ProjectListItem = {
   coverUrls: string[]
 }
 
-/** Approximate on-canvas cube size so the miniature matches the real board. */
-const NODE_W = 220
-const NODE_H = 140
-const PAD = 48
-
-function CanvasMiniature({
-  nodes,
-  edges,
-  cubeCount,
-}: {
-  nodes: ProjectPreviewNode[]
-  edges: ProjectPreviewEdge[]
-  cubeCount: number
+function Cover({ src, video, poster, paused, className }: {
+  src: string; video?: boolean; poster?: string; paused?: boolean; className: string
 }) {
-  const layout = useMemo(() => {
-    if (nodes.length === 0) return null
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    for (const node of nodes) {
-      minX = Math.min(minX, node.x)
-      minY = Math.min(minY, node.y)
-      maxX = Math.max(maxX, node.x + NODE_W)
-      maxY = Math.max(maxY, node.y + NODE_H)
-    }
-    const width = Math.max(maxX - minX + PAD * 2, 320)
-    const height = Math.max(maxY - minY + PAD * 2, 220)
-    const byId = new Map(nodes.map(node => [node.id, node]))
-    return { minX, minY, width, height, byId }
-  }, [nodes])
-
-  if (!layout || nodes.length === 0) {
-    return (
-      <div
-        aria-hidden
-        className="flex h-full w-full items-center justify-center bg-stage-card"
-      >
-        <span className="rounded-control border border-dashed border-stage-border px-2 py-1 text-xs text-stage-muted">
-          {cubeCount === 0 ? 'Empty canvas' : `${cubeCount} blocks`}
-        </span>
-      </div>
-    )
-  }
-
-  const { minX, minY, width, height, byId } = layout
-
-  return (
-    <div
-      aria-hidden
-      className="relative h-full w-full overflow-hidden bg-stage-card"
-    >
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="absolute inset-0 h-full w-full"
-        preserveAspectRatio="xMidYMid meet"
-      >
-        {edges.map(edge => {
-          const source = byId.get(edge.source)
-          const target = byId.get(edge.target)
-          if (!source || !target) return null
-          const x1 = source.x - minX + PAD + NODE_W
-          const y1 = source.y - minY + PAD + NODE_H / 2
-          const x2 = target.x - minX + PAD
-          const y2 = target.y - minY + PAD + NODE_H / 2
-          const mid = (x1 + x2) / 2
-          return (
-            <path
-              key={edge.id}
-              d={`M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`}
-              fill="none"
-              stroke="hsl(var(--stage-accent) / 0.6)"
-              strokeWidth={3}
-              strokeLinecap="round"
-            />
-          )
-        })}
-        {nodes.map(node => {
-          const x = node.x - minX + PAD
-          const y = node.y - minY + PAD
-          const label = node.label.length > 18 ? `${node.label.slice(0, 17)}…` : node.label
-          return (
-            <g key={node.id} transform={`translate(${x} ${y})`}>
-              <rect
-                width={NODE_W}
-                height={NODE_H}
-                rx={12}
-                fill="hsl(var(--stage))"
-                stroke="hsl(var(--stage-foreground) / 0.12)"
-                strokeWidth={2}
-              />
-              <text x={12} y={24} fill="hsl(var(--stage-foreground))" style={{ fontSize: 16, fontWeight: 600 }}>
-                {label}
-              </text>
-              {node.previewUrl ? (
-                <foreignObject x={10} y={34} width={NODE_W - 20} height={NODE_H - 46}>
-                  <div className="h-full w-full overflow-hidden rounded-control bg-black/80">
-                    {node.previewKind === 'video' ? (
-                      <video
-                        src={node.previewUrl}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      // eslint-disable-next-line @next/next/no-img-element -- signed CDN thumbs
-                      <img src={node.previewUrl} alt="" className="h-full w-full object-cover" />
-                    )}
-                  </div>
-                </foreignObject>
-              ) : (
-                <rect x={10} y={34} width={NODE_W - 20} height={NODE_H - 46} rx={8} fill="hsl(var(--stage-deep))" />
-              )}
-            </g>
-          )
-        })}
-      </svg>
-    </div>
-  )
-}
-
-function Cover({ src, video, poster, className }: { src: string; video?: boolean; poster?: string; className: string }) {
   if (video || src.endsWith('.mp4')) {
     return (
       <span className={className}>
         {/* eslint-disable-next-line @next/next/no-img-element -- static template still */}
         {poster && <img src={poster} alt="" className="absolute inset-0 size-full object-cover" />}
-        <VisibleCardVideo src={src} poster={poster} />
+        <VisibleCardVideo src={src} poster={poster} paused={paused} />
       </span>
     )
   }
@@ -211,10 +88,8 @@ function Cover({ src, video, poster, className }: { src: string; video?: boolean
   return <img src={src} alt="" className={className} />
 }
 
-/** First finished output on the project, or null when the board has none yet. */
-function projectCover(project: ProjectListItem): string | null {
-  return project.coverUrls.find(url => url.trim().length > 0) ?? null
-}
+/** The resign route signs at most this many URLs per call. */
+const RESIGN_BATCH = 40
 
 export function PowerStudioLanding({
   initialProjects,
@@ -232,19 +107,26 @@ export function PowerStudioLanding({
   const [heroIntakeOpen, setHeroIntakeOpen] = useState(false)
 
   const resignCovers = useCallback(async (listed: ProjectListItem[]) => {
-    const urls = [...new Set(listed.flatMap(project => project.coverUrls))].slice(0, 40)
-    if (urls.length === 0) return
+    const urls = [...new Set(listed.flatMap(project => project.coverUrls))]
 
-    try {
-      const resign = await fetch('/api/power-studio/resign-previews', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ urls }),
-      })
-      if (!resign.ok) return
-      const signed = (await resign.json()) as { urls?: Record<string, string> }
-      const map = signed.urls ?? {}
-      if (Object.keys(map).length === 0) return
+    // Every block on every thumbnail needs a fresh link. Batches go in list order,
+    // so the newest projects at the top sign first.
+    for (let i = 0; i < urls.length; i += RESIGN_BATCH) {
+      let map: Record<string, string> = {}
+      try {
+        const resign = await fetch('/api/power-studio/resign-previews', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urls: urls.slice(i, i + RESIGN_BATCH) }),
+        })
+        if (!resign.ok) return
+        const signed = (await resign.json()) as { urls?: Record<string, string> }
+        map = signed.urls ?? {}
+      } catch {
+        // Keep the durable URLs if resign fails. The layout still shows.
+        return
+      }
+      if (Object.keys(map).length === 0) continue
       setProjects(prev =>
         prev
           ? prev.map(project => ({
@@ -260,8 +142,6 @@ export function PowerStudioLanding({
             }))
           : prev,
       )
-    } catch {
-      // Keep the durable URLs if resign fails. The layout still shows.
     }
   }, [])
 
@@ -458,63 +338,52 @@ export function PowerStudioLanding({
             error={error}
           />
         ) : selected ? (
-          <div className="flex w-full max-w-6xl flex-col gap-6">
-            <button
-              type="button"
-              className="type-label-md w-fit text-stage-muted hover:text-stage-foreground"
-              onClick={() => setPreview(null)}
-            >
-              ← Templates
-            </button>
-            <div className="grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-              <div className="relative aspect-[4/3] overflow-hidden rounded-card bg-stage-card">
-                <Cover src={selected.src} video={selected.video} poster={selected.poster} className="absolute inset-0 h-full w-full object-cover" />
-              </div>
-              <div className="flex flex-col gap-4">
-                <p className="type-eyebrow text-stage-accent">Template preview</p>
-                <h1 className="type-heading-md text-stage-foreground">{selected.title}</h1>
-                <p className="type-body-lg text-stage-foreground">{selected.line}</p>
-                <p className="type-body-sm text-stage-muted">
-                  Nothing runs until you press Run on the canvas. Fill in the photos first.
-                </p>
-                <button
-                  type="button"
-                  disabled={creating || atProjectLimit}
-                  className="type-label-md mt-2 inline-flex min-h-11 w-fit items-center rounded-full bg-primary px-5 text-primary-foreground hover:opacity-90 disabled:opacity-60"
-                  onClick={() => startTemplate(selected.id)}
-                >
-                  {selected.id === 'extend' ? 'Open Extend' : 'Fill in this template'}
-                </button>
-              </div>
-            </div>
-          </div>
+          <ExtendTemplatePage
+            onBack={() => setPreview(null)}
+            onUse={() => startTemplate('extend')}
+            onStartBlank={() => void createProject()}
+            busy={creating || atProjectLimit}
+            error={error}
+          />
         ) : (
           <div className="flex w-full max-w-6xl flex-col gap-12">
-            <div>
-              <p className="type-eyebrow text-stage-accent">Power Studio</p>
-              <h1 className="type-heading-md mt-2 text-stage-foreground">
-                Start from a template, or a blank canvas.
-              </h1>
-            </div>
+            <div className="flex flex-col gap-8">
+              <div>
+                <p className="type-eyebrow text-stage-accent">Power Studio</p>
+                <h1 className="type-heading-md mt-2 text-stage-foreground">
+                  Start from a template, or a blank canvas.
+                </h1>
+              </div>
 
-            <div>
-              <TemplateMasonry label="Power Studio templates" ratios={TEMPLATES.map(template => template.ratio)}>
+              <ul role="list" aria-label="Power Studio templates" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {TEMPLATES.map(template => (
-                  <TemplateCard
-                    key={template.id}
-                    kind="library"
-                    title={template.title}
-                    detail={template.line}
-                    templateId={`power-${template.id}`}
-                    coverSrc={template.poster}
-                    videoSrc={template.src}
-                    aspectRatio={template.ratio}
-                    paused={heroIntakeOpen}
-                    onOpen={() => setPreview(template.id)}
-                    onRecreate={creating || atProjectLimit ? undefined : () => startTemplate(template.id)}
-                  />
+                  <li key={template.id}>
+                    <article className="flex h-full flex-col overflow-hidden rounded-card bg-stage-card">
+                      <div className="relative aspect-[4/3]">
+                        <Cover
+                          src={template.src}
+                          video={template.video}
+                          poster={template.poster}
+                          paused={heroIntakeOpen}
+                          className="absolute inset-0 h-full w-full object-cover"
+                        />
+                      </div>
+                      <div className="flex flex-1 flex-col gap-2 p-4">
+                        <h2 className="type-title-lg text-stage-foreground">{template.title}</h2>
+                        <p className="type-body-sm text-stage-muted">{template.line}</p>
+                        <button
+                          type="button"
+                          aria-label={`Create this style: ${template.title}`}
+                          className="type-label-md mt-auto w-fit pt-3 text-left text-stage-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
+                          onClick={() => setPreview(template.id)}
+                        >
+                          Create this style
+                        </button>
+                      </div>
+                    </article>
+                  </li>
                 ))}
-              </TemplateMasonry>
+              </ul>
             </div>
 
             <div>
@@ -602,26 +471,11 @@ export function PowerStudioLanding({
                             className="relative block aspect-[4/3] overflow-hidden rounded-card bg-stage-card"
                             aria-label={`Open project ${project.name}`}
                           >
-                            {projectCover(project) ? (
-                              /\.(mp4|mov|webm)(\?|$)/i.test(projectCover(project) ?? '') ? (
-                                <video
-                                  src={projectCover(project) ?? undefined}
-                                  muted
-                                  playsInline
-                                  preload="metadata"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                // eslint-disable-next-line @next/next/no-img-element -- signed CDN thumbs
-                                <img src={projectCover(project) ?? undefined} alt="" className="h-full w-full object-cover" />
-                              )
-                            ) : (
-                              <CanvasMiniature
-                                nodes={project.preview.nodes}
-                                edges={project.preview.edges}
-                                cubeCount={project.preview.cubeCount}
-                              />
-                            )}
+                            <ProjectCanvasPreview
+                              nodes={project.preview.nodes}
+                              edges={project.preview.edges}
+                              cubeCount={project.preview.cubeCount}
+                            />
                           </a>
                           <div className="mt-2 flex items-start justify-between gap-2">
                             <div className="min-w-0">

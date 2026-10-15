@@ -53,7 +53,7 @@ Detailed subsystem rules live in [docs/engineering/critical-invariants.md](./doc
 
 Use `a47-ecosystem` before cross-product work, `engineering-discipline` for non-trivial work, `devil-review` for multi-step plans, `deslop-council` after implementation, and `codebase-council` for architecture exploration.
 
-Default Linear project: **A47 Newsroom**. See `.cursor/rules/linear-tickets.mdc`.
+Default Linear project: **A47 Newsroom**. See the `linear-tickets` skill (`.claude/skills/linear-tickets/SKILL.md`).
 
 ## Commands and completion
 

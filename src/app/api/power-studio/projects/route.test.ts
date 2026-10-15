@@ -106,6 +106,7 @@ describe('/api/power-studio/projects', () => {
               id: 'imageGen-1',
               kind: 'imageGen',
               label: 'Cube',
+              text: '',
               x: 0,
               y: 0,
               previewUrl: 'https://cdn/demo.png',
