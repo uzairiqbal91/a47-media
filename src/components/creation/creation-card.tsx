@@ -37,6 +37,8 @@ export interface CreationCardProps {
   lead?: string
   /** Cancelled only: the credits came back (`credits_refunded`), read from the row after the cancel. */
   refunded?: boolean
+  /** The preview is open on this card. Ready cards also treat `state="selected"` as on. */
+  selected?: boolean
   onOpen?: () => void
   onRetry?: () => void
   /** Completed with a file only (ENG-1309). Own creations never show Recreate; it lives in the preview. */
@@ -49,7 +51,7 @@ const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
 
 
-export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, startedAt, estimateSeconds = 60, finishing, lead, refunded = false, onOpen, onRetry, download, paused, className }: CreationCardProps) {
+export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, startedAt, estimateSeconds = 60, finishing, lead, refunded = false, selected = false, onOpen, onRetry, download, paused, className }: CreationCardProps) {
   const text = (
     <>
       <span className="type-title-md block truncate text-stage-foreground">{title}</span>
@@ -58,10 +60,10 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, vide
   )
 
   if (state === 'generating') return <GeneratingTile id={id} title={title} kind={kind} startedAt={startedAt ?? ''}
-    estimateSeconds={estimateSeconds} finishing={finishing} progress={progress} lead={lead} onOpen={onOpen} className={className} />
+    estimateSeconds={estimateSeconds} finishing={finishing} progress={progress} lead={lead} selected={selected} onOpen={onOpen} className={className} />
 
   // ENG-1308: a still tile with no bar. It opens the preview, which offers "Create again"; no Download.
-  if (state === 'cancelled') return <MediaCard title={title} kind={kind} aspectRatio={1} mediaKey={id} onOpen={onOpen}
+  if (state === 'cancelled') return <MediaCard title={title} kind={kind} aspectRatio={1} mediaKey={id} selected={selected} onOpen={onOpen}
     openLabel={`Open ${title}, cancelled`} className={className}
     body={<span className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-4 text-center">
       <span className="type-title-md text-stage-foreground">Cancelled</span>
@@ -90,7 +92,7 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, vide
   }
 
   return <MediaCard title={title} detail={meta} kind={kind} posterSrc={src} videoSrc={videoSrc}
-    mediaKey={id} selected={state === 'selected'} aspectRatio={1} onOpen={onOpen} download={download} paused={paused} className={className} />
+    mediaKey={id} selected={selected || state === 'selected'} aspectRatio={1} onOpen={onOpen} download={download} paused={paused} className={className} />
 }
 
 /**

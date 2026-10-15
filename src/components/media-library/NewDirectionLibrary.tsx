@@ -144,9 +144,9 @@ function libraryDownload(item: MediaLibraryItem): { url: string; filename: strin
 /** Grid tile (L12b): square media, title, meta, Download (ENG-1309) and the favourite heart. */
 function LibraryTile({ item, onOpen, download, onFavorite, paused, finishing, selected }: { item: MediaLibraryItem; onOpen: () => void; download?: MediaCardDownload; onFavorite: () => void; paused: boolean; finishing: boolean; selected: boolean }) {
   if (item.status === 'cancelled') return <CreationCard id={item.key} state="cancelled" title={item.title} meta={itemSpec(item)}
-    kind={item.type === 'voice' ? 'audio' : item.type} refunded={item.refunded} onOpen={onOpen} />
+    kind={item.type === 'voice' ? 'audio' : item.type} refunded={item.refunded} onOpen={onOpen} selected={selected} className="library-tile" />
   if (isGenerating(item) || finishing) return <GeneratingTile id={item.key} title={item.title} kind={item.type === 'voice' ? 'audio' : item.type}
-    startedAt={item.createdAt} estimateSeconds={itemEstimate(item)} finishing={finishing} onOpen={onOpen} />
+    startedAt={item.createdAt} estimateSeconds={itemEstimate(item)} finishing={finishing} onOpen={onOpen} selected={selected} className="library-tile" />
   return <MediaCard
     title={item.title}
     detail={[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}

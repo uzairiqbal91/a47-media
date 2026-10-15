@@ -34,6 +34,27 @@ describe('Library grid and list details (ENG-1313)', () => {
     expect(screen.getByRole('button', { name: 'Open image: Still b' })).toHaveAttribute('aria-current', 'true')
   })
 
+  it('marks a cancelled or generating tile that is open, and still presses', () => {
+    const { unmount } = renderLibrary({
+      items: [image('c', { status: 'cancelled', title: 'Still c' }), image('d', { status: 'processing', title: 'Still d' })],
+      openKey: 'image:c',
+    })
+    const cancelled = screen.getByRole('button', { name: 'Open Still c, cancelled' })
+    const generating = screen.getByRole('button', { name: 'Open Still d, generating' })
+    expect(cancelled).toHaveAttribute('aria-current', 'true')
+    expect(cancelled.closest('article')).toHaveClass('library-tile', 'ring-2')
+    expect(generating).not.toHaveAttribute('aria-current')
+    expect(generating.closest('article')).toHaveClass('library-tile')
+    unmount()
+    renderLibrary({
+      items: [image('c', { status: 'cancelled', title: 'Still c' }), image('d', { status: 'processing', title: 'Still d' })],
+      openKey: 'image:d',
+      view: 'list',
+    })
+    expect(screen.getByRole('button', { name: 'Open image: Still d, Generating…' })).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('button', { name: 'Open image: Still c, Cancelled' })).not.toHaveAttribute('aria-current')
+  })
+
   it('loads with a skeleton shaped like the view, without a shimmer', () => {
     const { container, unmount } = renderLibrary({ items: [], state: 'loading' })
     const grid = screen.getByRole('status', { name: 'Loading library' })
