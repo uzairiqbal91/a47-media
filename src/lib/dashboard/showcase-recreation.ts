@@ -26,6 +26,7 @@ import { showcaseFfmpegPath, showcaseLogoChoice, showcaseLogoReady } from '@/lib
 import { isGenjutsuModel, genjutsuToolOf, type GenjutsuTool } from '@/lib/ai/genjutsu-rules'
 import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
+import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 
 const GENJUTSU_ENDPOINTS: Record<GenjutsuTool, string> = {
   'motion-transfer': 'higgsfield/genjutsu/motion-transfer/v1.0',
@@ -294,6 +295,13 @@ async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: str
   if (error || !data) throw new Error('Unable to save the showcase preview job')
 }
 
+/** A draft from a library video lives on the account that made it. Recreation drafts use the default key. */
+function draftApiKey(row: WorkRow): string | undefined {
+  const account = row.settings?.draftAccount
+  if (!account || !row.draft_task_id || account.taskId !== row.draft_task_id) return undefined
+  return getKeyForAccount(account.index)
+}
+
 async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void> {
   const modelKey = row.model_key || ''
   if (isGenjutsuModel(modelKey)) {
@@ -335,7 +343,7 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
   if (!row.draft_task_id) throw new Error('This preview has no Seedance draft')
   const taskId = await submitSeedance25DraftFinal(SEEDANCE_MODEL_ID, row.draft_task_id, {
     safetyIdentifier: row.reviewed_by ?? undefined,
-  })
+  }, draftApiKey(row))
   const { data, error } = await service
     .from('showcase_intake')
     .update({ byteplus_task_id: taskId, generation_claimed_at: null, generation_error: null })
@@ -417,7 +425,7 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
 
   let polled: Awaited<ReturnType<typeof pollSeedanceJob>>
   try {
-    polled = await pollSeedanceJob(row.byteplus_task_id)
+    polled = await pollSeedanceJob(row.byteplus_task_id, row.status === 'finalizing' ? draftApiKey(row) : undefined)
   } catch {
     return 'waiting'
   }

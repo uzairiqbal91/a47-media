@@ -16,6 +16,7 @@ const {
   submitGeneration,
   getGenerationStatus,
   studioUrlForVendorFetch,
+  getKeyForAccount,
 } = vi.hoisted(() => ({
   generateGptImage: vi.fn(),
   submitSeedance2Job: vi.fn(),
@@ -32,6 +33,7 @@ const {
   submitGeneration: vi.fn(),
   getGenerationStatus: vi.fn(),
   studioUrlForVendorFetch: vi.fn((url: string) => Promise.resolve(url)),
+  getKeyForAccount: vi.fn((index: number) => `key-${index}`),
 }))
 
 vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage }))
@@ -47,6 +49,7 @@ vi.mock('@/lib/ai/ai-video-providers', async () => {
     isAllowedVideoUrl: (url: string) => url.startsWith('https://'),
   }
 })
+vi.mock('@/lib/ai/byteplus-accounts', () => ({ getKeyForAccount }))
 vi.mock('@/lib/ai/image-storage', () => ({ uploadImageToStorage }))
 vi.mock('@/lib/ai/byteplus-library', async () => {
   const actual = await vi.importActual<typeof import('@/lib/ai/byteplus-library')>('@/lib/ai/byteplus-library')
@@ -257,9 +260,39 @@ describe('showcase recreation', () => {
     expect(submitSeedance2Job).not.toHaveBeenCalled()
     expect(submitSeedance25DraftFinal).toHaveBeenCalledWith('dreamina-seedance-2-5-260628', 'draft-task-1', {
       safetyIdentifier: 'user-1',
-    })
+    }, undefined)
     expect(stored.byteplus_task_id).toBe('final-task-1')
     expect(stored.status).toBe('finalizing')
+  })
+
+  it('finishes a library draft on the BytePlus account that made it', async () => {
+    const stored = row({
+      status: 'finalizing',
+      draft_task_id: 'library-draft-1',
+      settings: { aspectRatio: '16:9', draftAccount: { taskId: 'library-draft-1', index: 2 } },
+    })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(submitSeedance25DraftFinal).toHaveBeenCalledWith('dreamina-seedance-2-5-260628', 'library-draft-1', {
+      safetyIdentifier: 'user-1',
+    }, 'key-2')
+    expect(stored.byteplus_task_id).toBe('final-task-1')
+
+    pollSeedanceJob.mockResolvedValue({ status: 'processing' })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(pollSeedanceJob).toHaveBeenCalledWith('final-task-1', 'key-2')
+  })
+
+  it('uses the default key once Run Again replaces the library draft', async () => {
+    const stored = row({
+      status: 'finalizing',
+      draft_task_id: 'draft-task-1',
+      settings: { aspectRatio: '16:9', draftAccount: { taskId: 'library-draft-1', index: 2 } },
+    })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(submitSeedance25DraftFinal).toHaveBeenCalledWith('dreamina-seedance-2-5-260628', 'draft-task-1', {
+      safetyIdentifier: 'user-1',
+    }, undefined)
+    expect(getKeyForAccount).not.toHaveBeenCalled()
   })
 
   it('submits a 1080p job for genjutsu motion transfer', async () => {

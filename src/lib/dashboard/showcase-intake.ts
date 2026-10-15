@@ -63,6 +63,8 @@ export type ShowcaseDraft = {
     sourceVideoUrl?: string | null
     videoUrl?: string | null
     attachedVideoUrl?: string | null
+    /** BytePlus keeps a Seedance draft on the account that made it. Set when the draft came from a library video. */
+    draftAccount?: { taskId: string; index: number }
   }
   reviewVideoUrl: string | null
   referenceImageUrl: string | null
