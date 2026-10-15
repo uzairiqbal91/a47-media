@@ -1,9 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { resolveVideoConfig, type VideoConfig, type VoiceSource } from '@/lib/brand/video-config'
+import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
+import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 
 /**
- * ENG-481 — what the Sound card on the Brand Setup overview needs, read once on the server.
+ * ENG-481 — what the overview's narrator line needs (the Sound card's, before ENG-1332 folded it
+ * into Identity), read once on the server.
  *
  * ─── Why this is not part of `loadBrandBook` ───
  *
@@ -111,4 +114,49 @@ async function readClonedVoice(
     .maybeSingle()
   const row = data as { id: string; name: string; status: string } | null
   return row ? { id: row.id, name: row.name, status: row.status } : null
+}
+
+/**
+ * ENG-1332 — what the Styles card names: the carousel style and the two video styles new pieces
+ * are made in. The carousel style is read from the visual identity the page already loaded; the
+ * video styles are resolved exactly as the makers resolve them (`resolveVideoKit`), so the card
+ * never names a look the next video will not use.
+ */
+export interface BrandStylesSummary {
+  /** The chosen carousel style's name, "Picked pictures" for a hand-picked selection, or null for the house style. */
+  carousel: string | null
+  reel: string
+  videoCarousel: string
+}
+
+export function carouselStyleName(identity: VisualIdentity | null): string | null {
+  if (!identity) return null
+  if (identity.style_reference_kind === 'reference_set' && identity.style_reference_set_name) return identity.style_reference_set_name
+  return (identity.style_reference_asset_ids?.length ?? 0) > 0 ? 'Picked pictures' : null
+}
+
+/** `service` must be a service-role client (the styles table has no user grants); null when a read failed. */
+export async function loadVideoStyleNames(
+  service: SupabaseClient,
+  workspaceId: string,
+  deps: { resolve?: typeof resolveVideoKit } = {},
+): Promise<{ reel: string; videoCarousel: string } | null> {
+  const resolve = deps.resolve ?? resolveVideoKit
+  try {
+    const [reel, videoCarousel] = await Promise.all([
+      resolve(service, workspaceId, 'reel', null),
+      resolve(service, workspaceId, 'carousel', null),
+    ])
+    return { reel: reel.name, videoCarousel: videoCarousel.name }
+  } catch {
+    return null
+  }
+}
+
+/** The Styles card's summary: the video style names (read in parallel with the page) and the carousel style. */
+export function brandStylesSummary(
+  videos: { reel: string; videoCarousel: string } | null,
+  identity: VisualIdentity | null,
+): BrandStylesSummary | null {
+  return videos ? { carousel: carouselStyleName(identity), ...videos } : null
 }

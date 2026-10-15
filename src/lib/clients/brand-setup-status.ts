@@ -1,5 +1,5 @@
 import type { RulesReviewState } from './rules-review-state'
-import type { BrandSoundSummary } from './brand-setup-summary'
+import type { BrandSoundSummary, BrandStylesSummary } from './brand-setup-summary'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import {
@@ -35,7 +35,7 @@ import {
  * deeper describe the same fact in the same words (`brand-setup-copy.ts`).
  */
 
-export type BrandSectionId = 'voice' | 'rules' | 'look' | 'sound'
+export type BrandSectionId = 'voice' | 'rules' | 'identity' | 'styles'
 
 export type BrandSectionState = 'set' | 'attention' | 'unset' | 'unknown'
 
@@ -70,16 +70,18 @@ export interface BrandSetupStatusInput {
   colorOverrides: BrandColorOverrides | null
   /** ENG-634 — a usable `brand_kit_assets` row with `kind = logo`. Not `website_signal.logoUrl`. */
   hasUploadedLogo: boolean
-  /** Null when the read failed — the Sound card must not claim "not set" over a failed read. */
+  /** Null when the read failed — the Identity card must not claim a narrator over a failed read. */
   sound: BrandSoundSummary | null
+  /** ENG-1332 — the styles in use. Null when the read failed. */
+  styles: BrandStylesSummary | null
 }
 
 export function deriveBrandSetupStatus(input: BrandSetupStatusInput): BrandSetupStatus {
   const sections: BrandSetupStatus['sections'] = [
     voiceStatus(input.masterLens, input.live),
     rulesStatus(input.rulesReview),
-    lookStatus(input),
-    soundStatus(input.sound),
+    identityStatus(input),
+    stylesStatus(input.styles),
   ]
   return {
     sections,
@@ -182,6 +184,16 @@ function writingRulesStatus(w: RulesReviewState['writingRules']): BrandSectionSt
   }
 }
 
+/**
+ * ENG-1332 — Identity: the logo, colours and fonts (what Look used to say), plus the narrator (what
+ * Sound used to say). The narrator never changes the state: the stock narrator is a working default.
+ */
+function identityStatus(input: BrandSetupStatusInput): BrandSectionStatus {
+  const look = lookStatus(input)
+  const narrator = narratorLine(input.sound)
+  return { ...look, detail: [look.detail, narrator].filter(Boolean).join(' ') }
+}
+
 function lookStatus(input: BrandSetupStatusInput): BrandSectionStatus {
   const visual = input.visualIdentity
   const logoUrl = input.logoUrl
@@ -194,12 +206,12 @@ function lookStatus(input: BrandSetupStatusInput): BrandSectionStatus {
     palette.length > 0 ||
     fonts.length > 0 ||
     Boolean(visual?.typography || visual?.mood || visual?.composition || visual?.photography_style)
-  const styled = styleAssignmentCount(visual) > 0
-  const handed = overrideCount > 0 || input.hasUploadedLogo || styled
+  // ENG-1332 — a picked carousel style is the Styles card's, not Identity's.
+  const handed = overrideCount > 0 || input.hasUploadedLogo
 
   if (!scraped && !handed) {
     return {
-      id: 'look',
+      id: 'identity',
       state: 'unset',
       headline: LOOK_UNSET_HEADLINE,
       detail: LOOK_UNSET_DETAIL,
@@ -211,10 +223,9 @@ function lookStatus(input: BrandSetupStatusInput): BrandSectionStatus {
   if (palette.length > 0) parts.push(`${palette.length} colour${palette.length === 1 ? '' : 's'}`)
   else if (overrideCount > 0) parts.push(`${overrideCount} colour${overrideCount === 1 ? '' : 's'}`)
   if (logoUrl || input.hasUploadedLogo) parts.push('logo')
-  if (styled && !scraped) parts.push('styles')
 
   return {
-    id: 'look',
+    id: 'identity',
     state: 'set',
     headline: parts.join(' · ') || (scraped ? 'Read.' : 'Set.'),
     detail: scraped
@@ -231,58 +242,40 @@ function countColorOverrides(overrides: BrandColorOverrides | null): number {
 }
 
 /**
- * Cover / Content / Ending roles live on the jsonb blob as `style_reference_assignments`
- * (not on the Zod schema). Selected asset ids are the typed field.
+ * ONE brand voice reads every narrated piece (ENG-481 PR 2). A clone wins when both columns are
+ * somehow set, matching `resolveWorkspaceBrandVoice`'s own tiebreak — the card must never name a
+ * voice the renderer will not use.
  */
-function styleAssignmentCount(visual: VisualIdentity | null): number {
-  if (!visual) return 0
-  const ids = visual.style_reference_asset_ids?.length ?? 0
-  const raw = (visual as { style_reference_assignments?: unknown }).style_reference_assignments
-  const assigned = Array.isArray(raw) ? raw.length : 0
-  return Math.max(ids, assigned)
+function narratorLine(sound: BrandSoundSummary | null): string {
+  if (!sound) return 'The narrator could not be checked just now.'
+  const clone = sound.clonedVoice
+  if (clone) {
+    return clone.status === 'ready'
+      ? `Narrator: ${clone.name}.`
+      : `Narrator: ${clone.name}, not ready yet, so the stock narrator reads until it is.`
+  }
+  if (sound.narrationVoice) return `Narrator: ${sound.narrationVoice.name}.`
+  return 'Narrator: the stock voice.'
 }
 
-function soundStatus(sound: BrandSoundSummary | null): BrandSectionStatus {
-  if (!sound) {
+/**
+ * ENG-1332 — Styles: which carousel style and which video styles new pieces are made in. Something
+ * is always in use (the house looks), so this is `set` whenever the read completed.
+ */
+function stylesStatus(styles: BrandStylesSummary | null): BrandSectionStatus {
+  if (!styles) {
     return {
-      id: 'sound',
+      id: 'styles',
       state: 'unknown',
       headline: 'Could not check.',
-      detail: 'We could not read the voice settings just now. Refresh to try again.',
-    }
-  }
-  const narration = sound.narrationVoice
-  const clone = sound.clonedVoice
-
-  // ENG-481 PR 2 — ONE brand voice reads everything. This card used to describe two settings
-  // ("X narrates videos, Y narrates audio"), which is now false in both directions: a clone is no
-  // longer audio-only, and a catalogue voice is no longer video-only.
-  //
-  // A clone wins when both columns are somehow set, matching `resolveWorkspaceBrandVoice`'s own
-  // tiebreak — the card must never name a voice the renderer will not use.
-  if (clone) {
-    return {
-      id: 'sound',
-      state: 'set',
-      headline: `${clone.name} reads every video and every audio piece.`,
-      detail: clone.status === 'ready'
-        ? ''
-        : 'This cloned voice is not ready yet, so pieces use the stock narrator until it is.',
-    }
-  }
-  if (narration) {
-    return {
-      id: 'sound',
-      state: 'set',
-      headline: `${narration.name} reads every video and every audio piece.`,
-      detail: '',
+      detail: 'We could not read the styles just now. Refresh to try again.',
     }
   }
   return {
-    id: 'sound',
-    state: 'unset',
-    headline: 'No voice chosen.',
-    detail: 'Videos and audio use the stock narrator until you choose one.',
+    id: 'styles',
+    state: 'set',
+    headline: `Carousels: ${styles.carousel ?? 'the house style'} · Reels: ${styles.reel}`,
+    detail: `Video carousels: ${styles.videoCarousel}.`,
   }
 }
 

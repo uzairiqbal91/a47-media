@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   isStaffActor: vi.fn(),
   loadBrandBook: vi.fn(),
   loadBrandSoundSummary: vi.fn(),
+  loadVideoStyleNames: vi.fn(),
   deriveBrandSetupStatus: vi.fn(),
 }))
 
@@ -28,7 +29,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   isStaffActor: mocks.isStaffActor,
 }))
 vi.mock('@/lib/clients/brand-book', () => ({ loadBrandBook: mocks.loadBrandBook }))
-vi.mock('@/lib/clients/brand-setup-summary', () => ({ loadBrandSoundSummary: mocks.loadBrandSoundSummary }))
+vi.mock('@/lib/clients/brand-setup-summary', () => ({ loadBrandSoundSummary: mocks.loadBrandSoundSummary, loadVideoStyleNames: mocks.loadVideoStyleNames, brandStylesSummary: () => null }))
 vi.mock('@/lib/clients/brand-setup-status', () => ({ deriveBrandSetupStatus: mocks.deriveBrandSetupStatus }))
 vi.mock('@/lib/clients/publisher-display-name', () => ({ resolvePublisherDisplayName: vi.fn(async () => 'Client') }))
 vi.mock('@/lib/clients/reonboarding-history', () => ({ loadUndoableReonboarding: vi.fn() }))
@@ -55,6 +56,7 @@ beforeEach(() => {
   })
   mocks.loadBrandBook.mockResolvedValue({ masterLens: null })
   mocks.loadBrandSoundSummary.mockResolvedValue(null)
+  mocks.loadVideoStyleNames.mockResolvedValue(null)
   mocks.deriveBrandSetupStatus.mockReturnValue({})
   mocks.isStaffActor.mockResolvedValue(false)
 })

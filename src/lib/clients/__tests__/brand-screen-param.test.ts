@@ -3,8 +3,14 @@ import { describe, expect, it } from 'vitest'
 import { brandSetupHref, parseBrandScreen } from '@/lib/clients/brand-screen-param'
 
 describe('parseBrandScreen — the overview unless a real screen is named', () => {
-  it.each(['voice', 'rules', 'look', 'sound'] as const)('accepts %s', (screen) => {
+  it.each(['voice', 'rules', 'identity', 'styles'] as const)('accepts %s', (screen) => {
     expect(parseBrandScreen(screen)).toBe(screen)
+  })
+
+  it('ENG-1332 — sends the old Look and Sound links to Identity', () => {
+    expect(parseBrandScreen('look')).toBe('identity')
+    expect(parseBrandScreen('sound')).toBe('identity')
+    expect(parseBrandScreen('toString')).toBeNull()
   })
 
   it('treats an unknown value, an array, and nothing as the overview — never an error', () => {

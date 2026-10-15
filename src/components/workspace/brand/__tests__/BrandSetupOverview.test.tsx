@@ -68,6 +68,7 @@ function renderOverview(data = makeData(), canEdit = true) {
     colorOverrides: data.colorOverrides ?? null,
     hasUploadedLogo: Boolean(data.hasUploadedLogo),
     sound: { narrationVoice: null, clonedVoice: null, aspectRatio: '9:16', visualStyle: null },
+    styles: { carousel: null, reel: 'Evolving AI reel', videoCarousel: 'Cream editorial' },
   })
   return render(<BrandSetupOverview data={data} status={status} canEdit={canEdit} />)
 }
@@ -76,17 +77,17 @@ describe('the one-line answer', () => {
   it('counts what is set and names what needs a check and what is missing', () => {
     renderOverview()
     const meter = screen.getByTestId('brand-setup-meter')
-    // voice set; rules attention; look unset; sound unset
-    expect(meter).toHaveTextContent('1 of 4 set.')
+    // voice set; rules attention; identity unset; styles set (the house looks)
+    expect(meter).toHaveTextContent('2 of 4 set.')
     expect(meter).toHaveTextContent('Rules needs a check.')
-    expect(meter).toHaveTextContent('Look and Sound not set.')
+    expect(meter).toHaveTextContent('Identity not set.')
   })
 })
 
 describe('four cards, each a link to its own screen', () => {
-  it('renders voice, rules, look, sound in that order, each linking to ?screen=', () => {
+  it('renders voice, rules, identity, styles in that order, each linking to ?screen=', () => {
     renderOverview()
-    const ids = ['voice', 'rules', 'look', 'sound']
+    const ids = ['voice', 'rules', 'identity', 'styles']
     for (const id of ids) {
       const card = screen.getByTestId(`brand-setup-card-${id}`)
       expect(card).toHaveAttribute('href', `/w/ws-1/brand?screen=${id}`)
@@ -101,26 +102,27 @@ describe('four cards, each a link to its own screen', () => {
     renderOverview()
     expect(screen.getByTestId('brand-setup-pill-voice')).toHaveTextContent('Set')
     expect(screen.getByTestId('brand-setup-pill-rules')).toHaveTextContent('Needs a check')
-    expect(screen.getByTestId('brand-setup-pill-look')).toHaveTextContent('Not set')
+    expect(screen.getByTestId('brand-setup-pill-identity')).toHaveTextContent('Not set')
     expect(within(screen.getByTestId('brand-setup-card-voice')).getByText('Version 4 · the writer uses this.')).toBeInTheDocument()
   })
 
-  it('counts hand-set colours as Look set', () => {
+  it('counts hand-set colours as Identity set', () => {
     renderOverview(makeData({ colorOverrides: { primary: '#df5216' } }))
-    expect(screen.getByTestId('brand-setup-pill-look')).toHaveTextContent('Set')
-    expect(within(screen.getByTestId('brand-setup-card-look')).getByText('1 colour')).toBeInTheDocument()
-    expect(within(screen.getByTestId('brand-setup-card-look')).getByText('Set in Brand Setup.')).toBeInTheDocument()
+    expect(screen.getByTestId('brand-setup-pill-identity')).toHaveTextContent('Set')
+    expect(within(screen.getByTestId('brand-setup-card-identity')).getByText('1 colour')).toBeInTheDocument()
+    expect(within(screen.getByTestId('brand-setup-card-identity')).getByText('Set in Brand Setup. Narrator: the stock voice.')).toBeInTheDocument()
   })
 
   it('says which outputs read each section', () => {
     renderOverview()
-    expect(within(screen.getByTestId('brand-setup-card-sound')).getByText('Video voiceovers')).toBeInTheDocument()
+    expect(within(screen.getByTestId('brand-setup-card-identity')).getByText('Narration')).toBeInTheDocument()
+    expect(within(screen.getByTestId('brand-setup-card-styles')).getByText('Reels')).toBeInTheDocument()
     expect(within(screen.getByTestId('brand-setup-card-voice')).getByText('Articles')).toBeInTheDocument()
   })
 
   it('offers "Set up" on an unset card and "Open" on the rest', () => {
     renderOverview()
-    expect(within(screen.getByTestId('brand-setup-card-sound')).getByText('Set up')).toBeInTheDocument()
+    expect(within(screen.getByTestId('brand-setup-card-identity')).getByText('Set up')).toBeInTheDocument()
     expect(within(screen.getByTestId('brand-setup-card-voice')).getByText('Open')).toBeInTheDocument()
   })
 })

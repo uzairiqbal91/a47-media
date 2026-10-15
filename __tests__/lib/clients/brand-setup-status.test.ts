@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 
 import { deriveBrandSetupStatus, type BrandSetupStatusInput } from '@/lib/clients/brand-setup-status'
 import type { RulesReviewState } from '@/lib/clients/rules-review-state'
-import type { BrandSoundSummary } from '@/lib/clients/brand-setup-summary'
+import type { BrandSoundSummary, BrandStylesSummary } from '@/lib/clients/brand-setup-summary'
 import {
   LOOK_HAND_SET_DETAIL,
   LOOK_UNSET_DETAIL,
@@ -30,6 +30,11 @@ const SOUND_EMPTY: BrandSoundSummary = {
   visualStyle: null,
 }
 
+const STYLES: BrandStylesSummary = { carousel: null, reel: 'Evolving AI reel', videoCarousel: 'Cream editorial' }
+
+/** ENG-1332 — Identity's detail ends with the narrator line. */
+const STOCK = ' Narrator: the stock voice.'
+
 function input(overrides: Partial<BrandSetupStatusInput> = {}): BrandSetupStatusInput {
   return {
     live: true,
@@ -41,6 +46,7 @@ function input(overrides: Partial<BrandSetupStatusInput> = {}): BrandSetupStatus
     colorOverrides: null,
     hasUploadedLogo: false,
     sound: SOUND_EMPTY,
+    styles: STYLES,
     ...overrides,
   }
 }
@@ -52,17 +58,17 @@ function section(status: ReturnType<typeof deriveBrandSetupStatus>, id: string) 
 }
 
 describe('the four sections, in order, and the counts', () => {
-  it('lists voice, rules, look, sound', () => {
+  it('lists voice, rules, identity, styles', () => {
     const status = deriveBrandSetupStatus(input())
-    expect(status.sections.map((s) => s.id)).toEqual(['voice', 'rules', 'look', 'sound'])
+    expect(status.sections.map((s) => s.id)).toEqual(['voice', 'rules', 'identity', 'styles'])
   })
 
   it('counts only `set` as set, and only `attention` as attention', () => {
     const status = deriveBrandSetupStatus(
       input({ rulesReview: { guideline: { kind: 'never_reviewed' }, writingRules: { kind: 'unconfirmed' } } }),
     )
-    // voice set; rules attention; look unset; sound unset
-    expect(status.setCount).toBe(1)
+    // voice set; rules attention; identity unset; styles set (the house looks are always in use)
+    expect(status.setCount).toBe(2)
     expect(status.attentionCount).toBe(1)
   })
 })
@@ -137,22 +143,22 @@ describe('Rules — reads the same state the Rules screen renders', () => {
   })
 })
 
-describe('Look', () => {
+describe('Identity — the logo, colours and fonts (formerly Look)', () => {
   it('is unset when nothing was saved, and does not demand a scrape first', () => {
-    const s = section(deriveBrandSetupStatus(input()), 'look')
+    const s = section(deriveBrandSetupStatus(input()), 'identity')
     expect(s.state).toBe('unset')
     expect(s.headline).toBe(LOOK_UNSET_HEADLINE)
-    expect(s.detail).toBe(LOOK_UNSET_DETAIL)
+    expect(s.detail).toBe(LOOK_UNSET_DETAIL + STOCK)
   })
 
   it('is set on a logo alone, and names what it found', () => {
     const s = section(
       deriveBrandSetupStatus(input({ logoUrl: 'https://x/logo.png', websiteUrl: 'https://www.takafulemarat.com' })),
-      'look',
+      'identity',
     )
     expect(s.state).toBe('set')
     expect(s.headline).toBe('logo')
-    expect(s.detail).toBe('Read from takafulemarat.com.')
+    expect(s.detail).toBe('Read from takafulemarat.com.' + STOCK)
   })
 
   it('leads with the typefaces and counts the colours', () => {
@@ -165,7 +171,7 @@ describe('Look', () => {
           } as never,
         }),
       ),
-      'look',
+      'identity',
     )
     expect(s.headline).toBe('Montserrat · Source Serif · 3 colours')
   })
@@ -173,21 +179,21 @@ describe('Look', () => {
   it('is set from hand-set colours with no scrape', () => {
     const s = section(
       deriveBrandSetupStatus(input({ colorOverrides: { primary: '#df5216', text: '#171717' } })),
-      'look',
+      'identity',
     )
     expect(s.state).toBe('set')
     expect(s.headline).toBe('2 colours')
-    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL)
+    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL + STOCK)
   })
 
   it('is set from an uploaded logo with no website-read logo', () => {
-    const s = section(deriveBrandSetupStatus(input({ hasUploadedLogo: true })), 'look')
+    const s = section(deriveBrandSetupStatus(input({ hasUploadedLogo: true })), 'identity')
     expect(s.state).toBe('set')
     expect(s.headline).toBe('logo')
-    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL)
+    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL + STOCK)
   })
 
-  it('is set from Cover / Content / Ending assignments with no scrape', () => {
+  it('ENG-1332 — a picked carousel style alone does not set Identity (it is the Styles card\'s)', () => {
     const s = section(
       deriveBrandSetupStatus(
         input({
@@ -195,16 +201,14 @@ describe('Look', () => {
             style_reference_assignments: [
               { asset_id: 'a', slide_class: 'cover' },
               { asset_id: 'b', slide_class: 'content' },
-              { asset_id: 'c', slide_class: 'closing' },
             ],
           } as never,
         }),
       ),
-      'look',
+      'identity',
     )
-    expect(s.state).toBe('set')
-    expect(s.headline).toBe('styles')
-    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL)
+    expect(s.state).toBe('unset')
+    expect(s.headline).not.toMatch(/styles/)
   })
 
   it('keeps scrape copy when a website read sits alongside hand-set colours', () => {
@@ -216,49 +220,32 @@ describe('Look', () => {
           colorOverrides: { primary: '#df5216' },
         }),
       ),
-      'look',
+      'identity',
     )
     expect(s.state).toBe('set')
     expect(s.headline).toBe('1 colour · logo')
-    expect(s.detail).toBe('Read from takafulemarat.com.')
+    expect(s.detail).toBe('Read from takafulemarat.com.' + STOCK)
   })
 })
 
-describe('Sound — two settings today, reported as two', () => {
-  it('a failed read is `unknown`, never "not set"', () => {
-    const s = section(deriveBrandSetupStatus(input({ sound: null })), 'sound')
-    expect(s.state).toBe('unknown')
+describe('Identity — the narrator line (formerly the Sound card)', () => {
+  it('a failed read says so, and never claims a voice', () => {
+    const s = section(deriveBrandSetupStatus(input({ sound: null })), 'identity')
+    expect(s.detail).toMatch(/narrator could not be checked/)
   })
 
-  it('is unset with neither voice, and says what narrates meanwhile', () => {
-    const s = section(deriveBrandSetupStatus(input()), 'sound')
+  it('with neither voice, says the stock voice narrates, and the narrator never changes the state', () => {
+    const s = section(deriveBrandSetupStatus(input()), 'identity')
     expect(s.state).toBe('unset')
-    expect(s.detail).toMatch(/stock narrator/)
+    expect(s.detail).toMatch(/Narrator: the stock voice\.$/)
   })
 
-  it('a catalogue voice reads EVERYTHING, not just video', () => {
-    // ENG-481 PR 2 — the card used to split the two settings. One voice now reads every narrated
-    // output, so promising that "audio still uses stock" would be telling the operator the
-    // opposite of what will happen.
+  it('names a catalogue voice', () => {
     const s = section(
       deriveBrandSetupStatus(input({ sound: { ...SOUND_EMPTY, narrationVoice: { slug: 'liam', name: 'Liam' } } })),
-      'sound',
+      'identity',
     )
-    expect(s.state).toBe('set')
-    expect(s.headline).toBe('Liam reads every video and every audio piece.')
-    expect(s.detail).not.toMatch(/stock/)
-  })
-
-  it('a clone reads EVERYTHING too', () => {
-    const s = section(
-      deriveBrandSetupStatus(
-        input({ sound: { ...SOUND_EMPTY, clonedVoice: { id: 'c1', name: 'Amna', status: 'ready' } } }),
-      ),
-      'sound',
-    )
-    expect(s.state).toBe('set')
-    expect(s.headline).toBe('Amna reads every video and every audio piece.')
-    expect(s.detail).not.toMatch(/stock/)
+    expect(s.detail).toMatch(/Narrator: Liam\.$/)
   })
 
   it('says a clone that is not ready yet is not the voice being used', () => {
@@ -266,14 +253,12 @@ describe('Sound — two settings today, reported as two', () => {
       deriveBrandSetupStatus(
         input({ sound: { ...SOUND_EMPTY, clonedVoice: { id: 'c1', name: 'Amna', status: 'registering' } } }),
       ),
-      'sound',
+      'identity',
     )
     expect(s.detail).toMatch(/not ready yet/)
   })
 
   it('names the CLONE when both columns are set, matching what the renderer picks', () => {
-    // The resolver prefers the clone. A card naming the other one would describe a voice no piece
-    // will ever be read in.
     const s = section(
       deriveBrandSetupStatus(
         input({
@@ -284,10 +269,27 @@ describe('Sound — two settings today, reported as two', () => {
           },
         }),
       ),
-      'sound',
+      'identity',
     )
-    expect(s.headline).toBe('Amna reads every video and every audio piece.')
-    expect(s.headline).not.toMatch(/Liam/)
+    expect(s.detail).toMatch(/Narrator: Amna\.$/)
+    expect(s.detail).not.toMatch(/Liam/)
+  })
+})
+
+describe('Styles (ENG-1332)', () => {
+  it('names the carousel style and the video styles in use', () => {
+    const s = section(deriveBrandSetupStatus(input({ styles: { ...STYLES, carousel: 'Aurum Story' } })), 'styles')
+    expect(s.state).toBe('set')
+    expect(s.headline).toBe('Carousels: Aurum Story · Reels: Evolving AI reel')
+    expect(s.detail).toBe('Video carousels: Cream editorial.')
+  })
+
+  it('says the house style when no carousel style is chosen', () => {
+    expect(section(deriveBrandSetupStatus(input()), 'styles').headline).toMatch(/^Carousels: the house style/)
+  })
+
+  it('a failed read is `unknown`, never a named style', () => {
+    expect(section(deriveBrandSetupStatus(input({ styles: null })), 'styles').state).toBe('unknown')
   })
 })
 

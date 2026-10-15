@@ -8,20 +8,20 @@ import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGu
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { ReelStyleSection } from './ReelStyleSection'
 import { VideoStylesSection } from './VideoStylesSection'
-import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
 import { BrandClaimsSection } from '@/components/workspace/brand/BrandClaimsSection'
 import { VoiceScreen } from '@/components/workspace/brand/VoiceScreen'
 import { UsedByChips } from '@/components/workspace/brand/BrandSetupOverview'
 import { brandSetupHref, type BrandScreen as BrandScreenId } from '@/lib/clients/brand-screen-param'
-import { BRAND_SECTION_META, SOUND_NOT_READ_BY_WRITER } from '@/lib/clients/brand-setup-copy'
+import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
 import type { BrandBookData } from '@/lib/clients/brand-book'
 import type { LensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import type { EditorialGuidelineVersion } from '@/types/database'
 
 /**
- * ENG-481 — one focused Brand Setup screen: Voice, Rules, Look or Sound.
+ * ENG-481 — one focused Brand Setup screen: Voice, Rules, Identity or Styles (ENG-1332: Look and
+ * Sound were split into the brand's ingredients and the looks its pieces are made in).
  *
  * ─── What replaced the Brand Book ───
  *
@@ -89,8 +89,8 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       {screen === 'rules' && (
         <RulesScreen data={data} canEdit={canEdit} currentUserDisplayName={currentUserDisplayName} />
       )}
-      {screen === 'look' && <LookScreen data={data} canEdit={canEdit} />}
-      {screen === 'sound' && <SoundScreen data={data} canEdit={canEdit} />}
+      {screen === 'identity' && <IdentityScreen data={data} canEdit={canEdit} />}
+      {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} />}
     </div>
   )
 }
@@ -199,34 +199,28 @@ function RulesScreen({
 }
 
 /**
- * Look, in the order Andre asked for: add a source first, because everything below is read from
- * the sources; typefaces, logo and colours; what we learned; the references, grouped by source;
- * the watermark last. `BrandSources` owns everything but the watermark.
- *
- * The Book used to render a second "what we learned" block above Brand Sources from the same
- * `visual_identity`; one is enough, and the one inside Brand Sources sits where the sources are.
+ * ENG-1332 — Identity: the brand's ingredients, which every style draws with. The sources come
+ * first because the logo, colours, fonts and "what we learned" below are read from them; then the
+ * narrator (formerly Sound) and the watermark.
  */
-function LookScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
+function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[960px] space-y-4">
       <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} />
-      {/* ENG-1036 — the morning videos' layout, separate from the carousel style sets above. */}
-      <ReelStyleSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      {/* ENG-1273 — the looks of style-matched reels and video carousels made in chat. */}
-      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
       <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
     </div>
   )
 }
 
-function SoundScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
+/** ENG-1332 — Styles: the looks videos are made in (and, from step 5, the carousel styles gallery). */
+function StylesScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
-    <div className="mx-auto w-full max-w-[960px] space-y-8">
-      {/* KTD10 — stated, not implied. Saying so here is cheaper than an operator discovering it
-          from a piece that ignored these settings. */}
-      <p className="font-sans text-xs text-muted-foreground">{SOUND_NOT_READ_BY_WRITER}</p>
-      <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      <VideoConfigSection workspaceId={data.workspaceId} canEdit={canEdit} />
+    <div className="mx-auto w-full max-w-[960px] space-y-4">
+      {/* ENG-1273 — the looks of every new video: morning and chat reels, video carousels, slideshows. */}
+      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      {/* ENG-1036 — the old reel look; only a fallback now. Leaves the page in ENG-1332 step 5. */}
+      <ReelStyleSection workspaceId={data.workspaceId} canEdit={canEdit} />
     </div>
   )
 }
