@@ -157,7 +157,7 @@ function RulesScreen({
             items={[
               { href: '#rulebook', label: 'Rulebook' },
               { href: '#writer-constraints', label: 'Writing limits' },
-              { href: '#brand-claims', label: 'What we can say' },
+              { href: '#brand-claims', label: 'Brand claims (advanced)' },
             ]}
           />
           <RulesReviewNotice state={data.rulesReview} className="text-xs" />
@@ -183,7 +183,15 @@ function RulesScreen({
         />
       </div>
 
-      <div id="writer-constraints" className="scroll-mt-24">
+      {/* ENG-1332 — summary first: open only while the limits still need agreeing. */}
+      <details id="writer-constraints" className="group scroll-mt-24 rounded-lg border border-border bg-card" open={data.rulesReview.writingRules.kind === 'unconfirmed'}>
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span className="font-display text-lg font-semibold text-foreground">Writing limits</span>
+          <span className="font-sans text-xs text-muted-foreground">
+            {data.rulesReview.writingRules.kind === 'unconfirmed' ? 'Not agreed yet' : data.rulesReview.writingRules.kind === 'unknown' ? 'Could not check' : 'Agreed'} · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span>
+          </span>
+        </summary>
+        <div className="border-t border-border p-2">
         <WriterConstraintsCard
           workspaceId={data.workspaceId}
           lensId={data.masterLens?.lensId ?? null}
@@ -193,12 +201,23 @@ function RulesScreen({
           applied={data.appliedConstraints}
           canEdit={canEdit}
         />
-      </div>
+        </div>
+      </details>
 
       {/* ENG-980 — the brand's approved claims: the only claims a scheduled post may make about it. */}
-      <div id="brand-claims" className="scroll-mt-24">
-        <BrandClaimsSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      </div>
+      {/* ENG-1332 — no brand has claims yet; folded away until a regulated client needs it. */}
+      <details id="brand-claims" className="group scroll-mt-24 rounded-lg border border-border bg-card">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span className="flex flex-col">
+            <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Advanced</span>
+            <span className="font-display text-lg font-semibold text-foreground">What we can say about ourselves</span>
+          </span>
+          <span className="font-sans text-xs text-muted-foreground">For regulated clients · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span></span>
+        </summary>
+        <div className="border-t border-border p-4">
+          <BrandClaimsSection workspaceId={data.workspaceId} canEdit={canEdit} />
+        </div>
+      </details>
     </ScreenFrame>
   )
 }

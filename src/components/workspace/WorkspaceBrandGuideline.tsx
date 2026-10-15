@@ -21,6 +21,7 @@ import {
   GUIDELINE_EDITS_PENDING,
   GUIDELINE_EDITS_PENDING_STAFF,
   IMMEDIATE_SECTIONS_NOTE,
+  RULES_SUMMARY_LINE,
 } from '@/lib/clients/brand-setup-copy'
 
 /**
@@ -138,9 +139,18 @@ export function WorkspaceBrandGuideline({
           That is deliberate: the confusion this fixes arose when nothing was pending at all, so a
           notice conditioned on the pending state would have been absent exactly when it was needed.
           It is also the only thing on this page that says the OTHER sections do not wait. */}
-      <p className="font-sans text-sm text-muted-foreground">
-        {GUIDELINE_APPROVAL_NOTE} {IMMEDIATE_SECTIONS_NOTE}
-      </p>
+      {/* ENG-1332 — one line first; the full scoping text, unchanged, one click away. */}
+      <div className="space-y-1">
+        <p className="font-sans text-sm text-foreground">{RULES_SUMMARY_LINE}</p>
+        <details className="group">
+          <summary className="cursor-pointer list-none font-sans text-xs font-semibold text-primary [&::-webkit-details-marker]:hidden">
+            How changes apply
+          </summary>
+          <p className="mt-1 font-sans text-xs text-muted-foreground">
+            {GUIDELINE_APPROVAL_NOTE} {IMMEDIATE_SECTIONS_NOTE}
+          </p>
+        </details>
+      </div>
 
       {/* Approval status line */}
       {version.is_approved ? (

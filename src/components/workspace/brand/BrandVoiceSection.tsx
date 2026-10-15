@@ -29,7 +29,7 @@ import { formatUsageDollars, voiceoverCents } from '@/lib/usage/prices'
  *
  * The first cut offered `video_voices` — four voices, of which exactly one had a sample anyone
  * could play. A voice you cannot hear before choosing is not a choice, so this offers the studio
- * catalogue instead: 53 voices, every one with a stored preview. Long enough to need a filter,
+ * catalogue instead: 39 voices (October 2026), every one with a stored preview. Long enough to need a filter,
  * which is the trade.
  *
  * ─── Hearing a cloned voice say something ───

@@ -32,7 +32,7 @@ import {
  *
  * There are two. `video_voices` is the four-row ElevenLabs list the video pipeline was built on,
  * and only ONE of its four rows has a sample anyone can play. `voice_samples` is the studio
- * catalogue: 53 usable voices, every one with a stored preview. A voice you cannot hear before
+ * catalogue: 39 usable voices (October 2026), every one with a stored preview. A voice you cannot hear before
  * choosing is not really a choice, so this serves `voice_samples`.
  *
  * ILMU rows are excluded. `getProvider` and `getProviderName` both throw for an ILMU config — on

@@ -88,9 +88,16 @@ export const GUIDELINE_APPROVAL_NOTE =
  *    about the five named sections only, and says nothing about what else may reach the writer.
  */
 export const IMMEDIATE_SECTIONS_NOTE =
-  'Brand colours, watermark, video, cloned voice and brand sources save as soon as you change ' +
-  'them, and none of them waits for approval — they shape how the work looks and sounds rather ' +
-  'than what a story says.'
+  'Identity and Styles (brand colours, logo, fonts, the narrator, stock or cloned voice, watermark, ' +
+  'carousel and video styles, and brand sources) save as soon as you change them, and none of them ' +
+  'waits for approval — they shape how the work looks and sounds rather than what a story says.'
+
+/**
+ * ENG-1332 — the one line the Rules screen opens with. The two notes above stay one click away
+ * ("How changes apply"), word for word: they were a paragraph before anything useful on the screen.
+ */
+export const RULES_SUMMARY_LINE =
+  'Saved changes reach the writer from the next story. Marking them reviewed records who checked.'
 
 /**
  * Pending edits, as any viewer sees it (KTD4).

@@ -7,6 +7,7 @@ import { AutoPrint } from '@/components/clients/AutoPrint'
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
 import { renderGuidelineMarkdown } from '@/lib/clients/editorial-guideline-markdown-renderer'
 import type { BrandBookData } from '@/lib/clients/brand-book'
+import type { BrandStylesSummary } from '@/lib/clients/brand-setup-summary'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
 
 import './print.css'
@@ -39,12 +40,16 @@ import './print.css'
 
 export interface PrintableBrandBookProps {
   data: BrandBookData
+  /** ENG-1332 — the narrator's name; null for the stock voice, undefined when it could not be read. */
+  narrator?: string | null
+  /** ENG-1332 — the styles in use; null when they could not be read. */
+  styles?: BrandStylesSummary | null
   /** Set from `?print=1` — opens the browser dialog on load, no extra click. */
   autoPrint: boolean
   generatedAt: string
 }
 
-export function PrintableBrandBook({ data, autoPrint, generatedAt }: PrintableBrandBookProps) {
+export function PrintableBrandBook({ data, narrator, styles = null, autoPrint, generatedAt }: PrintableBrandBookProps) {
   // The workspace layout clips at the viewport (`h-screen overflow-hidden`), which at print time
   // captures one screen instead of flowing the document. The same body modifier the lens print
   // routes use releases it — see `print.css`.
@@ -111,17 +116,24 @@ export function PrintableBrandBook({ data, autoPrint, generatedAt }: PrintableBr
           <RulesChapter data={data} />
         </PrintChapter>
 
-        <PrintChapter title="Look" number={3}>
+        <PrintChapter title="Identity" number={3}>
           <LookChapter data={data} />
+          <p className="mt-4">
+            <strong>Narrator:</strong>{' '}
+            {narrator === undefined ? 'could not be read just now.' : `${narrator ?? 'the stock voice'}. It reads AI videos and audio pieces.`}
+          </p>
         </PrintChapter>
 
-        <PrintChapter title="Sound & Video" number={4}>
-          {/* Deliberately descriptive rather than a settings dump: the printed book is for a
-              person, and "aspect_ratio: 9:16" is not a fact anyone reads aloud. */}
-          <p>
-            Narration and moving pictures are configured in the workspace. They shape video and
-            voiceover only — the written work does not read them.
-          </p>
+        <PrintChapter title="Styles" number={4}>
+          {styles ? (
+            <div className="space-y-2">
+              <p><strong>Carousels:</strong> {styles.carousel ?? 'the house layout, in the brand colours'}</p>
+              <p><strong>Reels:</strong> {styles.reel}</p>
+              <p><strong>Video carousels:</strong> {styles.videoCarousel}</p>
+            </div>
+          ) : (
+            <EmptyLine>The styles in use could not be read just now.</EmptyLine>
+          )}
         </PrintChapter>
 
         <footer className="print-footer mt-10 border-t border-black/15 pt-4 text-xs">
