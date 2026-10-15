@@ -2,10 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Check, Loader2, Mic, Pause, Play, Search, Trash2, Upload, Volume2 } from 'lucide-react'
+import { Check, Loader2, Pause, Play, Search, Trash2, Upload, Volume2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import type { CloneOwner } from '@/lib/brand/clone-owner'
+import { BrandTile, TileAction } from './BrandTile'
 import { VoiceCloneSheet } from '@/components/ai-voice/VoiceCloneSheet'
 import { VOICE_CLONE_COST, type StudioClonedVoice } from '@/lib/ai/voice-clones'
 import type { VideoConfig, VoiceSource } from '@/lib/brand/video-config'
@@ -46,6 +49,12 @@ import { formatUsageDollars, voiceoverCents } from '@/lib/usage/prices'
  *
  * A clone takes a minute or two to build, so a fresh one is polled until it is ready; the poll is
  * bounded, because a stuck clone should read as stuck rather than spin forever.
+ *
+ * ─── ENG-1332: one Narrator tile ───
+ *
+ * The Sound screen became a tile on Identity: the voice in use, a play button, and "Change", which
+ * opens the full list (and the recorder) in a side panel. Each clone says whose it is — a staffer's
+ * own clone was listed as "This client's own voice".
  */
 
 interface StockVoice {
@@ -61,10 +70,12 @@ type BrandVoice =
   | { kind: 'clone'; id: string }
   | { kind: 'stock'; slug: string; source: VoiceSource }
 
+type BrandClone = StudioClonedVoice & { belongsTo?: CloneOwner }
+
 interface BrandVoiceState {
   brandVoice: BrandVoice | null
   videoConfig: VideoConfig
-  clones: StudioClonedVoice[]
+  clones: BrandClone[]
   stockVoices: StockVoice[]
 }
 
@@ -84,6 +95,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState<string | null>(null)
   const [cloneSheetOpen, setCloneSheetOpen] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [consented, setConsented] = useState(false)
   const [playing, setPlaying] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
@@ -269,175 +281,102 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
     )
   }, [stockVoices, filter])
 
-  if (loading) {
-    return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Loading voices" />
-  }
+  const currentClone = brandVoice?.kind === 'clone' ? state?.clones.find((c) => c.id === brandVoice.id) ?? null : null
+  const currentStock = brandVoice?.kind === 'stock' ? stockVoices.find((v) => v.slug === brandVoice.slug) ?? null : null
+  const currentSample = currentClone?.sampleUrl ?? currentStock?.public_url ?? null
+  const groups: Array<{ owner: CloneOwner; heading: string; rowNote: string }> = [
+    { owner: 'client', heading: 'This client\'s voice', rowNote: 'their own voice, cloned' },
+    { owner: 'you', heading: 'Your own voices', rowNote: 'your personal clone. Using it here lends it to this client' },
+    { owner: 'teammate', heading: 'A teammate\'s voice', rowNote: 'a teammate\'s personal clone, in use here' },
+  ]
 
-  return (
-    <section className="space-y-5" aria-label="Brand voice">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Mic className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          <h3 className="font-display text-base font-semibold text-foreground">Brand voice</h3>
-        </div>
-        <p className="font-sans text-xs text-muted-foreground" data-testid="brand-voice-current">
-          {brandVoice === null
-            ? 'Not set — videos and audio use the stock narrator'
-            : `Currently: ${currentName(brandVoice, state)}`}
-        </p>
-      </div>
-      <p className="font-sans text-sm text-muted-foreground">
-        {canEdit
-          ? 'One voice reads everything: every video voiceover and every audio piece. Choosing a voice replaces the one before it.'
-          : 'One voice reads everything: every video voiceover and every audio piece. View only.'}
-      </p>
-
-      {readyClones.length > 0 && (
-        <div className="space-y-2">
-          <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-            This client&apos;s own voice
-          </p>
-          {readyClones.map((clone) => {
-            const selected = brandVoice?.kind === 'clone' && brandVoice.id === clone.id
-            return (
-              <div
-                key={clone.id}
-                data-testid={`voice-row-${clone.name}`}
-                className={`space-y-3 rounded-md border px-3 py-2.5 ${
-                  selected ? 'border-primary bg-primary/5' : 'border-border'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <PlayButton
-                    name={clone.name}
-                    url={clone.sampleUrl}
-                    playing={playing === `clone:${clone.id}`}
-                    onClick={() => toggle(`clone:${clone.id}`, clone.sampleUrl)}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-sans text-[13px] font-medium text-foreground">{clone.name}</p>
-                    <p className="font-sans text-[11px] text-muted-foreground">their own voice, cloned</p>
-                  </div>
-                  {selected ? (
-                    <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      In use
-                    </span>
-                  ) : canEdit ? (
-                    <Button
-                      type="button" variant="outline" size="sm"
-                      disabled={saving === `clone:${clone.id}`}
-                      onClick={() => choose({ kind: 'clone', id: clone.id })}
-                      className="h-7 px-2 text-xs"
-                    >
-                      {saving === `clone:${clone.id}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
-                      Use
-                    </Button>
-                  ) : null}
-                  {canEdit && (
-                  <Button
-                    type="button" variant="ghost" size="sm"
-                    onClick={() => setConfirmRemove(clone.id)}
-                    aria-label={`Remove ${clone.name}`}
-                    className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                  )}
-                </div>
-
-                {/* Hear it say your own words — the recorded sample cannot tell you that. */}
-                {canEdit && (
-                <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
-                  <Input
-                    value={previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT}
-                    maxLength={PREVIEW_MAX_CHARS}
-                    onChange={(e) => setPreviewText((prev) => ({ ...prev, [clone.id]: e.target.value }))}
-                    aria-label={`Text for ${clone.name} to read`}
-                    placeholder="Type a line for this voice to read"
-                    className="h-8 min-w-[16rem] flex-1 text-xs"
-                  />
-                  <Button
-                    type="button" variant="outline" size="sm"
-                    disabled={previewing === clone.id || (previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT).trim().length === 0}
-                    onClick={() => void hearClone(clone)}
-                    className="h-8 gap-1.5 px-2.5 text-xs"
-                  >
-                    {previewing === clone.id
-                      ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      : <Volume2 className="h-3 w-3" aria-hidden="true" />}
-                    Hear it — {formatUsageDollars(PREVIEW_MAX_CENTS)}
-                  </Button>
-                </div>
-                )}
-
-                {canEdit && confirmRemove === clone.id && (
-                  <div
-                    role="alertdialog"
-                    aria-label={`Confirm removing ${clone.name}`}
-                    className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2"
-                  >
-                    <p className="flex-1 font-sans text-xs text-foreground">
-                      Remove “{clone.name}”? The recording and the voice are deleted for good.
-                      {' '}{refundSentence(clone)}
-                    </p>
-                    <Button
-                      type="button" variant="ghost" size="sm"
-                      onClick={() => setConfirmRemove(null)}
-                      className="h-7 px-2 text-xs"
-                    >
-                      Keep it
-                    </Button>
-                    <Button
-                      type="button" variant="destructive" size="sm"
-                      disabled={removing === clone.id}
-                      onClick={() => void removeClone(clone)}
-                      className="h-7 px-2 text-xs"
-                    >
-                      {removing === clone.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
-                      Remove for good
-                    </Button>
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {buildingClones.map((clone) => (
-        <p
-          key={clone.id}
-          role="status"
-          data-testid={`voice-building-${clone.name}`}
-          className="rounded-md border border-border bg-muted/30 px-3 py-2 font-sans text-xs text-muted-foreground"
-        >
-          <Loader2 className="mr-1.5 inline h-3 w-3 animate-spin" aria-hidden="true" />
-          Building “{clone.name}” — about a minute. It appears here when it is ready.
-        </p>
-      ))}
-
-      {failedClones.map((clone) => (
-        <div
-          key={clone.id}
-          data-testid={`voice-failed-${clone.name}`}
-          className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2"
-        >
-          <p className="flex-1 font-sans text-xs text-foreground">
-            “{clone.name}” could not be built{clone.errorMessage ? `: ${clone.errorMessage}` : '.'}
-            {' '}{refundSentence(clone)}
-          </p>
-          {canEdit && (
-          <Button
-            type="button" variant="ghost" size="sm"
-            onClick={() => setConfirmRemove(clone.id)}
-            aria-label={`Remove ${clone.name}`}
-            className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
-          >
-            Remove
-          </Button>
+  function renderClone(clone: BrandClone, rowNote: string) {
+    const selected = brandVoice?.kind === 'clone' && brandVoice.id === clone.id
+    const removable = canEdit && clone.belongsTo !== 'teammate'
+    return (
+      <div
+        key={clone.id}
+        data-testid={`voice-row-${clone.name}`}
+        className={`space-y-3 rounded-md border px-3 py-2.5 ${selected ? 'border-primary bg-primary/5' : 'border-border'}`}
+      >
+        <div className="flex items-center gap-3">
+          <PlayButton
+            name={clone.name}
+            url={clone.sampleUrl}
+            playing={playing === `clone:${clone.id}`}
+            onClick={() => toggle(`clone:${clone.id}`, clone.sampleUrl)}
+          />
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-sans text-[13px] font-medium text-foreground">{clone.name}</p>
+            <p className="font-sans text-[11px] text-muted-foreground">{rowNote}</p>
+          </div>
+          {selected ? (
+            <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              In use
+            </span>
+          ) : canEdit ? (
+            <Button
+              type="button" variant="outline" size="sm"
+              disabled={saving === `clone:${clone.id}`}
+              onClick={() => choose({ kind: 'clone', id: clone.id })}
+              className="h-7 px-2 text-xs"
+            >
+              {saving === `clone:${clone.id}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+              Use
+            </Button>
+          ) : null}
+          {removable && (
+            <Button
+              type="button" variant="ghost" size="sm"
+              onClick={() => setConfirmRemove(clone.id)}
+              aria-label={`Remove ${clone.name}`}
+              className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
           )}
-          {confirmRemove === clone.id && (
+        </div>
+
+        {/* Hear it say your own words — the recorded sample cannot tell you that. A teammate's own
+            clone cannot be synthesised by anyone else (the studio path refuses it), so no box. */}
+        {canEdit && clone.belongsTo !== 'teammate' && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
+            <Input
+              value={previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT}
+              maxLength={PREVIEW_MAX_CHARS}
+              onChange={(e) => setPreviewText((prev) => ({ ...prev, [clone.id]: e.target.value }))}
+              aria-label={`Text for ${clone.name} to read`}
+              placeholder="Type a line for this voice to read"
+              className="h-8 min-w-[12rem] flex-1 text-xs"
+            />
+            <Button
+              type="button" variant="outline" size="sm"
+              disabled={previewing === clone.id || (previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT).trim().length === 0}
+              onClick={() => void hearClone(clone)}
+              className="h-8 gap-1.5 px-2.5 text-xs"
+            >
+              {previewing === clone.id
+                ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                : <Volume2 className="h-3 w-3" aria-hidden="true" />}
+              Hear it — {formatUsageDollars(PREVIEW_MAX_CENTS)}
+            </Button>
+          </div>
+        )}
+
+        {removable && confirmRemove === clone.id && (
+          <div
+            role="alertdialog"
+            aria-label={`Confirm removing ${clone.name}`}
+            className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2"
+          >
+            <p className="flex-1 font-sans text-xs text-foreground">
+              Remove “{clone.name}”? The recording and the voice are deleted for good.
+              {' '}{refundSentence(clone)}
+            </p>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmRemove(null)} className="h-7 px-2 text-xs">
+              Keep it
+            </Button>
             <Button
               type="button" variant="destructive" size="sm"
               disabled={removing === clone.id}
@@ -447,120 +386,198 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
               {removing === clone.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
               Remove for good
             </Button>
-          )}
-        </div>
-      ))}
-
-      {canEdit && (
-      <div className="space-y-3 rounded-lg border border-border bg-card p-4">
-        <h4 className="font-display text-sm font-semibold text-foreground">Clone their voice</h4>
-        <p className="font-sans text-sm text-muted-foreground">
-          Record 15 to 30 seconds of the client reading, or upload a clip. The voice belongs to this
-          client, so anyone on the team can use it. It costs {formatUsageDollars(VOICE_CLONE_COST)} of usage from your
-          account.
-        </p>
-        <label className="flex items-start gap-2 font-sans text-xs text-foreground">
-          <input
-            type="checkbox"
-            checked={consented}
-            onChange={(e) => setConsented(e.target.checked)}
-            className="mt-0.5 h-3.5 w-3.5 accent-primary"
-          />
-          <span>
-            The client has agreed to have their voice cloned and used to narrate their content.
-          </span>
-        </label>
-        <Button
-          type="button" variant="outline"
-          disabled={!consented}
-          onClick={() => setCloneSheetOpen(true)}
-          className="gap-2"
-        >
-          <Upload className="h-4 w-4" aria-hidden="true" />
-          Record or upload a sample
-        </Button>
-      </div>
-      )}
-
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-            Stock voices
-          </p>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              aria-label="Filter stock voices"
-              placeholder="Filter voices"
-              className="h-8 w-56 pl-7 text-xs"
-            />
           </div>
-        </div>
+        )}
+      </div>
+    )
+  }
 
-        {stockVoices.length === 0 ? (
-          <p className="font-sans text-xs text-muted-foreground">No stock voices are available.</p>
-        ) : visibleStock.length === 0 ? (
-          <p className="font-sans text-xs text-muted-foreground" role="status">
-            No voice matches “{filter}”.
-          </p>
+  return (
+    <>
+      <BrandTile
+        title="Narrator"
+        testId="narrator-tile"
+        note="Reads chat's AI videos and audio pieces. Morning videos and reels have no narrator."
+        action={canEdit ? <TileAction onClick={() => setPickerOpen(true)}>Change</TileAction> : undefined}
+      >
+        {loading ? (
+          <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Loading voices" />
         ) : (
-          <div className="max-h-[26rem] space-y-2 overflow-y-auto pr-1">
-            {visibleStock.map((voice) => {
-              const selected =
-                brandVoice?.kind === 'stock'
-                && brandVoice.source === 'voice_samples'
-                && brandVoice.slug === voice.slug
+          <div className="flex items-center gap-3">
+            <PlayButton
+              name={currentName(brandVoice, state)}
+              url={currentSample}
+              playing={playing === 'current'}
+              onClick={() => toggle('current', currentSample)}
+            />
+            <div className="min-w-0">
+              <p className="truncate font-sans text-sm font-medium text-foreground" data-testid="brand-voice-current">
+                {brandVoice === null ? 'The stock voice' : currentName(brandVoice, state)}
+              </p>
+              <p className="font-sans text-xs text-muted-foreground">
+                {brandVoice === null
+                  ? 'Nothing chosen, so the default narrator reads.'
+                  : brandVoice.kind === 'clone'
+                    ? currentClone?.status === 'ready' || !currentClone ? 'A cloned voice.' : 'A cloned voice, not ready yet. The default narrator reads until it is.'
+                    : 'A stock voice.'}
+              </p>
+            </div>
+          </div>
+        )}
+        {buildingClones.map((clone) => (
+          <p
+            key={clone.id}
+            role="status"
+            data-testid={`voice-building-${clone.name}`}
+            className="rounded-md border border-border bg-muted/30 px-3 py-2 font-sans text-xs text-muted-foreground"
+          >
+            <Loader2 className="mr-1.5 inline h-3 w-3 animate-spin" aria-hidden="true" />
+            Building “{clone.name}” — about a minute. It appears in the list when it is ready.
+          </p>
+        ))}
+      </BrandTile>
+
+      <Sheet open={pickerOpen} onOpenChange={setPickerOpen}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-lg">
+          <SheetHeader>
+            <SheetTitle>Choose the narrator</SheetTitle>
+            <SheetDescription>
+              One voice reads every narrated piece. Choosing a voice replaces the one before it.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="mt-5 space-y-5" aria-label="Brand voice">
+            {groups.map(({ owner, heading, rowNote }) => {
+              const list = readyClones.filter((c) => (c.belongsTo ?? 'client') === owner)
+              if (list.length === 0) return null
               return (
-                <div
-                  key={voice.slug}
-                  data-testid={`voice-row-${voice.voice_label}`}
-                  className={`flex items-center gap-3 rounded-md border px-3 py-2.5 ${
-                    selected ? 'border-primary bg-primary/5' : 'border-border'
-                  }`}
-                >
-                  <PlayButton
-                    name={voice.voice_label}
-                    url={voice.public_url}
-                    playing={playing === `stock:${voice.slug}`}
-                    onClick={() => toggle(`stock:${voice.slug}`, voice.public_url)}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-sans text-[13px] font-medium text-foreground">{voice.voice_label}</p>
-                    <p className="truncate font-sans text-[11px] text-muted-foreground">{voice.description}</p>
-                  </div>
-                  {selected ? (
-                    <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      In use
-                    </span>
-                  ) : canEdit ? (
-                    <Button
-                      type="button" variant="outline" size="sm"
-                      disabled={saving === `stock:${voice.slug}`}
-                      onClick={() => choose({ kind: 'stock', slug: voice.slug })}
-                      className="h-7 px-2 text-xs"
-                    >
-                      {saving === `stock:${voice.slug}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
-                      Use
-                    </Button>
-                  ) : null}
+                <div key={owner} className="space-y-2">
+                  <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{heading}</p>
+                  {list.map((clone) => renderClone(clone, rowNote))}
                 </div>
               )
             })}
-          </div>
-        )}
 
-        {/* A voice chosen before this screen offered the studio catalogue lives in the other list,
-            so it will not appear above. Say so rather than showing nothing selected. */}
-        {brandVoice?.kind === 'stock' && brandVoice.source !== 'voice_samples' && (
-          <p className="font-sans text-xs text-muted-foreground" role="status">
-            This client is on “{brandVoice.slug}”, an older narration voice that is not in the list
-            above. Choosing any voice here replaces it.
-          </p>
-        )}
-      </div>
+            {failedClones.map((clone) => (
+              <div
+                key={clone.id}
+                data-testid={`voice-failed-${clone.name}`}
+                className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2"
+              >
+                <p className="flex-1 font-sans text-xs text-foreground">
+                  “{clone.name}” could not be built{clone.errorMessage ? `: ${clone.errorMessage}` : '.'}
+                  {' '}{refundSentence(clone)}
+                </p>
+                {canEdit && clone.belongsTo !== 'teammate' && (
+                  <Button
+                    type="button" variant="ghost" size="sm"
+                    onClick={() => setConfirmRemove(clone.id)}
+                    aria-label={`Remove ${clone.name}`}
+                    className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                  >
+                    Remove
+                  </Button>
+                )}
+                {confirmRemove === clone.id && (
+                  <Button
+                    type="button" variant="destructive" size="sm"
+                    disabled={removing === clone.id}
+                    onClick={() => void removeClone(clone)}
+                    className="h-7 px-2 text-xs"
+                  >
+                    {removing === clone.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+                    Remove for good
+                  </Button>
+                )}
+              </div>
+            ))}
+
+            {canEdit && (
+              <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+                <h4 className="font-display text-sm font-semibold text-foreground">Clone their voice</h4>
+                <p className="font-sans text-sm text-muted-foreground">
+                  Record 15 to 30 seconds of the client reading, or upload a clip. The voice belongs to this
+                  client, so anyone on the team can use it. It costs {formatUsageDollars(VOICE_CLONE_COST)} of usage from your
+                  account.
+                </p>
+                <label className="flex items-start gap-2 font-sans text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={consented}
+                    onChange={(e) => setConsented(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>The client has agreed to have their voice cloned and used to narrate their content.</span>
+                </label>
+                <Button type="button" variant="outline" disabled={!consented} onClick={() => setCloneSheetOpen(true)} className="gap-2">
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  Record or upload a sample
+                </Button>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Stock voices</p>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                  <Input
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    aria-label="Filter stock voices"
+                    placeholder="Filter voices"
+                    className="h-8 w-48 pl-7 text-xs"
+                  />
+                </div>
+              </div>
+              {stockVoices.length === 0 ? (
+                <p className="font-sans text-xs text-muted-foreground">No stock voices are available.</p>
+              ) : visibleStock.length === 0 ? (
+                <p className="font-sans text-xs text-muted-foreground" role="status">No voice matches “{filter}”.</p>
+              ) : (
+                <div className="space-y-2">
+                  {visibleStock.map((voice) => {
+                    const selected = brandVoice?.kind === 'stock' && brandVoice.source === 'voice_samples' && brandVoice.slug === voice.slug
+                    return (
+                      <div
+                        key={voice.slug}
+                        data-testid={`voice-row-${voice.voice_label}`}
+                        className={`flex items-center gap-3 rounded-md border px-3 py-2.5 ${selected ? 'border-primary bg-primary/5' : 'border-border'}`}
+                      >
+                        <PlayButton
+                          name={voice.voice_label}
+                          url={voice.public_url}
+                          playing={playing === `stock:${voice.slug}`}
+                          onClick={() => toggle(`stock:${voice.slug}`, voice.public_url)}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-sans text-[13px] font-medium text-foreground">{voice.voice_label}</p>
+                          <p className="truncate font-sans text-[11px] text-muted-foreground">{voice.description}</p>
+                        </div>
+                        {selected ? (
+                          <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            In use
+                          </span>
+                        ) : canEdit ? (
+                          <Button
+                            type="button" variant="outline" size="sm"
+                            disabled={saving === `stock:${voice.slug}`}
+                            onClick={() => choose({ kind: 'stock', slug: voice.slug })}
+                            className="h-7 px-2 text-xs"
+                          >
+                            {saving === `stock:${voice.slug}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+                            Use
+                          </Button>
+                        ) : null}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
 
       <VoiceCloneSheet
         open={cloneSheetOpen}
@@ -575,7 +592,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
         onCreated={() => void load()}
         onCreateFinished={() => void load()}
       />
-    </section>
+    </>
   )
 }
 
@@ -593,7 +610,8 @@ function refundSentence(clone: StudioClonedVoice): string {
   return `The ${formatUsageDollars(clone.creditsCharged)} already spent is not returned.`
 }
 
-function currentName(brandVoice: BrandVoice, state: BrandVoiceState | null): string {
+function currentName(brandVoice: BrandVoice | null, state: BrandVoiceState | null): string {
+  if (!brandVoice) return 'The stock voice'
   if (brandVoice.kind === 'clone') {
     return state?.clones.find((c) => c.id === brandVoice.id)?.name ?? 'a cloned voice'
   }

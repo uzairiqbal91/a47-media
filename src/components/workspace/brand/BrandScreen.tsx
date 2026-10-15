@@ -199,16 +199,24 @@ function RulesScreen({
 }
 
 /**
- * ENG-1332 — Identity: the brand's ingredients, which every style draws with. The sources come
- * first because the logo, colours, fonts and "what we learned" below are read from them; then the
- * narrator (formerly Sound) and the watermark.
+ * ENG-1332 — Identity: the brand's ingredients, which every style draws with: the logo, fonts,
+ * colours and their look in words (read from the sources, which live on Styles), then the narrator
+ * (formerly Sound) and the watermark switch.
  */
 function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[960px] space-y-4">
-      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} />
-      <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      <BrandSources
+        workspaceId={data.workspaceId}
+        canEdit={canEdit}
+        view="identity"
+        colorOverrides={data.colorOverrides ?? null}
+        stylesHref={brandSetupHref(data.workspaceId, 'styles')}
+      />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
+        <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      </div>
     </div>
   )
 }
@@ -217,6 +225,8 @@ function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boole
 function StylesScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[960px] space-y-4">
+      {/* The sources and pictures styles are learned from, and the carousel styles (steps 4–5 redesign these). */}
+      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} view="styles" />
       {/* ENG-1273 — the looks of every new video: morning and chat reels, video carousels, slideshows. */}
       <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
       {/* ENG-1036 — the old reel look; only a fallback now. Leaves the page in ENG-1332 step 5. */}

@@ -22,6 +22,7 @@ let workspaceClones: Array<Record<string, unknown>> = []
 let ownClones: Array<Record<string, unknown>> = []
 let stockVoices: Array<Record<string, unknown>> = []
 let kitRow: Record<string, unknown> | null = null
+let linkedClone: Record<string, unknown> | null = null
 let signedPaths: Record<string, string[]> = {}
 
 const READY_CLONE = {
@@ -67,6 +68,7 @@ function makeQuery(table: string) {
 function resolveSingle(table: string) {
   if (table === 'client_workspaces') return { brand_kit_id: 'kit-1' }
   if (table === 'brand_kits') return kitRow
+  if (table === 'cloned_voices') return linkedClone
   return null
 }
 
@@ -115,6 +117,7 @@ beforeEach(() => {
     gender: 'male', provider: 'elevenlabs', public_url: 'https://cdn/liam.mp3',
   }]
   kitRow = { cloned_voice_id: null, video_config: {} }
+  linkedClone = null
   signedPaths = {}
   mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
   mockResolveActor.mockResolvedValue({ ok: true, actorUserId: 'user-1', workspaceId: 'workspace-1', via: 'owner' })
@@ -168,6 +171,21 @@ describe('what comes back', () => {
     ownClones = [{ ...READY_CLONE, id: 'clone-2', name: 'Ken', client_workspace_id: null }]
     const body = await (await call()).json()
     expect(body.clones.map((c: { id: string }) => c.id)).toEqual(['clone-1', 'clone-2'])
+  })
+
+  it('ENG-1332 — says whose each voice is, so a staffer\'s own clone is never shown as the client\'s', async () => {
+    workspaceClones = [READY_CLONE]
+    ownClones = [{ ...READY_CLONE, id: 'clone-2', name: 'Ken', client_workspace_id: null }]
+    const body = await (await call()).json()
+    expect(body.clones.map((c: { id: string; belongsTo: string }) => [c.id, c.belongsTo])).toEqual([['clone-1', 'client'], ['clone-2', 'you']])
+  })
+
+  it('ENG-1332 — lists the voice in use even when it is another staffer\'s own clone', async () => {
+    kitRow = { cloned_voice_id: 'clone-9', video_config: {} }
+    linkedClone = { ...READY_CLONE, id: 'clone-9', name: 'Haris', publisher_id: 'user-2', client_workspace_id: null }
+    const body = await (await call()).json()
+    expect(body.clones.map((c: { id: string; belongsTo: string }) => [c.id, c.belongsTo])).toEqual([['clone-9', 'teammate']])
+    expect(JSON.stringify(body)).not.toContain('ds-secret-1')
   })
 
   it('fences the two clone reads so they cannot overlap', async () => {

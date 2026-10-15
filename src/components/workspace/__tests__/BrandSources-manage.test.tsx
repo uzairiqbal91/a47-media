@@ -98,7 +98,7 @@ describe('BrandSources management (U6)', () => {
     ).toBeInTheDocument()
   })
 
-  it('shows website colours separately from the image-derived palette', async () => {
+  it('ENG-1332 — shows the picture and website colours once, each labelled with where it came from', async () => {
     global.fetch = vi.fn(async () =>
       new Response(
         JSON.stringify({
@@ -121,13 +121,19 @@ describe('BrandSources management (U6)', () => {
       ),
     ) as unknown as typeof fetch
 
-    render(<BrandSources workspaceId={WS} />)
+    render(<BrandSources workspaceId={WS} view="identity" />)
 
-    await waitFor(() => expect(screen.getByText('Website signal')).toBeInTheDocument())
-    expect(screen.getByLabelText('Website colour #aabbcc')).toBeInTheDocument()
-    expect(screen.getByText('#aabbcc')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByLabelText('#aabbcc, from their website')).toBeInTheDocument())
+    expect(screen.getByLabelText('#112233, from their pictures')).toBeInTheDocument()
+    expect(screen.getByText('Learned from their pictures and their website.')).toBeInTheDocument()
     expect(screen.queryByText(/Declared typefaces:/)).not.toBeInTheDocument()
     expect(screen.queryByText('Sora')).not.toBeInTheDocument()
+  })
+
+  it('ENG-1332 — says when colours set by hand earlier still apply', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: { palette: ['#112233'] } }), { status: 200 })) as unknown as typeof fetch
+    render(<BrandSources workspaceId={WS} view="identity" colorOverrides={{ primary: '#df5216', text: '#171717' }} />)
+    expect(await screen.findByText(/2 colours were set by hand earlier and still apply/)).toBeInTheDocument()
   })
 
   it('uploads the primary logo unchanged and labels it as a logo asset', async () => {
@@ -141,9 +147,9 @@ describe('BrandSources management (U6)', () => {
       return new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: null }), { status: 200 })
     }) as unknown as typeof fetch
 
-    render(<BrandSources workspaceId={WS} />)
-    // ENG-481 round 2 moved "Upload references" (the MULTIPLE input) above the logo card, so the
-    // logo input is the single-file one, not the first file input in the document.
+    // ENG-1332 — the logo lives on the Identity view.
+    render(<BrandSources workspaceId={WS} view="identity" />)
+    // The logo input is the single-file one, not a multiple-file references input.
     const input = document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]:not([multiple])') as HTMLInputElement
     const logo = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'brand-logo.png', { type: 'image/png' })
     fireEvent.change(input, { target: { files: [logo] } })

@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FileType2, Loader2, Trash2, Upload } from 'lucide-react'
+import { Loader2, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { BrandTile, TileAction } from './brand/BrandTile'
 
 const FONT_ROLES = ['heading', 'body', 'accent'] as const
 type FontRole = typeof FONT_ROLES[number]
@@ -24,7 +25,14 @@ interface FontSelection { role: FontRole; system_font_id?: string | null; upload
 const ROLE_LABELS: Record<FontRole, string> = { heading: 'Heading', body: 'Body', accent: 'Accent' }
 const ROLE_TARGET_WEIGHT: Record<FontRole, number> = { heading: 800, body: 500, accent: 700 }
 
-export function BrandFonts({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
+/**
+ * ENG-1332 — the Identity screen's Fonts tile: the three picked families first, as a short list;
+ * the pickers, the upload and the licence check open with "Change". `learned` is the sentence the
+ * sources' read wrote about their type — what the renderer falls back to when nothing is picked —
+ * shown so the two never seem to disagree.
+ */
+export function BrandFonts({ workspaceId, canEdit = true, learned }: { workspaceId: string; canEdit?: boolean; learned?: string | null }) {
+  const [editing, setEditing] = useState(false)
   const [fonts, setFonts] = useState<BrandFont[]>([])
   const [catalog, setCatalog] = useState<CatalogFont[]>([])
   const [selections, setSelections] = useState<Partial<Record<FontRole, FontSelection>>>({})
@@ -94,19 +102,34 @@ export function BrandFonts({ workspaceId, canEdit = true }: { workspaceId: strin
     setBusy(false)
   }
 
+  const familyOf = (role: FontRole): string | null => {
+    const selected = selections[role]
+    if (selected?.uploaded_font_id) return fonts.find((font) => font.id === selected.uploaded_font_id)?.family_name ?? null
+    if (selected?.system_font_id) return catalog.find((font) => font.id === selected.system_font_id)?.family_name ?? null
+    return null
+  }
+  const picked = FONT_ROLES.filter((role) => familyOf(role))
+
   return (
-    <div className="space-y-4 rounded-lg border border-border p-4">
-      <div className="flex items-center gap-2">
-        <FileType2 className="h-4 w-4 text-muted-foreground" />
-        <div>
-          <h4 className="font-sans text-sm font-medium">Brand fonts</h4>
-          <p className="font-sans text-xs text-muted-foreground">
-            {canEdit
-              ? 'Choose deterministic heading, body, and accent families. The renderer records the exact face and fallback reason.'
-              : 'Heading, body, and accent families. View only.'}
-          </p>
-        </div>
-      </div>
+    <BrandTile
+      title="Fonts"
+      testId="fonts-tile"
+      note={picked.length > 0 ? 'Carousels, graphics and videos are set in these.' : 'None picked yet.'}
+      action={canEdit ? <TileAction onClick={() => setEditing((on) => !on)}>{editing ? 'Done' : 'Change'}</TileAction> : undefined}
+    >
+      <dl className="space-y-1.5">
+        {FONT_ROLES.map((role) => (
+          <div key={role} className="flex items-baseline gap-3 font-sans text-sm">
+            <dt className="w-20 shrink-0 text-xs text-muted-foreground">{ROLE_LABELS[role]}</dt>
+            <dd className="min-w-0 truncate font-medium text-foreground">{familyOf(role) ?? '—'}</dd>
+          </div>
+        ))}
+      </dl>
+      {picked.length < FONT_ROLES.length && learned && (
+        <p className="font-sans text-xs text-muted-foreground">Read from their sources: {learned}. Used where no font is picked.</p>
+      )}
+      {editing && (
+      <div className="space-y-4 border-t border-border pt-3">
       <div className="grid gap-3 sm:grid-cols-3">
         {FONT_ROLES.map((role) => {
           const selected = selections[role]
@@ -140,6 +163,8 @@ export function BrandFonts({ workspaceId, canEdit = true }: { workspaceId: strin
           )}
         </div>
       ))}
-    </div>
+      </div>
+      )}
+    </BrandTile>
   )
 }
