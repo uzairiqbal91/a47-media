@@ -586,6 +586,27 @@ async function writePages(
   return { failed: why }
 }
 
+/**
+ * A found video's headline and words, from the clip itself (its title, what it shows, what is said in
+ * it): the writer's own rules, its numbers checked against those words. Its title when the writer fails.
+ */
+async function writeFoundVideoWords(service: SupabaseClient, row: StyledRow, request: StyledRequest, page: StyledPage, clip: StyledClip, said: string, deps: Deps, costRefs: ReelCostRef[], deadline: number): Promise<Pick<StyledPage, 'headline' | 'body' | 'stat'>> {
+  const fallback = { headline: clip.caption.slice(0, 90) || page.story || '', body: '' }
+  const identity = await loadBrandIdentity(row.client_workspace_id, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null)
+  const story: ResearchedStory = {
+    story: page.story ?? request.findVideo ?? '',
+    newsId: '',
+    title: clip.caption || page.story || '',
+    summary: clip.shows,
+    article: said ? `Said in the clip: ${said}` : clip.shows,
+    sources: page.sources,
+  }
+  const written = await writePages(service, row, { ...request, format: 'reel' }, [story], identity?.name || 'the brand', deps.write ?? callOpenRouterWithFinishReason, costRefs, deadline).catch(() => null)
+  const words = written && !('failed' in written) ? written.pages[0] : null
+  if (!words?.headline.trim()) return fallback
+  return { headline: words.headline.trim(), body: words.body.trim(), ...(words.stat ? { stat: words.stat.trim() } : {}) }
+}
+
 // ── Step 2: hunt ────────────────────────────────────────────────────────────────────────────────
 
 /** The platforms a style-matched video takes clips from: YouTube too (ENG-1272). */
@@ -808,6 +829,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       // off to a slot of its own instead (once), if nothing else on the page is used.
       // Every clip reached too late is kept (staging, 14 Oct: only the first was; a second was refused).
       const deferred: ChatCandidate[] = []
+      // What each kept clip says (the watch's own reading): a found video's words are written from it.
+      const heard = new Map<string, string>()
       for (const candidate of candidates.slice(0, operatorChose ? 4 : 3)) {
         if (!operatorChose && chosen.length >= 1) break
         // Another page's clip is neither watched again nor offered here as an alternate.
@@ -827,6 +850,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         workDirs.push(workDir)
         const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, account: watched.video.account })
         const clip = asClip(watched, clean, page.story, operatorChose)
+        heard.set(clip.postUrl, [watched.analysis.story_point, watched.analysis.spoken_words].filter((t): t is string => typeof t === 'string' && Boolean(t.trim())).join('\n'))
         chosen.push(clip)
         fresh.push(clip)
       }
@@ -836,7 +860,12 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       if (chosen.length) {
         // A found video is its own source (Andre, 15 Oct: no news articles needed).
         const found = request.findVideo && !page.sources.length ? { sources: [{ url: chosen[0].postUrl, title: chosen[0].caption.slice(0, 200), source_name: chosen[0].account }] } : {}
-        pages[index] = { ...page, ...longDone, ...found, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
+        // Staging, 15 Oct — a found video's plan had no words ("No headline"): no research ran to write
+        // them from. They are written from the clip itself: its title, what it shows, what is said in it.
+        const words = request.findVideo && !page.headline
+          ? await writeFoundVideoWords(service, row, request, { ...page, ...found }, chosen[0], heard.get(chosen[0].postUrl) ?? '', deps, costRefs, deadline)
+          : {}
+        pages[index] = { ...page, ...longDone, ...found, ...words, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
       } else if (deferred.length) {
         // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
         pages[index] = { ...page, ...waitingClips(deferred), alternates }
