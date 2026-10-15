@@ -116,7 +116,7 @@ describe('makeSlideshowFromCarousel', () => {
     expect((m.create.mock.calls[1] as unknown[])[1]).toMatchObject({ morningPlanItemId: null })
   })
 
-  it('ENG-1291 — with the video styles on, a morning slideshow\'s photos are drawn as still pages of the brand\'s reel style; chat\'s keep the reel look', async () => {
+  it('ENG-1291 / ENG-1332 — with the video styles on, every slideshow\'s photos (morning and chat) are drawn as still pages of the brand\'s reel style', async () => {
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
     try {
       await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', planItemId: 'item-1' }, { render: m.render as never })
@@ -130,9 +130,9 @@ describe('makeSlideshowFromCarousel', () => {
       expect(((kitDraw.page.mock.calls[0] as unknown[])[0] as { page: { media?: unknown; still?: unknown } }).page).toMatchObject({ media: expect.anything(), still: undefined })
       expect((kitDraw.still.mock.calls[0] as unknown[])[0]).toMatchObject({ canvas: { width: 1080, height: 1920 }, photo: { image: expect.any(Buffer) } })
       await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', conversationId: 'conv-1' }, { render: m.render as never })
+      // ENG-1332 — a chat slideshow too: Brand Setup has one place for video looks (Video styles).
       const chat = (m.render.mock.calls[1] as unknown[])[0] as { captions: string[]; still?: boolean }
-      expect(chat.captions).toHaveLength(3)
-      expect(chat.still).toBeUndefined()
+      expect(chat).toMatchObject({ captions: [], still: true })
 
       // A page that cannot be drawn: the morning slideshow is still made, in the reel look.
       kitDraw.page.mockRejectedValueOnce(new Error('font'))

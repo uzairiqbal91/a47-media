@@ -260,12 +260,12 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
     const template = style.recipe ? plannerTemplateFor(style.recipe) : style.template
     const out = join(workDir, 'slideshow.mp4')
     const startedAt = Date.now()
-    // ENG-1291 (V12 M5) — a morning slideshow with the video styles on: each photo drawn as a page of the
-    // brand's reel style (the photo in its picture box, the slide's words in its text space), shown
-    // still. Free: no video pages. Chat slideshows keep the reel look.
+    // ENG-1291 (V12 M5) — with the video styles on, each photo is drawn as a page of the brand's reel
+    // style (the photo in its picture box, the slide's words in its text space), shown still. Free: no
+    // video pages. ENG-1332 — chat slideshows too, so Video styles is the one place a video's look is set.
     // A style with no picture box, or a page that cannot be drawn, falls back to the reel look (never
     // a slideshow without its photos, never a failed one).
-    const kitFrames = Boolean(params.planItemId) && morningVideoKitsEnabled()
+    const kitFrames = morningVideoKitsEnabled()
       ? await drawKitSlides(service, params.workspaceId, (ws as { name?: string } | null)?.name ?? '', branding, photos, captions, workDir).catch((error: unknown) => {
         console.error('[slideshow] style pages could not be drawn; the reel look is used', { carouselId: params.carouselId, error: (error as Error).message })
         return null
