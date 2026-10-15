@@ -221,11 +221,13 @@ function existingCosts(row: StyledRow): ReelCostRef[] {
 
 // ── Writer ──────────────────────────────────────────────────────────────────────────────────────
 
+/** A string cut to `max` rather than refused (staging, 16 Oct: a stat line a few characters long lost a whole reel). */
+const clipped = (max: number) => z.string().transform((v) => v.trim().slice(0, max))
 const pageWordsSchema = z.object({
-  headline: z.string().min(1).max(140),
-  body: z.string().max(320).default(''),
-  stat: z.string().max(40).optional(),
-  clip_moment: z.string().max(160).default(''),
+  headline: clipped(140).pipe(z.string().min(1)),
+  body: clipped(320).default(''),
+  stat: clipped(40).optional().catch(undefined),
+  clip_moment: clipped(160).default(''),
 })
 const writerReplySchema = z.object({
   // A cover or end card that is empty or off-shape is dropped (planPages writes its own), never the whole reply.
@@ -602,7 +604,10 @@ async function writePages(
     const recorded = await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId: row.requested_by, operation: STYLED_WRITER_OPERATION, completion })
     costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
     const reply = readWriterReply(parseAIResponse(completion.content))
-    if (!reply || completion.finishReason === 'length') { why = 'the writer\'s answer was not in the asked shape.'; feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue }
+    if (!reply || completion.finishReason === 'length') {
+      console.warn('[styled-video] writer reply unusable', { reelId: row.id, attempt, finishReason: completion.finishReason, reply: completion.content.slice(0, 600) })
+      why = 'the writer\'s answer was not in the asked shape.'; feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue
+    }
     // One page per story, in order: a missing page would carry another story's words.
     if (reply.pages.length < stories.length) { why = `the writer gave ${reply.pages.length} pages for ${stories.length} stories.`; feedback = `\n\nWrite exactly ${stories.length} pages, one per story, in order.`; continue }
     // Deterministic check: a page states no number its own research does not.

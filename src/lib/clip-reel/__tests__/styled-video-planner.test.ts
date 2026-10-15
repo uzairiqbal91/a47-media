@@ -255,3 +255,11 @@ describe('ENG-1330 — a YouTube video that cannot be cut into parts', () => {
     expect(UNCUTTABLE_MESSAGE).toBe("YouTube won't let us cut this video into parts (even a 3-second piece didn't download in time). Nothing was made or charged. Paste the same video from X, TikTok or Instagram, or try a different YouTube video.")
   })
 })
+
+describe('ENG-1333 — a writer field a little too long is cut, never the reason a reel fails', () => {
+  it('trims over-long words; a page with no headline is still unusable', () => {
+    const reply = readWriterReply({ pages: [{ headline: 'H'.repeat(150), body: 'B'.repeat(400), stat: '22 SEP · OPUS 5.5 · LOWER PRICES · FABLE-LEVEL', clip_moment: 'Opus 5.5 demo' }] })
+    expect(reply?.pages[0]).toMatchObject({ headline: 'H'.repeat(140), body: 'B'.repeat(320), stat: '22 SEP · OPUS 5.5 · LOWER PRICES · FABLE-'.slice(0, 40) })
+    expect(readWriterReply({ pages: [{ headline: '', body: 'x' }] })).toBeNull()
+  })
+})
