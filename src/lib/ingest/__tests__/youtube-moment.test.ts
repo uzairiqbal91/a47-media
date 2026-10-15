@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { downloadYouTubeMoment, linesToRead, momentPrompt, readMoment, sectionTimeframe, transcriptLines } from '../youtube-moment'
+import { downloadYouTubeMoment, linesToRead, momentPrompt, needsShrink, readMoment, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -51,17 +51,41 @@ describe('the moment', () => {
 
 describe('downloading only the moment', () => {
   const run = (id: string) => ({ status: 'SUCCEEDED', datasetId: id, costUsd: 0.02, runId: `run-${id}`, indeterminate: false })
-  it('transcript → pick → the section at 1080, then 720 when 1080 is not there (never "best": a 4K section costs ~$1)', async () => {
-    const runActor = vi.fn(async (actor: string, input: Record<string, unknown>) => (actor.includes('transcript') ? run('t') : input.videoQuality === '1080' ? { ...run('s1'), status: 'FAILED' } : run('s2')))
-    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/clip.mp4' }]))
+  it('transcript → pick → the section as "best", then 1080 when best brings no file (15 Oct: set qualities come back empty); its copy shrunk to 1080p', async () => {
+    // "best" has no file here: the run succeeds with no downloadUrl, as the set qualities did on 15 Oct.
+    const runActor = vi.fn(async (actor: string, input: Record<string, unknown>) => (actor.includes('transcript') ? run('t') : input.videoQuality === 'best' ? run('empty') : run('s2')))
+    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : id === 'empty' ? [{}] : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/clip.mp4' }]))
     const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
     const download = vi.fn(async () => ({ ok: true as const, bytes: 1000, path: '/tmp/x.mp4' }))
-    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: '/tmp/x.mp4', maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: download as never } })
-    expect(got).toMatchObject({ ok: true, durationSeconds: 43, moment: { startSeconds: 1799, endSeconds: 1826 } })
+    const shrink = vi.fn(async () => ({ ok: true as const, bytes: 800 }))
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: '/tmp/x.mp4', maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: download as never, shrink } })
+    expect(got).toMatchObject({ ok: true, bytes: 800, durationSeconds: 43, moment: { startSeconds: 1799, endSeconds: 1826 } })
+    expect(shrink).toHaveBeenCalledWith('/tmp/x.mp4', expect.any(Number))
     const sections = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')
-    expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['1080', '720'])
+    expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['best', '1080'])
     expect(sections[0][1]).toMatchObject({ timeframe: '00:29:51-00:30:34', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
     expect((sections[0] as unknown[])[2]).toMatchObject({ build: '0.0.14' })
+  })
+
+  it('a copy that cannot be shrunk is no clip, said plainly', async () => {
+    const runActor = vi.fn(async (actor: string) => (actor.includes('transcript') ? run('t') : run('s')))
+    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/clip.mp4' }]))
+    const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: '/tmp/x.mp4', maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: (async () => ({ ok: true, bytes: 1, path: '/tmp/x.mp4' })) as never, shrink: async () => ({ ok: false, reason: 'converting its 4K copy took too long' }) } })
+    expect(got).toMatchObject({ ok: false, reason: 'Its moment could not be used: converting its 4K copy took too long.', runId: 'run-s' })
+  })
+
+  it('only a copy bigger than 1080p, or AV1, is shrunk; never upscaled; HDR left to the later steps (PURE)', () => {
+    expect(needsShrink({ videoCodec: 'av1', width: 3840, height: 2160 })).toBe(true)
+    expect(needsShrink({ videoCodec: 'av1', width: 1920, height: 1080 })).toBe(true)
+    expect(needsShrink({ videoCodec: 'vp9', width: 2560, height: 1440 })).toBe(true)
+    expect(needsShrink({ videoCodec: 'h264', width: 1080, height: 1920 })).toBe(false)
+    expect(needsShrink({ videoCodec: 'vp9', width: 1920, height: 1080 })).toBe(false)
+    expect(needsShrink({ videoCodec: 'h264', width: null, height: null })).toBe(false)
+    const args = shrinkArgs('in.mp4', 'out.mp4')
+    expect(args.join(' ')).toMatch(/min\(1920,iw\).*force_original_aspect_ratio=decrease:force_divisible_by=2 -c:v libx264/)
+    expect(args).not.toContain('-pix_fmt')
+    expect(args.at(-1)).toBe('out.mp4')
   })
 
   it('a transcript that never tells the story downloads nothing', async () => {

@@ -150,10 +150,11 @@ export async function executeMakeStyledVideo(
   // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
   // takes the one the model named or the next unused one; a carousel every unused one, a page each),
   // an earlier link only once the operator answered our question about it, never a link nobody pasted.
-  const messageLinks = turn ? pastedVideoLinks(turn.message, { youtubeShorts: true }) : []
+  // Andre, 15 Oct — with long videos on, any pasted YouTube video is footage: only its moment is cut.
+  const messageLinks = turn ? pastedVideoLinks(turn.message, { youtubeShorts: true, youtubeVideos: longVideosEnabled() }) : []
   // Staging, 15 Oct — a YouTube link the operator pasted was sent as a style reference and refused, and
-  // the answer confused them. A YouTube link is not footage yet (its length cannot be checked first, and
-  // long ones cannot be downloaded): said plainly, before anything is started or charged.
+  // the answer confused them. With long videos off, a YouTube link is not footage (its length cannot be
+  // checked first, and long ones are not downloaded): said plainly, before anything is started or charged.
   if (turn && !messageLinks.length && youtubeLinkIn(turn.message)) {
     return { success: false, error: 'Nothing was started or charged: a YouTube video link cannot be used as footage yet (long YouTube videos cannot be downloaded, and a link\'s length cannot be checked first); only YouTube Shorts links can. Tell the operator that in one line; never treat the link as a style or reference. Ask them for a YouTube Shorts link, or the same clip on X, TikTok or Instagram, or, if they named a story, offer to search for a clip of it instead.' }
   }
@@ -191,6 +192,8 @@ export async function executeMakeStyledVideo(
     const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
     const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
     if (!url) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (Instagram, TikTok or X), or pass in post_url the link an earlier video in this chat was made from.' }
+    // A long YouTube video is cut to ONE moment, never kept whole: its slides could not be many moments.
+    if (youtubeLinkIn(url)) return { success: false, error: 'Nothing was started or charged: slides are cut from a whole video, and a long YouTube video is only cut to one moment. Tell the operator that in one line, and offer a reel of its best moment instead (make_reel with format reel and that link in post_url).' }
     pastedUrls = [url]
   }
   // Andre, 15 Oct — a particular existing video to FIND (no link): searched for and shown in the plan,

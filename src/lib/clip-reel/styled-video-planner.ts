@@ -30,7 +30,7 @@ import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
-import { isYouTubeShortUrl, searchYouTubeClips, youtubeChannelHandle } from '@/lib/ingest/youtube-clips'
+import { isYouTubeShortUrl, longVideosEnabled, searchYouTubeClips, youtubeOEmbed } from '@/lib/ingest/youtube-clips'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
@@ -102,7 +102,7 @@ type Deps = {
   referenceBudgetMs?: number
   searchYouTube?: typeof searchYouTubeClips
   /** Andre, 15 Oct — who posted a pasted YouTube Short (test seam). */
-  youtubeChannel?: typeof youtubeChannelHandle
+  youtubeInfo?: typeof youtubeOEmbed
   now?: Date
 }
 
@@ -757,11 +757,13 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         if (!target.ok) return null
         if (target.platform === 'youtube') {
           // Andre, 15 Oct — a pasted YouTube Short is footage, credited to the channel YouTube names. Any
-          // other YouTube link is not (its length cannot be checked first; make_reel refuses those).
-          if (!isYouTubeShortUrl(url)) return null
-          const account = await (deps.youtubeChannel ?? youtubeChannelHandle)(url).catch(() => null)
-          if (!account) { pageCtx.reasons.push('The YouTube Short\'s channel could not be named, so it cannot be credited.'); return null }
-          return { postUrl: url, account, platform: 'youtube', caption: '' }
+          // other YouTube video, with long videos on, is cut to its moment like a long one found by search
+          // (its length cannot be checked first): the moment of the page's story, or of its own title.
+          const short = isYouTubeShortUrl(url)
+          if (!short && !longVideosEnabled()) return null
+          const info = await (deps.youtubeInfo ?? youtubeOEmbed)(url).catch(() => null)
+          if (!info?.handle) { pageCtx.reasons.push('The YouTube video\'s channel could not be named, so it cannot be credited.'); return null }
+          return short ? { postUrl: url, account: info.handle, platform: 'youtube', caption: '' } : { postUrl: url, account: info.handle, platform: 'youtube', caption: info.title, long: true }
         }
         return isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
       }))).filter((c): c is ChatCandidate => Boolean(c))
@@ -809,7 +811,9 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         if (mayWaitForOwnSlot(page, tried.size) && timeLeft() < watchNeedsMs(candidate)) { deferred.push(candidate); tried.add(candidate.postUrl); continue }
         taken.add(candidate.postUrl)
         tried.add(candidate.postUrl)
-        const watched = await watch(pageCtx, candidate, operatorChose ? null : (page.story ?? null), operatorChose).catch(() => null)
+        // A pasted long video is still cut for a story: the page's, else its own title (the pick needs one).
+        const story = operatorChose ? (candidate.long ? page.story || candidate.caption || null : null) : (page.story ?? null)
+        const watched = await watch(pageCtx, candidate, story, operatorChose).catch(() => null)
         if (!watched) continue
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)

@@ -64,15 +64,21 @@ export function isYouTubeShortUrl(url: string): boolean {
 }
 
 /**
- * The @handle of the channel that posted a YouTube video, from YouTube's public oEmbed (free, no key):
- * what a pasted Short is credited to (Andre, 15 Oct). Null when YouTube names no @handle.
+ * What YouTube's public oEmbed (free, no key) says of a video: the @handle of its channel — what a
+ * pasted video is credited to (Andre, 15 Oct), null when it names none — and its title.
  */
-export async function youtubeChannelHandle(url: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+export async function youtubeOEmbed(url: string, fetchImpl: typeof fetch = fetch): Promise<{ handle: string | null; title: string } | null> {
   const res = await fetchImpl(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(8_000) })
   if (!res.ok) return null
-  const body = await res.json().catch(() => null) as { author_url?: unknown } | null
-  const handle = typeof body?.author_url === 'string' ? body.author_url.match(/youtube\.com\/@([\w.-]+)/i)?.[1] : null
-  return handle ? `@${handle}` : null
+  const body = await res.json().catch(() => null) as { author_url?: unknown; title?: unknown } | null
+  if (!body) return null
+  const handle = typeof body.author_url === 'string' ? body.author_url.match(/youtube\.com\/@([\w.-]+)/i)?.[1] : null
+  return { handle: handle ? `@${handle}` : null, title: typeof body.title === 'string' ? body.title.trim().slice(0, 300) : '' }
+}
+
+/** The @handle of the channel that posted a YouTube video; null when YouTube names none. */
+export async function youtubeChannelHandle(url: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  return (await youtubeOEmbed(url, fetchImpl))?.handle ?? null
 }
 
 /** "1:02:03" / "01:36" / "58" → seconds; null when unreadable. PURE. */

@@ -11,12 +11,22 @@
  *    runtime in the actor), so 1080 is asked first and "best" after. One run in four hung: each is
  *    bounded and a hang is "no clip".
  *
+ * Measured 15 Oct: every set quality (1080, 720, 480, 360) now comes back with no file ("No supported
+ * JavaScript runtime… Requested format is not available"); "best" still works — a 30 s section of a
+ * 4K talk was a 6.5 MB 4K AV1 file, 43 s and 6¢. So "best" is asked first (1080 after, should it come
+ * back), and its copy is turned into ≤1080p H.264 once, here.
+ *
  * Every run and model call is recorded in the cost ledger under its own operation name.
  */
+import { execFile } from 'node:child_process'
+import { rename, rm, stat } from 'node:fs/promises'
+import { promisify } from 'node:util'
+
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { recordApifyCost } from '@/lib/clip-reel/fetch-instagram-clip'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
@@ -152,7 +162,13 @@ export function sectionTimeframe(moment: YouTubeMoment): string {
 
 /** Time each step needs before it starts (measured: a 36 s section ran 42 s; its file lands in ~5 s). */
 const DOWNLOAD_NEEDS_MS = 10_000
-const SECTION_NEEDS_MS = 55_000 + DOWNLOAD_NEEDS_MS
+/**
+ * A "best" copy can be 4K AV1, decoded again at every later step: one pass to 1080p H.264 instead.
+ * Measured 15 Oct on a Mac build without dav1d: a 30 s 4K section took 32 s on two threads; the Linux
+ * build the functions run has dav1d, several times faster at AV1.
+ */
+const SHRINK_NEEDS_MS = 45_000
+const SECTION_NEEDS_MS = 55_000 + DOWNLOAD_NEEDS_MS + SHRINK_NEEDS_MS
 const PICK_NEEDS_MS = 15_000
 const TRANSCRIPT_MIN_WAIT_MS = 20_000
 /** The least a long video's moment needs, start to file (the caller's gate). */
@@ -170,7 +186,42 @@ async function escalate(sink: CostSink | undefined, run: { runId: string; status
   return { ok: false, code: 'vendor_error', reason: `The YouTube ${step} ended in an unknown state.`, runId: run.runId, costUsd: run.costUsd }
 }
 
-type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo }
+/** Whether a downloaded copy is turned into 1080p H.264 first: bigger than 1080p, or AV1. PURE. */
+export function needsShrink(probed: { videoCodec: string | null; width: number | null; height: number | null }): boolean {
+  if (probed.width == null || probed.height == null) return false
+  return probed.videoCodec === 'av1' || Math.max(probed.width, probed.height) > 1920 || Math.min(probed.width, probed.height) > 1080
+}
+
+/** ffmpeg's arguments for that pass: the long edge at most 1920, the short at most 1080, never upscaled. PURE. */
+export function shrinkArgs(input: string, output: string): string[] {
+  const fit = "scale=w='if(gte(iw,ih),min(1920,iw),min(1080,iw))':h='if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2"
+  // No pixel format is forced: a 10-bit HDR source stays 10-bit and tagged, for the later steps' tone mapping.
+  return ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-vf', fit, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', output]
+}
+
+const execFileAsync = promisify(execFile)
+
+type Shrunk = { ok: true; bytes: number } | { ok: false; reason: string }
+
+async function shrinkSection(path: string, timeoutMs: number): Promise<Shrunk> {
+  const probed = await probeMedia(path).catch(() => null)
+  if (!probed || !needsShrink(probed)) return { ok: true, bytes: (await stat(path)).size }
+  const binary = ffmpegBinaryPath()
+  if (!binary) return { ok: false, reason: 'ffmpeg is not available to convert it' }
+  const out = `${path}.1080.mp4`
+  try {
+    await execFileAsync(binary, shrinkArgs(path, out), { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 })
+    await rename(out, path)
+    return { ok: true, bytes: (await stat(path)).size }
+  } catch (error) {
+    await rm(out, { force: true }).catch(() => undefined)
+    const failed = error as { killed?: boolean; stderr?: string }
+    console.error('[youtube-moment] shrink failed', { probed, killed: failed.killed, stderr: failed.stderr?.slice(-300) })
+    return { ok: false, reason: failed.killed ? 'converting its 4K copy took too long' : 'its copy could not be converted' }
+  }
+}
+
+type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number) => Promise<Shrunk> }
 
 /**
  * Download only the moment of a long YouTube video that tells `story`. Never throws: the transcript,
@@ -223,17 +274,17 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   }
   if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
 
-  // 3. Only that part: 1080, then 720 (a format can be missing). Never "best": a 4K section pulled
-  // through the residential proxy costs ~$1 and is too large to keep (review of #1654). The actor bills
-  // platform usage, which `maxChargeUsd` does not cap: the run's time and the quality bound it.
+  // 3. Only that part: "best", then 1080 (15 Oct: every set quality came back with no file; "best"
+  // still works). The actor bills platform usage, which `maxChargeUsd` does not cap: the run's time and
+  // the section's length bound it (a 4K 30 s section: 6¢).
   // Why a section could not be had, said plainly (staging, 13 Oct: a start that failed was swallowed).
   let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
-  for (const quality of ['1080', '720'] as const) {
+  for (const quality of ['best', '1080'] as const) {
     if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
       url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(moment),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
+    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
       why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
       console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
       return null
@@ -242,22 +293,26 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).
     if (run.indeterminate) return escalate(options.sink, run, 'section')
-    if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the ${quality}p download ${run.status.toLowerCase()}`; continue }
+    const label = quality === 'best' ? 'best-quality' : `${quality}p`
+    if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the ${label} download ${run.status.toLowerCase()}`; continue }
     const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
     const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
-    if (!fileUrl) { why = `YouTube had no ${quality}p copy of that part`; continue }
+    if (!fileUrl) { why = `YouTube had no ${label} copy of that part`; continue }
     const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
     const download = await (options.deps?.download ?? downloadBoundedVideo)(fileUrl, {
       destPath: options.destPath,
       maxBytes: options.maxBytes,
       allowHostSuffixes: APIFY_FILE_HOSTS,
       connectTimeIpCheck: true,
-      timeoutMs: Math.max(10_000, Math.min(60_000, left() - 5_000)),
+      timeoutMs: Math.max(10_000, Math.min(60_000, left() - SHRINK_NEEDS_MS)),
       ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
     })
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
+    // Bounded by the caller's slot: a 4K copy that cannot be converted in time is "no clip", said plainly.
+    const shrunk = await (options.deps?.shrink ?? shrinkSection)(options.destPath, Math.max(30_000, Math.min(150_000, left())))
+    if (!shrunk.ok) return { ok: false, code: 'vendor_error', reason: `Its moment could not be used: ${shrunk.reason}.`, runId: run.runId, costUsd: run.costUsd }
     const seconds = moment.endSeconds - moment.startSeconds + 2 * SECTION_MARGIN_SECONDS
-    return { ok: true, path: options.destPath, bytes: download.bytes, durationSeconds: seconds, runId: run.runId, costUsd: run.costUsd, moment }
+    return { ok: true, path: options.destPath, bytes: shrunk.bytes, durationSeconds: seconds, runId: run.runId, costUsd: run.costUsd, moment }
   }
   console.error('[youtube-moment] no section', { url: watchUrl, moment, why })
   return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why || 'no copy came back'}.` }

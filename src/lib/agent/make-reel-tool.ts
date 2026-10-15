@@ -172,15 +172,16 @@ export function sourceSentence(postUrl: string | null, roundup: readonly string[
 }
 
 /** ENG-1236 — the Instagram, TikTok and X video links in the operator's words, in order, once each. PURE. */
-export function pastedVideoLinks(text: string, options: { youtubeShorts?: boolean } = {}): string[] {
+export function pastedVideoLinks(text: string, options: { youtubeShorts?: boolean; youtubeVideos?: boolean } = {}): string[] {
   const links: string[] = []
   for (const raw of text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? []) {
     // A link at the end of a sentence or in brackets keeps none of the punctuation around it.
     const url = raw.replace(/[.,;:!?)\]}>]+$/, '')
     const target = classifyReelSourceUrl(url)
     // Andre, 15 Oct — a pasted YouTube Short is footage too, where the caller can credit its channel.
-    const short = options.youtubeShorts && target.ok && target.platform === 'youtube' && isYouTubeShortUrl(url)
-    if (!target.ok || (!short && target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x')) continue
+    // Andre, 15 Oct — and, with long videos on, any YouTube video (only its moment is downloaded).
+    const youtube = target.ok && target.platform === 'youtube' && (options.youtubeVideos || (options.youtubeShorts && isYouTubeShortUrl(url)))
+    if (!target.ok || (!youtube && target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x')) continue
     const key = postKey(url)
     if (key && !links.some((link) => postKey(link) === key)) links.push(url)
   }

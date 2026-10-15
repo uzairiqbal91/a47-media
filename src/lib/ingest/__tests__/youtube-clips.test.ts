@@ -6,7 +6,7 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () =>
 const download = vi.hoisted(() => vi.fn(async () => ({ ok: true as const, path: '/tmp/x.mp4', bytes: 1000, contentType: 'video/mp4' })))
 vi.mock('@/lib/net/download-bounded-video', () => ({ downloadBoundedVideo: download }))
 
-import { YOUTUBE_CLIP_MIN_SECONDS, downloadedFileUrl, downloadYouTubeClip, isYouTubeShortUrl, parseYouTubeDuration, parseYouTubeSearchItem, searchYouTubeClips, youtubeChannelHandle, youtubeDateFilter, youtubeVideoId } from '../youtube-clips'
+import { YOUTUBE_CLIP_MIN_SECONDS, downloadedFileUrl, downloadYouTubeClip, isYouTubeShortUrl, parseYouTubeDuration, parseYouTubeSearchItem, searchYouTubeClips, youtubeChannelHandle, youtubeDateFilter, youtubeOEmbed, youtubeVideoId } from '../youtube-clips'
 import { REEL_MIN_SOURCE_SECONDS } from '@/lib/clip-reel/reel-watch'
 
 const sink = { service: {} as never, workspaceId: 'ws-1', actorUserId: 'u1' }
@@ -120,5 +120,7 @@ describe('Andre, 15 Oct — a pasted YouTube Short', () => {
     expect(String((named.mock.calls[0] as unknown[])[0])).toMatch(/^https:\/\/www\.youtube\.com\/oembed\?format=json&url=https%3A%2F%2Fwww\.youtube\.com%2Fshorts%2Fabcdefg$/)
     expect(await youtubeChannelHandle('x', reply({ author_url: 'https://www.youtube.com/channel/UC123' }) as never)).toBeNull()
     expect(await youtubeChannelHandle('x', reply({}, false) as never)).toBeNull()
+    // Its title too: what a pasted long video's moment is cut for when the operator named no story.
+    expect(await youtubeOEmbed('x', reply({ title: ' Garry Tan: Own Your Intelligence ', author_url: 'https://www.youtube.com/@ycombinator' }) as never)).toEqual({ handle: '@ycombinator', title: 'Garry Tan: Own Your Intelligence' })
   })
 })

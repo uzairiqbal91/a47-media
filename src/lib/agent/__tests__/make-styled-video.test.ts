@@ -339,6 +339,20 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     }
   })
 
+  it('Andre, 15 Oct — with long videos on, a pasted YouTube video is footage (its moment is cut); never slides', async () => {
+    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
+    try {
+      const yt = 'https://youtu.be/eRrc1pUY5oU'
+      const out = await executeMakeStyledVideo({ post_url: yt }, SCOPE, chat(`Make a highlight reel from this Garry Tan video: ${yt}`), 'key-yt-on', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt] })
+      const slides = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt }, SCOPE, chat(`make a 6 slide carousel from ${yt}`), 'key-yt-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(slides).toMatchObject({ success: false, error: expect.stringMatching(/only cut to one moment.*offer a reel of its best moment/) })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('youtubeLinkIn (PURE)', async () => {
     const { youtubeLinkIn } = await import('@/lib/agent/make-styled-video')
     expect(youtubeLinkIn('see https://youtu.be/eRrc1pUY5oU')).toBe(true)

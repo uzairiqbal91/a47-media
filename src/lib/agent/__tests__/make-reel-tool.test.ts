@@ -383,5 +383,7 @@ describe('Andre, 15 Oct — pasted YouTube Shorts', () => {
     const text = 'clips: https://www.youtube.com/shorts/yD4hVSRanuY and https://youtu.be/eRrc1pUY5oU and https://x.com/a/status/1234567890'
     expect(pastedVideoLinks(text)).toEqual(['https://x.com/a/status/1234567890'])
     expect(pastedVideoLinks(text, { youtubeShorts: true })).toEqual(['https://www.youtube.com/shorts/yD4hVSRanuY', 'https://x.com/a/status/1234567890'])
+    // Andre, 15 Oct — with long videos on, any YouTube video link.
+    expect(pastedVideoLinks(text, { youtubeShorts: true, youtubeVideos: true })).toEqual(['https://www.youtube.com/shorts/yD4hVSRanuY', 'https://youtu.be/eRrc1pUY5oU', 'https://x.com/a/status/1234567890'])
   })
 })
