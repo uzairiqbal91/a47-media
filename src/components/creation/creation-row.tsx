@@ -40,6 +40,8 @@ export interface CreationRowProps {
   openLabel?: string
   /** Running: the bar in the action slot, counted from `startedAt`. */
   generating?: { startedAt: string; estimateSeconds: number }
+  /** The 200 ms run to 100% after the job finishes, before Download replaces the bar. */
+  finishing?: boolean
   /** Completed with a file (ENG-1309). */
   download?: MediaCardDownload
   /** After Download, e.g. the Library heart. */
@@ -48,26 +50,28 @@ export interface CreationRowProps {
 }
 
 /** Generating state for a row: the bar value and the second line, from one shared page clock. */
-function useRowProgress(generating: CreationRowProps['generating']) {
-  const now = useGenerationNow()
+function useRowProgress(generating: CreationRowProps['generating'], finishing: boolean) {
+  const active = Boolean(generating) || finishing
+  const now = useGenerationNow(active)
   const reduced = useReducedMotion()
-  if (!generating) return null
+  if (!active || !generating) return null
   const elapsed = now > 0 ? Math.max(0, (now - Date.parse(generating.startedAt)) / 1000) : 0
-  const late = elapsed > generating.estimateSeconds
+  const late = !finishing && elapsed > generating.estimateSeconds
   return {
-    value: generationProgress(reduced ? Math.floor(elapsed / 5) * 5 : elapsed, generating.estimateSeconds),
+    value: finishing && !reduced ? 1 : generationProgress(reduced ? Math.floor(elapsed / 5) * 5 : elapsed, generating.estimateSeconds),
     copy: generationTimeCopy(elapsed, generating.estimateSeconds),
     line: late ? 'Taking longer than usual' : 'Generating…',
+    finishing: finishing && !reduced,
   }
 }
 
-export function CreationRow({ id, kind, title, detail, createdAt, selected, onOpen, openLabel, generating, download, extraAction, className }: CreationRowProps) {
+export function CreationRow({ id, kind, title, detail, createdAt, selected, onOpen, openLabel, generating, finishing = false, download, extraAction, className }: CreationRowProps) {
   const Icon = KIND_ICON[kind]
-  const progress = useRowProgress(generating)
+  const progress = useRowProgress(generating, finishing)
   const date = formatCreatedAt(createdAt)
   const second = progress ? progress.line : detail
   return (
-    <div data-selected={selected || undefined} className={cn('creation-row flex h-16 items-center gap-4 border-b border-stage-border', className)}>
+    <div data-selected={selected || undefined} className={cn('creation-row flex h-16 min-w-0 items-center gap-4 border-b border-stage-border', className)}>
       <button
         type="button"
         data-media-key={id}
@@ -81,9 +85,9 @@ export function CreationRow({ id, kind, title, detail, createdAt, selected, onOp
         </span>
         <span className="min-w-0 flex-1">
           <span title={title} className="type-title-md block truncate text-stage-foreground">{title}</span>
-          <span className="type-body-sm block truncate text-stage-muted">
-            {second}
-            {date && <span className="creation-row-date-inline"> · {date}</span>}
+          <span className="type-body-sm flex min-w-0 text-stage-muted">
+            <span className="min-w-0 truncate">{second}</span>
+            {date && <span className="creation-row-date-inline shrink-0 whitespace-nowrap"> · {date}</span>}
           </span>
         </span>
         {date && (
@@ -103,7 +107,7 @@ export function CreationRow({ id, kind, title, detail, createdAt, selected, onOp
             aria-valuetext={progress.copy}
             className="relative block h-1 w-[120px] overflow-hidden rounded-pill bg-stage-control"
           >
-            <span className="absolute inset-0 rounded-pill bg-stage-accent transition-transform duration-1000 ease-linear motion-reduce:transition-none" style={{ transform: `translateX(${(progress.value - 1) * 100}%)` }} />
+            <span className={cn('absolute inset-0 rounded-pill bg-stage-accent ease-linear motion-reduce:transition-none', progress.finishing ? 'transition-transform duration-200' : 'transition-transform duration-1000')} style={{ transform: `translateX(${(progress.value - 1) * 100}%)` }} />
           </span>
         ) : (
           <>
@@ -131,7 +135,7 @@ export function CreationRow({ id, kind, title, detail, createdAt, selected, onOp
 
 export function StageList({ children, label, className }: { children: ReactNode; label?: string; className?: string }) {
   return (
-    <ul role="list" aria-label={label} className={cn('creation-list w-full', className)}>
+    <ul role="list" aria-label={label} className={cn('creation-list w-full min-w-0', className)}>
       {Children.toArray(children).map((child, index) => (
         <li key={isValidElement(child) && child.key != null ? child.key : index} className="min-w-0">
           {child}

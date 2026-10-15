@@ -176,8 +176,8 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
 
   // Memoize lightbox-eligible images (P2 #283: prevent -1 index)
   const lightboxImages = useMemo(
-    () => images.filter(img => img.status === 'completed'),
-    [images]
+    () => images.filter(img => newDirection ? img.status !== 'failed' : img.status === 'completed'),
+    [images, newDirection],
   )
 
   const invalidateAutoPlan = useCallback(() => {
@@ -643,7 +643,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
               onViewChange={setResultView}
               selectedId={selectedId}
               onOpen={(image) => {
-                if (image.status !== 'completed') return
+                if (image.status === 'failed' || (!newDirection && image.status !== 'completed')) return
                 setLightboxIndex(images.findIndex((candidate) => candidate.id === image.id))
               }}
               onRetry={handleRetry}

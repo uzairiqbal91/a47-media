@@ -95,8 +95,8 @@ function socialLabel(item: MediaLibraryItem) {
 
 /** Library row (ENG-1311): the shared 64 px CreationRow. Duration and posting status join the second line; the
  *  heart follows Download. Generating rows show the bar; cancelled rows leave the slot empty. */
-export function LibraryRow({ item, onOpen, onFavorite, download, selected }: { item: MediaLibraryItem; onOpen: () => void; onFavorite: () => void; download?: MediaCardDownload; selected?: boolean }) {
-  const settled = !isGenerating(item) && item.status !== 'cancelled'
+export function LibraryRow({ item, onOpen, onFavorite, download, selected, finishing = false }: { item: MediaLibraryItem; onOpen: () => void; onFavorite: () => void; download?: MediaCardDownload; selected?: boolean; finishing?: boolean }) {
+  const settled = !isGenerating(item) && !finishing && item.status !== 'cancelled'
   // A status other than completed (Cancelled, Generating…) is part of the row's name, not only its second line.
   const status = item.status === 'completed' ? '' : itemSpec(item)
   return (
@@ -109,7 +109,8 @@ export function LibraryRow({ item, onOpen, onFavorite, download, selected }: { i
       selected={selected}
       onOpen={onOpen}
       openLabel={status ? `Open ${item.type}: ${item.title}, ${status}` : `Open ${item.type}: ${item.title}`}
-      generating={isGenerating(item) ? { startedAt: item.createdAt, estimateSeconds: itemEstimate(item) } : undefined}
+      generating={isGenerating(item) || finishing ? { startedAt: item.createdAt, estimateSeconds: itemEstimate(item) } : undefined}
+      finishing={finishing}
       download={download}
       extraAction={settled ? (
         <button
@@ -323,7 +324,7 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
                   <StageList label="Library list">
                     {group.map((item) => (
                       <LibraryRow key={item.key} item={item} onOpen={() => props.onOpen(item)} onFavorite={() => props.onFavorite(item)}
-                        download={tileDownload(item)} selected={item.key === props.openKey} />
+                        download={tileDownload(item)} selected={item.key === props.openKey} finishing={isFinishing(item.id)} />
                     ))}
                   </StageList>
                 ) : (

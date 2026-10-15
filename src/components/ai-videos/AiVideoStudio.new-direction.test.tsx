@@ -243,5 +243,7 @@ describe('AiVideoStudio · Creator New Direction', () => {
     expect(list.querySelector('video, img')).toBeNull()
     expect(within(list).getByText('Seedance 2.0 · 5 s · 1080p')).toBeInTheDocument()
     expect(within(list).getByRole('button', { name: `Download ${completed.prompt}` })).toBeInTheDocument()
+    await user.click(within(list).getByRole('button', { name: new RegExp(`^${completed.prompt}`) }))
+    expect(screen.getByRole('dialog', { name: 'Video preview' })).toHaveTextContent(completed.prompt)
   })
 })

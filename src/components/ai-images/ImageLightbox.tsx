@@ -186,8 +186,9 @@ export function ImageLightbox({
     toast.success('Seedream edit queued. You can leave this viewer while it runs.')
   }
 
-  if (!image?.image_url || !item) return null
+  if (!image || !item || (!image.image_url && appearance !== 'new-direction')) return null
 
+  const hasFile = Boolean(image.image_url)
   const resultImageUrl = savedEdit?.result_image?.image_url
     ?? (savedEdit?.result_image_generation_id
       ? images.find((candidate) => candidate.id === savedEdit.result_image_generation_id)?.image_url
@@ -202,6 +203,7 @@ export function ImageLightbox({
 
   if (appearance === 'new-direction') {
     const title = image.display_name?.trim() || image.prompt?.trim() || 'Untitled image'
+    const statusWord = image.status === 'completed' ? 'Completed' : image.status === 'failed' ? 'Didn’t work' : 'Generating'
     return (
       <>
         <PreviewDialog
@@ -210,9 +212,10 @@ export function ImageLightbox({
           itemKey={`image:${image.id}`}
           noun="image"
           title={title}
-          status={`Image · ${image.status === 'completed' ? 'Completed' : image.status}`}
+          status={`Image · ${statusWord}`}
           src={image.image_url}
           alt={title}
+          mediaFallback={<span className="type-body-sm text-stage-muted">Generating…</span>}
           index={index}
           total={images.length}
           onPrevious={index > 0 ? () => setIndex(index - 1) : undefined}
@@ -222,21 +225,21 @@ export function ImageLightbox({
             { label: 'Model', value: image.model || '—' },
             { label: 'Size', value: image.size || '—' },
           ]}
-          primaryAction={{ label: 'Create variation', icon: Pencil, onSelect: () => onCreateVariation(image) }}
-          secondaryActions={[
+          primaryAction={hasFile ? { label: 'Create variation', icon: Pencil, onSelect: () => onCreateVariation(image) } : null}
+          secondaryActions={hasFile ? [
             { label: 'Regenerate', icon: RefreshCw, onSelect: () => onRegenerate(image) },
             { label: 'Download', icon: Download, onSelect: () => { if (image.image_url) void downloadFile(image.image_url, `ai-image-${image.id.slice(0, 8)}.png`) } },
             { label: 'Animate in Video', icon: SquarePlay, onSelect: () => onAnimate(image) },
             ...(onRecreate && image.status === 'completed' ? [{ label: 'Recreate', icon: Sparkles, onSelect: () => onRecreate(image) }] : []),
-          ]}
-          toolActions={[
+          ] : []}
+          toolActions={hasFile ? [
             { label: editActionLabel, icon: Pencil, onSelect: () => { setShowExistingEdit(Boolean(savedEdit)); setShowEditor(true) } },
-          ]}
+          ] : []}
           favourite={image.is_favorite === true}
           onFavouriteChange={(next) => { void onUpdate(image, { isFavorite: next }) }}
-          onDelete={() => onDelete(image.id)}
+          onDelete={image.status === 'completed' ? () => onDelete(image.id) : undefined}
         />
-        <SeedreamTargetedEditDialog
+        {image.image_url && <SeedreamTargetedEditDialog
           open={showEditor}
           title="Edit image with Seedream 5.0 Pro"
           sourceUrl={image.image_url}
@@ -263,10 +266,12 @@ export function ImageLightbox({
             }
           })()}
           resultActionLabel="Open edited image"
-        />
+        />}
       </>
     )
   }
+
+  if (!image.image_url) return null
 
   return (
     <>

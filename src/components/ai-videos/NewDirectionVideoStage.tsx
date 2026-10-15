@@ -153,7 +153,7 @@ export function NewDirectionVideoStage({
             </StarterRow>
           </StudioEmptyState>
         ) : (
-          <div className="flex flex-col items-center gap-6">
+          <div className="flex w-full min-w-0 flex-col items-center gap-6">
             {view === 'list' ? (
               // ENG-1311: compact rows, no thumbnails or video files loading.
               <StageList label="Creations">
@@ -167,7 +167,8 @@ export function NewDirectionVideoStage({
                     createdAt={video.created_at}
                     selected={video.id === selectedId}
                     onOpen={() => onOpen(video)}
-                    generating={isGenerating(video) ? { startedAt: video.created_at, estimateSeconds: estimateGenerationSeconds({ kind: 'video', model: video.model, clipSeconds: videoClipSeconds(video.options, video.duration_sec) }) } : undefined}
+                    generating={isGenerating(video) || isFinishing(video.id) ? { startedAt: video.created_at, estimateSeconds: estimateGenerationSeconds({ kind: 'video', model: video.model, clipSeconds: videoClipSeconds(video.options, video.duration_sec) }) } : undefined}
+                    finishing={isFinishing(video.id)}
                     download={video.status === 'completed' && video.video_url ? {
                       busy: busyKeys.has(video.id),
                       onDownload: () => void download(video.id, video.video_url!, videoDownloadName(video.id)),

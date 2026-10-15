@@ -877,7 +877,7 @@
   @container (max-width: 479px) {
     .creation-row-date { display: none; }
     .creation-row-date-inline { display: inline; }
-    .creation-row-actions { width: auto; }
+    .creation-row .creation-row-actions { width: auto; min-width: 0; }
     .creation-row [data-row-download] { width: 40px; padding: 0; justify-content: center; }
     .creation-row [data-row-download] > span { display: none; }
   }

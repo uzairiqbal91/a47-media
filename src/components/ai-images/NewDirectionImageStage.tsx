@@ -139,7 +139,8 @@ export function NewDirectionImageStage({
                 createdAt={image.created_at}
                 selected={image.id === selectedId}
                 onOpen={() => onOpen(image)}
-                generating={isGenerating(image) ? { startedAt: image.created_at, estimateSeconds: estimateGenerationSeconds({ kind: 'image', model: image.model }) } : undefined}
+                generating={isGenerating(image) || isFinishing(image.id) ? { startedAt: image.created_at, estimateSeconds: estimateGenerationSeconds({ kind: 'image', model: image.model }) } : undefined}
+                finishing={isFinishing(image.id)}
                 download={image.status === 'completed' && image.image_url ? {
                   busy: busyKeys.has(image.id),
                   onDownload: () => void download(image.id, image.image_url!, imageDownloadName(image.id, image.image_url!)),

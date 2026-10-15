@@ -46,9 +46,15 @@ function subscribe(listener: () => void) {
   }
 }
 
-/** Milliseconds since the epoch, updated once a second while any tile is on the page and the tab is visible. */
-export function useGenerationNow(): number {
-  return useSyncExternalStore(subscribe, () => (now ||= Date.now()), () => 0)
+const subscribeIdle = () => () => {}
+
+/** Milliseconds since the epoch, updated once a second while a generating row is on the page and the tab is visible. */
+export function useGenerationNow(active = true): number {
+  return useSyncExternalStore(
+    active ? subscribe : subscribeIdle,
+    () => (active ? (now ||= Date.now()) : 0),
+    () => 0,
+  )
 }
 
 export interface GeneratingTileProps {

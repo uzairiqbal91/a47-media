@@ -35,6 +35,13 @@ describe('CreationRow', () => {
     expect(screen.queryByRole('button', { name: /Download/ })).not.toBeInTheDocument()
   })
 
+  it('runs the bar to 100% while finishing, with no Download yet', () => {
+    render(<CreationRow id="video:4" kind="video" title="Drop" detail="Seedance" createdAt="2026-10-14T10:00:00.000Z"
+      generating={{ startedAt: '2026-10-14T10:00:00.000Z', estimateSeconds: 120 }} finishing onOpen={vi.fn()} download={{ onDownload: vi.fn() }} />)
+    expect(screen.getByRole('progressbar', { name: 'Generating Drop' })).toHaveAttribute('aria-valuenow', '100')
+    expect(screen.queryByRole('button', { name: /Download/ })).not.toBeInTheDocument()
+  })
+
   it('leaves a cancelled row’s slot empty', () => {
     render(<CreationRow id="video:3" kind="video" title="Drop" detail="Cancelled · Credits returned" createdAt="2026-10-14T10:00:00.000Z" onOpen={vi.fn()} />)
     expect(screen.getByText('Cancelled · Credits returned')).toBeInTheDocument()
