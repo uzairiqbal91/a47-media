@@ -57,7 +57,12 @@ export const TALK_SLIDES_AT_ONCE = 2
  * side by side, then shrunk together in a Vercel Sandbox. What a slot needs left to start them: the
  * parts' runs (≤90 s), the Sandbox (start, fetch, shrink), then each slide's words, keep and framing.
  */
-export const TALK_TOGETHER_NEEDS_MS = 270_000
+export const TALK_TOGETHER_NEEDS_MS = 360_000
+/**
+ * Staging, 16 Oct — seven parts made side by side each download slower: 27–45 s parts were still
+ * downloading at 64 s (alone: ~30 s), and five of seven ran past a 90 s wait. Each is waited for longer.
+ */
+const TOGETHER_RUN_WAIT_MS = 170_000
 /** The Sandbox path is on unless switched off (TALK_SANDBOX=off); a Sandbox that cannot start falls back. */
 export function talkSandboxEnabled(): boolean {
   return process.env.TALK_SANDBOX?.trim().toLowerCase() !== 'off'
@@ -393,7 +398,7 @@ export async function cutTalkSlidesTogether(
   const dir = await mkdtemp(join(p.workDir, 'together-'))
   try {
     // The parts' runs leave the Sandbox its share of the slot (fetch, shrink, bring back).
-    const runs = await Promise.all(items.map(({ moment }) => (deps?.runSection ?? runYouTubeSection)(p.url, moment, { deadline: shrinkBy - 120_000, sink: ctx.sink })
+    const runs = await Promise.all(items.map(({ moment }) => (deps?.runSection ?? runYouTubeSection)(p.url, moment, { deadline: shrinkBy - 120_000, waitMs: TOGETHER_RUN_WAIT_MS, sink: ctx.sink })
       .catch((error: unknown) => ({ ok: false as const, code: 'vendor_error' as const, reason: (error as Error).message }))))
     for (const run of runs) if ('runId' in run && run.runId) costRefs.push(apifyRef(run))
     const parts = runs.flatMap((run, k) => (run.ok ? [{ key: String(k), fileUrl: run.fileUrl }] : []))

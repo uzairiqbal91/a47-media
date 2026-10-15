@@ -511,6 +511,8 @@ export async function checkYouTubeCuttable(url: string, options: { waitMs: numbe
 export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>, options: {
   /** Epoch ms: no run is started that cannot be waited for by then. */
   deadline: number
+  /** How long one run is waited for (90 s; parts made side by side each download slower). */
+  waitMs?: number
   sink?: CostSink
   deps?: Pick<Deps, 'runActor' | 'readDataset'>
 }): Promise<{ ok: true; fileUrl: string; runId: string; costUsd: number | null } | (YouTubeDownload & { ok: false })> {
@@ -526,7 +528,7 @@ export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment,
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
       url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left()), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+    }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
     if (!run) { why = 'the download could not start'; continue }
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).
