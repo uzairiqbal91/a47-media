@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mcpMediaContent } from '@/lib/mcp/b2c-media-links'
 import {
   fetchOwnedImagePreview,
+  imagePreviewDownloadMax,
   MCP_IMAGE_PREVIEW_MAX_BYTES,
   MCP_IMAGE_PREVIEW_TOO_LARGE,
 } from '@/lib/mcp/image-preview'
@@ -54,7 +55,7 @@ describe('fetchOwnedImagePreview', () => {
       status: 200,
       headers: {
         'content-type': 'image/jpeg',
-        'content-length': String(MCP_IMAGE_PREVIEW_MAX_BYTES + 1),
+        'content-length': String(imagePreviewDownloadMax(MCP_IMAGE_PREVIEW_MAX_BYTES) + 1),
       },
     }))
     await expect(fetchOwnedImagePreview(OWNED, { fetchImpl })).resolves.toEqual({
@@ -69,7 +70,7 @@ describe('fetchOwnedImagePreview', () => {
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
         pulled += 64
-        if (pulled > 512) {
+        if (pulled > 8_000) {
           controller.error(new Error('read past the cap'))
           return
         }
@@ -84,7 +85,7 @@ describe('fetchOwnedImagePreview', () => {
       image: null,
       note: MCP_IMAGE_PREVIEW_TOO_LARGE,
     })
-    expect(pulled).toBeLessThanOrEqual(192)
+    expect(pulled).toBeLessThan(imagePreviewDownloadMax(100) + 256)
   })
 
   it('does not follow a redirect off the storage allowlist', async () => {

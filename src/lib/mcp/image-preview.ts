@@ -7,9 +7,16 @@ import {
 
 /**
  * Encoded budget for one MCP image content block (~1 MB of base64).
- * The download stops at this many raw bytes, and the returned block must fit after base64.
+ * The download may read more so a larger original can be shrunk, and that read has its own hard stop.
  */
 export const MCP_IMAGE_PREVIEW_MAX_BYTES = 1_048_576
+
+/** Hard stop on bytes read from storage. Never unbounded, including when content-length is missing. */
+export const MCP_IMAGE_PREVIEW_DOWNLOAD_MAX_BYTES = 4_194_304
+
+export function imagePreviewDownloadMax(encodedBudget: number): number {
+  return Math.max(encodedBudget, Math.min(encodedBudget * 4, MCP_IMAGE_PREVIEW_DOWNLOAD_MAX_BYTES))
+}
 
 export const MCP_IMAGE_PREVIEW_TOO_LARGE = 'Preview too large; open the link.'
 
@@ -99,7 +106,7 @@ export async function fetchOwnedImagePreview(
   const maxBytes = options?.maxBytes ?? MCP_IMAGE_PREVIEW_MAX_BYTES
   const downloaded = await readAllowlistedPreview(trimmed, {
     fetchImpl: options?.fetchImpl,
-    maxBytes,
+    maxBytes: imagePreviewDownloadMax(maxBytes),
     accept: 'image/*,*/*;q=0.8',
   })
   if (!downloaded.ok) {

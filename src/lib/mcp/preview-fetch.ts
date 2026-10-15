@@ -2,6 +2,7 @@ import { tosPublicHostname } from '@/lib/storage/tos-client'
 
 const DEFAULT_TOS_ENDPOINT = 'tos-ap-southeast-1.bytepluses.com'
 const MAX_REDIRECTS = 3
+const FETCH_TIMEOUT_MS = 15_000
 
 export type PreviewFetch = (
   input: string | URL | Request,
@@ -155,6 +156,7 @@ export async function readAllowlistedPreview(
       response = await fetchImpl(current, {
         redirect: 'manual',
         headers: { accept: options.accept },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       })
     } catch {
       return { ok: false, reason: 'rejected' }
