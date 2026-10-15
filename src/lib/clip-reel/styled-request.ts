@@ -234,7 +234,7 @@ export const styledRequestSchema = z.object({
       title: z.string().default(''),
       account: z.string(),
       seconds: z.number(),
-      slides: z.array(z.object({ moment: talkMomentSchema, clip: styledClipSchema.optional(), failed: z.string().optional(), attempts: z.number().int().optional() })),
+      slides: z.array(z.object({ moment: talkMomentSchema, clip: styledClipSchema.optional(), failed: z.string().optional(), attempts: z.number().int().optional(), at: z.object({ startSeconds: z.number(), endSeconds: z.number() }).optional() })),
       spares: z.array(talkMomentSchema).default([]),
     }).optional(),
   }).optional(),

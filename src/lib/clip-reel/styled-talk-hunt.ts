@@ -80,7 +80,24 @@ export function talkPages(template: StyledPage, slides: readonly Slot[]): Styled
   const made = slides.map((slot, i) => ({ slot, i })).filter(({ slot }) => slot.clip)
   const cover = made.find(({ i }) => i === 0) ?? made[0]
   const rest = made.filter((m) => m !== cover).sort((a, b) => a.slot.moment.startSeconds - b.slot.moment.startSeconds)
-  return [cover, ...rest].filter(Boolean).map(({ slot }, k) => ({
+  // No two slides show the same seconds of the video (staging, 15 Oct: two slides shared 11 s): a later
+  // slide starts where the one before it ended, an earlier slide ends where the cover starts.
+  const shown: Array<{ startSeconds: number; endSeconds: number }> = []
+  const trimmed = [cover, ...rest].filter(Boolean).map(({ slot }) => {
+    if (!slot.at || !slot.clip) return slot
+    let { startSeconds: from, endSeconds: to } = slot.at
+    for (const other of shown) {
+      if (from < other.endSeconds && to > other.startSeconds) {
+        if (other.startSeconds <= from) from = other.endSeconds
+        else to = other.startSeconds
+      }
+    }
+    if (to - from < TALK_MOMENT_SECONDS.slide.min / 2) { shown.push(slot.at); return slot }
+    shown.push({ startSeconds: from, endSeconds: to })
+    const window = { startSeconds: slot.clip.window.startSeconds + (from - slot.at.startSeconds), endSeconds: slot.clip.window.endSeconds - (slot.at.endSeconds - to) }
+    return { ...slot, clip: { ...slot.clip, window } }
+  })
+  return trimmed.map((slot, k) => ({
     ...template,
     role: k === 0 ? 'cover' : 'inside',
     kind: 'video',
@@ -159,7 +176,7 @@ export async function huntTalk(p: {
       const result = done[k]
       if ('clip' in result) {
         fresh.push(result.clip)
-        slides[i] = { ...slot, clip: result.clip, failed: undefined }
+        slides[i] = { ...slot, clip: result.clip, failed: undefined, ...('at' in result && result.at ? { at: result.at } : {}) }
       } else if (outOfTime(result.failed) && (slot.attempts ?? 0) < TALK_RETRIES) {
         // Out of time, not a failed download: left for a later slot (its tries counted, so it ends).
         console.warn('[styled-talk] a slide ran out of time; tried again later', { reelId: row.id, slide: i, reason: result.failed, attempts: (slot.attempts ?? 0) + 1 })
@@ -207,7 +224,7 @@ export async function cutTalkSlide(p: {
   moment: TalkMoment
   index: number
   section?: typeof downloadYouTubeSection
-}): Promise<{ clip: StyledClip } | { failed: string }> {
+}): Promise<{ clip: StyledClip; at: { startSeconds: number; endSeconds: number } } | { failed: string }> {
   const slideDir = await mkdtemp(join(p.workDir, `slide-${p.index}-`))
   // Its files go as soon as it is stored or failed: a slot's slides would otherwise fill the function's
   // small temp disk (a 4K part, its 1080p copy and the kept copy each; review of #1750).
@@ -218,7 +235,7 @@ export async function cutTalkSlide(p: {
   }
 }
 
-async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string): Promise<{ clip: StyledClip } | { failed: string }> {
+async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string): Promise<{ clip: StyledClip; at: { startSeconds: number; endSeconds: number } } | { failed: string }> {
   const { service, row, ctx, costRefs, timeLeft, moment, index } = p
   const path = join(slideDir, 'part.mp4')
   const shrinkBy = p.deadline - AFTER_DOWNLOAD_MS
@@ -272,7 +289,10 @@ async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string):
     : null
   const frame = area ?? wholeFrame(width, height)
   const share = (r: { x: number; y: number; width: number; height: number }) => ({ x: r.x / width, y: r.y / height, width: r.width / width, height: r.height / height })
+  // Where it is in the video (for no two slides sharing seconds).
+  const offset = sectionStartSeconds(moment)
   return {
+    at: { startSeconds: offset + window.startSeconds, endSeconds: offset + window.endSeconds },
     clip: {
       postUrl: p.url,
       platform: 'youtube',

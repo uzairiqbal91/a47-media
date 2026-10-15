@@ -35,6 +35,26 @@ describe('placing a moment in its part of the video', () => {
   })
 })
 
+describe('staging, 15 Oct — clean edges never spill into the next slide', () => {
+  it('a clean start or end that moves far (few sentence ends heard) is held near the moment', () => {
+    const m = { startSeconds: 280, endSeconds: 292, quote: 'not heard in these words at all' }
+    const far = () => ({ startSeconds: 0, endSeconds: 28 })
+    expect(placeTalkMoment(m, 272, 36, [], { min: 6, max: 60 }, far)).toEqual({ startSeconds: 8, endSeconds: 26 })
+    const near = () => ({ startSeconds: 7, endSeconds: 22 })
+    expect(placeTalkMoment(m, 272, 36, [], { min: 6, max: 60 }, near)).toEqual({ startSeconds: 7, endSeconds: 22 })
+  })
+  it('two slides never show the same seconds: the later one starts where the earlier ended', () => {
+    const at = (a: number, b: number) => ({ startSeconds: a, endSeconds: b })
+    const withWin = (t: number) => ({ ...clip(t), window: { startSeconds: 4, endSeconds: 28 } }) as StyledClip
+    const pages = talkPages(template, [
+      { moment: moment(263, 13), clip: withWin(263), at: at(259, 283) },
+      { moment: moment(280, 12), clip: withWin(280), at: at(276, 300) },
+    ])
+    expect(pages[1].clip?.window).toEqual({ startSeconds: 11, endSeconds: 28 })
+    expect(pages[0].clip?.window).toEqual({ startSeconds: 4, endSeconds: 28 })
+  })
+})
+
 describe('spares and pages', () => {
   it('a failed slide takes the next spare; none left, it stays failed', () => {
     const got = useSpares([{ moment: moment(100) }, { moment: moment(200), failed: 'x' }, { moment: moment(300), failed: 'y' }], [moment(400)])

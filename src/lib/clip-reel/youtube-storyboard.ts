@@ -273,6 +273,10 @@ export function locateQuote(words: ReadonlyArray<{ text: string; start: number }
   return best
 }
 
+/** How far clean edges may move a talk moment: back before its start, and on past its end. */
+const EDGE_BACK_SECONDS = 2
+const EDGE_ON_SECONDS = 6
+
 /**
  * The moment's window in its section's file (`0` = the section's start): moved onto where its quote is
  * heard (a stream cut lands on a keyframe, so the file may start a little off the asked time), then on
@@ -292,8 +296,10 @@ export function placeTalkMoment(
   const start = Math.max(0, Math.min(fileSeconds - limits.min, expected + shift))
   const end = Math.min(fileSeconds, Math.max(start + limits.min, moment.endSeconds - sectionStart + shift))
   const window = clean ? clean({ startSeconds: start, endSeconds: end }) : { startSeconds: start, endSeconds: end }
-  const s = Math.max(0, window.startSeconds)
-  const e = Math.min(fileSeconds, s + limits.max, window.endSeconds)
+  // Clean edges move a moment only a little: a speech-to-text with few sentence ends (staging, 15 Oct: a
+  // Malay talk) snapped a start 8 s early and an end 8 s late, into the next slide's words.
+  const s = Math.max(0, window.startSeconds >= start - EDGE_BACK_SECONDS ? window.startSeconds : start)
+  const e = Math.min(fileSeconds, s + limits.max, Math.min(window.endSeconds, end + EDGE_ON_SECONDS))
   const round = (t: number) => Math.round(t * 100) / 100
   return e - s >= limits.min - 0.01 ? { startSeconds: round(s), endSeconds: round(e) } : { startSeconds: round(start), endSeconds: round(end) }
 }
