@@ -38,6 +38,16 @@ describe('Scale chart price (ENG-1191)', () => {
   })
 })
 
+describe('Character lock price (ENG-1190)', () => {
+  it('holds 2 × the standard Flare medium image hold, and says the exact cost is charged', () => {
+    const data = createDataFromCatalogEntry(findCatalogEntry('image-character-lock')!)
+    const estimate = estimateRunCredits(data)
+    expect(estimate?.credits).toBe(2 * imageCreditsPerImage('gpt-image-2.5-flare', 'medium'))
+    expect(estimate?.detail).toMatch(/2 takes/)
+    expect(estimate?.detail).toMatch(/exact cost/)
+  })
+})
+
 describe('estimateVideoRunCredits', () => {
   it('prices MiniMax H3 at the fal list of $0.05 a second × 2.25', () => {
     const entry = findCatalogEntry('video-minimax-h3-max')!

@@ -15,7 +15,7 @@ import {
   seedanceReferenceLimits,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
-import { isScaleChartData, videoCanvasPorts } from './power-studio-catalog'
+import { isCharacterLockData, isScaleChartData, videoCanvasPorts } from './power-studio-catalog'
 import {
   DEFAULT_REFERENCE_SLOT_COUNT,
   FIRST_FRAME_HANDLE,
@@ -165,6 +165,18 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
 }
 
 function imageGenRequirements(data: PowerNodeData): RunRequirements {
+  if (isCharacterLockData(data)) {
+    return {
+      inputs: [],
+      output: 'image',
+      summary: [
+        'Character lock: describe a made-up person in the inspector. No photo needed.',
+        'It writes its own prompt: front, side and back, plus face close-ups, on one wide picture.',
+        'Each Run makes 2 takes. Pick one; only that take goes on to Cyber casting.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
   if (isScaleChartData(data)) {
     return {
       inputs: [

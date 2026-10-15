@@ -53,6 +53,8 @@ import {
   createDataFromCatalogEntry,
   defaultOptionsForModel,
   findCatalogEntry,
+  CYBER_CASTING_CATALOG_ID,
+  isCharacterLockData,
   isScaleChartData,
   type CatalogCategory,
   type CatalogEntry,
@@ -65,6 +67,7 @@ import {
   NODE_OUTPUT_KIND,
   POWER_NODE_KIND_LABEL,
   prependOutputRun,
+  referenceHandleId,
   selectOutputRunPatch,
   wiredVideoDurationSec,
   type PowerNodeData,
@@ -130,13 +133,15 @@ import { RevertPromptButton } from './RevertPromptButton'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
 import { ScaleChartFields } from './ScaleChartFields'
+import { CharacterLockFields } from './CharacterLockFields'
 import {
   findScaleChartHint,
   SCALE_CHART_HINT_DISMISSED,
   scaleChartProductOptions,
   wireScaleChart,
 } from './power-studio-scale-chart'
-import { SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
+import { CHARACTER_LOCK_CATALOG_ID, SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
+import { CHARACTER_LOCK_QUALITY, CHARACTER_LOCK_SIZE, isCharacterLockAnswered } from '@/lib/studio/character-lock'
 import {
   GRID_STEP,
   UNMEASURED_BLOCK,
@@ -1097,6 +1102,8 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       cancel = true
     }
   }, [data.kind, data.runStartedAt, id, patchNode, pendingJobId, runBusy])
+  // ENG-1190 — a Character lock nobody has answered yet opens its questions instead of running.
+  const lockUnanswered = isCharacterLockData(data) && !isCharacterLockAnswered(data.options)
   const runLabel = runBusy
     ? 'Running…'
     : creditEstimate
@@ -1334,6 +1341,18 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                   Add another input
                 </button>
               ) : null}
+              {lockUnanswered ? (
+                <button
+                  type="button"
+                  className="nodrag nopan flex w-full items-center justify-center rounded-control border border-primary px-3 py-2 text-sm font-medium text-stage-foreground hover:bg-primary/20"
+                  onClick={event => {
+                    event.stopPropagation()
+                    selectNode(id)
+                  }}
+                >
+                  Answer the questions first
+                </button>
+              ) : (
               <button
                 type="button"
                 aria-label={runLabel}
@@ -1349,6 +1368,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 <span>{runBusy ? 'Running…' : runVerb}</span>
                 {!runBusy && creditEstimate ? <span className="opacity-90">{creditEstimate.label}</span> : null}
               </button>
+              )}
             </div>
             {weekPreview && !runBusy ? (
               <p data-testid="usage-cost-hint" className="mt-1 text-right text-xs text-stage-muted">
@@ -2368,6 +2388,13 @@ export function PowerStudioCanvas({
   }, [])
   /** Blocks added by hand whose real size is not known yet; once measured, they move clear of others. */
   const unsettledRef = useRef(new Set<string>())
+  // ENG-1190 — the Character lock whose questions are open; its panel Run button stays hidden meanwhile.
+  const [lockQuestionsOpenId, setLockQuestionsOpenId] = useState<string | null>(null)
+  const setLockQuestionsOpenFor = useCallback(
+    (id: string) => (open: boolean) =>
+      setLockQuestionsOpenId(current => (open ? id : current === id ? null : current)),
+    [],
+  )
   useEffect(() => {
     if (unsettledRef.current.size === 0) return
     const { moves, settled } = settleNewBlocks(nodes, unsettledRef.current)
@@ -2566,7 +2593,9 @@ export function PowerStudioCanvas({
   ): PowerStudioNode {
     const id = nextNodeId(entry.boxKind, existingIds)
     const data = createDataFromCatalogEntry(entry)
-    if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
+    if (entry.id === CHARACTER_LOCK_CATALOG_ID) {
+      data.options = { quality: CHARACTER_LOCK_QUALITY, size: CHARACTER_LOCK_SIZE }
+    } else if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
       data.options = { quality: 'medium', size: '1:1' }
     }
     const spot = findOpenSpot(nodes, position, { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] })
@@ -2590,8 +2619,38 @@ export function PowerStudioCanvas({
       pos,
       nodes.map(n => n.id),
     )
+    if (entry.id === CHARACTER_LOCK_CATALOG_ID) {
+      addCharacterLockWithCasting(node)
+      return
+    }
     placeNewNode(node)
     setSelectedId(node.id)
+  }
+
+  /**
+   * ENG-1190 — a Character lock comes with a Cyber casting block to its right, the sheet already
+   * wired into its first reference. Casting never runs on its own: the user checks the sheet first.
+   */
+  function addCharacterLockWithCasting(lock: PowerStudioNode) {
+    const castingEntry = findCatalogEntry(CYBER_CASTING_CATALOG_ID)
+    if (!castingEntry) {
+      placeNewNode(lock)
+      setSelectedId(lock.id)
+      return
+    }
+    const casting = {
+      ...createNodeFromEntry(castingEntry, { x: lock.position.x + 340, y: lock.position.y }, [...nodes.map(n => n.id), lock.id]),
+      selected: false,
+    }
+    const handle = referenceHandleId(1)
+    unsettledRef.current.add(lock.id)
+    unsettledRef.current.add(casting.id)
+    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), lock, casting])
+    setEdges(prev => [
+      ...prev,
+      { id: `e-${lock.id}-${casting.id}-${handle}`, source: lock.id, target: casting.id, sourceHandle: 'image', targetHandle: handle },
+    ])
+    setSelectedId(lock.id)
   }
 
   const catalogAddSeen = useRef(0)
@@ -3521,7 +3580,7 @@ export function PowerStudioCanvas({
               </div>
             ) : null}
             {(selected.data.kind === 'prompt' ||
-              (selected.data.kind === 'imageGen' && !isScaleChartData(selected.data)) ||
+              (selected.data.kind === 'imageGen' && !isScaleChartData(selected.data) && !isCharacterLockData(selected.data)) ||
               selected.data.kind === 'videoGen') && (
               <div className="grid gap-1 text-sm">
                 {(() => {
@@ -3786,6 +3845,16 @@ export function PowerStudioCanvas({
                 productOptions={scaleChartProductOptions(selected.id, nodes, edges)}
                 onChange={next => patchNode(selected.id, { options: next })}
               />
+            ) : isCharacterLockData(selected.data) ? (
+              <CharacterLockFields
+                key={selected.id}
+                options={selected.data.options}
+                onChange={next => patchNode(selected.id, { options: next })}
+                onRun={() => void runImageNode(selected.id)}
+                onEditingChange={setLockQuestionsOpenFor(selected.id)}
+                runLabel={estimateRunCredits(selected.data)?.label ?? ''}
+                running={selected.data.status === 'running'}
+              />
             ) : selected.data.kind === 'imageGen' && selected.data.modelId ? (
               <ImageOptionFields
                 modelId={selected.data.modelId}
@@ -3827,7 +3896,7 @@ export function PowerStudioCanvas({
                   <p className="text-xs text-muted-foreground" aria-label="Run credit cost">
                     {credits.detail}
                   </p>
-                  {lost ? (
+                  {isCharacterLockData(selected.data) && lockQuestionsOpenId === selected.id ? null : lost ? (
                     <a
                       href="/dashboard/library"
                       className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-4 text-base font-medium text-primary-foreground"

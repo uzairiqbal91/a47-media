@@ -68,6 +68,12 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'Draws the person and the product at their real sizes, 2 takes to pick from, so the video keeps the product the right size.',
     limits: 'Needs a person, a product photo and the product’s size in cm. Square image.',
   },
+  'image-character-lock': {
+    hint: 'Make up a person, seen from every side',
+    sentence:
+      'Describe a made-up person and get one picture of them from the front, side and back, plus face close-ups. 2 takes to pick from. Comes wired to Cyber casting.',
+    limits: 'No photo needed. Wide image. Priced like 2 GPT Image 2.5 Flare images.',
+  },
   'image-seedream-pro': {
     hint: 'Edits close to your references',
     sentence: 'Edits that keep your product or face close to up to 10 references.',

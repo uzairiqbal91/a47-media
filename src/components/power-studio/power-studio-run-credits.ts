@@ -19,7 +19,14 @@ import {
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { genjutsuBillableSeconds, genjutsuCreditCost, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { seedanceExtendCredits } from '@/lib/power-studio/video-extend'
-import { SCALE_CHART_CATALOG_ID, SCALE_CHART_MODEL, SCALE_CHART_QUALITY, SCALE_CHART_TAKES } from '@/lib/studio/scale-chart'
+import { CHARACTER_LOCK_MODEL, CHARACTER_LOCK_QUALITY, CHARACTER_LOCK_TAKES } from '@/lib/studio/character-lock'
+import {
+  CHARACTER_LOCK_CATALOG_ID,
+  SCALE_CHART_CATALOG_ID,
+  SCALE_CHART_MODEL,
+  SCALE_CHART_QUALITY,
+  SCALE_CHART_TAKES,
+} from '@/lib/studio/scale-chart'
 import type { PowerNodeData } from './power-studio-graph'
 import { isSeedance25DraftResolution } from './power-studio-run-video'
 
@@ -40,22 +47,28 @@ const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
   .map(res => formatUsageDollars(usageCents(GENJUTSU_COST_USD_PER_SECOND[res])))
   .join(', ')
 
+/** Blocks that write their own prompt and make several takes per Run, on a fixed model. */
+const TWO_TAKE_BLOCKS: Record<string, { model: string; quality: string; count: number }> = {
+  [SCALE_CHART_CATALOG_ID]: { model: SCALE_CHART_MODEL, quality: SCALE_CHART_QUALITY, count: SCALE_CHART_TAKES },
+  [CHARACTER_LOCK_CATALOG_ID]: { model: CHARACTER_LOCK_MODEL, quality: CHARACTER_LOCK_QUALITY, count: CHARACTER_LOCK_TAKES },
+}
+
 /** Image Run = AI Images: one output on canvas, priced by its GPT quality (ENG-1140). */
 export function estimateImageRunCredits(
   data?: Pick<PowerNodeData, 'modelId' | 'options'> & Partial<Pick<PowerNodeData, 'catalogId'>>,
 ): RunCreditEstimate {
-  // ENG-1191 — a Scale chart is 2 standard images per Run, priced on the model its run uses (a block
-  // saved before the Sunburst switch still stores Seedream Pro). No new price.
-  if (data?.catalogId === SCALE_CHART_CATALOG_ID) {
-    const model = SCALE_CHART_MODEL
-    const perImage = imageCreditsPerImage(model, SCALE_CHART_QUALITY)
-    const credits = perImage * SCALE_CHART_TAKES
+  // ENG-1191 / ENG-1190 — a Scale chart or Character lock is 2 standard images per Run, priced on the
+  // model its run uses (a block saved before the Sunburst switch still stores Seedream Pro). No new price.
+  const takes = TWO_TAKE_BLOCKS[data?.catalogId ?? '']
+  if (takes) {
+    const perImage = imageCreditsPerImage(takes.model, takes.quality)
+    const credits = perImage * takes.count
     return {
       credits,
       label: creditLabel(credits),
-      detail: isExactCostImageModel(model)
-        ? `${SCALE_CHART_TAKES} takes, up to ${creditLabel(perImage)} held each. You pay the exact cost and the rest comes back. You keep one take.`
-        : `${SCALE_CHART_TAKES} takes at ${creditLabel(perImage)} each. You keep one. Charged when you press Run.`,
+      detail: isExactCostImageModel(takes.model)
+        ? `${takes.count} takes, up to ${creditLabel(perImage)} held each. You pay the exact cost and the rest comes back. You keep one take.`
+        : `${takes.count} takes at ${creditLabel(perImage)} each. You keep one. Charged when you press Run.`,
     }
   }
   const model = data?.modelId ?? DEFAULT_GPT_IMAGE_MODEL

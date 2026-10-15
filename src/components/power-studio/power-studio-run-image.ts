@@ -19,8 +19,17 @@ import {
   SCALE_CHART_TAKES,
   type ScaleChartSpec,
 } from '@/lib/studio/scale-chart'
+import {
+  buildCharacterLockPrompt,
+  CHARACTER_LOCK_MODEL,
+  CHARACTER_LOCK_QUALITY,
+  CHARACTER_LOCK_SIZE,
+  CHARACTER_LOCK_TAKES,
+  isCharacterLockAnswered,
+  resolveCharacterLockSpec,
+} from '@/lib/studio/character-lock'
 import type { Edge } from '@xyflow/react'
-import { isScaleChartData } from './power-studio-catalog'
+import { isCharacterLockData, isScaleChartData } from './power-studio-catalog'
 import { SCALE_CHART_PERSON_HANDLE, SCALE_CHART_PRODUCT_HANDLE } from './power-studio-scale-chart'
 import {
   isReferenceHandle,
@@ -41,7 +50,7 @@ export type ResolvedImageRun = {
   gpt_size: GptImage2Size
   size: string
   reference_image_urls: string[]
-  /** Images per Run. A Scale chart makes 2 takes; everything else makes 1. */
+  /** Images per Run. A Scale chart or Character lock makes 2 takes; everything else makes 1. */
   count: number
   /** What a Scale chart drew, saved on the block for the video's reference line. */
   scaleChart?: ScaleChartSpec
@@ -55,6 +64,8 @@ export type ResolveImageRunError =
   | { code: 'too_many_refs'; max: number }
   | { code: 'scale_chart_inputs' }
   | { code: 'scale_chart_size' }
+  | { code: 'character_lock_unanswered' }
+  | { code: 'character_lock_incomplete' }
 
 /** Prompt from the cube’s own text, else the wired text source. */
 export function resolvePromptForNode(
@@ -138,6 +149,28 @@ function resolveScaleChartRun(
   }
 }
 
+/** ENG-1190 — the Character lock writes its own prompt from its answers. It takes no pictures in. */
+function resolveCharacterLockRun(
+  node: PowerStudioImageNode,
+): { ok: true; request: ResolvedImageRun } | { ok: false; error: ResolveImageRunError } {
+  // Never draw the default person for someone who has not answered a single question.
+  if (!isCharacterLockAnswered(node.data.options)) return { ok: false, error: { code: 'character_lock_unanswered' } }
+  const prompt = buildCharacterLockPrompt(resolveCharacterLockSpec(node.data.options))
+  if (!prompt) return { ok: false, error: { code: 'character_lock_incomplete' } }
+  return {
+    ok: true,
+    request: {
+      prompt,
+      model: CHARACTER_LOCK_MODEL,
+      quality: CHARACTER_LOCK_QUALITY,
+      gpt_size: CHARACTER_LOCK_SIZE,
+      size: CHARACTER_LOCK_SIZE,
+      reference_image_urls: [],
+      count: CHARACTER_LOCK_TAKES,
+    },
+  }
+}
+
 export function resolveImageRunRequest(
   nodeId: string,
   nodes: PowerStudioImageNode[],
@@ -149,6 +182,7 @@ export function resolveImageRunRequest(
   const modelId = node.data.modelId
   if (!modelId || !isImageModelId(modelId)) return { ok: false, error: { code: 'no_model' } }
   if (isScaleChartData(node.data)) return resolveScaleChartRun(node, nodes, edges)
+  if (isCharacterLockData(node.data)) return resolveCharacterLockRun(node)
 
   const prompt = resolvePromptForNode(nodeId, nodes, edges)
   if (!prompt) return { ok: false, error: { code: 'no_prompt' } }
@@ -199,6 +233,10 @@ export function imageRunErrorMessage(error: ResolveImageRunError): string {
       return 'Wire a person into Person and a product photo into Product.'
     case 'scale_chart_size':
       return 'Add the product’s real size (height, width or depth in cm) in the inspector.'
+    case 'character_lock_unanswered':
+      return 'Answer the Character lock questions first.'
+    case 'character_lock_incomplete':
+      return 'Finish the Character lock questions: say what your character is.'
     default:
       return 'Cannot run this image cube.'
   }
@@ -217,8 +255,9 @@ export type RunImageGenerationResult =
 
 /**
  * POST /api/v1/ai-images for one Power Studio image cube. The route makes at most `maxBatchFor` images
- * per request (one for GPT) and quietly clamps a bigger count, so a Scale chart's 2 GPT takes go out as
- * 2 requests side by side. Each is charged and refunded on its own; the takes that worked are kept.
+ * per request (one for GPT) and quietly clamps a bigger count, so the 2 GPT takes of a Scale chart or
+ * Character lock go out as 2 requests side by side. Each is charged and refunded on its own; the takes
+ * that worked are kept.
  */
 export async function runImageGeneration(
   request: ResolvedImageRun,

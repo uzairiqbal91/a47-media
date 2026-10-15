@@ -13,6 +13,13 @@ describe('runRequirementsFor', () => {
     expect(req.canAddReferenceSlot).toBe(true)
   })
 
+  it('gives a Character lock no inputs: the form is all it needs (ENG-1190)', () => {
+    const req = runRequirementsFor(createDataFromCatalogEntry(findCatalogEntry('image-character-lock')!))
+    expect(req.inputs).toEqual([])
+    expect(req.output).toBe('image')
+    expect(req.canAddReferenceSlot).toBe(false)
+  })
+
   it('adds more Reference slots when referenceSlotCount grows', () => {
     const entry = findCatalogEntry('image-gpt-image-2.5-flare')!
     const data = createDataFromCatalogEntry(entry)

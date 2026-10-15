@@ -217,7 +217,7 @@ describe('resolveVideoRunRequest', () => {
 
     it('adds one line per consistency block and none for the plain upload', () => {
       expect(run([lock, chart, sizedUpload])).toBe(
-        `He turns to the camera. @Image 1 is the character sheet: keep this person's face, hair and outfit the same. ${chartLine}`,
+        `He turns to the camera. @Image 1 is the character sheet: keep this character's face, body, colours and outfit the same. ${chartLine}`,
       )
     })
 

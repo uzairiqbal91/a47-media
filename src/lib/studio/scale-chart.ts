@@ -12,7 +12,7 @@
 
 import { productSizeFromOptions, type ProductSize } from '@/lib/studio/product-size'
 
-/** Catalog ids of the "Keep it consistent" blocks. Character lock (ENG-1190) is not built yet. */
+/** Catalog ids of the "Keep it consistent" blocks. Character lock (ENG-1190) lives in `character-lock.ts`. */
 export const SCALE_CHART_CATALOG_ID = 'image-scale-chart'
 export const CHARACTER_LOCK_CATALOG_ID = 'image-character-lock'
 
@@ -269,7 +269,7 @@ export function scaleChartReferenceLine(imageNumber: number, options: NodeOption
 
 /** ENG-1191 AC10 — the line for a Character lock sheet (ENG-1190). */
 export function characterLockReferenceLine(imageNumber: number): string {
-  return `@Image ${imageNumber} is the character sheet: keep this person's face, hair and outfit the same.`
+  return `@Image ${imageNumber} is the character sheet: keep this character's face, body, colours and outfit the same.`
 }
 
 /**
