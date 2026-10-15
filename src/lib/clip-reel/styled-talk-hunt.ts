@@ -75,6 +75,20 @@ const hoursOf = (seconds: number) => {
   return h >= 1 ? `${Math.round(h * 10) / 10} hours` : `${Math.round(seconds / 60)} minutes`
 }
 
+/** Whether enough slides can still be made: those cut, those left to cut, and the spares. PURE. */
+export function stillPossible(talk: Pick<Talk, 'slides' | 'spares'>, asked: number): boolean {
+  const open = talk.slides.filter((slot) => !slot.failed).length
+  const failed = talk.slides.length - open
+  return open + Math.min(failed, talk.spares.length) >= talkSlidesNeeded(asked)
+}
+
+/** A downloader's reason in plain words for the chat. PURE. */
+export function plainReason(reason: string): string {
+  return /unknown state/i.test(reason)
+    ? 'YouTube\'s downloader did not finish its part of the video in time (this video\'s copy is very large).'
+    : reason
+}
+
 /** The slides' pages: the cover's moment first, then the others in the order they are said. PURE. */
 export function talkPages(template: StyledPage, slides: readonly Slot[]): StyledPage[] {
   const made = slides.map((slot, i) => ({ slot, i })).filter(({ slot }) => slot.clip)
@@ -134,7 +148,8 @@ export async function huntTalk(p: {
     const account = info.handle
     // A YouTube channel is blocked by its handle on any platform (the never-repost list has no YouTube of its own).
     if ((['instagram', 'tiktok', 'x', 'youtube'] as const).some((pl) => ctx.blocked.has(neverRepostKey(pl, account)))) return hooks.fail(`${account} is on your never-repost list.`, request)
-    const transcript = await (p.deps?.transcript ?? readYouTubeTranscript)(m.url, { waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, timeLeft() - 150_000), sink: ctx.sink })
+    // Room for a second read in the video's own language (a dubbed video lists other languages first).
+    const transcript = await (p.deps?.transcript ?? readYouTubeTranscript)(m.url, { waitMs: Math.min(2 * YOUTUBE_TRANSCRIPT_WAIT_MS.max, timeLeft() - 150_000), sink: ctx.sink })
     if (!transcript.ok) return hooks.fail(`The video's moments could not be found: ${transcript.failed.reason}`, request)
     const seconds = transcriptSeconds(transcript.lines)
     if (seconds > YOUTUBE_CAROUSEL_MAX_SECONDS) return hooks.fail(`The video runs about ${hoursOf(seconds)}; a carousel can be cut from a YouTube video of up to 3 hours.`, request)
@@ -166,7 +181,9 @@ export async function huntTalk(p: {
     const spared: { slides: Slot[]; spares: TalkMoment[] } = useSpares(talk.slides, talk.spares)
     talk = { ...talk, ...spared }
     const pending = talk.slides.map((slot, i) => ({ slot, i })).filter(({ slot, i }) => !slot.clip && !slot.failed && !retryLater.has(i))
-    if (!pending.length || timeLeft() < TALK_SLIDE_NEEDS_MS) break
+    // Nothing more is paid for once the carousel can no longer be made (staging, 16 Oct: every part of a
+    // 4K interview ran out of time at 25–60¢ each, and the hunt kept downloading).
+    if (!pending.length || timeLeft() < TALK_SLIDE_NEEDS_MS || !stillPossible(talk, m.slides)) break
     const batch = pending.slice(0, TALK_SLIDES_AT_ONCE)
     const done = await Promise.all(batch.map(({ slot, i }) => cut({
       service, row, ctx, costRefs, timeLeft, deadline, workDir, url: m.url, account: talk.account, title: talk.title, moment: slot.moment, index: i, section: p.deps?.section,
@@ -192,8 +209,8 @@ export async function huntTalk(p: {
   talk = { ...talk, ...useSpares(talk.slides, talk.spares) }
   request = { ...request, moments: { ...m, talk } }
 
-  // Slides still to cut: the next slot carries on.
-  if (talk.slides.some((slot) => !slot.clip && !slot.failed)) {
+  // Slides still to cut: the next slot carries on (unless the carousel can no longer be made).
+  if (talk.slides.some((slot) => !slot.clip && !slot.failed) && stillPossible(talk, m.slides)) {
     await hooks.save(request)
     return
   }
@@ -201,7 +218,7 @@ export async function huntTalk(p: {
   // 3. Every slide has its clip or has failed.
   const made = talk.slides.filter((slot) => slot.clip)
   const needed = talkSlidesNeeded(m.slides)
-  if (made.length < needed) {
+  if (made.length < needed || !stillPossible(talk, m.slides)) {
     const why = [...new Set(talk.slides.flatMap((slot) => (slot.failed ? [slot.failed] : [])))].slice(0, 2).join(' ')
     return hooks.fail(`Only ${made.length} of the ${m.slides} moments could be cut from the YouTube video (at least ${needed} are needed). ${why}`.trim(), request)
   }
@@ -246,7 +263,7 @@ async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string):
   })
   const got = await (p.section ?? downloadYouTubeSection)(p.url, moment, { destPath: path, maxBytes: MAX_SOURCE_VIDEO_BYTES, deadline: shrinkBy, sink: ctx.sink, deps: { shrink } })
   if (got.runId) costRefs.push(apifyRef(got))
-  if (!got.ok) return { failed: got.reason }
+  if (!got.ok) return { failed: plainReason(got.reason) }
   const probed = await probeMedia(path).catch(() => null)
   if (!probed?.durationSeconds || !probed.width || !probed.height || probed.hasAudio === false) return { failed: 'Its part came back with no usable video or sound.' }
   const fileSeconds = probed.durationSeconds

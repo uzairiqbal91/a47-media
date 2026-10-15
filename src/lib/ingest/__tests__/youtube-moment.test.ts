@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { downloadYouTubeMoment, downloadYouTubeSection, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
+import { downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -204,5 +204,30 @@ describe('ENG-1326 — the transcript and any part of the video, on their own', 
     const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=RXeOiIDNNek', { startSeconds: 60, endSeconds: 90 }, { destPath: join(dir, 'b.mp4'), maxBytes: 1e8, deadline: Date.now() + 30_000, deps: { runActor: runActor as never } })
     expect(got).toMatchObject({ ok: false, reason: 'Its moment could not be downloaded: there was no time left to download it.' })
     expect(runActor).not.toHaveBeenCalled()
+  })
+})
+
+describe('staging, 16 Oct — the transcript in the language the video is spoken in', () => {
+  it('reads the title\'s language', () => {
+    expect(titleLanguage('Andrej Karpathy: Software Is Changing (Again)')).toBe('en')
+    expect(titleLanguage('Building a Company in Stealth | Travis Kalanick with a16z')).toBe('en')
+    expect(titleLanguage('EP177 | Tun Daim: Perjalanan Hidup & Legasi, Penyelesai Masalah Tun M, Hubungan Anwar, Kes Mahkamah | Keluar Sekejap')).toBe('ms')
+    expect(titleLanguage('مقابلة خاصة')).toBe('ar')
+    expect(titleLanguage('Elon')).toBeNull()
+  })
+  it('asks again for the title\'s language only when another was read and that one is there', () => {
+    const dubbed = { title: 'Andrej Karpathy: Software Is Changing (Again)', language: 'ar', available_languages: ['Arabic (auto-generated)', 'English (auto-generated)', 'French (France) (auto-generated)'] }
+    expect(spokenTrack(dubbed)).toBe('en')
+    expect(spokenTrack({ ...dubbed, language: 'en' })).toBeNull()
+    expect(spokenTrack({ ...dubbed, available_languages: ['Arabic (auto-generated)'] })).toBeNull()
+    expect(spokenTrack({ title: 'EP177 | Tun Daim: Perjalanan Hidup & Legasi, Hubungan Anwar', language: 'en', available_languages: ['English', 'Malay', 'English (auto-generated)'] })).toBe('ms')
+  })
+  it('a dubbed video is read again in its own language', async () => {
+    const runActor = vi.fn(async (_a: string, input: { language?: string }) => ({ status: 'SUCCEEDED', datasetId: input.language ? 'en' : 'ar', costUsd: 0.005, runId: 'r', indeterminate: false }))
+    const lines = (word: string) => Array.from({ length: 5 }, (_, i) => ({ start: i, end: i + 1, text: `${word} ${i}` }))
+    const readDataset = vi.fn(async (id: string) => [{ title: 'Andrej Karpathy: Software Is Changing (Again)', language: id, available_languages: ['Arabic (auto-generated)', 'English (auto-generated)'], transcript: lines(id === 'en' ? 'hello' : 'مرحبا') }])
+    const got = await readYouTubeTranscript('https://youtu.be/LCEmiRjPEtQ', { waitMs: 120_000, deps: { runActor: runActor as never, readDataset: readDataset as never } })
+    expect(got.ok && got.lines[0].text).toBe('hello 0')
+    expect((runActor.mock.calls[1] as unknown[])[1]).toEqual({ youtube_url: 'https://www.youtube.com/watch?v=LCEmiRjPEtQ', language: 'en' })
   })
 })

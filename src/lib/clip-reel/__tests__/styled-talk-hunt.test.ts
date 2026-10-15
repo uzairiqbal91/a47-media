@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { neverRepostKey } from '@/lib/editorial/never-repost'
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
-import { huntTalk, talkPages } from '../styled-talk-hunt'
+import { huntTalk, plainReason, stillPossible, talkPages } from '../styled-talk-hunt'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
 import { locateQuote, placeTalkMoment, useSpares, type TalkMoment } from '../youtube-storyboard'
 
@@ -141,12 +141,23 @@ describe('the hunt', () => {
     throw new Error('never finished')
   })
 
+  it('staging, 16 Oct — downloading stops once 6 slides can no longer be made; the reason is plain', async () => {
+    const h = hooks()
+    const d = deps(async () => ({ failed: plainReason('The YouTube section ended in an unknown state.') }))
+    await huntTalk({ service: {} as never, row, request: base(), ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
+    // 2 slides fail, the 2 spares take their place and fail: 4 parts tried, never all 8.
+    expect(d.cutSlide).toHaveBeenCalledTimes(4)
+    expect(h.fail).toHaveBeenCalledWith(expect.stringMatching(/did not finish its part of the video in time/), expect.anything())
+    expect(stillPossible({ slides: [{ moment: moment(1) }, { moment: moment(2), failed: 'x' }], spares: [moment(3)] }, 2)).toBe(true)
+    expect(stillPossible({ slides: [{ moment: moment(1) }, { moment: moment(2), failed: 'x' }], spares: [] }, 2)).toBe(false)
+  })
+
   it('under 6 slides once the spares are used: failed plainly (refunded by the caller)', async () => {
     const h = hooks()
     const d = deps(async ({ moment: m }) => (m.startSeconds < 1000 || m.startSeconds > 2000 ? { failed: 'YouTube had no copy.' } : { clip: clip(m.startSeconds) }))
     await huntTalk({ service: {} as never, row, request: base(), ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
     expect(h.finish).not.toHaveBeenCalled()
-    expect(h.fail).toHaveBeenCalledWith(expect.stringMatching(/^Only 2 of the 6 moments could be cut from the YouTube video \(at least 6 are needed\)/), expect.anything())
+    expect(h.fail).toHaveBeenCalledWith(expect.stringMatching(/^Only 0 of the 6 moments could be cut from the YouTube video \(at least 6 are needed\)/), expect.anything())
   })
 
   it('a slot with no time left for another part saves its progress for the next slot', async () => {

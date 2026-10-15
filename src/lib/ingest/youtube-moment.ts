@@ -251,6 +251,8 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
   if (!isApifyConfigured() && !options.deps?.runActor) return { ok: false, failed: { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' } }
   const readDataset = options.deps?.readDataset ?? fetchDatasetItems
   const watchUrl = `https://www.youtube.com/watch?v=${id}`
+  const until = Date.now() + options.waitMs
+  const left = () => until - Date.now()
   const run = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl }, { timeoutSecs: 70, waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, options.waitMs), maxChargeUsd: 0.02, memoryMbytes: 512 })
     .catch((error: unknown) => {
       console.error('[youtube-moment] transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
@@ -259,9 +261,58 @@ export async function readYouTubeTranscript(url: string, options: { waitMs: numb
   if (run) await recordApifyCost(options.sink, run, YOUTUBE_TRANSCRIPT_OPERATION)
   if (run?.indeterminate) return { ok: false, failed: await escalate(options.sink, run, 'transcript') as YouTubeDownload & { ok: false } }
   if (!run?.datasetId || run.status !== 'SUCCEEDED') return { ok: false, failed: { ok: false, code: 'vendor_error', reason: 'Its transcript could not be read.' } }
-  const lines = transcriptLines(await readDataset(run.datasetId).catch(() => [] as unknown[]))
+  let items = await readDataset(run.datasetId).catch(() => [] as unknown[])
+  // Staging, 16 Oct — a video YouTube dubs into many languages lists its tracks A–Z, and the actor
+  // takes the first: Karpathy's English keynote was read in Arabic. The track in the language of the
+  // video's own title is asked for instead, when it is there (one more run, ~0.5¢).
+  const wanted = spokenTrack(items[0])
+  if (wanted && left() > 25_000) {
+    const again = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl, language: wanted }, { timeoutSecs: 70, waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, left() - 5_000), maxChargeUsd: 0.02, memoryMbytes: 512 })
+      .catch(() => null)
+    if (again) await recordApifyCost(options.sink, again, YOUTUBE_TRANSCRIPT_OPERATION)
+    if (again?.datasetId && again.status === 'SUCCEEDED' && !again.indeterminate) {
+      const read = await readDataset(again.datasetId).catch(() => [] as unknown[])
+      if (transcriptLines(read).length >= 3) items = read
+    }
+  }
+  const lines = transcriptLines(items)
   if (lines.length < 3) return { ok: false, failed: { ok: false, code: 'unavailable', reason: 'It has no transcript to find the moment in.' } }
   return { ok: true, lines }
+}
+
+/** Common words of the title languages told apart (Latin script). */
+const TITLE_WORDS: Record<string, readonly string[]> = {
+  en: ['the', 'and', 'of', 'to', 'in', 'is', 'how', 'with', 'for', 'a', 'on', 'your', 'what', 'why', 'again', 'building', 'company'],
+  ms: ['dan', 'yang', 'di', 'ke', 'dengan', 'untuk', 'ini', 'itu', 'hubungan', 'perjalanan', 'hidup', 'kes', 'kerajaan', 'rakyat', 'tidak', 'bersama'],
+  id: ['dan', 'yang', 'di', 'ke', 'dengan', 'untuk', 'ini', 'itu', 'tidak', 'bagaimana', 'kenapa', 'pemerintah', 'masyarakat'],
+}
+/** Scripts that name their language outright. */
+const TITLE_SCRIPTS: Array<[RegExp, string]> = [[/\p{Script=Arabic}/u, 'ar'], [/\p{Script=Han}/u, 'zh'], [/\p{Script=Hiragana}|\p{Script=Katakana}/u, 'ja'], [/\p{Script=Hangul}/u, 'ko'], [/\p{Script=Tamil}/u, 'ta'], [/\p{Script=Devanagari}/u, 'hi'], [/\p{Script=Thai}/u, 'th']]
+const LANGUAGE_NAMES: Record<string, string> = { en: 'English', ms: 'Malay', id: 'Indonesian', ar: 'Arabic', zh: 'Chinese', ja: 'Japanese', ko: 'Korean', ta: 'Tamil', hi: 'Hindi', th: 'Thai' }
+
+/** The language a title is written in (ISO 639-1), when it is clear; else null. PURE. */
+export function titleLanguage(title: string): string | null {
+  for (const [script, code] of TITLE_SCRIPTS) if (script.test(title)) return code
+  const words = title.toLowerCase().match(/[a-z]+/g) ?? []
+  const scores = Object.entries(TITLE_WORDS).map(([code, list]) => [code, words.filter((w) => list.includes(w)).length] as const).sort((a, b) => b[1] - a[1])
+  // Malay and Indonesian share most words: a tie between them is Malay (the brands' market).
+  const [best, second] = scores
+  if (!best || best[1] === 0) return null
+  if (second && second[1] === best[1] && !(best[0] === 'ms' && second[0] === 'id') && !(best[0] === 'id' && second[0] === 'ms')) return null
+  return best[0] === 'id' && second?.[0] === 'ms' && second[1] === best[1] ? 'ms' : best[0]
+}
+
+/**
+ * The track to ask for instead of the actor's pick: the title's language, when the actor read another
+ * and that language is among the video's tracks. Null: keep what was read. PURE.
+ */
+export function spokenTrack(row: unknown): string | null {
+  const r = (row ?? {}) as { title?: unknown; language?: unknown; available_languages?: unknown }
+  const wanted = typeof r.title === 'string' ? titleLanguage(r.title) : null
+  if (!wanted || r.language === wanted) return null
+  const name = LANGUAGE_NAMES[wanted]
+  const tracks = Array.isArray(r.available_languages) ? r.available_languages.filter((t): t is string => typeof t === 'string') : []
+  return name && tracks.some((t) => t.startsWith(name)) ? wanted : null
 }
 
 /**
