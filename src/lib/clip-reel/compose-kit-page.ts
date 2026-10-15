@@ -67,6 +67,8 @@ export interface KitClipSegment {
   fit?: 'fill' | 'blur'
   /** ENG-1322 — clutter blurred where it is, in source pixels. */
   patches?: SourceRect[]
+  /** Rows (source pixels) where the clip shows its own words: our subtitles stay off them (Andre, 15 Oct). */
+  textBands?: Array<{ top: number; bottom: number }>
 }
 
 /** How much of what matters a crop may lose at an edge before the whole picture is shown instead. */
@@ -222,12 +224,25 @@ export function kitSubtitleRecipe(subs: VideoKit['subtitles']): ReelStyleRecipe[
 }
 
 /**
+ * Where a clip's own words (a name banner, a lower third) land on the canvas: through its crop, filling
+ * the box or fitted in its middle on the blurred copy. PURE.
+ */
+export function textBandsOnCanvas(s: Pick<KitClipSegment, 'crop' | 'fit' | 'textBands'>, mediaBox: PixelBox): Array<{ top: number; bottom: number }> {
+  const c = s.crop
+  const scale = s.fit === 'blur' ? Math.min(mediaBox.width / c.width, mediaBox.height / c.height) : mediaBox.height / c.height
+  const top = mediaBox.y + (s.fit === 'blur' ? (mediaBox.height - c.height * scale) / 2 : 0)
+  return (s.textBands ?? [])
+    .map((b) => ({ top: Math.max(mediaBox.y, top + (b.top - c.y) * scale), bottom: Math.min(mediaBox.y + mediaBox.height, top + (b.bottom - c.y) * scale) }))
+    .filter((b) => b.bottom > b.top)
+}
+
+/**
  * What subtitles must stay clear of: everything above and below the media box (so they sit on the
- * footage), and the page's own words. The reel subtitle band search also keeps them inside the safe
+ * footage), the page's own words, and the clip's own (a name banner: Andre, 15 Oct). The reel subtitle band search also keeps them inside the safe
  * zone (clear of Instagram's caption and buttons). PURE.
  */
-export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textBoxes: readonly PixelBox[]): { boxes: PixelBox[]; bands: Array<{ top: number; bottom: number }> } {
-  const bands: Array<{ top: number; bottom: number }> = []
+export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textBoxes: readonly PixelBox[], clipBands: ReadonlyArray<{ top: number; bottom: number }> = []): { boxes: PixelBox[]; bands: Array<{ top: number; bottom: number }> } {
+  const bands: Array<{ top: number; bottom: number }> = [...clipBands]
   if (mediaBox.y > 0) bands.push({ top: 0, bottom: mediaBox.y })
   if (mediaBox.y + mediaBox.height < canvasHeight) bands.push({ top: mediaBox.y + mediaBox.height, bottom: canvasHeight })
   return { boxes: [...textBoxes], bands }
@@ -247,6 +262,8 @@ export async function kitSubtitleTrack(params: {
   mediaBox: PixelBox
   canvasHeight: number
   textBoxes: readonly PixelBox[]
+  /** The clips' own words on the canvas (`textBandsOnCanvas`). */
+  clipBands?: ReadonlyArray<{ top: number; bottom: number }>
   durationSeconds: number
   workDir: string
 }): Promise<{ listPath: string; y: number } | null> {
@@ -256,7 +273,7 @@ export async function kitSubtitleTrack(params: {
     sentenceEnds: params.sentenceEnds,
     recipe: kitSubtitleRecipe(params.subtitles),
     colors: params.colours,
-    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes),
+    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, params.clipBands),
     durationSeconds: params.durationSeconds,
     workDir: params.workDir,
     // ENG-1280 — the style's own size and words per cue (canvas px; every canvas is 1080 wide like the reel frame).
@@ -304,7 +321,7 @@ export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ 
   }
   const seconds = segmentsSeconds(params.segments)
   const subtitles = params.subtitles
-    ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], durationSeconds: seconds, workDir: params.workDir })
+    ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], clipBands: params.segments.flatMap((s) => textBandsOnCanvas(s, params.mediaBox)), durationSeconds: seconds, workDir: params.workDir })
     : null
   const args = buildKitVideoArgs({ canvas: params.canvas, mediaBox: params.mediaBox, segments: params.segments, pagePath, still, subtitles, outPath: params.outPath })
   try {

@@ -675,7 +675,18 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     ...(operatorChose && watched.graphicsKept ? { graphics: true } : {}),
     ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
     ...withCleanEnds(cleanEndsOf(storedBreaksOf(watched.analysis), watched.window)),
+    ...withTextBands(watched.analysis.keepClear),
   }
+}
+
+/** The watch's text rows (not faces), kept for the subtitles to stay off (Andre, 15 Oct). PURE. */
+export function withTextBands(keepClear: unknown): Pick<StyledClip, 'textBands'> {
+  const bands = (Array.isArray(keepClear) ? keepClear : [])
+    .filter((b): b is { top: number; bottom: number; kind?: string } => typeof b?.top === 'number' && typeof b?.bottom === 'number' && b.kind !== 'face')
+    .map((b) => ({ top: Math.max(0, Math.min(1, b.top)), bottom: Math.max(0, Math.min(1, b.bottom)) }))
+    .filter((b) => b.bottom > b.top)
+    .slice(0, 8)
+  return bands.length ? { textBands: bands } : {}
 }
 
 const withCleanEnds = (cleanEnds: number[] | undefined) => (cleanEnds ? { cleanEnds } : {})

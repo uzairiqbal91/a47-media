@@ -781,6 +781,7 @@ export async function prepareReel(
             planItemId: reel.plan_item_id,
             externalId: `${costKey}:reel-subtitles:${reel.version}:${reel.attempts}`,
             language: analysis?.language ?? null,
+            forSubtitles: true,
             // The render must still fit: whatever the transcription does not use is the render's.
             budgetMs: timeLeft() - RENDER_NEEDS_MS - 5_000,
           })

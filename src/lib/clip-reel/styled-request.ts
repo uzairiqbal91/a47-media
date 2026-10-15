@@ -71,6 +71,11 @@ export const styledClipSchema = z.object({
    * in a quiet stretch; the video's own seconds): where a reel sharing its time limit cuts it.
    */
   cleanEnds: z.array(z.number()).max(400).optional(),
+  /**
+   * The rows of the frame where the clip shows its own words (a name banner, a lower third, a ticker;
+   * fractions, from the watch's keep_clear): our subtitles stay off them (Andre, 15 Oct).
+   */
+  textBands: z.array(z.object({ top: fraction, bottom: fraction })).max(8).optional(),
 })
 export type StyledClip = z.infer<typeof styledClipSchema>
 

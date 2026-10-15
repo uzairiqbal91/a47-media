@@ -33,6 +33,8 @@ export interface KitVideoClip {
   hasAudio: boolean
   /** ENG-1294 — the clip shows its own subtitles: ours are never drawn over it. */
   ownSubtitles?: boolean
+  /** Rows (source pixels) where the clip shows its own words — a name banner, a lower third: our subtitles stay off them. */
+  textBands?: Array<{ top: number; bottom: number }>
 }
 
 export interface KitVideoPageParams {
@@ -78,7 +80,7 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
   const words: SpokenWord[] = []
   let offset = 0
   for (const [i, clip] of params.clips.entries()) {
-    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framingForBox(clip, drawn.mediaBox), hasAudio: clip.hasAudio })
+    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framingForBox(clip, drawn.mediaBox), hasAudio: clip.hasAudio, ...(clip.textBands?.length ? { textBands: clip.textBands } : {}) })
     const heard = params.subtitles && !clip.ownSubtitles ? await params.subtitles.wordsFor(clip, i) : null
     // No speech, or none heard in time: this clip simply has no subtitles.
     if (heard) words.push(...heard.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))

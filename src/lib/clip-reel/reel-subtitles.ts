@@ -18,7 +18,10 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 
+import { GEMINI_FLASH_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
+import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
 import { wrapTextToWidth } from '@/lib/content/text-metrics'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import type { KeepClearBand, ReelLayout } from './brand-reel-layout'
@@ -396,6 +399,12 @@ export interface TranscribeParams {
   externalId: string
   /** The watch's language (ISO 639-1), when it named one. */
   language?: string | null
+  /**
+   * The words are subtitles: shown in the brand's language (`client_workspaces.content_language`),
+   * translated when the speech is in another (Andre, 15 Oct); a brand with none set sees them as spoken.
+   * Never for a transcript whose words must match the audio (clean edges, moment picks).
+   */
+  forSubtitles?: boolean
   /** The most this may take, all in (the reel's render must still fit its slot). */
   budgetMs: number
 }
@@ -443,11 +452,94 @@ export async function transcribeReelWindow(service: SupabaseClient, params: Tran
     costs.push(...heard.costs)
     if (heard.ok) {
       if (reasons.length) console.warn('[reel-subtitles] transcribed by a fallback', { vendor: vendor.name, skipped: reasons })
-      return { ok: true, words: wordsFromWhisper(heard.chunks, 0, params.durationSeconds), costs }
+      const words = wordsFromWhisper(heard.chunks, 0, params.durationSeconds)
+      const brandLanguage = params.forSubtitles && words.length ? await contentLanguageOf(service, params.workspaceId) : null
+      if (!brandLanguage) return { ok: true, words, costs }
+      const shown = await wordsInLanguage(service, words, brandLanguage, { workspaceId: params.workspaceId, actorUserId: params.ownerUserId, planItemId: params.planItemId, timeoutMs: Math.floor(Math.min(25_000, left())) })
+      return { ok: true, words: shown.words, costs: [...costs, ...shown.costs] }
     }
     reasons.push(`${vendor.name}: ${heard.reason}`)
   }
   return { ok: false, reason: `transcription failed: ${reasons.join('; ')}`.slice(0, 900), costs }
+}
+
+/** The brand's main language (ISO 639-1), or null when none is set or it cannot be read. */
+export async function contentLanguageOf(service: SupabaseClient, workspaceId: string): Promise<string | null> {
+  const { data } = await service.from('client_workspaces').select('content_language').eq('id', workspaceId).maybeSingle()
+    .then((r) => r, () => ({ data: null }))
+  const language = (data as { content_language?: unknown } | null)?.content_language
+  return typeof language === 'string' && /^[a-z]{2}$/.test(language) ? language : null
+}
+
+/** A line of speech: a finished sentence, a pause, or twelve words ends it. PURE. */
+export function speechLines(words: readonly SpokenWord[]): Array<{ start: number; end: number; text: string }> {
+  const lines: Array<{ start: number; end: number; text: string }> = []
+  let current: SpokenWord[] = []
+  const close = () => {
+    if (current.length) lines.push({ start: current[0].start, end: current[current.length - 1].end, text: current.map((w) => w.text.trim()).join(' ') })
+    current = []
+  }
+  for (const [i, word] of words.entries()) {
+    if (current.length && word.start - words[i - 1].end > 0.7) close()
+    current.push(word)
+    if (/[.!?…。！？]["')\]]*$/.test(word.text.trim()) || current.length >= 12) close()
+  }
+  close()
+  return lines
+}
+
+/** A translated line's words, spread over the line's own time by their length. PURE. */
+export function spreadLine(text: string, start: number, end: number): SpokenWord[] {
+  const parts = text.split(/\s+/).filter(Boolean)
+  const total = parts.reduce((n, p) => n + p.length + 1, 0)
+  let at = start
+  return parts.map((part) => {
+    const span = ((end - start) * (part.length + 1)) / total
+    const word = { text: part, start: at, end: at + span }
+    at += span
+    return word
+  })
+}
+
+/**
+ * The words in the brand's language (Andre, 15 Oct: a Malay talk in an English brand's reel showed
+ * Malay subtitles). Lines already in it are kept as heard, times and all; others are translated line by
+ * line, each line's words spread over its own time. Never fails: the words as heard when it cannot.
+ */
+export async function wordsInLanguage(
+  service: SupabaseClient,
+  words: SpokenWord[],
+  language: string,
+  ctx: { workspaceId: string; actorUserId: string | null; planItemId?: string | null; timeoutMs: number; call?: typeof callOpenRouterWithFinishReason },
+): Promise<{ words: SpokenWord[]; costs: ReelCostRef[] }> {
+  const name = CONTENT_LANGUAGE_NAMES[language]
+  if (!name || ctx.timeoutMs < 5_000) return { words, costs: [] }
+  const lines = speechLines(words)
+  try {
+    const completion = await (ctx.call ?? callOpenRouterWithFinishReason)(
+      [
+        `You turn a video's spoken subtitles into ${name}.`,
+        `If the lines are already in ${name}, answer {"already": true}.`,
+        `Otherwise translate each line into short, natural spoken ${name}, keeping names as said, and answer {"already": false, "lines": ["…", …]} with exactly ${lines.length} lines, in order.`,
+        'Answer JSON only.',
+      ].join('\n'),
+      lines.map((l, i) => `${i + 1}. ${l.text}`).join('\n'),
+      { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 2_000, responseFormat: { type: 'json_object' }, timeout: ctx.timeoutMs, maxRetries: 0, tag: 'reel.subtitles-translate', workspaceId: ctx.workspaceId },
+    )
+    const recorded = await recordOpenRouterCost(service, { workspaceId: ctx.workspaceId, actorUserId: ctx.actorUserId, operation: 'reel_subtitles_translate', completion, planItemId: ctx.planItemId ?? null }).catch(() => ({ recorded: false as const }))
+    const costs: ReelCostRef[] = [{ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded }]
+    const reply = completion.finishReason === 'stop' ? parseAIResponse(completion.content) as { already?: unknown; lines?: unknown } | null : null
+    if (!reply || reply.already === true) return { words, costs }
+    const said = Array.isArray(reply.lines) ? reply.lines.filter((l): l is string => typeof l === 'string') : []
+    if (said.length !== lines.length) {
+      console.warn('[reel-subtitles] translation did not fit the lines; subtitles as heard', { language, lines: lines.length, got: said.length })
+      return { words, costs }
+    }
+    return { words: lines.flatMap((line, i) => spreadLine(said[i], line.start, line.end)), costs }
+  } catch (error) {
+    console.warn('[reel-subtitles] translation failed; subtitles as heard', { language, error: (error as Error).message })
+    return { words, costs: [] }
+  }
 }
 
 /**

@@ -426,6 +426,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
           planItemId: params.planItemId,
           externalId: `${params.carouselId}:video-carousel-subtitles:${params.candidateId}`,
           language: watched.language ?? null,
+          forSubtitles: true,
           budgetMs: Math.min(45_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS),
         }).catch(() => null)
         // Subtitles are an extra: none heard in time, the page simply has none.

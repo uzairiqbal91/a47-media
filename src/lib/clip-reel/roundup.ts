@@ -343,6 +343,7 @@ async function subtitleRoundup(params: {
     planItemId: null,
     externalId: `${params.reel.id}:roundup-subtitles`,
     language: null,
+    forSubtitles: true,
     budgetMs: Math.min(90_000, params.timeLeft() - SUBTITLE_PASS_NEEDS_MS / 2 - AFTER_RENDER_MS),
   })
   params.costs.push(...heard.costs)
