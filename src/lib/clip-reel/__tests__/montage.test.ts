@@ -97,3 +97,13 @@ describe('ENG-1200 — every clip\'s clutter on the montage (for the cover clean
     expect(items[1]).toMatchObject({ kind: 'captions', from_seconds: 12, to_seconds: 14 })
   })
 })
+
+describe('ENG-1322 — a montage clip\'s marks are blurred on its cut\'s clock', () => {
+  it('blurs before the crop and fit; clips without patches are unchanged', () => {
+    const clip = { width: 1920, height: 1080, crop: null, patches: [{ left: 0.7, top: 0.85, right: 0.95, bottom: 0.95, from_seconds: 14, to_seconds: 20 }] }
+    const filter = montageFilter([clip, { width: 1920, height: 1080, crop: null }], { width: 1920, height: 1080 }, [{ start: 10, end: 25 }, { start: 0, end: 8 }])
+    expect(filter).toMatch(/^\[0:v\]split\[m0p0a\]\[m0p0b\]/)
+    expect(filter).toMatch(/enable='between\(t,3\.50,10\.50\)'\[m0p0\];\[m0p0\]scale=/)
+    expect(filter).toMatch(/;\[1:v\]scale=/)
+  })
+})

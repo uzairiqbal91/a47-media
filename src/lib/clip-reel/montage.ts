@@ -13,7 +13,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
-import { shiftBands } from './clean-copy'
+import { patchSteps, shiftBands, type ClutterPatch } from './clean-copy'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { ClutterItem } from './reel-watch'
 
@@ -34,6 +34,8 @@ export interface MontageClip {
   window: { startSeconds: number; endSeconds: number }
   /** ENG-1173 — clutter bands cropped off (fractions of the height). */
   crop: { top: number; bottom: number } | null
+  /** ENG-1322 — clutter blurred where it sits (fractions of the frame, seconds of the source). */
+  patches?: readonly ClutterPatch[]
   sentenceEnds: readonly number[]
   keepClear: readonly KeepClearBand[]
   ownLogoCorners: readonly OwnLogoCorner[]
@@ -152,14 +154,17 @@ export function montageLogoCorners(clips: ReadonlyArray<Pick<MontageClip, 'width
 }
 
 /** The ffmpeg graph: each window cropped, fitted to the canvas, at one frame rate and one sound format, then joined. PURE. */
-export function montageFilter(clips: ReadonlyArray<Pick<MontageClip, 'width' | 'height' | 'crop'>>, canvas: MontageCanvas): string {
+export function montageFilter(clips: ReadonlyArray<Pick<MontageClip, 'width' | 'height' | 'crop' | 'patches'>>, canvas: MontageCanvas, cuts: readonly MontageCut[] = []): string {
   const { width: W, height: H } = canvas
   const parts = clips.map((clip, i) => {
+    // ENG-1322 — blurred pieces first, on the cut's own clock (each input starts at its cut).
+    const blurred = patchSteps(`[${i}:v]`, clip.patches ?? [], cuts[i]?.start ?? 0, `m${i}p`)
+    const lead = blurred.steps.length ? `${blurred.steps.join(';')};${blurred.out}` : `[${i}:v]`
     const crop = clip.crop ? `crop=iw:trunc(ih*${(1 - clip.crop.top - clip.crop.bottom).toFixed(4)}/2)*2:0:trunc(ih*${clip.crop.top.toFixed(4)}/2)*2,` : ''
     const fit = placeOnCanvas(clip, canvas).fill
       ? `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`
       : `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black`
-    return `[${i}:v]${crop}${fit},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}];[${i}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
+    return `${lead}${crop}${fit},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}];[${i}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
   })
   const inputs = clips.map((_, i) => `[v${i}][a${i}]`).join('')
   return `${parts.join(';')};${inputs}concat=n=${clips.length}:v=1:a=1[v][a]`
@@ -173,7 +178,7 @@ export async function joinMontage(clips: readonly MontageClip[], cuts: readonly 
   await execFileAsync(binary, [
     '-hide_banner', '-nostdin', '-y',
     ...inputs,
-    '-filter_complex', montageFilter(clips, canvas),
+    '-filter_complex', montageFilter(clips, canvas, cuts),
     '-map', '[v]', '-map', '[a]',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-maxrate', '8M', '-bufsize', '16M', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outPath,
   ], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 })

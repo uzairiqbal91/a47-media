@@ -261,8 +261,11 @@ export async function vetCandidate(
           let copySeconds = copyProbe.durationSeconds
           if (copyKeeping.cut) {
             const cut = copyKeeping.cut
-            ;({ window: copyWindow, analysis: copyAnalysis } = rebaseOntoCut(copyWindow, copyAnalysis, cut))
-            if (adopted.kind === 'trim') adopted = { ...adopted, startSeconds: Math.max(0, adopted.startSeconds - cut.fromSeconds) }
+            // The plan moves with the copy too: a trim's start, and (ENG-1322) its blurred marks' times
+            // (review of #1726: a cut copy kept patch times on the full copy's clock, never blurring).
+            ;({ window: copyWindow, analysis: copyAnalysis } = rebaseOntoCut(copyWindow, { ...copyAnalysis, clean_plan: adopted }, cut))
+            adopted = (copyAnalysis.clean_plan as CleanPlan | undefined) ?? adopted
+            delete copyAnalysis.clean_plan
             copySeconds = cut.seconds
           }
           window = copyWindow
@@ -278,7 +281,7 @@ export async function vetCandidate(
     if (plan.kind === 'drop') return finish('unfit', plan.reason)
     // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
     if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, storedBreaksOf(analysis), { duration: facts.seconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, 'started after the clutter'] }
-    if (plan.kind === 'crop') analysis = { ...analysis, clean_plan: plan }
+    if (plan.kind === 'crop' || plan.kind === 'blur') analysis = { ...analysis, clean_plan: plan }
 
     // ENG-1230 — a file too large to keep whole, kept now as a smaller copy cut to the final window;
     // every time on the row moves onto the copy.

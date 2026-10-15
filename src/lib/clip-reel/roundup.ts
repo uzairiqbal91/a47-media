@@ -16,6 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput } from './create-reel-output'
+import { patchSteps, type ClutterPatch } from './clean-copy'
 import { MONTAGE_MAX_SECONDS, montageKeepClear, placeOnCanvas, planMontageCuts, type MontageCanvas } from './montage'
 import type { KeepClearBand } from './brand-reel-layout'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -63,6 +64,8 @@ export interface RoundupClip {
   window: { startSeconds: number; endSeconds: number }
   sentenceEnds: number[]
   crop: { top: number; bottom: number } | null
+  /** ENG-1322 — clutter blurred where it sits (fractions of the frame, seconds of the source). */
+  patches?: ClutterPatch[]
   /** Faces and burned-in text in the clip (its own frame), kept clear by its headline card. */
   keepClear?: KeepClearBand[]
   /** ENG-1294 — the clip shows its own subtitles: ours are left off over it. */
@@ -91,7 +94,7 @@ export function openingTitle(count: number): string {
 }
 
 /** The ffmpeg graph: the opening card, then each clip with its own headline card, joined with sound. PURE. */
-export function roundupFilter(clips: ReadonlyArray<Pick<RoundupClip, 'width' | 'height' | 'crop'>>, groundHex: string): string {
+export function roundupFilter(clips: ReadonlyArray<Pick<RoundupClip, 'width' | 'height' | 'crop' | 'patches'>>, groundHex: string, cutStarts: readonly number[] = []): string {
   const { width: W, height: H } = CANVAS
   // Inputs: 0 = ground colour, 1 = opening title, 2 = silence; then per clip: video, its headline layer.
   const parts = [
@@ -105,7 +108,10 @@ export function roundupFilter(clips: ReadonlyArray<Pick<RoundupClip, 'width' | '
     const fit = placeOnCanvas(clip, CANVAS).fill
       ? `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`
       : `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${groundHex.replace('#', '0x')}`
-    parts.push(`[${video}:v]${crop}${fit},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[c${k + 1}]`)
+    // ENG-1322 — blurred pieces first, on the cut's own clock (each input starts at its cut).
+    const blurred = patchSteps(`[${video}:v]`, clip.patches ?? [], cutStarts[k] ?? 0, `r${k}p`)
+    parts.push(...blurred.steps)
+    parts.push(`${blurred.out}${crop}${fit},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[c${k + 1}]`)
     parts.push(`[c${k + 1}][${layer}:v]overlay=0:0:shortest=1,format=yuv420p[v${k + 1}]`)
     parts.push(`[${video}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${k + 1}]`)
   })
@@ -204,7 +210,7 @@ export async function makeChatRoundup(
     if (timeLeft() < RENDER_NEEDS_MS) return fail('There was no time left to make the roundup.')
     const args = [
       '-hide_banner', '-nostdin', '-y', ...inputs,
-      '-filter_complex', roundupFilter(local, branding.colors.groundHex),
+      '-filter_complex', roundupFilter(local, branding.colors.groundHex, cuts.map((cut) => cut.start)),
       '-map', '[v]', '-map', '[a]',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out,
     ]

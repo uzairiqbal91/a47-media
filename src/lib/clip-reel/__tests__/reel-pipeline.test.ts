@@ -656,7 +656,7 @@ describe('prepareReel', () => {
     try {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
       // Only the window (4–28 s) with 3 s either side is encoded…
-      expect(cropMock).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/cropped\.mp4$/), { top: 0, bottom: 0.22 }, expect.any(Number), { startSeconds: 1, durationSeconds: 30 })
+      expect(cropMock).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/cropped\.mp4$/), { top: 0, bottom: 0.22 }, expect.any(Number), { startSeconds: 1, durationSeconds: 30 }, [])
       // …the window moves with it, and the cropped file is the reel's own kept source.
       expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ startSeconds: 3 })
       expect(mocks.keep).toHaveBeenCalledTimes(1)

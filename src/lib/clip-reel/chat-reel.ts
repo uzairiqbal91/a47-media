@@ -31,7 +31,7 @@ import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
 import type { BrandFitBrief } from './brand-fit'
-import { planAroundClutter } from './clean-copy'
+import { planAroundClutter, planPatches, type ClutterPatch } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut } from './keep-source'
@@ -375,7 +375,7 @@ export async function findChatReelClip(
         return fail(`Fewer than two of the stories have a usable video, so there is no roundup. ${leftOut.map((l) => `"${l.story}": ${l.reason}.`).join(' ')} Make separate reels, or a slideshow for a story with no video.`)
       }
       const clips: RoundupClip[] = found.map(({ story, watched }) => {
-        const plan = watched.analysis.clean_plan as { kind?: string; top?: number; bottom?: number } | undefined
+        const plan = watched.analysis.clean_plan as { kind?: string; top?: number; bottom?: number; patches?: ClutterPatch[] } | undefined
         return {
           story,
           postUrl: watched.video.postUrl,
@@ -388,6 +388,7 @@ export async function findChatReelClip(
           window: { startSeconds: watched.window.startSeconds, endSeconds: watched.window.endSeconds },
           sentenceEnds: (watched.analysis.sentence_end_seconds as number[] | undefined) ?? [],
           crop: plan?.kind === 'crop' ? { top: plan.top ?? 0, bottom: plan.bottom ?? 0 } : null,
+          ...(planPatches(plan).length ? { patches: planPatches(plan) } : {}),
           keepClear: (watched.analysis.keepClear as RoundupClip['keepClear']) ?? [],
           ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
         }

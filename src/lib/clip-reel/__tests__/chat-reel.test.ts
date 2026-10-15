@@ -167,7 +167,8 @@ describe('findChatReelClip', () => {
     m.row = { ...m.row, chat_request: { story: 'Rain floods a Dubai Mall car park' } }
     m.watch.mockResolvedValue(withBanner())
     const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
-    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/graphics burned in/) })
+    // ENG-1322 — its own banner is not clutter any more; the caption bar across the middle still drops it.
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/captions burned in/) })
   })
 
   it('ENG-1317 — a pasted clip is never dropped: another outlet\'s logo that cannot be cropped stays, flagged', async () => {

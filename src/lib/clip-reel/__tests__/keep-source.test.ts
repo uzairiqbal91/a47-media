@@ -155,3 +155,14 @@ describe('ENG-1294 — a clip\'s own subtitles move onto the cut copy too', () =
     ])
   })
 })
+
+describe('ENG-1322 — blurred marks move onto a cut copy\'s clock', () => {
+  it('shifts each patch, and drops one the copy no longer holds', () => {
+    const analysis = { clean_plan: { kind: 'blur', note: 'n', patches: [{ left: 0.6, top: 0.8, right: 0.9, bottom: 0.9, from_seconds: 40, to_seconds: 50 }, { left: 0, top: 0, right: 0.2, bottom: 0.1, from_seconds: 5, to_seconds: 8 }, { left: 0, top: 0, right: 0.2, bottom: 0.1, from_seconds: null, to_seconds: null }] } }
+    const { analysis: moved } = rebaseOntoCut({ startSeconds: 35, endSeconds: 60 }, analysis, { fromSeconds: 30, seconds: 40 } as never)
+    expect((moved as typeof analysis).clean_plan.patches).toEqual([
+      { left: 0.6, top: 0.8, right: 0.9, bottom: 0.9, from_seconds: 10, to_seconds: 20 },
+      { left: 0, top: 0, right: 0.2, bottom: 0.1, from_seconds: null, to_seconds: null },
+    ])
+  })
+})

@@ -26,6 +26,8 @@ const FRAME_SHARES = [0.15, 0.5, 0.85] as const
 const replySchema = z.object({
   overlays: z.array(z.object({
     kind: z.enum(CLUTTER_KINDS),
+    left: z.number().catch(0).transform((v) => Math.min(1, Math.max(0, v))).default(0),
+    right: z.number().catch(1).transform((v) => Math.min(1, Math.max(0, v))).default(1),
     top: z.number().min(0).max(1),
     bottom: z.number().min(0).max(1),
     frames: z.array(z.number().int().min(1).max(3)).min(1),
@@ -33,25 +35,25 @@ const replySchema = z.object({
 })
 
 /**
- * Unlike the watch (which leaves a creator's own title to `has_own_headline`), added WORDS count here
- * whoever added them: Andre, 9 Oct — a creator's caption burned in is cropped off or the clip dropped.
- * The poster's own handle or logo is still not listed: it is their credit (`own_logo_corners`).
- * ENG-1294 (Andre, 14 Oct): nor are subtitles of the spoken words — a clip with its own subtitles is
- * used as it is (the watch reports them separately, and ours are switched off for it).
+ * ENG-1322 (Andre, 15 Oct, replacing the 9 Oct rule that a creator's own caption is clutter) — only
+ * what someone OTHER than the creator put on top: a reposter's captions, another outlet's logo, a
+ * platform watermark. The creator's own titles, banners, graphics and on-screen text are content, and
+ * so are subtitles of the spoken words (ENG-1294). When unsure, nothing is listed.
  */
 export function overlayCheckPrompt(account: string | null): string {
   const handle = account ? account.replace(/^@+/, '') : ''
   return [
-    'You see three frames of one short social video, in order.',
-    'List text and marks an EDITOR ADDED ON TOP of the picture: a caption bar, a title or headline, a',
-    'creator\'s caption sentence, another account\'s handle, a platform watermark, another outlet\'s logo, score or news graphics.',
-    'NOT text that is part of the filmed scene: signs, shop fronts, clothing, screens, packaging, banners in the scene.',
-    'NOT subtitles: the words being SPOKEN, written on screen as they are said (one line or a few words at a time) are never listed.',
-    handle ? `NOT the poster's own handle or logo in a corner (the video was posted by @${handle}); their added words ARE listed.` : '',
-    'kind is "captions" (any added sentence or words that are not subtitles of the speech), "outlet_logo", "graphic" or "watermark".',
-    'top and bottom are where it sits, as fractions of the frame height (0 = top edge, 1 = bottom edge), tight to the text itself.',
+    `You see three frames of one short social video, in order${handle ? `, posted by @${handle}` : ''}.`,
+    'List ONLY marks someone OTHER than the video\'s creator put on top of the picture. Exactly three kinds:',
+    '"captions": words a reposter or another account added (a reaction line, a meme caption, their headline bar);',
+    '"outlet_logo": another outlet\'s, channel\'s or account\'s logo or handle' + (handle ? ` (NOT @${handle}'s own)` : '') + ';',
+    '"watermark": a platform or app watermark (TikTok, CapCut, a reposting app).',
+    'NOT listed: the creator\'s own titles, captions, name banners, graphics, score bars, tickers, on-screen text, app screens',
+    'or chat boxes; text that is part of the filmed scene (signs, screens, clothing); subtitles of the words being spoken.',
+    'When unsure, do not list it.',
+    'top and bottom (fractions of the height) and left and right (fractions of the width) are where it sits, tight to it.',
     'frames lists which frames (1, 2, 3) show it.',
-    'Reply with JSON only: {"overlays": [{"kind": "captions", "top": 0.18, "bottom": 0.27, "frames": [1, 2, 3]}]}. No overlays: {"overlays": []}.',
+    'Reply with JSON only: {"overlays": [{"kind": "watermark", "top": 0.86, "bottom": 0.95, "left": 0.62, "right": 0.97, "frames": [1, 2, 3]}]}. No overlays: {"overlays": []}.',
   ].filter(Boolean).join('\n')
 }
 
@@ -75,7 +77,7 @@ export function overlaysAsClutter(reply: unknown, window: { startSeconds: number
       const last = Math.max(...o.frames) - 1
       const from = first === 0 ? window.startSeconds : times[first - 1]
       const to = last === times.length - 1 ? window.endSeconds : times[last + 1]
-      return { kind: o.kind, top: o.top, bottom: o.bottom, from_seconds: from, to_seconds: to }
+      return { kind: o.kind, top: o.top, bottom: o.bottom, left: o.left, right: o.right, from_seconds: from, to_seconds: to }
     })
 }
 
@@ -83,7 +85,9 @@ export function overlaysAsClutter(reply: unknown, window: { startSeconds: number
 export function mergeClutter(watched: readonly ClutterItem[], found: readonly ClutterItem[]): ClutterItem[] {
   const overlaps = (a: ClutterItem, b: ClutterItem) => {
     const shared = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
-    return shared > 0.5 * Math.min(a.bottom - a.top, b.bottom - b.top)
+    // ENG-1322 — and across: a handle top-right is not the logo top-left at the same height.
+    const across = Math.min(a.right ?? 1, b.right ?? 1) - Math.max(a.left ?? 0, b.left ?? 0)
+    return shared > 0.5 * Math.min(a.bottom - a.top, b.bottom - b.top) && across > 0
   }
   return [...watched, ...found.filter((f) => !watched.some((w) => w.kind === f.kind && overlaps(w, f)))]
 }

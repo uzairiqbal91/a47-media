@@ -36,7 +36,7 @@ import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-p
 import type { KeepClearBand, ReelTemplateId } from './brand-reel-layout'
 import { ComposeError, FFMPEG_TIMEOUT_MS, extractClipFrame, probeMedia } from './compose-seventy-thirty'
 import { getCandidate, updateCandidate } from './candidate-store'
-import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
+import { cropClip, planPatches, shiftBands, withoutPatched, type CleanPlan, type ClutterPatch } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding } from './reel-brand'
 import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
@@ -467,7 +467,7 @@ export async function prepareReel(
       // cropped as its own clean-copy check said) into one file, drawn on below like one clip.
       // Clips that cannot be read back are left out; with none left it is a one-clip reel.
       // A lead with clutter to crop keeps room for that crop if the join falls back to it.
-      const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
+      const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop || prewatched.patches.length ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
       if ((reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
         montage = await buildMontage(service, reel, prewatched, context, workDir, timeLeft, afterJoin, async (seconds) => {
           costRefs.push(await recordComposeCost(service, {
@@ -488,8 +488,10 @@ export async function prepareReel(
         // The lead's breaks are in its own time, not the joined file's (ENG-1317).
         if (analysis) analysis = { ...analysis, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners, sentence_end_seconds: [], breaks: undefined }
         keepOwnSource = true
-      } else if (prewatched.crop) {
-        const crop = prewatched.crop
+      } else if (prewatched.crop || prewatched.patches.length) {
+        // ENG-1322 — a plan with only blurred pieces crops nothing.
+        const crop = prewatched.crop ?? { top: 0, bottom: 0 }
+        const patches = prewatched.patches
         const spanStart = Math.max(0, window.startSeconds - CROP_PAD_SECONDS)
         const spanSeconds = window.endSeconds + CROP_PAD_SECONDS - spanStart
         const cropped = join(workDir, 'cropped.mp4')
@@ -498,7 +500,7 @@ export async function prepareReel(
           // The wait leaves room for the crop itself, the copy writing and the render after it.
           await withRenderSlot(timeLeft() - RENDER_NEEDS_MS - CROP_AND_COPY_NEEDS_MS, () => {
             startedAt = Date.now()
-            return cropClip(source.path, cropped, crop, Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS)), { startSeconds: spanStart, durationSeconds: spanSeconds })
+            return cropClip(source.path, cropped, crop, Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS)), { startSeconds: spanStart, durationSeconds: spanSeconds }, patches)
           })
         } finally {
           costRefs.push(await recordComposeCost(service, {
@@ -525,7 +527,7 @@ export async function prepareReel(
             // ENG-1294 — the clip's own subtitles move into the cropped file's time with the window.
             ...(analysis.subtitles ? { subtitles: analysis.subtitles.map((band) => ({ ...band, from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
           }
-          captionsLeft = shiftBands(analysis.clutter ?? [], crop).map((item) => ({
+          captionsLeft = shiftBands(withoutPatched(analysis.clutter ?? [], patches), crop).map((item) => ({
             ...item,
             from_seconds: item.from_seconds == null ? null : item.from_seconds - spanStart,
             to_seconds: item.to_seconds == null ? null : item.to_seconds - spanStart,
@@ -753,7 +755,8 @@ export async function prepareReel(
       const montageEdit = !montage && (reel.montage_clips ?? []).length > 1
       const skip = montage && prewatched
         // Each clip judged over the part the montage used (review, 9 Oct), not its whole watched window.
-        ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
+        // ENG-1322 — a blurred reposter caption no longer counts as the clip's own captions.
+        ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis && { ...clip.analysis, clutter: withoutPatched(clip.analysis.clutter ?? [], clip.patches) }, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
         : montageEdit ? null : subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
       // ENG-1202 — the words kept from an earlier make of this same clip, when they cover the window.
       const keptPath = !edit || edit.kind === 'swap' ? kept?.source_storage_path ?? null : reel.source_storage_path ?? null
@@ -1321,6 +1324,7 @@ async function buildMontage(
     height: probed.height,
     window: { startSeconds: clip.window.startSeconds, endSeconds: probed.end },
     crop: clip.crop,
+    ...(clip.patches.length ? { patches: clip.patches } : {}),
     sentenceEnds: clip.analysis?.sentence_end_seconds ?? [],
     keepClear: clip.analysis?.keepClear ?? [],
     ownLogoCorners: clip.analysis?.ownLogoCorners ?? [],
@@ -1385,6 +1389,7 @@ async function chatPrewatched(service: SupabaseClient, reel: EditorialReelRow, d
   return {
     source: { path: file.path, bytes: file.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url },
     crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
+    patches: planPatches(plan),
     window: {
       startSeconds: Number(reel.window_start),
       endSeconds: Number(reel.window_end),
@@ -1401,6 +1406,8 @@ interface Prewatched {
   source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: ReelSourcePlatform; postUrl: string }
   /** ENG-1173 — clutter bands to crop off before drawing. */
   crop: { top: number; bottom: number } | null
+  /** ENG-1322 — clutter blurred where it sits, before drawing. */
+  patches: ClutterPatch[]
   window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
   analysis: ReelWatchResult['analysis']
   kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
@@ -1425,6 +1432,7 @@ async function loadPrewatched(service: SupabaseClient, candidateId: string, dest
   return {
     source: { path: file.path, bytes: file.bytes, caption: candidate.source_caption ?? candidate.caption, seedTranscript: null, account: creditAccount, platform: creditPlatform, postUrl: creditUrl },
     crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
+    patches: planPatches(plan),
     window: {
       startSeconds: Number(candidate.window_start),
       endSeconds: Number(candidate.window_end),

@@ -163,6 +163,9 @@ export function rebaseOntoCut<W extends { startSeconds: number; endSeconds: numb
   if (plan?.kind === 'trim' && typeof plan.startSeconds === 'number') {
     moved.clean_plan = { ...plan, startSeconds: Math.max(0, shift(plan.startSeconds)) }
   }
+  // ENG-1322 — blurred pieces move with the copy's clock too.
+  const patches = (plan as { patches?: unknown } | undefined)?.patches
+  if (Array.isArray(patches)) moved.clean_plan = { ...plan, patches: (patches as Array<{ from_seconds: number | null; to_seconds: number | null }>).flatMap(moveBand) }
   moved.kept_cut = { from_seconds: cut.fromSeconds, seconds: cut.seconds, original_seconds: cut.originalSeconds }
   return { window: movedWindow, analysis: moved as A }
 }

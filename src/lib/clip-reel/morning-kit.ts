@@ -5,7 +5,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { KeepClearBand } from './brand-reel-layout'
 import type { KitVideoClip } from './kit-video-page'
-import type { ClutterItem } from './reel-watch'
+import { COUNTED_CLUTTER, type ClutterItem } from './reel-watch'
 import type { EditorialReelRow } from './reel-store'
 import { MIN_CLEAN_SHARE } from './styled-clean-area'
 import { PIECE_CENTS, REEL_CENTS } from '@/lib/usage/prices'
@@ -62,13 +62,15 @@ export async function morningKitFor(
 export function cleanFromBands(
   width: number,
   height: number,
-  clutter: readonly Pick<ClutterItem, 'top' | 'bottom'>[],
+  clutter: readonly (Pick<ClutterItem, 'top' | 'bottom'> & { kind?: ClutterItem['kind'] })[],
   keepClear: readonly KeepClearBand[],
 ): Pick<KitVideoClip, 'clean' | 'focus'> {
   let top = 0
   let bottom = 1
   for (const band of clutter) {
     if (band.bottom <= band.top) continue
+    // ENG-1322 — the creator's own graphics are never cropped around (stored before 15 Oct as "graphic").
+    if (band.kind && !COUNTED_CLUTTER.has(band.kind)) continue
     // A band touching the upper third crops the top; one touching the lower third, the bottom.
     if (band.top <= 1 / 3 && band.bottom <= 0.5) top = Math.max(top, band.bottom)
     else if (band.bottom >= 2 / 3 && band.top >= 0.5) bottom = Math.min(bottom, band.top)
