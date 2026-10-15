@@ -49,7 +49,7 @@ import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
-import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
+import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
@@ -395,8 +395,10 @@ export async function prepareReel(
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
-    // ENG-1141 — the reel's paid reads are charged to its plan item.
-    const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, planItemId: reel.plan_item_id }
+    // ENG-1141 — the reel's paid reads and its watch and words are charged to its plan item (a chat
+    // reel: the agent task that asked).
+    const link = reelLedgerLink(reel)
+    const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, ...link }
 
     // ── The source, the window and the words ──
     let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelSourcePlatform; postUrl: string }
@@ -642,6 +644,7 @@ export async function prepareReel(
           service,
           workspaceId: reel.client_workspace_id,
           actorUserId: context.ownerUserId,
+          link,
           videoPath: source.path,
           durationSeconds: probed.durationSeconds,
           bytes: source.bytes,
@@ -688,6 +691,7 @@ export async function prepareReel(
         service,
         workspaceId: reel.client_workspace_id,
         actorUserId: context.ownerUserId,
+        link,
         brand: {
           brandName: context.brandName,
           voiceBrief: identity?.lensVoiceBrief ?? null,
@@ -1616,7 +1620,7 @@ function headlineNote(leftOut: 'no_clear_spot' | 'no_room' | 'too_long'): string
 
 export async function recordComposeCost(
   service: SupabaseClient,
-  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string | null; runId?: string | null; operation?: string },
+  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string | null; runId?: string | null; taskId?: string | null; operation?: string },
 ): Promise<ReelCostRef> {
   const costUsd = Number((row.seconds * COMPOSE_USD_PER_SECOND).toFixed(6))
   const { error } = await service.from('workspace_cost_ledger').insert({
@@ -1628,6 +1632,7 @@ export async function recordComposeCost(
     external_id: row.externalId,
     plan_item_id: row.planItemId,
     ...(row.runId ? { run_id: row.runId } : {}),
+    ...(row.taskId ? { task_id: row.taskId } : {}),
     basis: 'rate_table',
   })
   const recorded = !error || error.code === '23505'

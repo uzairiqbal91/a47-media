@@ -626,6 +626,7 @@ async function planTheDay(
       contenders: contenders.map((choice) => ({ video: choice.video, headline: choice.headline || null, bucket: choice.bucket, reason: choice.reason || null })),
       now,
       dispatch: deps?.dispatchVets,
+      runId: runId ?? null,
     }).catch((error: unknown) => {
       console.error('[morning-run] could not start the morning videos; the card goes out now', { planId: plan.id, error: (error as Error).message })
       return null

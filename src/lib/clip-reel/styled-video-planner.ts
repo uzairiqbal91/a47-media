@@ -37,7 +37,7 @@ import { refundChatReel } from './chat-reel-store'
 import { interleave, watchListVideosForStory, type WatchListVideo } from './chat-watch-list'
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
-import { costRefRows, type ReelSourcePlatform } from './reel-store'
+import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
 import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
@@ -81,6 +81,8 @@ interface StyledRow {
   chat_charge: unknown
   cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }> | null
   styled: unknown
+  /** ENG-1141 — read for `taskId`, the agent task the spend is written against. */
+  chat_request: Record<string, unknown> | null
 }
 
 type Deps = {
@@ -100,7 +102,7 @@ type Deps = {
   now?: Date
 }
 
-const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, chat_charge, cost_refs, styled'
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, chat_charge, cost_refs, styled, chat_request'
 
 /** Claim the row for one step (queued + planning → making). Null when another slot has it or it moved on. */
 async function claim(service: SupabaseClient, reelId: string): Promise<{ row: StyledRow; request: StyledRequest } | null> {
@@ -677,7 +679,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       if (await keepPlanAfterSwapSlip(service, row, request, costRefs, fresh, deps.dispatchMake)) return
       return failStyled(service, row, 'The never-repost list could not be read, so no clip was chosen. Try again in a minute.', costRefs, request)
     }
-    const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }
+    const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
     const ctx: WatchContext = {
       service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
       // The operator named the stories: the clip must show its story, never fit the brand's beat.

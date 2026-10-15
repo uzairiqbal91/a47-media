@@ -138,7 +138,8 @@ export async function topUpHunt(
     return done(0, 'the never-repost list could not be read')
   }
 
-  const sink = { service, workspaceId: hunt.client_workspace_id, actorUserId: brief.ownerUserId }
+  // ENG-1141 — the searches are written against the morning run that started the hunt.
+  const sink = { service, workspaceId: hunt.client_workspace_id, actorUserId: brief.ownerUserId, runId: brief.runId ?? null }
   const queries = brief.searchQueries ?? await makeSearchQueries(service, hunt, topics, deps.callModel)
   brief = { ...brief, searchQueries: queries }
 
@@ -243,7 +244,7 @@ export async function makeSearchQueries(
       `Audience: ${hunt.brief.brandFit.audience}\nTopics:\n${topics.map((t) => `- ${t}`).join('\n')}`,
       { model: SMALL_JOB_MODEL, reasoning: NO_REASONING, temperature: 0, maxTokens: 200, responseFormat: { type: 'json_object' }, timeout: 15_000, maxRetries: 1, tag: TOP_UP_QUERY_TAG, workspaceId: hunt.client_workspace_id },
     )
-    await recordOpenRouterCost(service, { workspaceId: hunt.client_workspace_id, actorUserId: hunt.brief.ownerUserId, operation: TOP_UP_LEDGER_OPERATION, completion })
+    await recordOpenRouterCost(service, { workspaceId: hunt.client_workspace_id, actorUserId: hunt.brief.ownerUserId, operation: TOP_UP_LEDGER_OPERATION, completion, runId: hunt.brief.runId ?? null })
     const parsed = queriesSchema.safeParse(parseAIResponse(completion.content))
     return parsed.success ? parsed.data.queries : fallback
   } catch {

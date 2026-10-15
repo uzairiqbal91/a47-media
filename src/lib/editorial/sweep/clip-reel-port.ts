@@ -193,7 +193,7 @@ export const clipReelRunner: ClipReelRunner = async (request) => {
       clearedAccounts: request.clearedAccounts as never,
       ...(wanted.postUrl ? { postUrl: wanted.postUrl } : {}),
       ...(wanted.supplied ? { supplied: wanted.supplied } : {}),
-      sink: { service: request.service, workspaceId: request.workspaceId, actorUserId: request.ownerUserId },
+      sink: { service: request.service, workspaceId: request.workspaceId, actorUserId: request.ownerUserId, planItemId: request.planItemId ?? null },
     })
 
     if (footage.status !== 'fetched' && footage.status !== 'supplied') {

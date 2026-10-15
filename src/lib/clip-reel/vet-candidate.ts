@@ -95,7 +95,9 @@ export async function vetCandidate(
     const target = classifyReelSourceUrl(candidate.post_url)
     if (!target.ok || target.platform === 'youtube') return finish('failed', 'That post link could not be read as a video.')
     workDir = await mkdtemp(join(tmpdir(), `vet-${candidate.id.slice(0, 8)}-`))
-    const sink = { service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId }
+    // ENG-1141 — the hunt's spend is written against the morning run that started it.
+    const link = { runId: hunt.brief.runId ?? null }
+    const sink = { service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, ...link }
 
     // 1 — the clip. A plain vendor failure is retried once, as a reel's is.
     const download = async () => {
@@ -130,7 +132,7 @@ export async function vetCandidate(
     // Too large for the bucket whole: kept once the watch has chosen its window, cut to it.
     else if (!keeping.kept && keeping.why === 'too_large') keepLater = { path: acquired.path, seconds: probed.durationSeconds }
     const recordKeep = (name: string) => async (seconds: number) => {
-      costRefs.push(await recordComposeCost(service, { workspaceId: candidate.client_workspace_id, ownerUserId: hunt.brief.ownerUserId, externalId: name, seconds, planItemId: null }))
+      costRefs.push(await recordComposeCost(service, { workspaceId: candidate.client_workspace_id, ownerUserId: hunt.brief.ownerUserId, externalId: name, seconds, planItemId: null, runId: link.runId }))
       await saveCosts()
     }
 
@@ -140,6 +142,7 @@ export async function vetCandidate(
       service,
       workspaceId: candidate.client_workspace_id,
       actorUserId: hunt.brief.ownerUserId,
+      link,
       videoPath: acquired.path,
       durationSeconds: probed.durationSeconds,
       bytes: acquired.bytes,
@@ -173,7 +176,7 @@ export async function vetCandidate(
     // ENG-1201 — a stricter second look at three frames for text an editor added (the watch can miss
     // a creator's caption); what it finds joins the clutter the plan below crops off or drops for.
     const clutter = timeLeft() > OVERLAY_CHECK_NEEDS_MS
-      ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, videoPath: acquired.path, window, workDir: workDir!, costRefs, account: candidate.account }))
+      ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, link, videoPath: acquired.path, window, workDir: workDir!, costRefs, account: candidate.account }))
       : watched.analysis.clutter ?? []
     analysis.clutter = clutter
     let plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
@@ -184,6 +187,7 @@ export async function vetCandidate(
         service,
         workspaceId: candidate.client_workspace_id,
         actorUserId: hunt.brief.ownerUserId,
+        link,
         original: {
           postUrl: candidate.post_url,
           account: candidate.account,
@@ -208,6 +212,7 @@ export async function vetCandidate(
           service,
           workspaceId: candidate.client_workspace_id,
           actorUserId: hunt.brief.ownerUserId,
+          link,
           videoPath: copy.path,
           durationSeconds: copyProbe.durationSeconds,
           bytes: copy.bytes,

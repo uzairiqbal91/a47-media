@@ -15,7 +15,7 @@ import sharp from 'sharp'
 import { z } from 'zod'
 
 import { GEMINI_FLASH_MODEL, callOpenRouterVisionWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
-import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import { extractClipFrame } from './compose-seventy-thirty'
 import { CLUTTER_KINDS, type ClutterItem, type ReelCostRef } from './reel-watch'
 
@@ -92,6 +92,8 @@ export interface OverlayCheckParams {
   service: SupabaseClient
   workspaceId: string
   actorUserId: string | null
+  /** ENG-1141 — the run / plan item / task this spend served, written on its ledger rows. */
+  link?: LedgerLink
   videoPath: string
   window: { startSeconds: number; endSeconds: number }
   workDir: string
@@ -121,7 +123,7 @@ export async function checkOverlayText(params: OverlayCheckParams): Promise<Clut
       // `maxRetries` counts attempts: one call, no retry.
       { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 2_000, responseFormat: { type: 'json_object' }, timeout: 30_000, maxRetries: 1, tag: OVERLAY_CHECK_TAG },
     )
-    const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_overlay_check', completion })
+    const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_overlay_check', completion, ...params.link })
     params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
     if (completion.finishReason !== 'stop') return []
     return overlaysAsClutter(parseAIResponse(completion.content), params.window)

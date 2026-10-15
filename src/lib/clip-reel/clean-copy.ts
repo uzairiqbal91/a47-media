@@ -28,7 +28,7 @@ import sharp from 'sharp'
 import { z } from 'zod'
 
 import { GEMINI_FLASH_MODEL, callOpenRouterVisionWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
-import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
@@ -175,6 +175,8 @@ export interface FindCleanCopyParams {
   service: SupabaseClient
   workspaceId: string
   actorUserId: string
+  /** ENG-1141 — the run / plan item / task this spend served, written on its ledger rows. */
+  link?: LedgerLink
   original: { postUrl: string; account: string; platform: 'instagram' | 'tiktok' | 'x'; postedAt: string | null; path: string; durationSeconds: number; caption: string; storyPoint: string }
   workDir: string
   /**
@@ -198,7 +200,7 @@ export interface FindCleanCopyParams {
 export async function findCleanCopy(params: FindCleanCopyParams): Promise<CleanCopy | null> {
   const query = copySearchQuery(params.original.caption, params.original.storyPoint)
   if (!query || params.timeLeft() < STEP_NEEDS_MS.search) return null
-  const sink = { service: params.service, workspaceId: params.workspaceId, actorUserId: params.actorUserId }
+  const sink = { service: params.service, workspaceId: params.workspaceId, actorUserId: params.actorUserId, ...params.link }
   // The search's own runs are on the ledger as `reel_search`, which the cap reads by operation; they
   // are NOT added to `costRefs` too, or the cap would count them twice.
   const found = await (params.search ?? searchTopicVideos)({ topic: query, sinceHours: COPY_SEARCH_HOURS, sink, operation: COPY_LEDGER_OPERATION })
@@ -312,7 +314,7 @@ async function compareFrames(params: FindCleanCopyParams, original: Buffer[], co
       // `maxRetries` counts attempts: one call, no retry.
       { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 2_000, responseFormat: { type: 'json_object' }, timeout: 45_000, maxRetries: 1, tag: COPY_COMPARE_TAG },
     )
-    const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_clean_copy', completion })
+    const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_clean_copy', completion, ...params.link })
     params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
     if (completion.finishReason !== 'stop') return null
     const parsed = compareSchema.safeParse(parseAIResponse(completion.content))

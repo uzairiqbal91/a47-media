@@ -94,6 +94,8 @@ export interface StartVideoHuntInput {
   dispatch?: typeof dispatchCandidateVets
   /** ENG-1172 — a hunt with no watch-list contender moves on (searches) in a slot of its own. */
   dispatchAdvance?: typeof dispatchHuntAdvance
+  /** ENG-1141 — the morning run the hunt's watching and searching are written against. */
+  runId?: string | null
 }
 
 export type StartVideoHuntResult =
@@ -139,6 +141,7 @@ export async function startVideoHunt(service: SupabaseClient, input: StartVideoH
     recentOutput: input.pack.recentOutput.slice(0, 40),
     slotTimes: input.routine.slot_times ?? [],
     ownerUserId: input.routine.owner_user_id,
+    ...(input.runId ? { runId: input.runId } : {}),
     max: VIDEO_DAILY_MAX,
     topics,
   }
@@ -605,6 +608,7 @@ async function chooseWatchedVideos(
     actorUserId: hunt.brief.ownerUserId,
     operation: HUNT_CHOOSE_LEDGER_OPERATION,
     completion,
+    runId: hunt.brief.runId ?? null,
   })
   const parsed = completion.finishReason === 'stop' ? chooseSchema.safeParse(parseAIResponse(completion.content)) : null
   if (!parsed?.success) {

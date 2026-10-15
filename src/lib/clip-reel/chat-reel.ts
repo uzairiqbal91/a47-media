@@ -37,7 +37,7 @@ import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut } from './keep-source'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanByStored } from './clip-edges'
-import { costRefRows, type ReelSourcePlatform } from './reel-store'
+import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
 import { refundChatReel } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
 import { handleFromPostUrl } from './reel-limits'
@@ -138,7 +138,8 @@ export interface WatchContext {
   reelId: string
   workspaceId: string
   requestedBy: string
-  sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }
+  /** ENG-1141 — `taskId`: the agent task that asked, written on every ledger row the hunt records. */
+  sink: { service: SupabaseClient; workspaceId: string; actorUserId: string; taskId?: string | null }
   blocked: ReadonlySet<string>
   brief: BrandFitBrief
   costRefs: ReelCostRef[]
@@ -172,6 +173,7 @@ export function watchNeedsMs(candidate: Pick<ChatCandidate, 'postUrl' | 'long'>)
 export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> {
   const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
   const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
+  const link = { taskId: sink.taskId ?? null }
   const target = classifyReelSourceUrl(candidate.postUrl)
   if (!target.ok || !(isReelPlatform(target.platform) || (ctx.allowYouTube && target.platform === 'youtube'))) return null
   // A clip is only started with room to download, watch and keep it inside the slot. A YouTube run
@@ -210,6 +212,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     service,
     workspaceId: reel.client_workspace_id,
     actorUserId: reel.requested_by,
+    link,
     videoPath: acquired.path,
     durationSeconds: probed.durationSeconds,
     bytes: acquired.bytes,
@@ -237,7 +240,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
   // the watch missed); what it finds joins the clutter cropped off or dropped for.
   const found = timeLeft() > 90_000
-    ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, videoPath: acquired.path, window, workDir, costRefs, account }))
+    ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, link, videoPath: acquired.path, window, workDir, costRefs, account }))
     : watched.analysis.clutter ?? []
   // ENG-1294 (Andre, 14 Oct) — a clip the operator pasted keeps its own graphics (name banners, on-screen
   // boxes): they are not clutter for it, so nothing crops or drops it for them. Searched clips are unchanged.
@@ -265,7 +268,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     window: ctx.keepWhole ? { ...window, startSeconds: 0, endSeconds: probed.durationSeconds } : window,
     budgetMs: () => timeLeft() - 15_000,
     onCompute: async (seconds) => {
-      costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null }))
+      costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null, taskId: link.taskId }))
     },
   })
   if (!keeping.kept) {
@@ -324,7 +327,7 @@ export async function findChatReelClip(
   }
   const request = reel.chat_request
   if (!request?.story && !request?.postUrl && !(request?.stories?.length)) return fail('The request did not say what the reel is about.')
-  const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by }
+  const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, ...reelLedgerLink(reel) }
 
   const workDirs: string[] = []
   try {

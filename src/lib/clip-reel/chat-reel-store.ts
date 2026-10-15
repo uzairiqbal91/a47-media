@@ -44,6 +44,8 @@ export interface NewChatReel {
   sourceSeconds?: number | null
   /** ENG-1182 — what was asked, the usage charge (for the refund), and the first step. */
   chatRequest?: Record<string, unknown> | null
+  /** ENG-1141 — the agent task that asked; stored as `chat_request.taskId` so the reel's spend can name it. */
+  taskId?: string | null
   chatCharge?: unknown
   chatStage?: 'finding' | 'making' | 'planning' | null
   /** ENG-1269 — a style-matched video's request and plan (`styled-request.ts`). */
@@ -55,7 +57,7 @@ export async function insertChatReel(service: SupabaseClient, reel: NewChatReel)
     .from('editorial_reels')
     .insert({
       ...(reel.id ? { id: reel.id } : {}),
-      ...(reel.chatRequest ? { chat_request: reel.chatRequest } : {}),
+      ...(reel.chatRequest || reel.taskId ? { chat_request: { ...reel.chatRequest, ...(reel.taskId ? { taskId: reel.taskId } : {}) } } : {}),
       ...(reel.chatCharge ? { chat_charge: reel.chatCharge } : {}),
       ...(reel.chatStage ? { chat_stage: reel.chatStage } : {}),
       ...(reel.styled ? { styled: reel.styled } : {}),

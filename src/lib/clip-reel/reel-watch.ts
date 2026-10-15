@@ -41,7 +41,7 @@ import {
   parseAIResponse,
   type OpenRouterCompletion,
 } from '@/lib/ai/openrouter'
-import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import { decideVideoTransport } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
@@ -410,6 +410,8 @@ export interface WatchReelParams {
   service: SupabaseClient
   workspaceId: string
   actorUserId: string | null
+  /** ENG-1141 — the run / plan item / task this spend served, written on its ledger rows. */
+  link?: LedgerLink
   videoPath: string
   durationSeconds: number
   bytes: number
@@ -505,6 +507,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       actorUserId: params.actorUserId,
       operation: REEL_WATCH_LEDGER_OPERATION,
       completion,
+      ...params.link,
     })
     costRefs.push({
       provider: 'openrouter',

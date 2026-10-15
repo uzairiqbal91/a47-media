@@ -220,6 +220,7 @@ export async function executeMakeStyledVideo(
       workspaceId: scope.workspaceId,
       requestedBy: scope.actorUserId,
       conversationId,
+      taskId: taskId ?? null,
       sourcePostUrl: pastedUrls[0] ?? '',
       platform: 'x',
       account: '',

@@ -113,6 +113,7 @@ export async function executeMakeReel(
       workspaceId: scope.workspaceId,
       requestedBy: scope.actorUserId,
       conversationId,
+      taskId: taskId ?? null,
       // Filled in by the find step with the chosen clip and its ORIGINAL creator.
       sourcePostUrl: postUrl ?? '',
       platform: target?.ok && (target.platform === 'instagram' || target.platform === 'tiktok' || target.platform === 'x') ? target.platform : 'x',

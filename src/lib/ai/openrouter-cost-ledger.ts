@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { OpenRouterCompletion } from './openrouter'
+import type { CostAttribution } from './usage-meter'
+
+/** ENG-1141 — the action a ledger row's spend served: a run, a plan item or an agent task. */
+export type LedgerLink = Pick<CostAttribution, 'runId' | 'planItemId' | 'taskId'>
 
 /**
  * ENG-1041 — charge one OpenRouter completion to a client in `workspace_cost_ledger`.
