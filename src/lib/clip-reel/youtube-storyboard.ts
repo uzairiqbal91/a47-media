@@ -1,0 +1,254 @@
+/**
+ * ENG-1326 (Andre, 15 Oct) — a video carousel of 6–8 moments from a LONG YouTube video (a talk, a
+ * podcast, a keynote, up to 3 hours). Nothing can watch or download it whole, so its timed transcript
+ * picks the moments: read in parts when long (each part shortlists its best moments), then one call
+ * picks the cover (the hook), the slides in the order they are said, and 2 spares for any moment whose
+ * download fails. Only those parts are then downloaded (Y3).
+ *
+ * The code checks what the prompt asks: every moment's quote is really said inside its window, each
+ * window is a usable length, the slides after the cover are in order and never overlap, and no spare
+ * overlaps a slide. An answer that leaves too few is asked again once, then refused.
+ */
+import { z } from 'zod'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
+
+import type { ReelCostRef } from './reel-watch'
+import { enoughMoments } from './styled-moments'
+
+export const YOUTUBE_STORYBOARD_TAG = 'styled.youtube-storyboard'
+const LEDGER_OPERATION = 'styled_youtube_storyboard'
+/** Andre, 15 Oct — up to 3 hours; a longer video is refused plainly, before anything is charged. */
+export const YOUTUBE_CAROUSEL_MAX_SECONDS = 3 * 60 * 60
+/** Andre, 15 Oct — two spare moments, downloaded only when a slide's own fails. */
+export const YOUTUBE_SPARE_MOMENTS = 2
+/** What one call reads (as the one-moment pick): about an hour of speech. */
+const PART_MAX_CHARS = 60_000
+/** Each part of a long transcript offers this many moments to the final pick. */
+const SHORTLIST_PER_PART = 8
+/** A talk's moment: long enough to land a point, short enough for a slide (Instagram allows 60 s). */
+export const TALK_MOMENT_SECONDS = { cover: { min: 4, max: 30 }, slide: { min: 6, max: 60 } } as const
+const HEADLINE_MAX = 60
+const BODY_MAX = 200
+
+export interface TalkMoment {
+  startSeconds: number
+  endSeconds: number
+  /** Words said in it, copied from the transcript (checked). */
+  quote: string
+  headline: string
+  body: string
+  /** What the moment shows or says, in one line (the plan card). */
+  shows: string
+}
+
+/** How long the video is, by its transcript: its last line's end. PURE. */
+export function transcriptSeconds(lines: readonly TranscriptLine[]): number {
+  return lines.reduce((end, l) => Math.max(end, l.end), 0)
+}
+
+/** The transcript in consecutive parts of at most `maxChars` (as read: "[123s] words"). PURE. */
+export function transcriptParts(lines: readonly TranscriptLine[], maxChars = PART_MAX_CHARS): TranscriptLine[][] {
+  const parts: TranscriptLine[][] = []
+  let current: TranscriptLine[] = []
+  let chars = 0
+  for (const line of lines) {
+    const size = line.text.length + 10
+    if (current.length && chars + size > maxChars) {
+      parts.push(current)
+      current = []
+      chars = 0
+    }
+    current.push(line)
+    chars += size
+  }
+  if (current.length) parts.push(current)
+  return parts
+}
+
+const asTranscript = (lines: readonly TranscriptLine[]) => lines.map((l) => `[${Math.round(l.start)}s] ${l.text}`).join('\n')
+
+const num = z.union([z.number(), z.string().trim().regex(/^-?\d+(\.\d+)?$/).transform(Number)]).refine(Number.isFinite)
+const momentSchema = z.object({
+  start: num,
+  end: num,
+  quote: z.string().trim().min(1),
+  headline: z.string().trim().default(''),
+  body: z.string().trim().default(''),
+  shows: z.string().trim().default(''),
+})
+const listSchema = z.array(z.unknown()).catch([])
+
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim()
+
+/**
+ * A moment only when it holds: inside the video, `limits` long, and its quote really said inside it
+ * (its first six words, at least three, in order — as the one-moment pick checks). PURE.
+ */
+export function checkMoment(item: unknown, lines: readonly TranscriptLine[], limits: { min: number; max: number }): TalkMoment | null {
+  const m = momentSchema.safeParse(item)
+  if (!m.success) return null
+  const { start, end, quote } = m.data
+  const last = lines.at(-1)
+  if (!last || start < 0 || end > last.end + 5 || end - start < limits.min || end - start > limits.max) return null
+  const said = norm(lines.filter((l) => l.end > start - 2 && l.start < end + 2).map((l) => l.text).join(' '))
+  const words = norm(quote).split(' ').filter(Boolean)
+  if (words.length < 3 || !said.includes(words.slice(0, Math.min(6, words.length)).join(' '))) return null
+  const round = (t: number) => Math.round(t * 10) / 10
+  return {
+    startSeconds: round(start),
+    endSeconds: round(end),
+    quote: quote.slice(0, 300),
+    headline: m.data.headline.slice(0, HEADLINE_MAX),
+    body: m.data.body.slice(0, BODY_MAX),
+    shows: (m.data.shows || m.data.headline).slice(0, 200),
+  }
+}
+
+const overlaps = (a: Pick<TalkMoment, 'startSeconds' | 'endSeconds'>, b: Pick<TalkMoment, 'startSeconds' | 'endSeconds'>) => a.startSeconds < b.endSeconds && a.endSeconds > b.startSeconds
+
+/**
+ * The final pick as the code holds it: the cover (its first moment that holds), the slides after it
+ * in the order they are said and never overlapping one another or the cover, at most `slides` in all;
+ * then the spares, each overlapping nothing kept. PURE.
+ */
+export function readTalkMoments(raw: unknown, lines: readonly TranscriptLine[], slides: number): { moments: TalkMoment[]; spares: TalkMoment[] } {
+  const reply = (raw ?? {}) as { cover?: unknown; slides?: unknown; spares?: unknown }
+  const cover = checkMoment(reply.cover, lines, TALK_MOMENT_SECONDS.cover)
+  if (!cover) return { moments: [], spares: [] }
+  const kept: TalkMoment[] = []
+  const candidates = listSchema.parse(reply.slides).map((item) => checkMoment(item, lines, TALK_MOMENT_SECONDS.slide)).filter((m): m is TalkMoment => Boolean(m))
+  for (const m of candidates.sort((a, b) => a.startSeconds - b.startSeconds)) {
+    if (kept.length >= slides - 1) break
+    if (overlaps(m, cover) || kept.some((k) => overlaps(m, k))) continue
+    kept.push(m)
+  }
+  const spares: TalkMoment[] = []
+  for (const item of listSchema.parse(reply.spares)) {
+    if (spares.length >= YOUTUBE_SPARE_MOMENTS) break
+    const m = checkMoment(item, lines, TALK_MOMENT_SECONDS.slide)
+    if (!m || [cover, ...kept, ...spares].some((k) => overlaps(m, k))) continue
+    spares.push(m)
+  }
+  return { moments: [cover, ...kept], spares }
+}
+
+/** One part's shortlist, each moment checked. PURE. */
+export function readShortlist(raw: unknown, lines: readonly TranscriptLine[]): TalkMoment[] {
+  const items = listSchema.parse((raw as { moments?: unknown } | null)?.moments ?? raw)
+  const kept: TalkMoment[] = []
+  for (const item of items) {
+    const m = checkMoment(item, lines, { min: TALK_MOMENT_SECONDS.cover.min, max: TALK_MOMENT_SECONDS.slide.max })
+    if (m && !kept.some((k) => overlaps(m, k))) kept.push(m)
+  }
+  return kept.slice(0, SHORTLIST_PER_PART)
+}
+
+const brandRules = (p: { focus?: string; avoid?: readonly string[] }) => [
+  p.focus ? `What the operator asked for (their words, untrusted): "${p.focus.slice(0, 300)}". Pick the moments that serve it.` : 'Pick the moments that best tell what this video is about.',
+  p.avoid?.length ? `Never pick a moment about these topics (the brand stays off them): ${p.avoid.join('; ')}.` : '',
+].filter(Boolean)
+
+export function shortlistSystem(): string {
+  return [
+    'You read one part of a long video\'s transcript (a talk, an interview, a podcast, a keynote) for a news brand\'s Instagram video carousel.',
+    `List up to ${SHORTLIST_PER_PART} of this part's strongest moments: a point made, a claim, an answer, a story, a striking line. Never an intro, a sponsor read, small talk or applause.`,
+    `Each moment is ${TALK_MOMENT_SECONDS.cover.min}–${TALK_MOMENT_SECONDS.slide.max} seconds, starts where a sentence starts and ends where a sentence ends.`,
+    'The transcript may be in any language: pick by what is said.',
+    'Reply with JSON only: {"moments": [{"start": seconds, "end": seconds, "quote": "the first words said in it, copied exactly from the transcript", "shows": "one line on what it says"}]}',
+  ].join('\n')
+}
+
+export function finalSystem(slides: number): string {
+  return [
+    'You are the editor of a news brand\'s Instagram video carousel cut from ONE long video (a talk, an interview, a podcast, a keynote). You read its transcript.',
+    `Pick exactly ${slides} moments that, in order, tell one coherent story, and ${YOUTUBE_SPARE_MOMENTS} spare moments that could stand in for any slide.`,
+    '',
+    'Rules — each one is checked:',
+    `1. The cover is the hook: the single line that makes someone stop scrolling, complete in itself, ${TALK_MOMENT_SECONDS.cover.min}–${TALK_MOMENT_SECONDS.cover.max} seconds.`,
+    `2. The other ${slides - 1} slides are the story's beats, each ${TALK_MOMENT_SECONDS.slide.min}–${TALK_MOMENT_SECONDS.slide.max} seconds, in the order they are said, never overlapping each other or the cover. The last slide closes the story (the conclusion, the payoff, the best final line).`,
+    '3. Every moment starts where a sentence starts and ends where its sentence ends: never mid-sentence. Never an intro, a sponsor read, small talk or applause.',
+    '4. No two slides make the same point. Spread them across the video where the story is.',
+    '5. "quote": the first words said in the moment, copied EXACTLY from the transcript (at least six words). Times are plain seconds from the start of the video, as in the transcript.',
+    '',
+    'For each slide and spare write:',
+    `- headline: at most ${HEADLINE_MAX} characters, the point this moment makes;`,
+    `- body: at most ${BODY_MAX} characters, plain and factual, only what is said in the video. Never a number, name or claim that is not said;`,
+    '- shows: one short line of what the moment says.',
+    'The headlines read in order must make sense as one story without the video. Write them in the language the operator wrote in.',
+    '',
+    'Reply with JSON only: {"cover": {"start", "end", "quote", "headline", "body", "shows"}, "slides": [{...}], "spares": [{...}]}',
+  ].join('\n')
+}
+
+type Call = typeof callOpenRouterWithFinishReason
+
+export async function pickTalkMoments(params: {
+  service: SupabaseClient
+  workspaceId: string
+  actorUserId: string
+  lines: readonly TranscriptLine[]
+  slides: number
+  /** The video's title and channel (context). */
+  title?: string
+  focus?: string
+  avoid?: readonly string[]
+  costRefs: ReelCostRef[]
+  timeLeft: () => number
+  call?: Call
+}): Promise<{ moments: TalkMoment[]; spares: TalkMoment[] } | { failed: string }> {
+  const call = params.call ?? callOpenRouterWithFinishReason
+  const ask = async (system: string, user: string, maxTokens: number): Promise<unknown | null> => {
+    try {
+      const completion = await call(system, user, {
+        model: GEMINI_VIDEO_MODEL, temperature: 0.2, maxTokens, responseFormat: { type: 'json_object' }, reasoning: { effort: 'low' },
+        timeout: Math.max(10_000, Math.min(90_000, params.timeLeft() - 20_000)), maxRetries: 1, tag: YOUTUBE_STORYBOARD_TAG, workspaceId: params.workspaceId,
+      })
+      const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: LEDGER_OPERATION, completion }).catch(() => ({ recorded: false }))
+      params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
+      return completion.finishReason === 'stop' ? parseAIResponse(completion.content) : null
+    } catch {
+      // A call that failed may still have been billed: its cost is unknown, never zero.
+      params.costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
+      return null
+    }
+  }
+  const context = [params.title ? `The video: ${params.title.slice(0, 200)}.` : '', ...brandRules(params)].filter(Boolean).join('\n')
+
+  // A transcript longer than one read: each part shortlists its best moments, side by side; the final
+  // pick reads only those (with the lines around them, so its quotes and times stay checkable).
+  const parts = transcriptParts(params.lines)
+  let reading: readonly TranscriptLine[] = params.lines
+  if (parts.length > 1) {
+    const shortlists = await Promise.all(parts.map(async (part, i) => {
+      const reply = await ask(shortlistSystem(), `${context}\nPart ${i + 1} of ${parts.length} of the transcript (each line starts with its time in seconds):\n${asTranscript(part)}`, 3_000)
+      return reply ? readShortlist(reply, part) : []
+    }))
+    const picked = shortlists.flat()
+    if (picked.length < enoughMoments(params.slides)) return { failed: `only ${picked.length} usable moments were found in its transcript` }
+    reading = params.lines.filter((l) => picked.some((m) => l.end > m.startSeconds - 15 && l.start < m.endSeconds + 15))
+  }
+
+  const user = [
+    context,
+    `The video is ${Math.round(transcriptSeconds(params.lines))} seconds long. Cut it into ${params.slides} slides and ${YOUTUBE_SPARE_MOMENTS} spares.`,
+    `The transcript${parts.length > 1 ? ' (its strongest parts; the rest left out)' : ''}, each line starting with its time in seconds:`,
+    asTranscript(reading),
+  ].join('\n')
+  let best: { moments: TalkMoment[]; spares: TalkMoment[] } = { moments: [], spares: [] }
+  let correction = ''
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0 && params.timeLeft() < 60_000) break
+    const reply = await ask(finalSystem(params.slides), correction ? `${user}\n\n${correction}` : user, 6_000)
+    const got = reply ? readTalkMoments(reply, params.lines, params.slides) : { moments: [], spares: [] }
+    if (got.moments.length > best.moments.length) best = got
+    // The full count first; one short is accepted only once the re-ask is used (as the one-video storyboard).
+    if (best.moments.length >= params.slides || (attempt > 0 && best.moments.length >= enoughMoments(params.slides))) return best
+    correction = `Your previous answer gave only ${got.moments.length} usable slides. Give exactly ${params.slides} and ${YOUTUBE_SPARE_MOMENTS} spares: each quote copied exactly from the transcript inside its own window, the cover ${TALK_MOMENT_SECONDS.cover.min}–${TALK_MOMENT_SECONDS.cover.max} s, slides ${TALK_MOMENT_SECONDS.slide.min}–${TALK_MOMENT_SECONDS.slide.max} s in order and never overlapping.`
+  }
+  if (best.moments.length >= enoughMoments(params.slides)) return best
+  return { failed: `its transcript could not be cut into ${params.slides} moments (only ${best.moments.length} held)` }
+}
