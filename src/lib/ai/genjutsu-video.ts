@@ -22,10 +22,12 @@ import {
 
 export {
   GENJUTSU_BILLING_POLICY,
+  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   GENJUTSU_CREDITS_PER_SECOND,
   GENJUTSU_MAX_SOURCE_SECONDS,
   GENJUTSU_MIN_SOURCE_SECONDS,
   genjutsuBillableSeconds,
+  genjutsuClipTooLong,
   genjutsuCreditCost,
   genjutsuImageBounds,
   genjutsuSubmitBody,

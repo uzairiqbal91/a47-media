@@ -13,6 +13,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { byteplusFailureMessage, pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -85,7 +86,7 @@ export async function POST(req: NextRequest) {
   // 4. Look up DB row by external_task_id — only match rows still processing
   const { data: row } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, credit_cost, client_workspace_id, model, options, account_index, billing_input_tier, billing_policy_version')
+    .select('id, publisher_id, status, credit_cost, client_workspace_id, model, options, account_index, billing_input_tier, billing_policy_version, seedance_draft_role')
     .eq('external_task_id', taskId)
     .eq('status', 'processing')
     .maybeSingle()
@@ -101,6 +102,13 @@ export async function POST(req: NextRequest) {
     const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
     const reason = errBody?.message || errBody?.code || body.message || body.reason
     const errMsg = reason ? byteplusFailureMessage(reason) : `Generation ${status}`
+    // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
+    if (await requeueSeedanceEditRefusal(serviceClient, row, errMsg)) {
+      drainPendingJobs(serviceClient).catch(err =>
+        console.error('[byteplus-webhook] Background drain failed:', err)
+      )
+      return NextResponse.json({ received: true, requeued: true })
+    }
     const { data: claimedFail } = await serviceClient
       .from('ai_video_generations')
       .update({ status: 'failed', error_message: errMsg })

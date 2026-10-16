@@ -271,7 +271,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
             const video: AiVideoGeneration = await res.json()
             clock = observeLivePoll(clock, isSubmitIndeterminate(video.options))
             if (video.status === 'failed') {
-              const error = categorizeVideoError(video.error_message, video.model)
+              const error = categorizeVideoError(video.error_message)
               const refund = video.credits_refunded && video.credit_cost > 0
                 ? ` Your ${formatUsageDollars(video.credit_cost)} of usage was returned.`
                 : ''
@@ -280,6 +280,12 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               setTotalVideoCount(prev => Math.max(0, prev - 1))
               toast.error(error.label, { description: `${error.suggestion}${refund}` })
             } else {
+              if (video.status === 'completed' && video.options?.seedanceEditRetry === true) {
+                toast.info(
+                  video.duration_sec ? `Your video is ready (${video.duration_sec} s, same as your clip)` : 'Your video is ready',
+                  { description: 'Seedance treated your prompt as an edit, so the video keeps your clip\'s length.' },
+                )
+              }
               setVideos(prev => prev.map(v => v.id === id ? {
                 ...video,
                 display_name: v.display_name,

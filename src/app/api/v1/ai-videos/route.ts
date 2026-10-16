@@ -22,7 +22,7 @@ import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, typ
 import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { attachMinimaxH3ExecutionMetadata, minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
-import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
+import { reportBrokenVideoAccount, reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { calculateSeedance25ReservationCredits, seedance25PolicyVersionForResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -45,7 +45,9 @@ import {
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import {
   GENJUTSU_BILLING_POLICY,
+  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   genjutsuBillableSeconds,
+  genjutsuClipTooLong,
   genjutsuCreditCost,
   isGenjutsuModel,
   normalizeGenjutsuInput,
@@ -800,6 +802,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     if (billedSeconds == null) {
       return NextResponse.json({ error: 'The clip must be at least 4 seconds.' }, { status: 400 })
     }
+    if (genjutsuClipTooLong(sourceSeconds)) {
+      return NextResponse.json({ error: GENJUTSU_CLIP_TOO_LONG_MESSAGE }, { status: 400 })
+    }
     const probedCost = genjutsuCreditCost(resolution, billedSeconds)
     duration = billedSeconds
     perVideoCost = probedCost
@@ -1370,12 +1375,14 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               console.error('[ai-videos] virtual portrait retry failed:', recoverErr)
             }
           }
+          await reportBrokenVideoAccount(serviceClient, errDetail)
           // Parse BytePlus error codes into user-friendly messages
           let errMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
           if (errDetail.includes('InvalidParameter') && errDetail.includes('pixel count')) {
             errMsg = 'Video resolution not supported. Reference videos must be 480p–720p (640×640 to ~834×1112 pixels).'
           } else if (errDetail.includes('InputImageSensitiveContentDetected') || errDetail.includes('PrivacyInformation')) {
-            errMsg = `Real person faces detected. ${modelLabel} does not allow real human faces in reference uploads. Use illustrated or non-photorealistic images instead.`
+            // The virtual portrait retry above already ran, so this is BytePlus's own refusal (ENG-1331).
+            errMsg = 'Seedance: real person detected. The request failed because the input image may contain real person.'
           } else if (errDetail.includes('resource download failed')) {
             errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
           }
@@ -1442,6 +1449,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           if (err instanceof FalKlingApiError && err.httpStatus === 402) {
             await reportProviderQuotaExhausted(serviceClient, 'fal', message)
           }
+
+          await reportBrokenVideoAccount(serviceClient, message)
 
           if (failureClass === 'retryable') {
             // Transient (rate limit / concurrency / 5xx): leave the row pending with the

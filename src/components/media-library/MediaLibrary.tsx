@@ -15,6 +15,9 @@ import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 import { NewDirectionLibraryView } from './NewDirectionLibrary'
 import { useLibraryLiveStatus } from './use-library-live-status'
 import { useAnnouncer } from '@/components/creation/creation-card'
+import { categorizeVideoError } from '@/lib/ai/video-error-categories'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { toast } from 'sonner'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
 const MAX_EMPTY_LIBRARY_PAGES = 8
@@ -153,7 +156,20 @@ export function MediaLibrary({
     return () => { controller.abort(); window.removeEventListener('creator-video-social-updated', onUpdate); window.clearInterval(timer) }
   }, [requestFilters.social])
   const { message: liveMessage, announce } = useAnnouncer()
-  useLibraryLiveStatus(items, setItems, (item) => announce(`${item.title} didn’t work.${item.refunded ? ' Credits returned.' : ''}`))
+  useLibraryLiveStatus(items, setItems, (item) => {
+    if (item.type !== 'video') {
+      announce(`${item.title} didn’t work.${item.refunded ? ' Credits returned.' : ''}`)
+      return
+    }
+    // The row leaves the Library (ENG-1308). The reason is the same approved wording as AI Videos,
+    // never the stored provider text.
+    const error = categorizeVideoError(item.errorMessage)
+    const refund = item.refunded && (item.creditsCharged ?? 0) > 0
+      ? ` Your ${formatUsageDollars(item.creditsCharged ?? 0)} of usage was returned.`
+      : ''
+    announce(`${error.label}. ${error.suggestion}${refund}`)
+    toast.error(error.label, { description: `${error.suggestion}${refund}` })
+  })
   const changeFilters = (next: LibraryFilters) => { setFilters(next); if (next.query === filters.query) setDebouncedQuery(next.query) }
   const retry = () => void load(requestFilters)
   const toggleFavorite = async (item: MediaLibraryItem) => {

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { SEEDANCE_EDIT_REFUSAL_MESSAGE } from '@/lib/power-studio/video-extend'
 
 // Bounded auto-retry for TRANSIENT generation-time failures. A DashScope R2V task
 // can fail with InvalidParameter ("Field required: input.media") when it can't
@@ -64,4 +65,42 @@ export async function reconcileGenerationFailure(
     await refundVideoCredits(client, row.id, userId, row.credit_cost, errMsg)
   }
   return 'failed'
+}
+
+/** Marks a row resent as an edit, so the finished video can say why it kept the clip's length. */
+export const SEEDANCE_EDIT_RETRY_FLAG = 'seedanceEditRetry'
+
+/**
+ * ENG-1331: BytePlus read the prompt as an edit of the clip and refused the length we asked for
+ * (a definite refusal, nothing was made). Resend the same Seedance 2.5 row once as an edit, so the
+ * video takes the clip's own length and shape. The charge stays as held; the 2.5 settlement never
+ * charges above the hold, so a longer video costs the user nothing extra. Draft previews, already
+ * resent rows and requests without exactly one clip are left to fail as before.
+ */
+export async function requeueSeedanceEditRefusal(
+  client: SupabaseClient,
+  row: { id: string; model: string; options: unknown; seedance_draft_role?: string | null },
+  errMsg: string,
+): Promise<boolean> {
+  if (row.model !== 'seedance-2-5' || row.seedance_draft_role) return false
+  if (errMsg !== SEEDANCE_EDIT_REFUSAL_MESSAGE && !/identified your task as video editing/i.test(errMsg)) return false
+  const options = row.options && typeof row.options === 'object' ? row.options as Record<string, unknown> : {}
+  if (options.omni_reference_task_type === 'edit' || options[SEEDANCE_EDIT_RETRY_FLAG] === true) return false
+  const references = Array.isArray(options.references) ? options.references as Array<{ role?: unknown }> : []
+  if (references.filter(reference => reference.role === 'reference_video').length !== 1) return false
+
+  const { data: requeued } = await client
+    .from('ai_video_generations')
+    .update({
+      status: 'pending',
+      external_task_id: null,
+      error_message: null,
+      // Same shape the AI Videos edit sends (ENG-1155): length and ratio follow the clip.
+      options: { ...options, duration: -1, ratio: 'adaptive', omni_reference_task_type: 'edit', [SEEDANCE_EDIT_RETRY_FLAG]: true },
+    })
+    .eq('id', row.id)
+    .eq('status', 'processing')
+    .select('id')
+    .maybeSingle()
+  return Boolean(requeued)
 }

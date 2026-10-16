@@ -212,8 +212,8 @@ describe("VideoPreviewDialog states", () => {
       },
     });
 
-    expect(screen.getByText(/Generation timed out/)).toBeInTheDocument();
-    expect(screen.getByText(/shorter duration/)).toBeInTheDocument();
+    expect(screen.getByText(/There was a problem making your video/)).toBeInTheDocument();
+    expect(screen.getByText(/Please try again/)).toBeInTheDocument();
     expect(
       within(screen.getByTestId("video-preview-actions"))
         .getAllByRole("button")

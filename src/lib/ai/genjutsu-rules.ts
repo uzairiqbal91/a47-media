@@ -41,6 +41,14 @@ export function genjutsuImageBounds(tool: GenjutsuTool): { min: number; max: num
   return { min: 1, max: 8 }
 }
 
+/** Higgsfield fails clips over 30 seconds, so we refuse them before charging (ENG-1331). */
+export const GENJUTSU_CLIP_TOO_LONG_MESSAGE = 'Clips must be 4 to 30 seconds. Trim this clip to 30 seconds or less and upload it again.'
+
+/** Half a second of slack for how players and files round a 30-second clip. */
+export function genjutsuClipTooLong(sourceSeconds: number): boolean {
+  return Number.isFinite(sourceSeconds) && sourceSeconds > GENJUTSU_MAX_SOURCE_SECONDS + 0.5
+}
+
 /** Round the clip up to a whole second, cap at 30, and refuse anything under 4 seconds. */
 export function genjutsuBillableSeconds(sourceSeconds: number): number | null {
   if (!Number.isFinite(sourceSeconds) || sourceSeconds < GENJUTSU_MIN_SOURCE_SECONDS) return null
@@ -93,6 +101,9 @@ export function normalizeGenjutsuInput(
   const billedSeconds = genjutsuBillableSeconds(sourceDurationSec)
   if (billedSeconds == null) {
     return { ok: false, message: 'The clip must be at least 4 seconds.' }
+  }
+  if (genjutsuClipTooLong(sourceDurationSec)) {
+    return { ok: false, message: GENJUTSU_CLIP_TOO_LONG_MESSAGE }
   }
   const trimmed = prompt.trim()
   return {

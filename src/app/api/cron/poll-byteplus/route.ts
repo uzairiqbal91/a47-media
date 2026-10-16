@@ -17,6 +17,7 @@ import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
@@ -54,7 +55,7 @@ export async function GET(request: NextRequest) {
   const { data: rows } = hasProcessing
     ? await client
       .from('ai_video_generations')
-      .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id, options, billing_input_tier, billing_policy_version')
+      .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id, options, billing_input_tier, billing_policy_version, seedance_draft_role')
       .eq('provider', 'byteplus')
       .eq('status', 'processing')
       .not('external_task_id', 'is', null)
@@ -63,7 +64,7 @@ export async function GET(request: NextRequest) {
       .limit(25)
     : { data: [] }
 
-  let completed = 0, failed = 0, pending = 0
+  let completed = 0, failed = 0, pending = 0, requeued = 0
   for (const row of rows ?? []) {
     try {
       const apiKey = getKeyForAccount((row.account_index as number | null) ?? null)
@@ -83,6 +84,8 @@ export async function GET(request: NextRequest) {
         completed++
       } else if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Generation failed'
+        // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
+        if (await requeueSeedanceEditRefusal(client, row, errMsg)) { requeued++; continue }
         const { data: claimedFail } = await client.from('ai_video_generations')
           .update({ status: 'failed', error_message: errMsg })
           .eq('id', row.id).eq('status', 'processing')
@@ -140,10 +143,10 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  if (completed > 0 || failed > 0) {
+  if (completed > 0 || failed > 0 || requeued > 0) {
     drainPendingJobs(client).catch(e => console.error('[poll-byteplus] drain failed:', e))
   }
-  console.log('[poll-byteplus] done:', { polled: rows?.length ?? 0, completed, failed, pending, reconciled })
+  console.log('[poll-byteplus] done:', { polled: rows?.length ?? 0, completed, failed, pending, requeued, reconciled })
   return NextResponse.json({
     success: true,
     skipped_idle: false,

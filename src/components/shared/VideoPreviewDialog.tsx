@@ -643,7 +643,7 @@ export function VideoPreviewDialog({
   const duration = durationLabel(item);
   const references = videoReferences(item.videoOptions);
   const categorizedError = failed
-    ? categorizeVideoError(item.errorMessage, item.model ?? undefined)
+    ? categorizeVideoError(item.errorMessage)
     : null;
 
   const titleContent = editing ? (

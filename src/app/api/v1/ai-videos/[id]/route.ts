@@ -13,7 +13,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
-import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
+import { reconcileGenerationFailure, requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
@@ -337,6 +337,13 @@ export async function GET(
 
       if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Model generation failed'
+        // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
+        if (await requeueSeedanceEditRefusal(serviceClient, row, errMsg)) {
+          drainPendingJobs(serviceClient).catch(err =>
+            console.error('[ai-videos] Background drain failed:', err)
+          )
+          return NextResponse.json({ ...row, status: 'pending' })
+        }
         // Re-queue transient failures (e.g. InvalidParameter from a flaky reference
         // download) for a fresh submit; finalize + refund once exhausted.
         const outcome = await reconcileGenerationFailure(serviceClient, row, user.id, result.errorCode, errMsg)

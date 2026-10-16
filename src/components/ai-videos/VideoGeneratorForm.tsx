@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import { completeReferenceImageUpload, uploadVideoReferenceFile } from './VideoReferenceUploader'
@@ -25,7 +25,9 @@ import { ImageDropZone } from './video-form/ImageDropZone'
 import { GenjutsuStyleGrid } from './GenjutsuStyleGrid'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import {
+  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   genjutsuBillableSeconds,
+  genjutsuClipTooLong,
   genjutsuCreditCost,
   genjutsuImageBounds,
   genjutsuToolOf,
@@ -895,11 +897,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         toast.error('The clip must be at least 4 seconds.')
         return
       }
+      if (genjutsuClipTooLong(duration)) {
+        toast.error(GENJUTSU_CLIP_TOO_LONG_MESSAGE)
+        return
+      }
       const url = await uploadVideoViaSignedUrl(file)
       if (url) {
         setGenjutsuVideoUrl(url)
         setGenjutsuVideoDurationSec(duration)
-        if (duration > 30) toast.info('Clips longer than 30 seconds use the first 30.')
       }
     } catch {
       toast.error('Could not read the clip. Use an MP4 or MOV.')
@@ -1058,6 +1063,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
     if (isSubmitting || isImportingReference || (!isGenjutsu && promptLength === 0) || promptLength > maxPromptChars) return
     if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage || isUploadingGenjutsuVideo || isUploadingGenjutsuImages) return
+
+    if (usesReferenceZone && lastFrameWithoutFirst(s2References)) {
+      toast.error(SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE)
+      return
+    }
 
     // I2V requires an image
     if (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) {

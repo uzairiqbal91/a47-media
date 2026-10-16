@@ -13,6 +13,8 @@ import type { MediaLibraryItem } from '@/lib/media-library/types'
 import type { MediaStatusEntry } from '@/lib/media-library/load-status'
 import { LIVE_STATUS_STOP_MS, liveStatusDelayMs } from '@/lib/studio/generation-estimate'
 
+type LiveUpdate = MediaStatusEntry & { errorMessage?: string | null; creditsCharged?: number | null }
+
 export const LIBRARY_GENERATING = new Set(['pending', 'processing', 'downloading'])
 
 /** Items a live check can settle: AI Avatar, story narration, reel voiceover and audio studio rows have no route. */
@@ -26,13 +28,28 @@ function checkable(item: MediaLibraryItem, now: number): boolean {
 
 const STATUS_CHUNK = 50 // route refuses more than this; one oversized request would fail every image and voiceover
 
-async function checkVideo(item: MediaLibraryItem, signal: AbortSignal, signedOut: { current: boolean }): Promise<MediaStatusEntry | null> {
+async function checkVideo(item: MediaLibraryItem, signal: AbortSignal, signedOut: { current: boolean }): Promise<LiveUpdate | null> {
   const response = await fetch(`/api/v1/ai-videos/${encodeURIComponent(item.id)}`, { signal })
   if (response.status === 401) { signedOut.current = true; return null }
   if (!response.ok) return null
-  const row = await response.json() as { status?: string; video_url?: string | null; duration_sec?: number | null; credits_refunded?: boolean }
+  const row = await response.json() as {
+    status?: string
+    video_url?: string | null
+    duration_sec?: number | null
+    credits_refunded?: boolean
+    error_message?: string | null
+    credit_cost?: number | null
+  }
   if (typeof row.status !== 'string') return null
-  return { key: item.key, status: row.status, mediaUrl: row.video_url ?? null, durationSeconds: row.duration_sec ?? null, refunded: row.credits_refunded === true }
+  return {
+    key: item.key,
+    status: row.status,
+    mediaUrl: row.video_url ?? null,
+    durationSeconds: row.duration_sec ?? null,
+    refunded: row.credits_refunded === true,
+    errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
+    creditsCharged: typeof row.credit_cost === 'number' ? row.credit_cost : null,
+  }
 }
 
 async function checkOthers(items: MediaLibraryItem[], signal: AbortSignal, signedOut: { current: boolean }): Promise<MediaStatusEntry[]> {
@@ -83,7 +100,7 @@ export function useLibraryLiveStatus(items: MediaLibraryItem[], setItems: Dispat
           checkOthers(live.filter(item => item.type !== 'video'), controller.signal, signedOut).catch(() => []),
         ])
         if (controller.signal.aborted || signedOut.current) return
-        const updates = new Map(results.flat().filter((entry): entry is MediaStatusEntry => Boolean(entry)).map(entry => [entry.key, entry]))
+        const updates = new Map(results.flat().filter((entry): entry is LiveUpdate => Boolean(entry)).map(entry => [entry.key, entry]))
         if (updates.size === 0) return
         const failed = itemsRef.current.filter(item => updates.get(item.key)?.status === 'failed')
         setItems(current => current.flatMap(item => {
@@ -92,7 +109,16 @@ export function useLibraryLiveStatus(items: MediaLibraryItem[], setItems: Dispat
           if (update.status === 'failed') return []
           return [{ ...item, status: update.status, mediaUrl: update.mediaUrl ?? item.mediaUrl, durationSeconds: update.durationSeconds ?? item.durationSeconds, refunded: update.refunded }]
         }))
-        for (const item of failed) onFailedRef.current?.({ ...item, status: 'failed', refunded: updates.get(item.key)!.refunded })
+        for (const item of failed) {
+          const update = updates.get(item.key)!
+          onFailedRef.current?.({
+            ...item,
+            status: 'failed',
+            refunded: update.refunded,
+            errorMessage: update.errorMessage ?? item.errorMessage,
+            creditsCharged: update.creditsCharged ?? item.creditsCharged,
+          })
+        }
       } finally {
         running = false
         if (!controller.signal.aborted && !signedOut.current) schedule()

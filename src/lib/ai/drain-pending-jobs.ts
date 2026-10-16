@@ -25,6 +25,7 @@ import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submit
 import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
+import { reportBrokenVideoAccount } from '@/lib/ops/report-provider-quota'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { existingPortraitAccount, portraitAssetIds, prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
@@ -568,6 +569,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           console.log(`[drain] moderation fallback re-routed job ${row.id} (was ${row.model})`)
           continue
         }
+        await reportBrokenVideoAccount(client, message)
         await client
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })
@@ -925,6 +927,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           continue
         }
 
+        await reportBrokenVideoAccount(client, message)
         const errMsg = failureClass === 'moderation'
           ? contentBlockedMessage(row.model, message)
           : `Queue submission failed: ${message.slice(0, 200)}`

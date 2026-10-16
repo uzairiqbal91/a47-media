@@ -83,8 +83,8 @@ describe('AiVideoStudio results controls', () => {
     render(<AiVideoStudio initialVideos={[processing]} initialTotalCount={1} maxConcurrent={2} />)
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Open video: A cat crosses the room' })).not.toBeInTheDocument())
-    expect(toast.error).toHaveBeenCalledWith('Generated audio was rejected', {
-      description: 'The provider flagged the generated audio for possible copyright restrictions. Try again with audio disabled. Your $0.05 of usage was returned.',
+    expect(toast.error).toHaveBeenCalledWith('The video\'s sound was blocked for copyright', {
+      description: 'The provider thought the generated sound might copy existing music. Turn sound off and try again. Your $0.05 of usage was returned.',
     })
   })
 

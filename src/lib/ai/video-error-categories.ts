@@ -1,107 +1,117 @@
-/** Maps raw error_message strings to user-friendly labels + actionable suggestions */
-
-import { AI_VIDEO_MODELS, isValidModelId } from '@/lib/ai/ai-video-models'
+/**
+ * Maps a stored AI video error_message to what the user sees (ENG-1331).
+ * Rows are checked in order. Anything on our side, or where the provider gave no reason,
+ * falls through to the plain "there was a problem" message, which never names a provider.
+ */
 
 export interface VideoError {
   label: string
   suggestion: string
 }
 
-const ERROR_PATTERNS: Array<{ patterns: string[]; label: string; suggestion: string }> = [
+interface ErrorRule extends VideoError {
+  match: RegExp
+}
+
+const RULES: ErrorRule[] = [
+  // User can fix it
   {
-    patterns: ['output audio may be related to copyright restrictions', 'audio copyright'],
-    label: 'Generated audio was rejected',
-    suggestion: 'The provider flagged the generated audio for possible copyright restrictions. Try again with audio disabled.',
-  },
-  // Face rejection — MUST be before content policy (face errors contain 'sensitive')
-  {
-    patterns: ['sensitivecontent', 'sensitive content detected', 'privacyinformation', 'real person face', 'face detected'],
-    label: 'Real faces not supported',
-    suggestion: 'This model does not allow real human faces in reference uploads. Use illustrated, cartoon, or non-photorealistic images instead.',
-  },
-  {
-    patterns: ['copyright', 'copyrighted', 'brand', 'trademark', 'ip infringement'],
-    label: 'Copyrighted character or brand detected',
-    suggestion: 'Remove copyrighted character names, celebrity names, brand names, or logos, then describe the original look you want instead.',
+    match: /did not accept that virtual portrait/,
+    label: 'This face photo wasn\'t accepted',
+    suggestion: 'BytePlus couldn\'t turn this photo into a usable face. Try a clearer, front-facing photo of one person.',
   },
   {
-    patterns: ['content policy', 'moderation', 'safety', 'prohibited', 'nsfw', 'violat', 'datainspectionfailed'],
-    label: 'Content policy violation',
-    suggestion: 'Your prompt or reference image was flagged. Remove any violence, nudity, or copyrighted characters and try again.',
+    match: /privacyinformation|inputimagesensitivecontentdetected|may contain real person|real person faces detected/,
+    label: 'Seedance: real person detected',
+    suggestion: 'The request failed because the input image may contain real person.',
   },
   {
-    patterns: ['timed out', 'timeout', 'timed_out'],
-    label: 'Generation timed out',
-    suggestion: 'Generation took too long. Try a shorter duration (5s), simpler scene, or switch to a different model.',
+    match: /real people's names or likenesses/,
+    label: 'Generation failed',
+    suggestion: 'Try again with a different prompt or model.',
   },
   {
-    patterns: ['account balance not enough', 'code 1102', 'pack exhausted'],
-    label: 'Model unavailable',
-    suggestion: 'This Kling route is out of provider quota. Try again shortly, or switch to a different model.',
+    match: /pixel count|resolution not supported/,
+    label: 'Your video\'s resolution isn\'t supported',
+    suggestion: 'Reference videos must be between 480p and 720p. Resize the video and upload it again.',
   },
   {
-    patterns: ['rate limit', '429', 'too many', 'throttl'],
-    label: 'Service busy',
-    suggestion: 'Too many requests right now. Wait a minute and try again, or switch to a different model.',
+    match: /timeout occurred while processing video/,
+    label: 'Your reference video took too long to load',
+    suggestion: 'The provider couldn\'t download your video in time. Upload a smaller or shorter file and try again.',
   },
   {
-    patterns: ['expired'],
-    label: 'Job expired',
-    suggestion: 'This job expired before completing. Try again — if it keeps happening, try a shorter duration.',
+    match: /upper body/,
+    label: 'No full upper body in the video',
+    suggestion: 'Motion Control needs the person\'s head, shoulders and arms clearly in frame. Use a clip where the upper body is visible.',
   },
   {
-    patterns: ['model', 'unsupported', 'no longer supported'],
-    label: 'Model unavailable',
-    suggestion: 'This model is currently unavailable. Switch to Wan 2.7 T2V or another available model.',
+    match: /aspect ratio of the image/,
+    label: 'This picture is too wide or too tall',
+    suggestion: 'Use a picture that\'s no more than 2.5 times wider than it is tall, or 2.5 times taller than it is wide.',
   },
   {
-    patterns: ['pixel count', 'resolution not supported'],
-    label: 'Invalid resolution',
-    suggestion: 'Reference video resolution must be 480p–720p. Resize your video and try again.',
+    match: /clips must be 4 to 30 seconds/,
+    label: 'Clips must be 4 to 30 seconds',
+    suggestion: 'This clip is too long. Trim it to 30 seconds or less and upload it again.',
   },
   {
-    patterns: ['resource download failed', 'download failed', 'video url'],
-    label: 'Reference file expired',
-    suggestion: 'A reference file couldn\'t be downloaded (URL may have expired). Re-upload your reference and try again.',
+    match: /last frame image content cannot be mixed|end picture needs a start picture/,
+    label: 'An end picture needs a start picture',
+    suggestion: 'Add a start picture, or remove the end picture.',
   },
   {
-    patterns: ['too large', '413', 'payload too large', 'file size'],
+    match: /payload too large|file too large|file size/,
     label: 'File too large',
     suggestion: 'Your uploaded file exceeds the size limit. Compress or resize it and try again.',
   },
+  // Blocked by provider rules
   {
-    patterns: ['invalid', 'ssrf'],
-    label: 'Invalid input',
-    suggestion: 'One of your inputs was rejected. Check your reference files and prompt, then try again.',
+    match: /output audio may be related to copyright/,
+    label: 'The video\'s sound was blocked for copyright',
+    suggestion: 'The provider thought the generated sound might copy existing music. Turn sound off and try again.',
   },
   {
-    patterns: ['submit', 'failed to submit'],
-    label: 'Submission failed',
-    suggestion: 'Failed to submit to the AI provider. Check your prompt and try again.',
+    match: /copyright|trademark|ip infringement/,
+    label: 'Blocked for possible copyright',
+    suggestion: 'Remove names of characters, celebrities, brands or logos, and describe the look you want in your own words.',
+  },
+  {
+    match: /output video may contain sensitive information/,
+    label: 'The finished video was blocked',
+    suggestion: 'The provider flagged the result as possibly sensitive. Change the prompt or reference pictures and try again.',
+  },
+  {
+    match: /content policy|moderation|prohibited content|safety violation|risk control|nsfw|datainspectionfailed/,
+    label: 'Blocked by the provider\'s content rules',
+    suggestion: 'Your prompt or picture was flagged. Remove nudity, sexual content or violence and try again.',
+  },
+  // Our account or model is broken
+  {
+    match: /modelnotopen|not activated the model|code 1102|account balance not enough|pack exhausted/,
+    label: 'There was an issue with this model',
+    suggestion: 'Please try again, or pick another model for now.',
+  },
+  {
+    match: /rate limit|too many requests|throttl|\bhttp 429\b/,
+    label: 'Service busy',
+    suggestion: 'Too many requests right now. Wait a minute and try again, or switch to a different model.',
   },
 ]
 
-const DEFAULT_ERROR: VideoError = {
-  label: 'Generation failed',
-  suggestion: 'Try again with a different prompt or model.',
+const PROBLEM: VideoError = {
+  label: 'There was a problem making your video',
+  suggestion: 'Please try again.',
 }
 
-export function categorizeVideoError(errorMessage: string | null | undefined, model?: string): VideoError {
-  if (!errorMessage) return DEFAULT_ERROR
+/** Provider request IDs are long numbers; "429" or "413" inside one must not match a rule. */
+function withoutRequestIds(message: string): string {
+  return message.replace(/request id:?\s*[0-9a-z-]+/gi, '')
+}
 
-  const lower = errorMessage.toLowerCase()
-  for (const { patterns, label, suggestion } of ERROR_PATTERNS) {
-    if (patterns.some(p => lower.includes(p))) {
-      if (label === 'Real faces not supported') {
-        const modelLabel = model && isValidModelId(model) ? AI_VIDEO_MODELS[model].label : 'This model'
-        return {
-          label,
-          suggestion: `${modelLabel} does not allow real human faces in reference uploads. Use illustrated, cartoon, or non-photorealistic images instead.`,
-        }
-      }
-      return { label, suggestion }
-    }
-  }
-
-  return DEFAULT_ERROR
+export function categorizeVideoError(errorMessage: string | null | undefined): VideoError {
+  if (!errorMessage) return PROBLEM
+  const text = withoutRequestIds(errorMessage).toLowerCase()
+  const rule = RULES.find(r => r.match.test(text))
+  return rule ? { label: rule.label, suggestion: rule.suggestion } : PROBLEM
 }
