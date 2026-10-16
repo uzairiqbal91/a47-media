@@ -14,7 +14,8 @@ import { PieceSources } from './PieceSources'
 import { SlideshowButton } from './SlideshowButton'
 import { VideoCarouselButton } from './VideoCarouselButton'
 import { StyledVideoReview } from './StyledVideoReview'
-import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
+import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
+import { isMadeVideoKind, isStyledVideoContent, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import { PieceBrandClaims } from './PieceBrandClaims'
 import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
@@ -549,7 +550,12 @@ export function ContentDetailPanel({
    * spinner or an error banner replacing a readable piece because one background poll failed is
    * worse than showing the slightly older copy until the next tick.
    */
-  const detailRenderState = detail ? readDetailRenderState(detail) : null
+  // ENG-1349 — a made video with no slides of its own (a styled video, a reel, a slideshow) has no
+  // render variants, so it is never "rendering": polling it re-signed its videos every 5 s and
+  // none of them could play. A video carousel still waits for its slides.
+  const kind = (detail?.content as { kind?: unknown } | null | undefined)?.kind
+  const rendersSlides = !isMadeVideoKind(kind) || isVideoCarouselContent(detail?.content)
+  const detailRenderState = detail && rendersSlides ? readDetailRenderState(detail) : null
   const detailIsRendering = detailRenderState?.state === 'rendering'
   // ENG-859 — an article's cover and in-body pictures land after it is shown. Same poll, same bound:
   // it runs only while the row says they are coming, and the cron sweep guarantees that ends.
@@ -1175,13 +1181,16 @@ function VideoDetail({
       {/* Context ABOVE the video (the Glassdoor shape, not a Reels feed): a reviewer should know
           what they are about to watch before it starts, and the caption is what the piece claims. */}
       {detail.summary && <p className="text-[13px] leading-relaxed text-foreground/80">{detail.summary}</p>}
-      <video
-        src={detail.videoUrl ?? undefined}
-        controls
-        playsInline
-        onPlay={() => setPlayed(true)}
-        className="w-full rounded-xl border border-black/10"
-      />
+      {/* ENG-1349 — a refetch re-signs the link; the player keeps the one it started with. */}
+      {detail.videoUrl && (
+        <ShowcaseStableVideo
+          src={detail.videoUrl}
+          preload="auto"
+          playsInline
+          onPlay={() => setPlayed(true)}
+          className="w-full rounded-xl border border-black/10"
+        />
+      )}
       {/* ENG-1178 — a slideshow keeps its carousel's sources; shown here like a carousel's. */}
       {(detail.sources ?? []).length > 0 && <PieceSources sources={detail.sources ?? []} />}
     </div>

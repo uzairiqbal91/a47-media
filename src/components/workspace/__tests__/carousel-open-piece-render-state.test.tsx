@@ -97,3 +97,37 @@ describe('the open piece answers from the run before any variant exists', () => 
     expect(screen.queryByText(/The images were not rendered/)).not.toBeInTheDocument()
   })
 })
+
+describe('ENG-1349 — a made video is never polled as a rendering carousel', () => {
+  function detailCalls() {
+    return vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/detail')).length
+  }
+
+  it('a styled video in its first minutes asks for its detail once, not every 5 s', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      mountWith(detailPayload({
+        formatName: 'Video', formatCategory: 'video', carouselCopy: null,
+        content: { kind: 'styled_video', format: 'carousel', plan_status: 'made', pages: [] },
+        renderRun: { inFlight: true, rowAgeMs: 60_000 },
+      }))
+      await waitFor(() => expect(detailCalls()).toBe(1))
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(detailCalls()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a carousel whose slides are still drawing keeps asking', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      mountWith(detailPayload({ renderRun: { inFlight: true, rowAgeMs: 60_000 } }))
+      await waitFor(() => expect(detailCalls()).toBe(1))
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(detailCalls()).toBeGreaterThan(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
