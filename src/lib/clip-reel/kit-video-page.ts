@@ -10,8 +10,8 @@
  */
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { SpokenWord } from './reel-subtitles'
-import { composeKitVideo, cropForBox, framingForBox, type KitClipSegment } from './compose-kit-page'
-import { renderKitPage, type KitPageText, type RenderKitPageResult } from './render-kit-page'
+import { composeKitVideo, cropForBox, framingForBox, textBandsOnCanvas, type KitClipSegment } from './compose-kit-page'
+import { renderKitPage, scrimDarknessAt, type KitPageText, type PixelBox, type RenderKitPageResult } from './render-kit-page'
 import { VIDEO_CANVAS, fullFrameKitPage, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
 
 /** A clip on disk, the part of it the page shows, and where it is clean (source pixels). */
@@ -33,6 +33,11 @@ export interface KitVideoClip {
   hasAudio: boolean
   /** ENG-1294 — the clip shows its own subtitles: ours are never drawn over it. */
   ownSubtitles?: boolean
+  /**
+   * ENG-1337 — the rows (source pixels) those subtitles sit on: absent when not known (they may be
+   * anywhere in the clean area), empty when a crop took them all off.
+   */
+  ownSubtitleRows?: Array<{ top: number; bottom: number }>
   /** Rows (source pixels) where the clip shows its own words — a name banner, a lower third: our subtitles stay off them. */
   textBands?: Array<{ top: number; bottom: number }>
 }
@@ -64,10 +69,71 @@ export interface KitVideoPageParams {
   label?: string
 }
 
+/** How dark a page's fade may be over a clip's own subtitles and leave them readable (white stays ≥ 70% bright). */
+export const OWN_WORDS_MAX_DARKNESS = 0.3
+/** Below this share of the box, the clear part is too thin to hold the picture: the whole box is used. */
+const MIN_CLEAR_SHARE = 0.25
+
+/** Row `y` of the canvas (read at its middle) leaves white words readable over the box. PURE. */
+function rowReadable(page: KitPage, format: VideoFormat, y: number, mediaBox: PixelBox): boolean {
+  return scrimDarknessAt(page, format, y + 0.5, mediaBox) <= OWN_WORDS_MAX_DARKNESS
+}
+
+/**
+ * ENG-1337 — the tallest run of the video box's rows the page's scrims leave readable (darkness at
+ * most `OWN_WORDS_MAX_DARKNESS`), in canvas pixels on even rows. The whole box when nothing covers it,
+ * or when what is left is a sliver. PURE.
+ */
+export function clearPartOfMedia(page: KitPage, format: VideoFormat, mediaBox: PixelBox): PixelBox {
+  let best = { top: 0, rows: 0 }
+  let run = { top: mediaBox.y, rows: 0 }
+  const end = mediaBox.y + mediaBox.height
+  for (let y = mediaBox.y; y < end; y++) {
+    if (rowReadable(page, format, y, mediaBox)) {
+      if (!run.rows) run = { top: y, rows: 0 }
+      run.rows += 1
+      if (run.rows > best.rows) best = { ...run }
+    } else {
+      run = { top: y, rows: 0 }
+    }
+  }
+  if (best.rows >= mediaBox.height || best.rows < mediaBox.height * MIN_CLEAR_SHARE) return mediaBox
+  const top = Math.ceil(best.top / 2) * 2
+  const height = Math.floor((best.top + best.rows - top) / 2) * 2
+  return { x: mediaBox.x, y: top, width: mediaBox.width, height }
+}
+
+/**
+ * ENG-1337 — how a clip goes into the page. A clip's own subtitles are its subtitles here (ours stay
+ * off, ENG-1294), so they must be readable: under a cover's dark fade they showed dark grey on black
+ * (production, 16 Oct, "Meet VideoClaw"). When they would land under the fade (their rows, or the whole
+ * clean area when the rows are not known), the picture goes in the part of the box the fade leaves
+ * clear, over a blurred copy that runs on under the fade. Otherwise the clip is framed as before. PURE.
+ */
+export function ownWordsFraming(clip: KitVideoClip, page: KitPage, format: VideoFormat, mediaBox: PixelBox, clear: PixelBox): Pick<KitClipSegment, 'crop' | 'fit' | 'patches' | 'inner'> {
+  const plain = framingForBox(clip, mediaBox)
+  if (!clip.ownSubtitles || clear === mediaBox) return plain
+  // Known rows (none left: a crop took them off) or, not known, anywhere in the clean area.
+  const rows = clip.ownSubtitleRows ?? [{ top: clip.clean.y, bottom: clip.clean.y + clip.clean.height }]
+  const onCanvas = textBandsOnCanvas({ ...plain, textBands: rows }, mediaBox)
+  const hidden = onCanvas.some((band) => {
+    for (let y = Math.floor(band.top); y < band.bottom; y++) if (!rowReadable(page, format, y, mediaBox)) return true
+    return false
+  })
+  if (!hidden) return plain
+  // What matters must stay in view, their subtitles included (rows not known: the whole clean area).
+  const c = clip.ownSubtitleRows && clip.content ? clip.content : clip.clean
+  const top = Math.min(c.y, ...rows.map((r) => r.top))
+  const bottom = Math.max(c.y + c.height, ...rows.map((r) => r.bottom))
+  const content = { x: c.x, y: Math.max(clip.clean.y, top), width: c.width, height: Math.min(clip.clean.y + clip.clean.height, bottom) - Math.max(clip.clean.y, top) }
+  return { ...framingForBox({ ...clip, content }, clear), inner: { x: 0, y: clear.y - mediaBox.y, width: clear.width, height: clear.height } }
+}
+
 /** Draw, fill and compose one video page. Returns its length and the drawing's warnings. */
 export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ seconds: number; warnings: string[]; drawn: RenderKitPageResult }> {
+  const page = params.still ? params.page : fullFrameKitPage(params.page)
   const drawn = await renderKitPage({
-    page: params.still ? params.page : fullFrameKitPage(params.page),
+    page,
     format: params.format,
     colours: params.colours,
     text: params.text,
@@ -76,11 +142,14 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
   })
   if (!drawn.mediaBox) throw new Error(`the style's ${params.label ?? 'page'} has no video box`)
   if (!params.clips.length) throw new Error(`${params.label ?? 'the page'} has no clip to show`)
+  const mediaBox = drawn.mediaBox
+  const clear = params.clips.some((clip) => clip.ownSubtitles) ? clearPartOfMedia(page, params.format, mediaBox) : mediaBox
   const segments: KitClipSegment[] = []
   const words: SpokenWord[] = []
   let offset = 0
   for (const [i, clip] of params.clips.entries()) {
-    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framingForBox(clip, drawn.mediaBox), hasAudio: clip.hasAudio, ...(clip.textBands?.length ? { textBands: clip.textBands } : {}) })
+    const framing = ownWordsFraming(clip, page, params.format, mediaBox, clear)
+    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framing, hasAudio: clip.hasAudio, ...(clip.textBands?.length ? { textBands: clip.textBands } : {}) })
     const heard = params.subtitles && !clip.ownSubtitles ? await params.subtitles.wordsFor(clip, i) : null
     // No speech, or none heard in time: this clip simply has no subtitles.
     if (heard) words.push(...heard.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))

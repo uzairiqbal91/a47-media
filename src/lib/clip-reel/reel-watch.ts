@@ -88,6 +88,20 @@ export function hasOwnSubtitles(analysis: { subtitles?: TimedBand[] | null } | n
   return (analysis?.subtitles ?? []).some((band) => showsIn(band, window))
 }
 
+/**
+ * ENG-1337 — the rows of the frame (fractions of its height) where those subtitles sit inside the
+ * window: null when any of them has no rows (they may be anywhere); empty when every one was cropped
+ * off. More than four become the one band holding them all. PURE.
+ */
+export function ownSubtitleRows(analysis: { subtitles?: Array<TimedBand & { top?: number | null; bottom?: number | null }> | null } | null | undefined, window: { startSeconds: number; endSeconds: number }): Array<{ top: number; bottom: number }> | null {
+  const showing = (analysis?.subtitles ?? []).filter((band) => showsIn(band, window))
+  if (showing.some((band) => typeof band.top !== 'number' || typeof band.bottom !== 'number')) return null
+  const rows = showing
+    .map((band) => ({ top: Math.max(0, Math.min(1, band.top!)), bottom: Math.max(0, Math.min(1, band.bottom!)) }))
+    .filter((band) => band.bottom > band.top)
+  return rows.length > 4 ? [{ top: Math.min(...rows.map((r) => r.top)), bottom: Math.max(...rows.map((r) => r.bottom)) }] : rows
+}
+
 const text = (max: number) => z.string().catch('').transform((s) => s.trim().slice(0, max)).default('')
 
 /**

@@ -69,6 +69,12 @@ export interface KitClipSegment {
   patches?: SourceRect[]
   /** Rows (source pixels) where the clip shows its own words: our subtitles stay off them (Andre, 15 Oct). */
   textBands?: Array<{ top: number; bottom: number }>
+  /**
+   * ENG-1337 — the part of the box (box pixels, from its top left) the picture goes in, the rest a
+   * blurred copy of it: a clip showing its own subtitles is kept clear of the page's dark fade.
+   * Absent: the whole box.
+   */
+  inner?: PixelBox
 }
 
 /** How much of what matters a crop may lose at an edge before the whole picture is shown instead. */
@@ -113,7 +119,7 @@ export function framingForBox(
  * One clip's picture filter, from its input to `[v<i>]`: blurred patches, then the crop, then either
  * filling the box or fitted over a blurred copy of itself. PURE.
  */
-export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches'>, i: number, box: { width: number; height: number }): string[] {
+export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches' | 'inner'>, i: number, box: { width: number; height: number }): string[] {
   const steps: string[] = []
   let from = `[${i}:v]`
   for (const [k, p] of (s.patches ?? []).entries()) {
@@ -126,13 +132,14 @@ export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'pat
   }
   const c = s.crop
   const tail = `setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
-  if (s.fit !== 'blur') {
+  if (s.fit !== 'blur' && !s.inner) {
     steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
     return steps
   }
-  // The ground: the same picture filling the box, blurred and dimmed a little, then the picture whole on top.
+  // The ground: the same picture filling the box, blurred and dimmed a little, then the picture whole on
+  // top (in its part of the box, filling it when the crop has that part's shape).
   steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},setsar=1[s${i}c]`)
-  steps.push(...blurGroundSteps(`[s${i}c]`, box.width, box.height, `s${i}`, `[s${i}o]`))
+  steps.push(...blurGroundSteps(`[s${i}c]`, box.width, box.height, `s${i}`, `[s${i}o]`, s.inner ? { ...s.inner, fill: s.fit !== 'blur' } : undefined))
   steps.push(`[s${i}o]${tail}`)
   return steps
 }
@@ -227,12 +234,16 @@ export function kitSubtitleRecipe(subs: VideoKit['subtitles']): ReelStyleRecipe[
  * Where a clip's own words (a name banner, a lower third) land on the canvas: through its crop, filling
  * the box or fitted in its middle on the blurred copy. PURE.
  */
-export function textBandsOnCanvas(s: Pick<KitClipSegment, 'crop' | 'fit' | 'textBands'>, mediaBox: PixelBox): Array<{ top: number; bottom: number }> {
+export function textBandsOnCanvas(s: Pick<KitClipSegment, 'crop' | 'fit' | 'textBands' | 'inner'>, mediaBox: PixelBox): Array<{ top: number; bottom: number }> {
   const c = s.crop
-  const scale = s.fit === 'blur' ? Math.min(mediaBox.width / c.width, mediaBox.height / c.height) : mediaBox.height / c.height
-  const top = mediaBox.y + (s.fit === 'blur' ? (mediaBox.height - c.height * scale) / 2 : 0)
+  // The picture's own part of the box (ENG-1337), on the canvas.
+  const area = s.inner ? { y: mediaBox.y + s.inner.y, width: s.inner.width, height: s.inner.height } : mediaBox
+  const scale = s.fit === 'blur' ? Math.min(area.width / c.width, area.height / c.height) : area.height / c.height
+  const top = area.y + (s.fit === 'blur' ? (area.height - c.height * scale) / 2 : 0)
+  // Only what the picture shows: a row the crop left out is nowhere on the page.
+  const bottom = top + c.height * scale
   return (s.textBands ?? [])
-    .map((b) => ({ top: Math.max(mediaBox.y, top + (b.top - c.y) * scale), bottom: Math.min(mediaBox.y + mediaBox.height, top + (b.bottom - c.y) * scale) }))
+    .map((b) => ({ top: Math.max(top, top + (b.top - c.y) * scale), bottom: Math.min(bottom, top + (b.bottom - c.y) * scale) }))
     .filter((b) => b.bottom > b.top)
 }
 

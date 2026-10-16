@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 const m = vi.hoisted(() => ({ compose: vi.fn(), render: vi.fn() }))
-vi.mock('../render-kit-page', () => ({ renderKitPage: m.render }))
+vi.mock('../render-kit-page', async (orig) => ({ ...(await orig<typeof import('../render-kit-page')>()), renderKitPage: m.render }))
 vi.mock('../compose-kit-page', async (orig) => ({ ...(await orig<typeof import('../compose-kit-page')>()), composeKitVideo: m.compose }))
 
 import { renderKitVideoPage } from '../kit-video-page'

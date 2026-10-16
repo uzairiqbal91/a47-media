@@ -117,6 +117,36 @@ export function kitHolesSvg(page: KitPage, format: VideoFormat): string | null {
   return holes.length ? `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${holes.join('')}</svg>` : null
 }
 
+/** A scrim's fade: clear at its light edge, 85% of its opacity just past the middle, full at its dark edge. */
+const SCRIM_MID_STOP = 0.55
+const SCRIM_MID_SHARE = 0.85
+
+/** How dark one scrim is a share `t` of the way from its light edge to its dark edge. PURE. */
+function scrimOpacityAt(opacity: number, t: number): number {
+  if (t <= 0) return 0
+  if (t >= 1) return opacity
+  return t < SCRIM_MID_STOP
+    ? (t / SCRIM_MID_STOP) * opacity * SCRIM_MID_SHARE
+    : opacity * (SCRIM_MID_SHARE + ((t - SCRIM_MID_STOP) / (1 - SCRIM_MID_STOP)) * (1 - SCRIM_MID_SHARE))
+}
+
+/**
+ * ENG-1337 — how much the page's scrims cover row `y` of the canvas over `span` (0 = untouched,
+ * 1 = hidden). Only scrims across at least half of the span count: a narrow card does not hide a row. PURE.
+ */
+export function scrimDarknessAt(page: KitPage, format: VideoFormat, y: number, span: { x: number; width: number }): number {
+  const { width: W, height: H } = VIDEO_CANVAS[format]
+  let through = 1
+  for (const scrim of page.scrims) {
+    const b = pixelBox(scrim.box, W, H)
+    const overlap = Math.min(b.x + b.width, span.x + span.width) - Math.max(b.x, span.x)
+    if (b.height <= 0 || overlap < span.width / 2 || y < b.y || y >= b.y + b.height) continue
+    const t = scrim.toward === 'bottom' ? (y - b.y) / b.height : (b.y + b.height - y) / b.height
+    through *= 1 - scrimOpacityAt(scrim.opacity, t)
+  }
+  return 1 - through
+}
+
 /** What is drawn over the footage: scrims, borders, rules and the logo's backing. PURE. */
 export function kitOverlaySvg(page: KitPage, format: VideoFormat, colours: KitBrandColours): string {
   const { width: W, height: H } = VIDEO_CANVAS[format]
@@ -126,7 +156,7 @@ export function kitOverlaySvg(page: KitPage, format: VideoFormat, colours: KitBr
     const b = pixelBox(scrim.box, W, H)
     const [from, to] = scrim.toward === 'bottom' ? ['0', '1'] : ['1', '0']
     const c = hexOf(scrim.colour, colours)
-    defs.push(`<linearGradient id="s${i}" x1="0" y1="${from}" x2="0" y2="${to}"><stop offset="0" stop-color="${c}" stop-opacity="0"/><stop offset="0.55" stop-color="${c}" stop-opacity="${(scrim.opacity * 0.85).toFixed(3)}"/><stop offset="1" stop-color="${c}" stop-opacity="${scrim.opacity}"/></linearGradient>`)
+    defs.push(`<linearGradient id="s${i}" x1="0" y1="${from}" x2="0" y2="${to}"><stop offset="0" stop-color="${c}" stop-opacity="0"/><stop offset="${SCRIM_MID_STOP}" stop-color="${c}" stop-opacity="${(scrim.opacity * SCRIM_MID_SHARE).toFixed(3)}"/><stop offset="1" stop-color="${c}" stop-opacity="${scrim.opacity}"/></linearGradient>`)
     parts.push(`<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="url(#s${i})"/>`)
   })
   for (const m of [page.media, page.still]) {

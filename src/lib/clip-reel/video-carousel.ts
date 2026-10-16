@@ -42,7 +42,7 @@ import { PIECE_CENTS } from '@/lib/usage/prices'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningVideoKitsEnabled } from './morning-kit'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
-import { hasOwnSubtitles, type ClutterItem, type TimedBand } from './reel-watch'
+import { hasOwnSubtitles, ownSubtitleRows, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -410,11 +410,14 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       // ENG-1317 (Andre, 14 Oct) — the story sets a slide's length, not the style: the watched window
       // (its edges on clean breaks), up to Instagram's 60 s per slide.
       const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)
-      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: TimedBand[] }
+      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>> }
       let words: SpokenWord[] | null = null
       // ENG-1294 — a clip with its own subtitles keeps them; ours only come on for clips with none.
       // On the watch's timeline: a cropped copy starts at 0, the watch's times do not.
-      const ownSubtitles = hasOwnSubtitles(watched, { startSeconds: Number(candidate.window_start), endSeconds: Number(candidate.window_start) + seconds })
+      const watchedWindow = { startSeconds: Number(candidate.window_start), endSeconds: Number(candidate.window_start) + seconds }
+      const ownSubtitles = hasOwnSubtitles(watched, watchedWindow)
+      // ENG-1337 — where they sit (fractions of the frame; null: not known), kept clear of the cover's fade.
+      const ownRows = ownSubtitles ? ownSubtitleRows(watched, watchedWindow) : null
       if (kit.kit.subtitles.show && !ownSubtitles && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
         const heard = await transcribeReelWindow(service, {
           clipPath,
@@ -449,6 +452,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
             startSeconds: start,
             endSeconds: start + seconds,
             hasAudio: probed.hasAudio !== false,
+            // ENG-1337 — its own subtitles are kept clear of the cover's dark fade.
+            ...(ownSubtitles ? { ownSubtitles: true, ...(ownRows ? { ownSubtitleRows: ownRows.map((r) => ({ top: r.top * probed.height!, bottom: r.bottom * probed.height! })) } : {}) } : {}),
             // The watch's bands showing inside the window are cropped around.
             ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear),
           }],

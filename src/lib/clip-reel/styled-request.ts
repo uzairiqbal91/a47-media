@@ -70,6 +70,8 @@ export const styledClipSchema = z.object({
   sensitive: z.boolean().default(false),
   /** ENG-1294 — the clip shows its own subtitles in its window: ours are switched off for it. */
   ownSubtitles: z.boolean().optional(),
+  /** ENG-1337 — where those subtitles sit (fractions of the height), when the watch said: kept clear of a page's dark fade. */
+  ownSubtitleRows: z.array(z.object({ top: fraction, bottom: fraction })).max(4).optional(),
   /** A company's own promo the operator pasted: used, but a person checks it (Andre, 14 Oct). */
   promo: z.boolean().optional(),
   /** ENG-1294 — a pasted clip shows its own graphics, kept: a person checks it (Andre, 14 Oct). */
@@ -224,7 +226,7 @@ export const styledRequestSchema = z.object({
     /** The whole video, watched and kept: every slide's clip is this file with its own window. */
     base: styledClipSchema.optional(),
     /** Where and when the video shows its own subtitles (ours are left off those slides). */
-    subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable() })).default([]),
+    subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable(), top: z.number().optional(), bottom: z.number().optional() })).default([]),
     /** The video's length in seconds. */
     seconds: z.number().optional(),
     /** ENG-1326 — a particular video to FIND (no link): searched for in the plan step; `url` is empty until found. */
