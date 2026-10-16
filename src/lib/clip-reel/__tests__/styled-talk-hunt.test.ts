@@ -224,6 +224,16 @@ describe('ENG-1333 R4 — every slide cut at once, shrunk together in a Vercel S
     expect(h.finish).toHaveBeenCalledTimes(1)
   })
 
+  it('staging, 16 Oct — slides left but not a whole slot: saved for the next slot\'s all-at-once cut, none cut two at a time', async () => {
+    const h = hooks()
+    const together = vi.fn()
+    const cutSlide = vi.fn()
+    await huntTalk({ service: {} as never, row, request, ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 370_000, hooks: h, deps: { ...base, cutTogether: together as never, cutSlide: cutSlide as never, sandbox: true } })
+    expect(together).not.toHaveBeenCalled()
+    expect(cutSlide).not.toHaveBeenCalled()
+    expect(h.save).toHaveBeenCalledTimes(1)
+  })
+
   it('a Sandbox that cannot start fails nothing: the slot carries on two at a time', async () => {
     const h = hooks()
     const cutSlide = vi.fn(async ({ moment: m }: { moment: TalkMoment }) => ({ clip: clip(m.startSeconds) }))

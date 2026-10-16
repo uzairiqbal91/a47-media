@@ -205,6 +205,10 @@ export async function huntTalk(p: {
     // Nothing more is paid for once the carousel can no longer be made (staging, 16 Oct: every part of a
     // 4K interview ran out of time at 25–60¢ each, and the hunt kept downloading).
     if (!pending.length || timeLeft() < TALK_SLIDE_NEEDS_MS || !stillPossible(talk, m.slides)) break
+    // Several slides left but not a whole slot for the all-at-once cut: the next slot does them all at once,
+    // rather than this one cutting two at a time (staging, 16 Oct: the storyboard left 370 s, two-at-a-time
+    // took 6 minutes for 4 slides, and the Sandbox then cut the last 3 in 3 minutes; 11 minutes in all).
+    if (useSandbox && pending.length > 1 && timeLeft() < TALK_TOGETHER_NEEDS_MS) break
     const all = useSandbox && pending.length > 1 && timeLeft() >= TALK_TOGETHER_NEEDS_MS
     const batch = all ? pending : pending.slice(0, TALK_SLIDES_AT_ONCE)
     const done = all
