@@ -166,6 +166,7 @@ export function TodayCard({
   const rejected = useMemo(() => items.filter((item) => item.kind === 'rejected'), [items])
   const parked = useMemo(() => items.filter((item) => item.kind === 'parked'), [items])
   const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items])
+  const rejectedItemIds = useMemo(() => new Set(view?.today?.rejectedItemIds ?? []), [view?.today?.rejectedItemIds])
   // ENG-642 — the region this plan was judged under. Off the plan, not the routine.
   const planRegion = readAudienceRegion(plan?.context)
 
@@ -693,6 +694,7 @@ export function TodayCard({
         <section className="space-y-3" aria-label="Today’s picks">
           {picks.map((item) => {
             const swappedIn = item.swapped_with_item_id ? byId.get(item.swapped_with_item_id) : null
+            const pieceRejected = rejectedItemIds.has(item.id)
             return (
               <TodayPickCard
                 key={item.id}
@@ -752,7 +754,8 @@ export function TodayCard({
                     ? undefined
                     : (body) => post(`/api/w/${workspaceId}/today/items/${item.id}/video`, body)
                 }
-                approvalLine={pickApprovalLine(item, plan, view.confirmedByName)}
+                approvalLine={pieceRejected ? null : pickApprovalLine(item, plan, view.confirmedByName)}
+                pieceRejected={pieceRejected}
                 onDropAfterConfirm={() =>
                   void post(`/api/w/${workspaceId}/today/items/${item.id}/drop`).then((result) => {
                     if (!result.ok) setRefusal(result.error ?? null)

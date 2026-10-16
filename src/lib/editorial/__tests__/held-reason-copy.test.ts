@@ -72,3 +72,34 @@ describe('held reason copy', () => {
     expect(isPublishReviewHold('template_fallback_review')).toBe(false)
   })
 })
+
+describe('ENG-1356 — a rejected piece reads as rejected, never as a failure', () => {
+  const base = {
+    held_reason: null,
+    failure_reason: null,
+    slot_time: '17:00:00',
+    published_at: null,
+    format_delivered: 'carousel',
+    format: 'carousel' as const,
+  }
+
+  it('before its slot: says it will not be posted', () => {
+    expect(executionSentence({ ...base, execution_status: 'made' as const }, 'Asia/Dubai', true)).toBe(
+      'Rejected — it will not be posted.',
+    )
+    expect(executionSentence({ ...base, execution_status: 'made' as const }, 'Asia/Dubai')).toBe('Made — going out at 17:00.')
+  })
+
+  it('after its slot dropped it: not posted, rejected', () => {
+    expect(
+      executionSentence(
+        { ...base, execution_status: 'cancelled' as const, failure_reason: 'rejected: The piece was rejected, so it was not posted.' },
+        'Asia/Dubai',
+      ),
+    ).toBe('Not posted — this piece was rejected.')
+  })
+
+  it('a published piece is never relabelled', () => {
+    expect(executionSentence({ ...base, execution_status: 'published' as const }, 'Asia/Dubai', true)).toBe('Published.')
+  })
+})

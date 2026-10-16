@@ -369,3 +369,72 @@ describe('ENG-1234 — the approved video carousel replaces its carousel at the 
     expect(material.slideshow).toEqual({ accepted_by: 'u' })
   })
 })
+
+describe('ENG-1356 — a piece a person rejected leaves the schedule at its slot', () => {
+  it('sends nothing, drops the item quietly and says it was rejected', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [made()],
+      contentOutputs: [{ id: 'out-1', review_status: 'rejected' }],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const videoCarouselFor = vi.fn(async () => 'vc-1')
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish, videoCarouselFor })
+
+    expect(publish).not.toHaveBeenCalled()
+    // A video carousel never posts in place of a rejected carousel.
+    expect(videoCarouselFor).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ due: 1, dropped: 1, failed: 0 })
+    const row = db.row('daily_plan_items', 'item-1')
+    expect(row).toMatchObject({ execution_status: 'cancelled' })
+    expect(String(row?.failure_reason)).toMatch(/^rejected: /)
+    expect(eventsOfType(db, 'cancelled')).toHaveLength(1)
+    expect(eventsOfType(db, 'publish_failed')).toHaveLength(0)
+    expect(notifications(db)).toHaveLength(0)
+  })
+
+  it('dropped even when publishing is switched off — never held for a piece the client said no to', async () => {
+    const db = buildDb({
+      routines: [routineRow({ publish_enabled: false })],
+      plans: [confirmed()],
+      items: [made()],
+      contentOutputs: [{ id: 'out-1', review_status: 'rejected' }],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+    expect(summary).toMatchObject({ dropped: 1, held: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'cancelled' })
+    expect(notifications(db)).toHaveLength(0)
+  })
+
+  it('rejected while the tick was sending: the approval refusal drops it, not fails it', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [made()],
+      contentOutputs: [{ id: 'out-1', review_status: 'approved' }],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => {
+      // The client rejects it after the tick's read, before the publisher's gate.
+      ;(db.row('content_outputs', 'out-1') as Record<string, unknown>).review_status = 'rejected'
+      return refusal('approval_gate', 'This piece must be approved in the client workspace before it can be published.')
+    })
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+    expect(summary).toMatchObject({ dropped: 1, failed: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'cancelled' })
+    expect(eventsOfType(db, 'publish_failed')).toHaveLength(0)
+    expect(notifications(db)).toHaveLength(0)
+  })
+
+  it('a piece approved again before its slot still posts', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [made()],
+      contentOutputs: [{ id: 'out-1', review_status: 'approved' }],
+    })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(summary).toMatchObject({ dispatched: 1, dropped: 0 })
+  })
+})

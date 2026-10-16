@@ -17,6 +17,7 @@ import {
   getPlanWithItems,
   getTodayPlanForWorkspace,
   listPlansForRoutine,
+  rejectedPieceIds,
   type PlanWithItems,
 } from './plan-store'
 import { readThinReason } from './morning-pack'
@@ -63,6 +64,8 @@ export interface TodayViewPlan {
   reels?: Record<string, TodayReel>
   /** ENG-1171 — the morning's video search: still watching, or what was chosen and passed over. */
   videoHunt?: TodayVideoHunt
+  /** ENG-1356 — items still on the schedule whose piece a person rejected: their slot drops them. */
+  rejectedItemIds?: string[]
 }
 
 /** ENG-1171 — the card's line about the morning's videos while, and after, they are watched. */
@@ -141,6 +144,26 @@ export interface TodayReel {
   alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; postUrl: string }>
   /** ENG-1177 — about the cover: cleaned of text and logos, or why the plain frame was kept. */
   coverNote?: string | null
+}
+
+/**
+ * ENG-1356 — the items whose piece was rejected but whose slot has not dropped them yet. Without
+ * this the card said "Made — going out at 17:00" for a piece the client had just said no to. A
+ * failed read shows the ordinary sentence: the slot still drops the piece.
+ */
+async function loadRejectedItemIds(client: SupabaseClient, items: readonly DailyPlanItemRow[]): Promise<string[] | undefined> {
+  // Only `made` is dropped at the slot, so only `made` is said to be.
+  const scheduled = items.filter((item) => item.content_output_id && item.execution_status === 'made')
+  if (scheduled.length === 0) return undefined
+  let rejected: Set<string>
+  try {
+    rejected = await rejectedPieceIds(client, scheduled.map((item) => item.content_output_id as string))
+  } catch (error) {
+    console.error('[today-view] rejected pieces read failed', { error: error instanceof Error ? error.message : 'unknown error' })
+    return undefined
+  }
+  const ids = scheduled.filter((item) => rejected.has(item.content_output_id as string)).map((item) => item.id)
+  return ids.length > 0 ? ids : undefined
 }
 
 async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanItemRow[]): Promise<Record<string, TodayReel> | undefined> {
@@ -365,7 +388,7 @@ export async function loadTodayView(
     fromFallback = today?.fromFallback ?? false
   }
 
-  const [events, instagramConnected, feedHealth, history, dismissals, reels, videoHunt] = await Promise.all([
+  const [events, instagramConnected, feedHealth, history, dismissals, reels, videoHunt, rejectedItemIds] = await Promise.all([
     planWithItems ? listPlanEvents(client, planWithItems.plan.id) : Promise.resolve([]),
     isInstagramConnected(client, workspaceId),
     readFeedHealth(client, workspaceId),
@@ -373,6 +396,7 @@ export async function loadTodayView(
     listStoryDismissals(client, workspaceId),
     planWithItems ? loadTodayReels(client, planWithItems.items) : Promise.resolve(undefined),
     planWithItems ? loadTodayVideoHunt(client, planWithItems.plan.id) : Promise.resolve(undefined),
+    planWithItems ? loadRejectedItemIds(client, planWithItems.items) : Promise.resolve(undefined),
   ])
 
   const preview = planWithItems ? previewSilence(
@@ -390,7 +414,7 @@ export async function loadTodayView(
     historical: Boolean(requestedDate),
     fromFallback,
     today: planWithItems
-      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}) }
+      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}), ...(rejectedItemIds ? { rejectedItemIds } : {}) }
       : null,
     preview,
     confirmedByName,

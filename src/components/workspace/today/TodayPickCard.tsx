@@ -139,6 +139,7 @@ export function TodayPickCard({
   onDropAfterConfirm,
   onTrustOutlet,
   approvalLine = null,
+  pieceRejected = false,
   refreshApproval = null,
   reel = null,
   onVideoAction,
@@ -179,6 +180,8 @@ export function TodayPickCard({
   onTrustOutlet?: (host: string, trusted: boolean) => void
   /** ENG-1006 — "Approved automatically at 11:00" once the day is locked; `pickApprovalLine`. */
   approvalLine?: string | null
+  /** ENG-1356 — a person rejected the piece; its slot drops it instead of posting it. */
+  pieceRejected?: boolean
   /**
    * ENG-1072 — a story a refresh brought in, waiting for this person's Approve. Nothing is made
    * until they press it; Skip moves it to the passed-over stories (Andre, 6 Oct 2026).
@@ -216,7 +219,7 @@ export function TodayPickCard({
   const bucket = bucketLabel(item.bucket, region)
   const slot = shortTime(item.slot_time)
   // ENG-1072 — a refreshed story's Approve box already says it waits; the held sentence would repeat it.
-  const execution = refreshApproval ? null : executionSentence(item, timezone)
+  const execution = refreshApproval ? null : executionSentence(item, timezone, pieceRejected)
   const mismatch = formatMismatchSentence(item)
   // ENG-1032 — a reposted watch-list video is its own story: no source to cite, no clip to add.
   const repostVideo = item.format === 'clip_reel' ? readRepostVideo(item.material) : null
