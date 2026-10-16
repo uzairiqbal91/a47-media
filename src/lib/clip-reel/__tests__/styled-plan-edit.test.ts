@@ -104,6 +104,7 @@ function fake(tables: Record<string, Row[]>) {
       update: (p: Row) => { patch = p; return chain },
       eq: (col: string, val: unknown) => { filters.push((r) => cell(r, col) === val); return chain },
       is: (col: string, val: unknown) => { filters.push((r) => (cell(r, col) ?? null) === val); return chain },
+      in: (col: string, vals: unknown[]) => { filters.push((r) => vals.includes(cell(r, col))); return chain },
       maybeSingle: async () => ({ data: run()[0] ?? null, error: null }),
       then: (resolve: (v: unknown) => unknown) => resolve({ data: run(), error: null }),
     }
@@ -143,6 +144,29 @@ describe('a plan that stopped', () => {
     const t = { content_outputs: [{ id: 'p1', review_status: 'draft', content: { kind: 'styled_video', plan_status: 'awaiting_approval' } }] }
     await closeDraftPiece(fake(t) as never, 'p1', 'expired', 'It expired.')
     expect(t.content_outputs[0]).toMatchObject({ review_status: 'rejected', rejection_reason: 'It expired.', content: { plan_status: 'expired', plan_error: 'It expired.', plan_rev: 1 } })
+  })
+
+  it('ENG-1360 — an ended plan stops reading "processing"; a finished video is left alone', async () => {
+    const { closeDraftPiece } = await import('../styled-video-planner')
+    const t = { content_outputs: [
+      { id: 'p1', review_status: 'draft', video_status: 'processing', content: { kind: 'styled_video', plan_status: 'awaiting_approval' } },
+      { id: 'p2', review_status: 'draft', video_status: 'completed', content: { kind: 'styled_video', plan_status: 'made' } },
+    ] }
+    await closeDraftPiece(fake(t) as never, 'p1', 'expired', 'It expired.')
+    await closeDraftPiece(fake(t) as never, 'p2', 'failed', 'It failed.')
+    expect(t.content_outputs[0]).toMatchObject({ video_status: 'failed' })
+    expect(t.content_outputs[1]).toMatchObject({ video_status: 'completed' })
+  })
+
+  it('ENG-1360 — the sweep heals drafts closed before that, and only those', async () => {
+    const { healClosedDraftPieces } = await import('../styled-video-planner')
+    const t = { content_outputs: [
+      { id: 'stuck', review_status: 'rejected', video_status: 'processing', content: { plan_status: 'expired' } },
+      { id: 'waiting', review_status: 'draft', video_status: 'processing', content: { plan_status: 'awaiting_approval' } },
+      { id: 'making', review_status: 'rejected', video_status: 'processing', content: { plan_status: 'approved' } },
+    ] }
+    expect(await healClosedDraftPieces(fake(t) as never)).toBe(1)
+    expect(t.content_outputs.map((r) => r.video_status)).toEqual(['failed', 'processing', 'processing'])
   })
 })
 

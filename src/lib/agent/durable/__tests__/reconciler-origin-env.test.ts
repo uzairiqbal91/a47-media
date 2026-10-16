@@ -34,11 +34,11 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({
   reportOpsAlert: vi.fn(async () => undefined),
 }))
 
-import { reconcileAgentTasks } from '../reconciler'
+import { hasReconcilerCandidates, reconcileAgentTasks } from '../reconciler'
 
 type TaskRow = Record<string, unknown>
 
-function task(id: string, originEnv: string | null): TaskRow {
+function task(id: string, originEnv: string | null, overrides: Partial<TaskRow> = {}): TaskRow {
   return {
     id,
     workspace_id: '22222222-2222-4222-8222-222222222222',
@@ -53,6 +53,7 @@ function task(id: string, originEnv: string | null): TaskRow {
     origin_env: originEnv,
     updated_at: '2026-08-18T04:28:20.000Z',
     created_at: '2026-08-18T04:28:20.000Z',
+    ...overrides,
   }
 }
 
@@ -124,15 +125,44 @@ function clientOver(rows: TaskRow[]) {
     return builder
   }
 
+  // ENG-1360 — the foreign-leftovers read: every filter it sends is applied to the rows.
+  const foreignBuilder = () => {
+    const filters: Array<(row: TaskRow) => boolean> = []
+    const builder: Record<string, unknown> = {
+      in: (column: string, values: string[]) => {
+        filters.push((row) => values.includes(String(row[column])))
+        return builder
+      },
+      not: (column: string, op: string, value: unknown) => {
+        if (op !== 'is' || value !== null) throw new Error(`test double: unmodelled not(${op})`)
+        filters.push((row) => row[column] !== null && row[column] !== undefined)
+        return builder
+      },
+      neq: (column: string, value: unknown) => {
+        filters.push((row) => row[column] !== value)
+        return builder
+      },
+      lt: (column: string, value: string) => {
+        filters.push((row) => String(row[column]) < value)
+        return builder
+      },
+      order: () => builder,
+      limit: async (n: number) => ({ data: rows.filter((row) => filters.every((f) => f(row))).slice(0, n), error: null }),
+    }
+    return builder
+  }
+
   return {
     settled,
     client: {
+      rpc: async () => ({ data: [], error: null }),
       from: (table: string) => {
         if (table === 'agent_workspace_compute_slots') return slotBuilder()
         if (table === 'agent_tasks' && !loadTaken) {
           loadTaken = true
           return loadBuilder()
         }
+        if (table === 'agent_tasks') return { ...writeBuilder(), select: () => foreignBuilder() }
         return writeBuilder()
       },
       schema: () => ({
@@ -172,7 +202,8 @@ describe('reconciler cross-environment guard', () => {
 
   it('running as production, never settles a preview-started task', async () => {
     process.env.VERCEL_ENV = 'production'
-    const preview = task('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'preview')
+    // Live preview work: it wrote a minute ago (ENG-1360 closes only what has not moved for a day).
+    const preview = task('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'preview', { updated_at: new Date(Date.now() - 60_000).toISOString() })
     const { client, settled } = clientOver([preview])
     mocks.createServiceClient.mockResolvedValue(client)
 
@@ -186,7 +217,7 @@ describe('reconciler cross-environment guard', () => {
     process.env.VERCEL_ENV = 'production'
     const own = task('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'production')
     const legacy = task('cccccccc-cccc-4ccc-8ccc-cccccccccccc', null)
-    const preview = task('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'preview')
+    const preview = task('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'preview', { updated_at: new Date(Date.now() - 60_000).toISOString() })
     const { client, settled } = clientOver([own, legacy, preview])
     mocks.createServiceClient.mockResolvedValue(client)
 
@@ -201,7 +232,7 @@ describe('reconciler cross-environment guard', () => {
   it('running as preview, reconciles the preview task it owns', async () => {
     process.env.VERCEL_ENV = 'preview'
     const preview = task('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'preview')
-    const production = task('ffffffff-ffff-4fff-8fff-ffffffffffff', 'production')
+    const production = task('ffffffff-ffff-4fff-8fff-ffffffffffff', 'production', { updated_at: new Date(Date.now() - 60_000).toISOString() })
     const { client, settled } = clientOver([preview, production])
     mocks.createServiceClient.mockResolvedValue(client)
 
@@ -221,5 +252,33 @@ describe('reconciler cross-environment guard', () => {
     // Identical fixture to the first test. The ONLY difference is the guard, so the first test
     // cannot be passing for an unrelated reason.
     expect(settled.map((s) => s.id)).toEqual([preview.id])
+  })
+
+  it('ENG-1360 — running as production, closes a dev-started turn that has not moved for a day, never a fresh one or a waiting one', async () => {
+    process.env.VERCEL_ENV = 'production'
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString()
+    const abandoned = task('11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'development', { updated_at: twoDaysAgo })
+    const fresh = task('22222222-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'development', { updated_at: new Date(Date.now() - 60_000).toISOString() })
+    const waiting = task('33333333-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'development', { updated_at: twoDaysAgo, status: 'waiting' })
+    const { client, settled } = clientOver([abandoned, fresh, waiting])
+    mocks.createServiceClient.mockResolvedValue(client)
+
+    await reconcileAgentTasks()
+
+    // Never asked its run (another environment's store); closed on time alone.
+    expect(mocks.getRun).not.toHaveBeenCalled()
+    expect(settled.map((s) => s.id)).toEqual([abandoned.id])
+    expect(settled[0].patch).toMatchObject({ status: 'failed', last_error_code: 'agent_turn_abandoned' })
+  })
+
+  it("ENG-1360 — the idle probe wakes the reconciler for another environment's day-old leftover, not a fresh one", async () => {
+    process.env.VERCEL_ENV = 'production'
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString()
+
+    mocks.createServiceClient.mockResolvedValue(clientOver([task('44444444-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'development', { updated_at: twoDaysAgo })]).client)
+    expect(await hasReconcilerCandidates()).toBe(true)
+
+    mocks.createServiceClient.mockResolvedValue(clientOver([task('55555555-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'development', { updated_at: new Date().toISOString() })]).client)
+    expect(await hasReconcilerCandidates()).toBe(false)
   })
 })

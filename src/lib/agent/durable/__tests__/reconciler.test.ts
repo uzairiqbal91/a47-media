@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   reconcileAgentTasks,
+  ABANDONED_TURN_AFTER_MS,
   DISPATCH_STUCK_AFTER_MS,
   type ReconcilerDeps,
   type ReconciliationTask,
@@ -26,10 +27,12 @@ const baseTask: ReconciliationTask = {
 
 function makeDeps(tasks: ReconciliationTask[]): ReconcilerDeps & {
   loadCandidates: ReturnType<typeof vi.fn>
+  loadAbandonedForeignTasks: ReturnType<typeof vi.fn>
   dispatchTask: ReturnType<typeof vi.fn>
   repairBinding: ReturnType<typeof vi.fn>
   cancelDuplicateRun: ReturnType<typeof vi.fn>
   getWorkflowRunStatus: ReturnType<typeof vi.fn>
+  cancelWorkflowRun: ReturnType<typeof vi.fn>
   mirrorWorkflowTerminal: ReturnType<typeof vi.fn>
   recordDeadTurnNotice: ReturnType<typeof vi.fn>
   resumeWait: ReturnType<typeof vi.fn>
@@ -44,10 +47,12 @@ function makeDeps(tasks: ReconciliationTask[]): ReconcilerDeps & {
   return {
     now: () => new Date('2026-07-23T00:10:00.000Z'),
     loadCandidates: vi.fn(async () => tasks),
+    loadAbandonedForeignTasks: vi.fn(async () => []),
     dispatchTask: vi.fn(async () => ({ taskId: 'task-1', runId: 'run-1', started: true, won: true })),
     repairBinding: vi.fn(async () => undefined),
     cancelDuplicateRun: vi.fn(async () => undefined),
     getWorkflowRunStatus: vi.fn(async () => ({ status: 'running' as const })),
+    cancelWorkflowRun: vi.fn(async () => undefined),
     mirrorWorkflowTerminal: vi.fn(async () => undefined),
     recordDeadTurnNotice: vi.fn(async () => undefined),
     resumeWait: vi.fn(async () => undefined),
@@ -296,5 +301,93 @@ describe('reconcileAgentTasks', () => {
 
     expect(results).toHaveLength(1)
     expect(results[0]).toMatchObject({ action: 'escalate', outcome: 'escalated' })
+  })
+})
+
+describe('ENG-1360 — a turn that stopped moving a day ago gives its conversation back', () => {
+  const NOW = new Date('2026-07-23T00:10:00.000Z')
+  const dayAndAMinuteAgo = new Date(NOW.getTime() - ABANDONED_TURN_AFTER_MS - 60_000).toISOString()
+  const stale = { ...baseTask, status: 'running' as const, currentStage: 'agent_loop', externalRunId: 'run-1', updatedAt: dayAndAMinuteAgo }
+
+  it('closes a running turn whose run still reads running, with a chat notice', async () => {
+    const deps = makeDeps([stale])
+    deps.observeSubmittedEffects.mockResolvedValue({ observed: 0, indeterminate: [] })
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('task-1', expect.objectContaining({ status: 'failed', errorCode: 'agent_turn_abandoned' }))
+    expect(deps.recordDeadTurnNotice).toHaveBeenCalledWith(expect.objectContaining({ id: 'task-1' }), 'agent_turn_abandoned')
+    expect(results[0]).toMatchObject({ action: 'mirror_workflow_terminal', outcome: 'repaired' })
+    // Its run is stopped too, so a slow run cannot write after the notice.
+    expect(deps.cancelWorkflowRun).toHaveBeenCalledWith('run-1')
+  })
+
+  it('never closes one mid-effect on time alone (a claimed effect the observe read cannot see)', async () => {
+    const deps = makeDeps([{ ...stale, currentStage: 'effect_reclaimed' }])
+    deps.observeSubmittedEffects.mockResolvedValue({ observed: 0, indeterminate: [] })
+
+    await reconcileAgentTasks({ deps })
+
+    expect(deps.mirrorWorkflowTerminal).not.toHaveBeenCalled()
+    expect(deps.escalate).toHaveBeenCalled()
+  })
+
+  it('a foreign leftover the database keeps stopping is stamped, so it cannot hold the batch', async () => {
+    const deps = makeDeps([])
+    deps.settleCancellation.mockResolvedValue({ status: 'cancelling', refundedCredits: 0 })
+    deps.loadAbandonedForeignTasks.mockResolvedValue([{ ...stale, id: 'dev-stopping', status: 'cancelling' as const }])
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(results[0]).toMatchObject({ taskId: 'dev-stopping', outcome: 'unchanged' })
+    expect(deps.markReconciliationAttempted).toHaveBeenCalledWith('dev-stopping', expect.any(String))
+  })
+
+  it('never closes one with an effect out: a person is asked instead', async () => {
+    const deps = makeDeps([stale])
+    deps.observeSubmittedEffects.mockResolvedValue({ observed: 1, indeterminate: [] })
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(deps.mirrorWorkflowTerminal).not.toHaveBeenCalled()
+    expect(deps.escalate).toHaveBeenCalledWith(expect.objectContaining({ id: 'task-1' }), 'agent_effect_indeterminate')
+    expect(results[0]).toMatchObject({ outcome: 'escalated' })
+  })
+
+  it('leaves a turn that moved within the day, and a waiting one however old', async () => {
+    const recent = { ...stale, updatedAt: new Date(NOW.getTime() - ABANDONED_TURN_AFTER_MS + 60_000).toISOString() }
+    const waiting = { ...stale, id: 'task-2', status: 'waiting' as const, statusReason: null }
+    const deps = makeDeps([recent, waiting])
+
+    await reconcileAgentTasks({ deps })
+
+    expect(deps.mirrorWorkflowTerminal).not.toHaveBeenCalled()
+    expect(deps.escalate).not.toHaveBeenCalled()
+  })
+
+  it('closes another environment\'s leftovers: a stopped one settles, a running one fails', async () => {
+    const deps = makeDeps([])
+    deps.observeSubmittedEffects.mockResolvedValue({ observed: 0, indeterminate: [] })
+    deps.loadAbandonedForeignTasks.mockResolvedValue([
+      { ...stale, id: 'dev-running' },
+      { ...stale, id: 'dev-stopping', status: 'cancelling' as const, currentStage: 'cancelling' },
+    ])
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(deps.loadAbandonedForeignTasks).toHaveBeenCalledWith(10, new Date(NOW.getTime() - ABANDONED_TURN_AFTER_MS))
+    expect(deps.getWorkflowRunStatus).not.toHaveBeenCalled()
+    expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('dev-running', expect.objectContaining({ errorCode: 'agent_turn_abandoned' }))
+    expect(deps.settleCancellation).toHaveBeenCalledWith('dev-stopping')
+    expect(results.map((r) => r.taskId)).toEqual(['dev-running', 'dev-stopping'])
+  })
+
+  it('a failed foreign load never stops the tick', async () => {
+    const deps = makeDeps([{ ...baseTask, status: 'queued', externalRunId: null }])
+    deps.loadAbandonedForeignTasks.mockRejectedValue(new Error('db down'))
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(results).toEqual([{ taskId: 'task-1', action: 'dispatch_task', outcome: 'repaired' }])
   })
 })

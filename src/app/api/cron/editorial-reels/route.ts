@@ -331,6 +331,11 @@ export async function GET(request: Request) {
       await expireStyledPlan(service, plan.id).catch((error: unknown) => console.error('[editorial-reels] plan expiry failed', { id: plan.id, error: (error as Error).message }))
     }
   }
+  // ENG-1360 — a draft whose plan ended before its "processing" was cleared stops showing 0%.
+  {
+    const { healClosedDraftPieces } = await import('@/lib/clip-reel/styled-video-planner')
+    await healClosedDraftPieces(service).catch((error: unknown) => console.error('[editorial-reels] draft heal failed', { error: (error as Error).message }))
+  }
   for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | 'planning' | 'plan_ready' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown; source_storage_path: string | null; source_storage_provider: string | null; content_output_id: string | null; styled?: unknown }>) {
     const stale = row.status === 'making' && row.claimed_at && now.getTime() - new Date(row.claimed_at).getTime() > REEL_STALE_AFTER_MS
     // A reel whose hand-off never took in this long is not waited for any more (and is refunded).

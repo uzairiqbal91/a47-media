@@ -1355,6 +1355,24 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
 export async function closeDraftPiece(service: SupabaseClient, pieceId: string, planStatus: 'failed' | 'expired' | 'rejected', reason: string): Promise<void> {
   await setDraftContent(service, pieceId, { plan_status: planStatus, plan_error: reason })
   await service.from('content_outputs').update({ review_status: 'rejected', rejection_reason: reason.slice(0, 500) }).eq('id', pieceId).eq('review_status', 'draft')
+  // ENG-1360 — nothing is being made any more: without this the piece read "processing 0%" for good.
+  await service.from('content_outputs').update({ video_status: 'failed' }).eq('id', pieceId).eq('video_status', 'processing')
+}
+
+/**
+ * ENG-1360 — a draft whose plan ended (expired, turned down, failed) but still reads "processing":
+ * those closed before `closeDraftPiece` cleared it, and plan failures that only mark the plan. Cheap:
+ * one filtered update over rows that are almost never there.
+ */
+export async function healClosedDraftPieces(service: SupabaseClient): Promise<number> {
+  const { data, error } = await service
+    .from('content_outputs')
+    .update({ video_status: 'failed' })
+    .eq('video_status', 'processing')
+    .in('content->>plan_status', ['expired', 'rejected', 'failed'])
+    .select('id')
+  if (error) throw new Error(`heal closed draft pieces: ${error.message}`)
+  return data?.length ?? 0
 }
 
 /**
