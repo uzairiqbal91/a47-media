@@ -783,6 +783,8 @@ export interface SelectionCriteria {
    * legacy (the retired pipeline) and are ignored by `runWorkspaceAgentTurn`.
    */
   instruction?: string
+  /** ENG-1359 — the automation is an evergreen beat (`src/lib/automation/evergreen-beat.ts`). */
+  evergreen_beat?: boolean
   categories?: string[]
   keywords?: string[]              // legacy — kept for backward compat
   topic_description?: string       // natural language topic input (replaces keywords)

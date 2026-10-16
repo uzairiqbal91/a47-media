@@ -10,6 +10,7 @@
  *
  * This file exists because `turn-state-store.ts` shipped with no tests at all.
  */
+import { EVERGREEN_BEAT_NOTE } from '@/lib/automation/evergreen-beat'
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -136,12 +137,14 @@ describe('persisted turn state — the recency window (ENG-335 U2)', () => {
     effectiveDays: 7,
     // ENG-848 — both guard fields, as a turn saved after the guard shipped carries them.
     olderCoverageAsked: false,
+    // ENG-1359 — the Evergreen beat switch, off for a chat message.
+    evergreenBeat: false,
     thinSearchSeen: true,
   }
 
   it('ENG-848 — a window saved BEFORE the guard re-derives olderCoverageAsked from the stamped message', async () => {
     const { client } = taskClient({ message: 'the latest on the budget, and the background to it', timezone: 'Asia/Kuala_Lumpur' })
-    const { olderCoverageAsked: _dropped, thinSearchSeen: _alsoNew, ...legacy } = RECENCY
+    const { olderCoverageAsked: _dropped, thinSearchSeen: _alsoNew, evergreenBeat: _newer, ...legacy } = RECENCY
 
     await saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
       urls: { urls: [] },
@@ -151,7 +154,21 @@ describe('persisted turn state — the recency window (ENG-335 U2)', () => {
     const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
 
     // Derived, never defaulted to false — that would strip a widen the operator explicitly asked for.
-    expect(loaded.recency).toEqual({ ...legacy, olderCoverageAsked: true })
+    expect(loaded.recency).toEqual({ ...legacy, olderCoverageAsked: true, evergreenBeat: false })
+  })
+
+  it('ENG-1359 — a window saved before evergreenBeat re-derives it from the stamped message', async () => {
+    const { client } = taskClient({ message: `prompt patterns\n\n${EVERGREEN_BEAT_NOTE}`, timezone: 'Asia/Kuala_Lumpur' })
+    const { evergreenBeat: _dropped, ...legacy } = RECENCY
+
+    await saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
+      urls: { urls: [] },
+      research: { outcome: null, articleId: null },
+      recency: legacy,
+    })
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    expect(loaded.recency).toEqual({ ...legacy, evergreenBeat: true })
   })
 
   it('round-trips a window through save → load without falling back to a fresh state', async () => {

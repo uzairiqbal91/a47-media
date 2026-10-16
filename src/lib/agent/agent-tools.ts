@@ -83,6 +83,7 @@ import {
   type WidenToken,
   type WindowDays,
 } from '@/lib/ai/recency-window'
+import { marksEvergreenBeat, withoutEvergreenBeatNote } from '@/lib/automation/evergreen-beat'
 import { articleHasSources, normalizeSources, type Source } from '@/lib/content/sources'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
@@ -613,6 +614,11 @@ export interface TurnRecencyState {
    */
   olderCoverageAsked?: boolean
   /**
+   * ENG-1359 — the run came from an automation whose "Evergreen beat" switch is on (its message carries
+   * `EVERGREEN_BEAT_NOTE`). Fixed at turn start; re-derived for a row saved before it existed.
+   */
+  evergreenBeat?: boolean
+  /**
    * ENG-848 — has a research call THIS turn come back thin (nothing found, or a thin set)? Only ever
    * set. It is what lets a follow-up call's `widen_search` through — see `widen-guard.ts`.
    */
@@ -632,13 +638,16 @@ export function createTurnRecencyState(
   timezone: string | null | undefined,
   now: Date = new Date(),
 ): TurnRecencyState {
-  const detection = detectRecency(userMessage ?? '', now)
+  // ENG-1359 — the Evergreen beat note is ours; only the operator's own words set a window.
+  const operatorWords = withoutEvergreenBeatNote(userMessage ?? '')
+  const detection = detectRecency(operatorWords, now)
   return {
     timeWordsPresent: detection.timeWordsPresent,
     requestedDays: detection.requestedDays,
     matchedPhrase: detection.matchedPhrase,
     timezone: resolveTimezone(timezone),
-    olderCoverageAsked: asksForOlderCoverage(userMessage ?? ''),
+    olderCoverageAsked: asksForOlderCoverage(operatorWords),
+    evergreenBeat: marksEvergreenBeat(userMessage ?? ''),
   }
 }
 

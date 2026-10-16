@@ -6,6 +6,7 @@
  * PRODUCTION capability, because live chat runs the durable handlers and a rescue that only the
  * local path can arm is no rescue at all.
  */
+import { EVERGREEN_BEAT_NOTE } from '@/lib/automation/evergreen-beat'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -573,6 +574,43 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
 
     expect(postureMock).not.toHaveBeenCalled()
     expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ posture: 'evergreen' })
+  })
+
+  it('ENG-1359 — an automation switched to Evergreen beat searches the past year, still strict and still news posture', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState(`One prompt pattern that works for non-technical staff.\n\n${EVERGREEN_BEAT_NOTE}\n\n[Automated run — no human is watching.]`)
+
+    await research([], { triggerType: 'automation' })
+
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({
+      posture: 'current_news',
+      recency: { requestedDays: 365, effectiveDays: 365, ladderCeilingDays: 365, strictWindow: true },
+    })
+  })
+
+  it('ENG-1359 — an evergreen brief that mentions history stays strict at a year (no ladder, no unlimited window)', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState(`The history of one prompt pattern.\n\n${EVERGREEN_BEAT_NOTE}`)
+    ;(dbState.turnState!.recency as Record<string, unknown>).thinSearchSeen = true
+
+    await research([], { triggerType: 'automation', widenSearch: 'all' })
+
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({
+      recency: { requestedDays: 365, effectiveDays: 365, ladderCeilingDays: 365, strictWindow: true },
+    })
+  })
+
+  it.each([
+    ['the same message in chat', 'chat', `prompt patterns\n\n${EVERGREEN_BEAT_NOTE}`, 7],
+    ['an evergreen automation whose instruction set its own window', 'automation', `prompt patterns from this week\n\n${EVERGREEN_BEAT_NOTE}`, 7],
+    ['an automation with the switch off', 'automation', 'One prompt pattern that works for non-technical staff.', 7],
+  ] as const)('ENG-1359 — %s keeps the window it had', async (_label, triggerType, message, days) => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState(message)
+
+    await research([], { triggerType })
+
+    expect(researchTopicMock.mock.calls[0][0].recency.requestedDays).toBe(days)
   })
 
   it('ENG-991 — a scheduled run with no time words is held to the news default week', async () => {

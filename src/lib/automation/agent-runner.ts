@@ -16,6 +16,7 @@ import { createTaskStore } from '@/lib/agent/durable/task-store'
 import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
+import { withEvergreenBeatNote } from '@/lib/automation/evergreen-beat'
 
 export { HEADLESS_FORBIDDEN_TOOLS }
 
@@ -71,6 +72,8 @@ export interface RunWorkspaceAgentTurnParams {
    * Only a route that verified they are staff may set it.
    */
   runOnA47ConfirmedBy?: string
+  /** ENG-1359 — the automation's "Evergreen beat" switch (`evergreen-beat.ts`). */
+  evergreenBeat?: boolean
 }
 
 /**
@@ -209,7 +212,7 @@ export async function runWorkspaceAgentTurn(
   }
 
   try {
-    const fullInstruction = buildHeadlessMessage(instruction)
+    const fullInstruction = buildHeadlessMessage(params.evergreenBeat ? withEvergreenBeatNote(instruction) : instruction)
     const task = await createTaskStore(serviceClient as never).createAgentTurn({
       workspaceId: params.workspaceId,
       actorUserId: params.ownerUserId,

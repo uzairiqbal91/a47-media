@@ -21,6 +21,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { getDueAutomations } from '@/lib/automation/scheduler'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
+import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 
 // 300: the per-run wall-clock cap is sized well under this, so the cron's sequential loop over
 // multiple due automations makes progress within one function invocation.
@@ -135,6 +136,7 @@ export async function GET(request: NextRequest) {
           ownerUserId: automation.publisher_id,
           instruction,
           serviceClient: client,
+          evergreenBeat: isEvergreenBeat(automation.selection_criteria),
         })
 
         // Owner-facing signal so a failing unattended run isn't silent (best-effort, never throws).

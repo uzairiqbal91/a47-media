@@ -1,6 +1,7 @@
 'use client'
 
 import type { AutomationWithRelations } from '@/types/database'
+import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { Trash2, Clock, Play, Loader2, Pencil } from 'lucide-react'
 
 interface AutomationCardProps {
@@ -109,6 +110,9 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
         <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3">
           <Clock className="w-4 h-4" />
           {getScheduleText()}
+          {isEvergreenBeat(automation.selection_criteria) && (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs">Evergreen beat</span>
+          )}
         </div>
 
         {/* Instruction */}
