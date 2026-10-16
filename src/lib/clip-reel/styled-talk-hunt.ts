@@ -293,9 +293,9 @@ async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string):
   const path = join(slideDir, 'part.mp4')
   const shrinkBy = p.deadline - AFTER_DOWNLOAD_MS
   // One 4K copy shrunk at a time on this server (the render slot), each with the time left when its turn comes.
-  const shrink = (file: string) => withRenderSlot(Math.max(0, shrinkBy - Date.now() - 30_000), async () => {
+  const shrink = (file: string, _timeoutMs: number, options: { force?: boolean } = {}) => withRenderSlot(Math.max(0, shrinkBy - Date.now() - 30_000), async () => {
     const room = shrinkBy - Date.now()
-    return room < 30_000 ? { ok: false as const, reason: 'there was no time left to convert it' } : shrinkSection(file, Math.min(150_000, room))
+    return room < 30_000 ? { ok: false as const, reason: 'there was no time left to convert it' } : shrinkSection(file, Math.min(150_000, room), options)
   })
   const got = await (p.section ?? downloadYouTubeSection)(p.url, moment, { destPath: path, maxBytes: MAX_SOURCE_VIDEO_BYTES, deadline: shrinkBy, sink: ctx.sink, deps: { shrink } })
   if (got.runId) costRefs.push(apifyRef(got))

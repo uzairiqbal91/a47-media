@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
+import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -110,6 +110,45 @@ describe('downloading only the moment', () => {
     // All broken: no clip, and the reason says so.
     const broken = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe: async () => null } })
     expect(broken).toMatchObject({ ok: false, reason: expect.stringMatching(/came back broken/) })
+  })
+
+  it('ENG-1340 — a copy with sound and no picture is asked for another way (MKV, then WebM), made an MP4; never called "broken"', async () => {
+    const runActor = vi.fn(async (actor: string, _input?: unknown) => (actor.includes('transcript') ? run('t') : run(`s${runActor.mock.calls.length}`)))
+    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : [{ downloadUrl: `https://api.apify.com/v2/key-value-stores/k/records/${id}` }]))
+    const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
+    // Staging, 16 Oct (AsiaOne): 52 s of audio, no video stream.
+    const soundOnly = { width: null, height: null, hasAudio: true }
+    const probes: Array<{ width: number | null; height: number | null; hasAudio: boolean }> = [soundOnly, { width: 1920, height: 1080, hasAudio: true }]
+    const shrink = vi.fn(async () => ({ ok: true as const, bytes: 5 }))
+    const out = dest()
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: out, maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink, probe: async () => probes.shift() ?? null } })
+    expect(got).toMatchObject({ ok: true })
+    const asked = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader').map(([, input]) => [(input as { videoQuality: string }).videoQuality, (input as { outputFormat: string }).outputFormat])
+    expect(asked).toEqual([['best', 'mp4'], ['best', 'mkv']])
+    // The MKV copy is always converted to an MP4, and was accepted whatever type it was served as.
+    expect(shrink).toHaveBeenCalledWith(out, expect.any(Number), { force: true })
+    expect(existsSync(out)).toBe(true)
+
+    // Sound only every way: said as it is, three requests (mp4, mkv, webm), never "broken".
+    runActor.mockClear()
+    const none = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink, probe: async () => soundOnly } })
+    expect(none).toMatchObject({ ok: false, reason: `Its moment could not be downloaded: ${SOUND_ONLY_REASON}.` })
+    expect(none.ok ? '' : none.reason).not.toMatch(/broken/)
+    expect(runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader').map(([, input]) => [(input as { videoQuality: string }).videoQuality, (input as { outputFormat: string }).outputFormat]))
+      .toEqual([['best', 'mp4'], ['best', 'mkv'], ['best', 'webm']])
+
+    // Sound only, then the other ways bring no file: the operator still hears it was sound only.
+    let n = 0
+    const emptyAfter = vi.fn(async (actor: string, _input?: unknown) => (actor.includes('transcript') ? run('t') : ++n === 1 ? run('s1') : run('empty')))
+    const readEmpty = vi.fn(async (id: string) => (id === 't' ? rows : id === 'empty' ? [{}] : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/s1' }]))
+    const after = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: emptyAfter as never, readDataset: readEmpty as never, call: call as never, download: writes() as never, shrink, probe: async () => soundOnly } })
+    expect(after).toMatchObject({ ok: false, reason: `Its moment could not be downloaded: ${SOUND_ONLY_THEN_NOTHING_REASON}.` })
+  })
+
+  it('ENG-1340 — the requests: "best" MP4 until a copy comes back sound-only, then MKV, then WebM, counted from that copy (PURE)', () => {
+    expect(sectionRequests(null)).toEqual({ videoQuality: 'best', outputFormat: 'mp4' })
+    expect(sectionRequests(1)).toEqual({ videoQuality: 'best', outputFormat: 'mkv' })
+    expect(sectionRequests(2)).toEqual({ videoQuality: 'best', outputFormat: 'webm' })
   })
 
   it('a copy that cannot be shrunk is no clip, said plainly', async () => {
