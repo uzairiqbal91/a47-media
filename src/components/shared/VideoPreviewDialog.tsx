@@ -1080,6 +1080,20 @@ export function VideoPreviewDialog({
       ...(completed && onRecreate
         ? [{ label: "Recreate", icon: Sparkles, onSelect: () => onRecreate(item) }]
         : []),
+      // ENG-1350: staff and showcase reviewers can publish from the Library, as in the live layout.
+      ...(canShowcaseUser && completed && item.mediaUrl
+        ? [{
+            label:
+              showcaseState === "promoting"
+                ? "Branding & adding to showcase…"
+                : showcaseState === "success"
+                  ? "In Showcase ✓"
+                  : "Put into Showcase",
+            icon: Sparkles,
+            onSelect: () => void promoteToShowcase(),
+            disabled: showcaseState === "promoting" || showcaseState === "success",
+          }]
+        : []),
       ...(processing
         ? [{ label: "Cancel generation", icon: X, onSelect: () => void cancelGeneration(), disabled: cancelling }]
         : []),
@@ -1166,6 +1180,11 @@ export function VideoPreviewDialog({
               </div>
             )}
             <ExtendVideoAction key={item.id} item={item} onStarted={onPromoted} tone="stage" />
+            {showcaseMessage && (
+              <p role="status" className="type-caption text-center font-medium text-stage-foreground">
+                {showcaseMessage}
+              </p>
+            )}
           </>
         }
         error={actionError}

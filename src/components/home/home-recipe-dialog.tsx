@@ -14,19 +14,9 @@ import type { RecipeSetting } from '@/components/creation/recipe-panel'
 import type { InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import type { InspirationItem } from '@/lib/dashboard/inspiration-catalog'
+import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 
 const KIND_TAG: Record<InspirationItem['type'], string> = { image: 'Image', video: 'Video', audio: 'Sound scene' }
-
-function ratioOf(width: number, height: number): string {
-  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
-  const d = gcd(width, height)
-  const [w, h] = [width / d, height / d]
-  // Catalog sizes are 1086 × 1448, 1448 × 1086, 1254², 1672 × 941: name the nearest common ratio.
-  const r = width / height
-  const common: [number, string][] = [[1, '1:1'], [3 / 4, '3:4'], [4 / 3, '4:3'], [9 / 16, '9:16'], [16 / 9, '16:9']]
-  const near = common.find(([value]) => Math.abs(value - r) < 0.03)
-  return near ? near[1] : `${w}:${h}`
-}
 
 export function recipeSettingsFor(item: InspirationItem): RecipeSetting[] {
   if (item.type === 'audio') {
@@ -45,7 +35,7 @@ export function recipeSettingsFor(item: InspirationItem): RecipeSetting[] {
       ...(prefill.generateAudio === null ? [] : [{ label: 'Sound', value: prefill.generateAudio ? 'On' : 'Off' }]),
     ]
   }
-  return [{ label: 'Ratio', value: ratioOf(item.width, item.height) }]
+  return [{ label: 'Ratio', value: aspectRatioLabel(item.width, item.height) ?? `${item.width}:${item.height}` }]
 }
 
 /** The same payloads InspirationVariationSheet's Create sent, without the editing step. */
