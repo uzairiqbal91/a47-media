@@ -24,10 +24,26 @@ const MONID_API_BASE = (process.env.MONID_API_BASE_URL?.trim() || 'https://api.m
 const DEFAULT_WAIT_MS = 45_000
 const POLL_MS = 3_000
 
+/**
+ * ENG-1368 — the HTTP API reads `input.queryParams` and `input.pathParams` (the CLI's own request,
+ * 16 Oct). A bare `query` was taken as the BODY: staging's first TikHub read went out as
+ * `{ body: { query: { share_url } } }` and TikHub answered 422. PURE.
+ */
+export function monidHttpInput(input: RunMonidJsonOptions['input']): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {}
+  if (input.body && Object.keys(input.body).length > 0) out.body = input.body
+  if (input.query && Object.keys(input.query).length > 0) out.queryParams = input.query
+  if (input.path && Object.keys(input.path).length > 0) out.pathParams = input.path
+  return out
+}
+
 export interface RunMonidJsonOptions {
   provider: string
   endpoint: string
-  /** Maps to the HTTP `input` object: `body` / `query` / `path`, matching `monid inspect`. */
+  /**
+   * `monid inspect`'s `body` / `queryParams` / `pathParams`, here as `body` / `query` / `path`. Sent
+   * as the HTTP `input` object under Monid's own names ({@link monidHttpInput}).
+   */
   input: { body?: Record<string, unknown>; query?: Record<string, unknown>; path?: Record<string, unknown> }
   waitMs?: number
   /** Log label only — never secrets. */
@@ -70,7 +86,7 @@ export async function runMonidJson(opts: RunMonidJsonOptions): Promise<unknown |
       body: JSON.stringify({
         provider: opts.provider,
         endpoint: opts.endpoint,
-        input: opts.input,
+        input: monidHttpInput(opts.input),
       }),
       signal: AbortSignal.timeout(20_000),
     })
@@ -90,13 +106,22 @@ export async function runMonidJson(opts: RunMonidJsonOptions): Promise<unknown |
         status?: string
         output?: unknown
         result?: unknown
+        providerResponse?: { httpStatus?: number }
       } | null
       const status = (body?.status || '').toUpperCase()
-      if (status === 'FAILED' || status === 'BLOCKED' || status === 'STOPPED' || status === 'TIMED_OUT') {
+      if (status === 'FAILED' || status === 'BLOCKED' || status === 'STOPPED' || status === 'TIME_OUT' || status === 'TIMED_OUT') {
         console.warn(`[monid-run] ${opts.label} run`, status)
         return null
       }
-      if (status === 'COMPLETED') return body?.output ?? body?.result ?? null
+      if (status === 'COMPLETED') {
+        // A provider refusal still COMPLETES the run (MrScraper's 403 "token limit", TikHub's 422), unbilled.
+        const providerStatus = body?.providerResponse?.httpStatus
+        if (typeof providerStatus === 'number' && providerStatus >= 400) {
+          console.warn(`[monid-run] ${opts.label} provider answered`, providerStatus)
+          return null
+        }
+        return body?.output ?? body?.result ?? null
+      }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS))
     }
     console.warn(`[monid-run] ${opts.label} run timed out`)
