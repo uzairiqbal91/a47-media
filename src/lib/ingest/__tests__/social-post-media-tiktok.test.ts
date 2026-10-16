@@ -200,6 +200,75 @@ describe('fetchTikTokPostVideo', () => {
     }, POST)?.videoUrl).toBe('https://v16-webapp.tiktokcdn-us.com/obj/clip.mp4')
   })
 
+  describe('ENG-1368 — TikHub fetch_one_video_by_share_url (the backup after MrScraper ran dry)', () => {
+    // Trimmed from the 16 Oct TikHub run: the music URL and the H.265 gears share the CDN path shape.
+    const MUSIC = 'https://v16m.tiktokcdn-us.com/71860765/6adb7b97/video/tos/useast8/tos-useast8-v-27dcd7-tx2/oMMe/?a=1233&mime_type=audio_mpeg'
+    const H265 = 'https://v16m.tiktokcdn-us.com/70bbe5bc/6adb7b97/video/tos/useast8/hevc/?a=1233&mime_type=video_mp4'
+    const H264 = 'https://v16m.tiktokcdn-us.com/bd76a7aca6/6adb7b97/video/tos/useast8/h264/?a=1233&mime_type=video_mp4'
+    const TIKHUB = {
+      aweme_detail: {
+        aweme_id: '7686405904991800607',
+        desc: 'karachi case #fyp',
+        create_time: 1789630850,
+        author: { unique_id: 'anhlaconga268', nickname: 'A' },
+        music: { play_url: { url_list: [MUSIC] } },
+        image_post_info: null,
+        video: {
+          duration: 59954,
+          bit_rate: [{ gear_name: 'adapt_lower_720_1', is_bytevc1: 1, play_addr: { url_list: [H265], width: 720, height: 1280 } }],
+          play_addr_h264: { url_list: [H264, 'https://api16-normal-useast5.tiktokv.us/aweme/v1/play/?video_id=x'], width: 576, height: 1024 },
+          play_addr: { url_list: [H264] },
+        },
+      },
+      status_code: 0,
+    }
+
+    it('takes the H.264 copy, never the music track or an H.265 gear', () => {
+      expect(parseTikTokMonidVideo(TIKHUB, POST)).toEqual({
+        videoUrl: H264,
+        postUrl: 'https://www.tiktok.com/@anhlaconga268/video/7686405904991800607',
+        caption: 'karachi case #fyp',
+        authorHandle: '@anhlaconga268',
+        durationSeconds: 60,
+        postedAt: new Date(1789630850 * 1000).toISOString(),
+      })
+    })
+
+    it('reads the record under data too, and falls back to play_addr', () => {
+      const video = { ...TIKHUB.aweme_detail.video, play_addr_h264: undefined }
+      const wrapped = { data: { aweme_detail: { ...TIKHUB.aweme_detail, video } } }
+      expect(parseTikTokMonidVideo(wrapped, POST)?.videoUrl).toBe(H264)
+    })
+
+    it('a photo post, an off-CDN URL or a record without video is null', () => {
+      expect(parseTikTokMonidVideo({ aweme_detail: { ...TIKHUB.aweme_detail, image_post_info: { images: [] } } }, POST)).toBeNull()
+      expect(parseTikTokMonidVideo({ aweme_detail: { ...TIKHUB.aweme_detail, video: { play_addr_h264: { url_list: ['https://evil.example/v.mp4'] } } } }, POST)).toBeNull()
+      expect(parseTikTokMonidVideo({ aweme_detail: { aweme_id: '1', desc: 'x' } }, POST)).toBeNull()
+    })
+
+    it('the generic walk never takes a music URL', () => {
+      expect(parseTikTokMonidVideo({ music_url: MUSIC, video_url: H264 }, POST)?.videoUrl).toBe(H264)
+    })
+
+    it('an empty Apify dataset asks TikHub through Monid with the post link', async () => {
+      itemsMock.mockResolvedValueOnce([])
+      monidMock.mockResolvedValueOnce(TIKHUB)
+      const res = await fetchTikTokPostVideo(POST)
+      expect(monidMock).toHaveBeenCalledWith(expect.objectContaining({
+        provider: 'tikhub',
+        endpoint: '/api/v1/tiktok/app/v3/fetch_one_video_by_share_url',
+        input: { query: { share_url: POST } },
+      }))
+      expect(res).toMatchObject({ ok: true, runId: 'monid', video: { videoUrl: H264 } })
+    })
+
+    it('a Monid miss keeps the Apify failure (fail-open)', async () => {
+      itemsMock.mockResolvedValueOnce([])
+      monidMock.mockResolvedValueOnce(null)
+      expect(await fetchTikTokPostVideo(POST)).toMatchObject({ ok: false })
+    })
+  })
+
   it('a slideshow is refused as unsupported_post', async () => {
     itemsMock.mockResolvedValueOnce([{ ...ROW, isSlideshow: true }])
     expect(await fetchTikTokPostVideo(POST)).toMatchObject({ ok: false, code: 'unsupported_post' })

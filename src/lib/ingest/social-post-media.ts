@@ -473,13 +473,60 @@ function tiktokHttpsOnCdn(url: string): boolean {
   return hostMatchesSuffixes(url, TIKTOK_CDN_HOST_SUFFIXES, { httpsOnly: true })
 }
 
+/** A TikTok sound track (`mime_type=audio_mpeg`, `.mp3`) sits on the same CDN path shape as the video. */
+function isTikTokAudioUrl(url: string): boolean {
+  return /mime_type=audio/i.test(url) || /\.mp3(\?|$)/i.test(url)
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+/**
+ * ENG-1368 — TikHub `fetch_one_video_by_share_url` (via Monid) returns TikTok's app record:
+ * `{ aweme_detail: { desc, create_time, author.unique_id, video: { play_addr_h264, play_addr,
+ * bit_rate[], duration (ms) }, image_post_info } }`. Measured 16 Oct: `play_addr_h264` is the
+ * no-watermark H.264 copy (576×1024 with sound); every `bit_rate[]` gear was H.265 (`is_bytevc1: 1`)
+ * and the music track's URL also sits on the CDN under `/video/tos/`, so the generic URL walk below
+ * would take the wrong file. Null when the record is a photo post or names no CDN video.
+ */
+function parseTikHubAweme(detail: Record<string, unknown>, requestedUrl: string): TikTokVideo | null {
+  if (detail.image_post_info != null) return null
+  const video = asRecord(detail.video)
+  if (!video) return null
+  let videoUrl: string | undefined
+  for (const key of ['play_addr_h264', 'play_addr'] as const) {
+    const list = asRecord(video[key])?.url_list
+    if (!Array.isArray(list)) continue
+    videoUrl = list.find((u): u is string => typeof u === 'string' && tiktokHttpsOnCdn(u) && !isTikTokAudioUrl(u))
+    if (videoUrl) break
+  }
+  if (!videoUrl) return null
+  const caption = typeof detail.desc === 'string' ? detail.desc.trim() : ''
+  const handle = authorFromUnknown(detail)
+  const id = typeof detail.aweme_id === 'string' && /^\d+$/.test(detail.aweme_id) ? detail.aweme_id : ''
+  const created = typeof detail.create_time === 'number' && detail.create_time > 0 ? new Date(detail.create_time * 1000) : null
+  const durationMs = typeof video.duration === 'number' && Number.isFinite(video.duration) ? video.duration : 0
+  return {
+    videoUrl,
+    postUrl: handle && id ? `https://www.tiktok.com/@${handle}/video/${id}` : requestedUrl,
+    ...(caption ? { caption: caption.slice(0, 2_000) } : {}),
+    ...(handle ? { authorHandle: `@${handle}` } : {}),
+    ...(durationMs > 0 ? { durationSeconds: Math.round(durationMs / 100) / 10 } : {}),
+    ...(created && !Number.isNaN(created.getTime()) ? { postedAt: created.toISOString() } : {}),
+  }
+}
+
 export function parseTikTokMonidVideo(output: unknown, requestedUrl: string): TikTokVideo | null {
+  const root = asRecord(output)
+  const detail = asRecord(root?.aweme_detail) ?? asRecord(asRecord(root?.data)?.aweme_detail)
+  if (detail) return parseTikHubAweme(detail, requestedUrl)
   const payload = unwrapMonidPayload(output)
   if (payload && typeof payload === 'object' && (payload as Record<string, unknown>).isSlideshow === true) return null
   const urls: string[] = []
   collectHttpsUrls(payload, urls)
-  const videoUrl = urls.find((u) => tiktokHttpsOnCdn(u) && (/\.mp4(\?|$)/i.test(u) || /\/video\//i.test(u) || /tos\//i.test(u)))
-    ?? urls.find((u) => tiktokHttpsOnCdn(u) && !/\.(jpg|jpeg|png|webp|vtt)(\?|$)/i.test(u))
+  const videoUrl = urls.find((u) => tiktokHttpsOnCdn(u) && !isTikTokAudioUrl(u) && (/\.mp4(\?|$)/i.test(u) || /\/video\//i.test(u) || /tos\//i.test(u)))
+    ?? urls.find((u) => tiktokHttpsOnCdn(u) && !isTikTokAudioUrl(u) && !/\.(jpg|jpeg|png|webp|vtt)(\?|$)/i.test(u))
   if (!videoUrl) return null
   const caption = captionFromUnknown(payload) || captionFromUnknown(output)
   const author = authorFromUnknown(payload) || authorFromUnknown(output)
@@ -493,11 +540,15 @@ export function parseTikTokMonidVideo(output: unknown, requestedUrl: string): Ti
   }
 }
 
+/**
+ * ENG-1368 — the backup reader is TikHub (0.1¢ a read). MrScraper's `/tiktok/video` ran out of
+ * quota on 16 Oct ("token limit 302126/300000") and production's last read through it failed.
+ */
 export async function fetchTikTokPostViaMonid(url: string): Promise<TikTokVideo | null> {
   const output = await runMonidJson({
-    provider: 'mrscraper',
-    endpoint: '/tiktok/video',
-    input: { body: { url } },
+    provider: 'tikhub',
+    endpoint: '/api/v1/tiktok/app/v3/fetch_one_video_by_share_url',
+    input: { query: { share_url: url } },
     waitMs: MONID_WAIT_MS,
     label: 'tiktok',
   })
