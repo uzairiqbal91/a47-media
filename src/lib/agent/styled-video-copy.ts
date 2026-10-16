@@ -22,7 +22,7 @@ export const STYLED_MAKE_REEL_DESCRIPTION =
   + '(the number of slides, 2–8; for "longer" with no number, 7), and post_url: the video link (from their message, or the link the earlier '
   + 'video in this chat was made from). Every slide is a different moment of that video, in story order, the cover its hook; no end card. '
   + 'A long YouTube video (a talk, podcast or keynote of up to 3 hours) works too: its moments are picked from its transcript, and its plan '
-  + 'takes about 10–20 minutes to appear (tell the operator so). With no number of slides asked ("a carousel reel of this video"), 7. '
+  + 'takes about 10 minutes to appear (tell the operator so). With no number of slides asked ("a carousel reel of this video"), 7. '
   + 'A carousel of a particular video they name with NO link ("find Garry Tan\'s YC talk and make a carousel of it") → format "carousel", '
   + 'slides_from_video, and find_video (who, where, what) instead of post_url: it is searched on YouTube and X and shown in the plan to confirm. '
   + 'FIND A VIDEO: when the operator asks you to find a particular existing video (a talk, interview, keynote, podcast episode) '

@@ -478,8 +478,12 @@ export function downloadSeconds(log: string | null): number | null {
   return Number.isFinite(started) && Number.isFinite(stopped) && stopped >= started ? (stopped - started) / 1000 : null
 }
 
-/** Downloading 3 seconds for this long means the downloader pulls far more than the part (Kalanick: 65 s). */
-const SLOW_DOWNLOAD_SECONDS = 20
+/**
+ * Downloading 3 seconds for this long means the downloader pulls far more than the part (Kalanick: 66 s).
+ * Andre, 16 Oct: refuse only clear cases — the same Karpathy keynote took 3 s once and 40 s an hour later
+ * (under 1¢ both times), and was wrongly refused twice at 20 s.
+ */
+const SLOW_DOWNLOAD_SECONDS = 60
 
 export async function checkYouTubeCuttable(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor'> & { readLog?: typeof fetchRunLog } }): Promise<{ cuttable: boolean | null; runId?: string; costUsd?: number | null }> {
   const id = youtubeVideoId(url)

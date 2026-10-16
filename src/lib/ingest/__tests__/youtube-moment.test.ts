@@ -256,6 +256,9 @@ describe('ENG-1330 — can this YouTube video be cut into parts?', () => {
     // Staging, 16 Oct — slow to FIND (42 s), its 3 s had just begun: not refused, the cut goes ahead.
     expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => karpathyLog } })).toMatchObject({ cuttable: null })
     expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => null } })).toMatchObject({ cuttable: null })
+    // Andre, 16 Oct: only clear cases — the same keynote's 3 s took 40 s an hour later (<1¢): not refused.
+    const karpathySlowLog = ['2026-10-15T19:17:15.837Z [apify] INFO  Extraction succeeded: Andrej Karpathy', '2026-10-15T19:17:15.838Z [apify] INFO  Downloading video (best, mp4)...', '2026-10-15T19:17:56.179Z ACTOR: The Actor run was aborted by the user.'].join('\n')
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 120_000, deps: { runActor: slow as never, readLog: async () => karpathySlowLog } })).toMatchObject({ cuttable: null })
     const failed = async () => ({ ...run, status: 'FAILED' })
     expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 50_000, deps: { runActor: failed as never } })).toMatchObject({ cuttable: null })
     expect(await checkYouTubeCuttable('https://www.youtube.com/@channel', { waitMs: 50_000 })).toEqual({ cuttable: null })
