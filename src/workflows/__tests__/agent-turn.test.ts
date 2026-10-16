@@ -1776,6 +1776,70 @@ describe('ENG-491 tool_call persistence at persistWorkflowStep', () => {
     })
   })
 
+  // ENG-1336 — production, 16 Oct (task e65cb226): 14 identical make_reel refusals, then the step
+  // limit, and the turn ended with no message; "Show details" on each step was empty.
+  it('stops after three identical failures, keeps each reason, and still ends with a message', async () => {
+    const refusal = { success: false, error: 'Slides from one video are a video carousel: call make_reel with format "carousel".' }
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input) => {
+        const calls: unknown[] = []
+        const results: unknown[] = []
+        for (let n = 0; n < 3; n += 1) {
+          const toolCallId = `reel-${n}`
+          const output = input.repeatedFailures!.observe('make_reel', { story: 'F1' }, refusal)
+          await input.onStepEnd?.(step({
+            stepNumber: n,
+            text: '',
+            finishReason: 'tool-calls',
+            content: [{ type: 'tool-result', toolCallId, toolName: 'make_reel', output: { type: 'json', value: output } }] as never,
+          }))
+          calls.push({ type: 'tool-call' as const, toolCallId, toolName: 'make_reel', input: {} })
+          results.push({ type: 'tool-result' as const, toolCallId, toolName: 'make_reel', output: { type: 'json' as const, value: output } })
+        }
+        expect(input.repeatedFailures!.tripped()).toBe(true)
+        return {
+          messages: [{ role: 'assistant' as const, content: calls }, { role: 'tool' as const, content: results }] as never,
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({ status: 'completed' })
+
+    const rows = vi.mocked(deps.upsertMessage).mock.calls.map(([row]) => row)
+    for (const row of rows) expect(() => agentMessageMetadataSchema.parse(row.metadata)).not.toThrow()
+    const chip = rows.filter((row) => row.toolCallId === 'reel-0').at(-1)
+    expect(chip).toMatchObject({ content: 'make_reel: Failed', metadata: { success: false, result: { error: refusal.error } } })
+    const reply = rows.find((row) => row.role === 'agent' && row.messageType === undefined)
+    expect(reply?.content).toMatch(/"Making the reel" failed 3 times with the same problem/)
+    expect(reply?.metadata).toMatchObject({ done: true })
+  })
+
+  it('after the guard trips, earlier narration is not the answer: the explanation is still written (review of #1778)', async () => {
+    const refusal = { success: false, error: 'Slides from one video are a video carousel.' }
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input) => {
+        for (let n = 0; n < 3; n += 1) {
+          const output = input.repeatedFailures!.observe('make_reel', { story: 'F1' }, refusal)
+          await input.onStepEnd?.(step({
+            stepNumber: n,
+            text: n === 0 ? 'Let me make the reel now.' : '',
+            finishReason: 'tool-calls',
+            content: [{ type: 'tool-result', toolCallId: `reel-${n}`, toolName: 'make_reel', output: { type: 'json', value: output } }] as never,
+          }))
+        }
+        return { messages: [{ role: 'assistant' as const, content: 'Let me make the reel now.' }] as never, inputMessageCount: 1 }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const texts = vi.mocked(deps.upsertMessage).mock.calls.map(([row]) => row)
+      .filter((row) => row.role === 'agent' && row.messageType === undefined)
+    expect(texts.at(-1)?.content).toMatch(/"Making the reel" failed 3 times with the same problem/)
+    expect(texts.at(-1)?.metadata).toMatchObject({ done: true })
+  })
+
   it('does not hang the turn when a tool_call row is refused', async () => {
     const deps = runtime({
       runAgentStream: turnWith({ success: true, reply: 'Here is the piece' }),

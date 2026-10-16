@@ -431,4 +431,58 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     expect(row.styled?.format).toBe('reel')
     expect(row.styled?.moments).toBeUndefined()
   })
+
+  // ENG-1336 (production, 16 Oct, task e65cb226): "make a video reel about <story>" came with a slide
+  // count and no format. It was refused 14 times in a row and the turn ended with no reply.
+  it.each([
+    ['no format', {}],
+    ['format reel', { format: 'reel' }],
+  ])('a plain "video reel about <story>" with a stray slide count starts a reel on the first call (%s)', async (_label, extra) => {
+    const ask = 'make a video reel about the latest Formula 1 race result this month'
+    const out = await executeMakeStyledVideo({ story: 'Verstappen wins the United States Grand Prix', slides_from_video: 2, subtitles: true, ...extra }, SCOPE, chat(ask), `key-f1-${_label}`, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel' } })
+    const row = m.inserted.at(-1) as { styled?: { format?: string; stories?: string[]; moments?: unknown } }
+    expect(row.styled).toMatchObject({ format: 'reel', stories: ['Verstappen wins the United States Grand Prix'] })
+    expect(row.styled?.moments).toBeUndefined()
+  })
+
+  it('a slide count with no format and no video to cut from is a stray count, not a carousel', async () => {
+    const out = await executeMakeStyledVideo({ story: 'Apple ships the M6 MacBook', slides_from_video: 3 }, SCOPE, chat('make a video about the new M6 MacBook'), 'key-stray', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel' } })
+  })
+
+  it('an Instagram reel link with a slide count and no format is the one-video carousel (review of #1778)', async () => {
+    const ig = 'https://www.instagram.com/reel/DVBOpRPgc9Q/'
+    const out = await executeMakeStyledVideo({ slides_from_video: 5, post_url: ig }, SCOPE, chat(`5 slides from ${ig}`), 'key-ig-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'carousel' } })
+    expect(m.inserted.at(-1)).toMatchObject({ styled: { format: 'carousel', moments: { slides: 5 } } })
+  })
+
+  it('"now make 6 slides of it" with no link stays a carousel and asks for the video, never charging a reel (review of #1778)', async () => {
+    const out = await executeMakeStyledVideo({ slides_from_video: 6, story: 'Karpathy on agents' }, SCOPE, chat('now make 6 slides of it'), 'key-follow-up', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, error: expect.stringMatching(/say which video to cut the slides from/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('a slide count with no format still makes the one-video carousel when the operator gives the video', async () => {
+    const out = await executeMakeStyledVideo({ slides_from_video: 5, post_url: x }, SCOPE, chat(`5 slides from ${x}`), 'key-implicit', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'carousel' } })
+    expect(m.inserted.at(-1)).toMatchObject({ styled: { format: 'carousel', moments: { url: x, slides: 5 } } })
+  })
+})
+
+describe('asksForReel (PURE)', () => {
+  it('reads a reel ask, never a carousel or slides one, and never a link', async () => {
+    const { asksForReel } = await import('@/lib/agent/make-styled-video')
+    expect(asksForReel('make a video reel about the latest Formula 1 race result this month')).toBe(true)
+    expect(asksForReel('Make a reel from this clip: https://x.com/a/status/1')).toBe(true)
+    expect(asksForReel('turn this into reels')).toBe(true)
+    expect(asksForReel('make a 6 slide carousel from this video')).toBe(false)
+    expect(asksForReel('a reel or a carousel, whichever fits')).toBe(false)
+    expect(asksForReel('make a video about the M6 MacBook')).toBe(false)
+    // Review of #1778: an Instagram link's /reel/ is the source, and "reel" can name the source video.
+    expect(asksForReel('5 slides from https://www.instagram.com/reel/DVBOpRPgc9Q/')).toBe(false)
+    expect(asksForReel('make 6 slides from that reel')).toBe(false)
+    expect(asksForReel('not a reel, cut 5 slides from it')).toBe(false)
+  })
 })

@@ -84,6 +84,20 @@ export function asksToFindVideo(text: string): boolean {
     || new RegExp(`['’]s\\s+(?:[\\w.-]+\\s+){0,3}${kinds}\\b`).test(t)
 }
 
+/**
+ * The operator asked for a reel ("a video reel about…", "make a reel from this clip"), not slides or a
+ * carousel. Links are left out: an Instagram link's `/reel/` names the source, never the ask. PURE.
+ */
+export function asksForReel(text: string): boolean {
+  const t = text.replace(/https?:\/\/\S+/g, ' ').toLowerCase()
+  return /\breels?\b/.test(t) && !/\b(?:carousels?|slides?)\b/.test(t)
+}
+
+/** The operator's own words ask for slides ("6 slides of it", "a slideshow-style carousel of slides"). PURE. */
+function mentionsSlides(text: string): boolean {
+  return /\bslides?\b/.test(text.replace(/https?:\/\/\S+/g, ' ').toLowerCase())
+}
+
 /** A talk, episode or keynote that runs long ("the 2-hour talk", "the full podcast", "a 45-minute keynote"). PURE. */
 export function isLongTalk(text: string): boolean {
   const t = text.toLowerCase()
@@ -124,10 +138,36 @@ export async function executeMakeStyledVideo(
   taskId?: string | null,
   deps: { dispatch?: typeof dispatchStyledVideo } = {},
 ): Promise<ToolResult> {
-  const askedSlides = typeof args.slides_from_video === 'number' && Number.isFinite(args.slides_from_video)
-  // Slides from one video with no format named is a carousel (it is the only format that has them).
-  const format = args.format === 'carousel' || (args.format == null && askedSlides) ? 'carousel' : 'reel'
+  // One row per tool call: a replayed call finds its own request (and its one charge),
+  // before the links are read: its own row has taken them by then.
+  const reelId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
+  const { data: existing } = await service.from('editorial_reels').select('id, status').eq('id', reelId).maybeSingle()
+  if (existing) return { success: true, data: { reelId, status: (existing as { status: string }).status, note: STYLED_PLANNING_NOTE } }
+
+  // ENG-1236 — the operator's OWN message is read here: a video link in it is a clip to use, never searched for.
+  const turn = taskId ? await readTurnMessage(service, taskId, scope.workspaceId) : null
+  if (turn?.readFailed) {
+    return { success: false, error: 'The operator\'s message could not be read, so nothing was started or charged. Try make_reel again.' }
+  }
+  // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
+  // takes the one the model named or the next unused one; a carousel every unused one, a page each),
+  // an earlier link only once the operator answered our question about it, never a link nobody pasted.
+  // Andre, 15 Oct — with long videos on, any pasted YouTube video is footage: only its moment is cut.
+  const messageLinks = turn ? pastedVideoLinks(turn.message, { youtubeShorts: true, youtubeVideos: longVideosEnabled() }) : []
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+
+  const askedSlides = typeof args.slides_from_video === 'number' && Number.isFinite(args.slides_from_video)
+  // Slides from one video with no format named is a carousel (it is the only format that has them),
+  // but only when the operator did not ask for a reel and either there is a video to cut or their words
+  // ask for slides ("now make 6 slides of it": the carousel's refusal then asks for the link). ENG-1336
+  // (production, 16 Oct): "make a video reel about the latest Formula 1 race result" came with a
+  // slide count and no link; it was refused 14 times in a row and the operator got no reply.
+  const message = turn?.message ?? ''
+  const slidesHaveAVideo = Boolean(messageLinks.length || text(args.post_url) || text(args.find_video))
+  const format = args.format === 'carousel'
+    || (args.format == null && askedSlides && !asksForReel(message) && (slidesHaveAVideo || mentionsSlides(message)))
+    ? 'carousel'
+    : 'reel'
   const listed = Array.isArray(args.stories) ? (args.stories as unknown[]).map(text).filter(Boolean) : []
   const story = text(args.story)
   let stories = listed.length ? listed : story ? [story] : []
@@ -148,22 +188,6 @@ export async function executeMakeStyledVideo(
     return { success: false, error: `A video carousel fits at most ${STYLED_MAX_STORIES} stories (Instagram holds 10 pages with the cover and the end card). Pick the ${STYLED_MAX_STORIES} that matter most.` }
   }
 
-  // One row per tool call: a replayed call finds its own request (and its one charge),
-  // before the links are read: its own row has taken them by then.
-  const reelId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
-  const { data: existing } = await service.from('editorial_reels').select('id, status').eq('id', reelId).maybeSingle()
-  if (existing) return { success: true, data: { reelId, status: (existing as { status: string }).status, note: STYLED_PLANNING_NOTE } }
-
-  // ENG-1236 — the operator's OWN message is read here: a video link in it is a clip to use, never searched for.
-  const turn = taskId ? await readTurnMessage(service, taskId, scope.workspaceId) : null
-  if (turn?.readFailed) {
-    return { success: false, error: 'The operator\'s message could not be read, so nothing was started or charged. Try make_reel again.' }
-  }
-  // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
-  // takes the one the model named or the next unused one; a carousel every unused one, a page each),
-  // an earlier link only once the operator answered our question about it, never a link nobody pasted.
-  // Andre, 15 Oct — with long videos on, any pasted YouTube video is footage: only its moment is cut.
-  const messageLinks = turn ? pastedVideoLinks(turn.message, { youtubeShorts: true, youtubeVideos: longVideosEnabled() }) : []
   // Staging, 15 Oct — a YouTube link the operator pasted was sent as a style reference and refused, and
   // the answer confused them. With long videos off, a YouTube link is not footage (its length cannot be
   // checked first, and long ones are not downloaded): said plainly, before anything is started or charged.

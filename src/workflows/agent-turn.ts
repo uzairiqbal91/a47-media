@@ -115,7 +115,15 @@ import {
   toolInputRejectedEventKey,
   type ToolInputRejection,
 } from '@/lib/agent/durable/tool-input-rejections'
-import { failedToolCallsFromMessages, toolSuccessFromOutput } from '@/lib/agent/tool-outcome'
+import {
+  createRepeatedFailureGuard,
+  failedToolCallsFromMessages,
+  noReplyFallbackText,
+  toolErrorFromOutput,
+  toolSuccessFromOutput,
+  type RepeatedFailureGuard,
+} from '@/lib/agent/tool-outcome'
+import { TOOL_LABELS } from '@/lib/agent/tool-labels'
 
 const MAX_CONVERSATION_MESSAGES = 20
 const ACTIVE_LEASE_SECONDS = 120
@@ -327,6 +335,8 @@ export interface ProductionAgentRuntime {
       finishLine?: AgentStreamFinishLine
       /** ENG-1001 — checked after every step; true ends the loop before another model call. */
       stopTurn?: () => boolean
+      /** ENG-1336 — counts identical tool failures; tripped ends the loop. */
+      repeatedFailures?: RepeatedFailureGuard
     },
   ) => Promise<{ messages: ModelMessage[]; inputMessageCount: number }>
   now: () => Date
@@ -391,15 +401,17 @@ function toolResultIdentity(result: unknown): {
   toolName?: string
   success?: boolean
   sources?: Record<string, string>[]
+  error?: string
 } {
   if (!result || typeof result !== 'object') return {}
   const record = result as Record<string, unknown>
-  const fromOutput = toolSuccessFromOutput(record.output)
+  const success = record.type === 'tool-error' ? false : toolSuccessFromOutput(record.output)
   return {
     sources: citedSourcesFromOutput(record.output),
     toolCallId: typeof record.toolCallId === 'string' ? record.toolCallId : undefined,
     toolName: typeof record.toolName === 'string' ? record.toolName : undefined,
-    success: record.type === 'tool-error' ? false : fromOutput,
+    success,
+    error: success !== false ? undefined : toolErrorFromOutput(record.type === 'tool-error' ? record.error : record.output),
   }
 }
 
@@ -420,6 +432,7 @@ type ToolActivityIdentity = {
   toolName?: string
   success?: boolean
   sources?: Record<string, string>[]
+  error?: string
 }
 
 function toolActivityForStep(step: WorkflowAgentStep): ToolActivityIdentity[] {
@@ -435,6 +448,7 @@ function toolActivityForStep(step: WorkflowAgentStep): ToolActivityIdentity[] {
       // A `tool-call` part carries no output, so the sources arrive with the LATER `tool-result`
       // for the same id. Keeping whichever side has them is what survives that merge order.
       sources: identity.sources ?? existing?.sources,
+      error: identity.error ?? existing?.error,
     })
   }
   for (const part of (step.content ?? []) as unknown[]) {
@@ -967,6 +981,7 @@ async function runWorkflowAgentStream(
     askOperator?: AskWorkflowOperator
     finishLine?: AgentStreamFinishLine
     stopTurn?: () => boolean
+    repeatedFailures?: RepeatedFailureGuard
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
   const policy = executionPolicyFor(loaded.task.executionProfile ?? 'workspace')
@@ -1005,7 +1020,7 @@ async function runWorkflowAgentStream(
       ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(holdPieceToolsUntilAsked(observeSoleCompletions(carryOperatorAnswersIntoPipeline(createWorkflowToolAdapters({
+    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(guardRepeatedFailures(holdPieceToolsUntilAsked(observeSoleCompletions(carryOperatorAnswersIntoPipeline(createWorkflowToolAdapters({
       task: {
         id: loaded.task.id,
         workspaceId: loaded.task.workspaceId,
@@ -1021,7 +1036,7 @@ async function runWorkflowAgentStream(
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
       askOperator: loaded.askOperator,
-    })), soleCompletionCallIds), mustAskBeforeMaking, askHoldCopy), loaded.finishLine)) as any,
+    })), soleCompletionCallIds), mustAskBeforeMaking, askHoldCopy), loaded.repeatedFailures), loaded.finishLine)) as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
       : [
@@ -1030,6 +1045,7 @@ async function runWorkflowAgentStream(
           ({ steps }: { steps: WorkflowAgentStep[] }) => stepRepliedAndCompleted(steps.at(-1), soleCompletionCallIds),
           ...(loaded.finishLine ? [() => loaded.finishLine?.reached() === true] : []),
           ...(loaded.stopTurn ? [() => loaded.stopTurn?.() === true] : []),
+          ...(loaded.repeatedFailures ? [() => loaded.repeatedFailures?.tripped() === true] : []),
         ],
     ...(preview ? {
       prepareStep: ({ steps }: { steps: WorkflowAgentStep[] }) => {
@@ -1069,6 +1085,21 @@ export function observeToolResults<T extends Record<string, { execute: (...args:
       finishLine.observe(name, result)
       return result
     },
+  }])) as T
+}
+
+/**
+ * ENG-1336 — every tool result passes the repeated-failure guard on its way back to the model, which
+ * adds a stop instruction to a failure it has already seen. Workflow context, like `observeToolResults`.
+ */
+export function guardRepeatedFailures<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
+  tools: T,
+  guard: RepeatedFailureGuard | undefined,
+): T {
+  if (!guard) return tools
+  return Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, {
+    ...tool,
+    execute: async (...args: any[]) => guard.observe(name, args[0], await tool.execute(...args)),
   }])) as T
 }
 
@@ -1473,6 +1504,7 @@ async function persistToolCallChips(input: {
   if (!input.task.conversationId) return
   for (const identity of input.activity) {
     const toolName = identity.toolName?.trim() || 'tool'
+    const error = identity.success === false ? identity.error : undefined
     try {
       await input.runtime.upsertMessage({
         taskId: input.task.id,
@@ -1496,7 +1528,10 @@ async function persistToolCallChips(input: {
           // FLAT, not `{ data: { sources } }`: `safeResultSchema` is strict and declares no `data`
           // key, so the nested spelling throws and this fail-soft write loses the chip entirely.
           // `sourcesFromToolResult` reads `result.sources` as well as `result.data.sources`.
-          ...(identity.sources ? { result: { sources: identity.sources } } : {}),
+          // ENG-1336 — a failed step keeps its error beside them, for "Show details" after a reload.
+          ...(identity.sources || error
+            ? { result: { ...(identity.sources ? { sources: identity.sources } : {}), ...(error ? { error } : {}) } }
+            : {}),
         },
       })
     } catch (error) {
@@ -1518,20 +1553,10 @@ async function persistToolCallChips(input: {
 async function correctFailedToolChips(input: {
   runtime: ProductionAgentRuntime
   task: ProductionTaskRow
-  messages: readonly unknown[]
+  failed: ReturnType<typeof failedToolCallsFromMessages>
 }): Promise<void> {
   if (!input.task.conversationId) return
-  let failed: ReadonlyArray<{ toolCallId: string; toolName: string }> = []
-  try {
-    failed = failedToolCallsFromMessages(input.messages)
-  } catch (error) {
-    console.error('[agent-turn] tool outcome scan failed', {
-      taskId: input.task.id,
-      error: error instanceof Error ? error.message : String(error),
-    })
-    return
-  }
-  for (const call of failed) {
+  for (const call of input.failed) {
     try {
       await input.runtime.upsertMessage({
         taskId: input.task.id,
@@ -1548,6 +1573,8 @@ async function correctFailedToolChips(input: {
           toolCallId: call.toolCallId,
           done: true,
           success: false,
+          // ENG-1336 — the reason, for "Show details" after a reload.
+          ...(call.error ? { result: { error: call.error } } : {}),
         },
       })
     } catch (error) {
@@ -2363,6 +2390,7 @@ export async function runProductionAgent(input: {
     // notice it explained nothing.
     let rejectionFingerprintSteps = 0
     const generationActivity = createGenerationActivityAccumulator()
+    const repeatedFailures = createRepeatedFailureGuard()
     const result = await runtime.runAgentStream({
       ...loaded,
       writable: input.writable,
@@ -2404,6 +2432,7 @@ export async function runProductionAgent(input: {
       },
       ...(finishLine ? { finishLine } : {}),
       stopTurn: () => computeSlotTimeout !== null || stopped,
+      repeatedFailures,
     })
     if (stopped) return await endStoppedTurn()
     if (computeSlotTimeout) return await endTurnForFullWorkspace()
@@ -2463,12 +2492,43 @@ export async function runProductionAgent(input: {
       })
       persistedAssistantCount += 1
     }
+    // ENG-1336 — a turn never ends in silence (production, 16 Oct: 14 failed make_reel steps, the
+    // step limit, and no message at all). The guard or the step limit stopped the model before it
+    // wrote a reply, so the turn says so itself; after the guard, any earlier narration ("Let me make
+    // the reel now") is not the answer either.
+    let failedCalls: ReturnType<typeof failedToolCallsFromMessages> = []
+    try {
+      failedCalls = failedToolCallsFromMessages(result.messages)
+    } catch (error) {
+      // Fail-soft: the scan only labels chips; it must never fail the turn.
+      console.error('[agent-turn] tool outcome scan failed', {
+        taskId: loaded.task.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+    if (persistedAssistantCount === 0 || repeatedFailures.tripped()) {
+      const repeated = repeatedFailures.worst()
+      const failedSteps = failedCalls.length
+      await persistAssistantText({
+        runtime,
+        task: loaded.task,
+        content: noReplyFallbackText({
+          repeated,
+          failedSteps,
+          stepLabel: repeated ? TOOL_LABELS[repeated.toolName as AgentToolName] : undefined,
+        }),
+        // `iteration` is capped at 15 by the message schema, and a throw here would fail the turn.
+        outputIndex: Math.min(lastStepNumber + 1, 15),
+        done: true,
+      })
+      persistedAssistantCount += 1
+    }
     // Before the terminal write: a chip saved as Done while the result was still unknown is rewritten
     // to Failed here, and the refetch that follows `completed` must already see that row.
     await correctFailedToolChips({
       runtime,
       task: loaded.task,
-      messages: result.messages,
+      failed: failedCalls,
     })
     // ENG-848 — the turn is marked done as soon as its reply is saved. The title, the rejection
     // record and the preference nap used to run first, and kept the chat on "Finishing up" for

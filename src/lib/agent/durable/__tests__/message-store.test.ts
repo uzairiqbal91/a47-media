@@ -57,6 +57,40 @@ describe('durable message and event stores', () => {
     })
   })
 
+  it('keeps the sources a Done chip showed when the Failed rewrite adds its error (ENG-1336)', async () => {
+    const sources = [{ url: 'https://example.com/a', title: 'A' }]
+    const existing = {
+      id: 'message-1',
+      content: 'research_topic: Done',
+      metadata: { taskId, toolName: 'research_topic', toolCallId, done: true, result: { sources } },
+    }
+    const insertSingle = vi.fn().mockResolvedValue({ data: null, error: { code: '23505', message: 'duplicate' } })
+    const selectSingle = vi.fn().mockResolvedValue({ data: existing, error: null })
+    const updateSingle = vi.fn().mockResolvedValue({ data: existing, error: null })
+    const update = vi.fn().mockReturnValue({
+      eq: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ single: updateSingle }) }),
+      }),
+    })
+    const from = vi.fn().mockReturnValue({
+      insert: vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ single: insertSingle }) }),
+      select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ single: selectSingle }),
+      }) }),
+      update,
+    })
+    const store = createMessageStore({ from } as unknown as AgentMessageStoreClient)
+
+    await store.upsertTaskMessage({
+      taskId, workspaceId, conversationId, eventKey: `${taskId}:tool-call:${toolCallId}`,
+      role: 'agent', messageType: 'tool_call', toolCallId, content: 'research_topic: Failed',
+      metadata: { taskId, toolName: 'research_topic', toolCallId, done: true, success: false, result: { error: 'No sources found.' } },
+    })
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({ success: false, result: { sources, error: 'No sources found.' } }),
+    }))
+  })
+
   it('does not rewrite a tool chip that is already Failed', async () => {
     const existing = {
       id: 'message-1',
