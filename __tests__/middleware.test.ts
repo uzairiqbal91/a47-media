@@ -158,11 +158,11 @@ describe('middleware — redirects carry a refreshed session', () => {
   /** Mimics @supabase/ssr rotating a token during getUser(). */
   function rotateTokenDuringGetUser(user: { id: string } | null) {
     vi.mocked(createServerClient).mockImplementation(((_url: string, _key: string, opts: {
-      cookies: { set: (n: string, v: string, o: Record<string, unknown>) => void }
+      cookies: { setAll: (c: Array<{ name: string; value: string; options: Record<string, unknown> }>) => void }
     }) => ({
       auth: {
         getUser: async () => {
-          opts.cookies.set('sb-access-token', 'ROTATED', { path: '/' })
+          opts.cookies.setAll([{ name: 'sb-access-token', value: 'ROTATED', options: { path: '/' } }])
           return { data: { user } }
         },
       },
@@ -191,5 +191,68 @@ describe('middleware — redirects carry a refreshed session', () => {
 
     expect(new URL(res.headers.get('location')!).pathname).toBe('/dashboard')
     expect(res.cookies.get('sb-access-token')?.value).toBe('ROTATED')
+  })
+})
+
+describe('middleware — a refreshed session keeps every cookie chunk (ENG-1352)', () => {
+  type Chunk = { name: string; value: string; options?: Record<string, unknown> }
+  /** Either cookie API @supabase/ssr accepts: it writes a chunked session through `set` once per chunk on the old one. */
+  type Cookies = { setAll?: (c: Chunk[]) => void; set?: (name: string, value: string, options?: Record<string, unknown>) => void }
+  const chunks = [
+    { name: 'sb-x-auth-token.0', value: 'A'.repeat(3180), options: { path: '/', maxAge: 34560000 } },
+    { name: 'sb-x-auth-token.1', value: 'B'.repeat(2000), options: { path: '/', maxAge: 34560000 } },
+  ]
+
+  function refreshingClient(user: { id: string } | null) {
+    vi.mocked(createServerClient).mockImplementation(((_url: string, _key: string, opts: { cookies: Cookies }) => ({
+      auth: {
+        getUser: async () => {
+          if (opts.cookies.setAll) opts.cookies.setAll(chunks)
+          else if (opts.cookies.set) for (const c of chunks) opts.cookies.set(c.name, c.value, c.options)
+          else throw new Error('the middleware gave Supabase no way to write cookies')
+          return { data: { user } }
+        },
+      },
+    })) as never)
+  }
+
+  function setCookieNames(res: Response): string[] {
+    return res.headers.getSetCookie().map((c) => c.split('=')[0])
+  }
+
+  it('sends BOTH chunks of a two-chunk session to the browser', async () => {
+    refreshingClient({ id: 'u1' })
+    const res = await middleware(req('https://a47media.com/dashboard', { host: 'a47media.com' }))
+    expect(setCookieNames(res)).toEqual(['sb-x-auth-token.0', 'sb-x-auth-token.1'])
+  })
+
+  it('carries both chunks onto an auth redirect', async () => {
+    refreshingClient({ id: 'u1' })
+    const res = await middleware(req('https://a47media.com/', { host: 'a47media.com' }))
+    expect(res.status).toBe(307)
+    expect(setCookieNames(res)).toEqual(['sb-x-auth-token.0', 'sb-x-auth-token.1'])
+  })
+
+  it('passes both refreshed chunks on to the page rendering this same request', async () => {
+    refreshingClient({ id: 'u1' })
+    const res = await middleware(req('https://a47media.com/dashboard', { host: 'a47media.com' }))
+    const forwarded = res.headers.get('x-middleware-request-cookie') ?? ''
+    expect(forwarded).toContain('sb-x-auth-token.0=')
+    expect(forwarded).toContain('sb-x-auth-token.1=')
+  })
+
+  it('keeps cookies from an earlier write in the same request, and drops a removed chunk', async () => {
+    vi.mocked(createServerClient).mockImplementation(((_url: string, _key: string, opts: { cookies: Cookies }) => ({
+      auth: {
+        getUser: async () => {
+          opts.cookies.setAll?.([{ name: 'sb-x-auth-token-code-verifier', value: '', options: { path: '/', maxAge: 0 } }])
+          opts.cookies.setAll?.(chunks)
+          return { data: { user: { id: 'u1' } } }
+        },
+      },
+    })) as never)
+    const res = await middleware(new NextRequest('https://a47media.com/dashboard', { headers: { host: 'a47media.com', cookie: 'sb-x-auth-token-code-verifier=v1' } }))
+    expect(setCookieNames(res)).toEqual(['sb-x-auth-token-code-verifier', 'sb-x-auth-token.0', 'sb-x-auth-token.1'])
+    expect(res.headers.get('x-middleware-request-cookie') ?? '').not.toContain('code-verifier')
   })
 })

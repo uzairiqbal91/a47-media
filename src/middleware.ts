@@ -53,48 +53,30 @@ export async function middleware(request: NextRequest) {
       headers: request.headers,
     },
   })
+  // Every cookie Supabase asked to write this request, latest value per name: a second `setAll`
+  // (a code verifier, then the session) must not drop the first one's cookies.
+  const written = new Map<string, { name: string; value: string; options: CookieOptions }>()
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
       cookies: {
-        get(name: string) {
-          return request.cookies.get(name)?.value
+        // ENG-1352 — all cookies in one write. A refreshed session is split into chunks
+        // (`…auth-token.0`, `.1`); the old per-cookie `set` rebuilt `response` on each call, so
+        // only the LAST chunk reached the browser and a two-chunk (Google) session signed out.
+        getAll() {
+          return request.cookies.getAll()
         },
-        set(name: string, value: string, options: CookieOptions) {
-          request.cookies.set({
-            name,
-            value,
-            ...options,
-          })
-          response = NextResponse.next({
-            request: {
-              headers: request.headers,
-            },
-          })
-          response.cookies.set({
-            name,
-            value,
-            ...options,
-          })
-        },
-        remove(name: string, options: CookieOptions) {
-          request.cookies.set({
-            name,
-            value: '',
-            ...options,
-          })
-          response = NextResponse.next({
-            request: {
-              headers: request.headers,
-            },
-          })
-          response.cookies.set({
-            name,
-            value: '',
-            ...options,
-          })
+        setAll(cookiesToSet) {
+          for (const cookie of cookiesToSet) {
+            written.set(cookie.name, cookie)
+            // A removal is written as an empty value: later readers on this request see it gone.
+            if (cookie.value) request.cookies.set(cookie.name, cookie.value)
+            else request.cookies.delete(cookie.name)
+          }
+          response = NextResponse.next({ request })
+          for (const { name, value, options } of written.values()) response.cookies.set(name, value, options)
         },
       },
     }
