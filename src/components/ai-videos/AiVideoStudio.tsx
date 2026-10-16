@@ -6,8 +6,7 @@ import { useRouter } from 'next/navigation'
 import { savedRecreationUrl, type VideoRecreation } from '@/lib/dashboard/saved-recreation'
 
 import { VideoGeneratorForm, type VideoFormSnapshot, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
-import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
-import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
+import type { OptimisticVideoDraft, VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
 import { NewDirectionVideoStage } from './NewDirectionVideoStage'
 import { NewDirectionAppliedBanner, VideoTemplatePreview } from './NewDirectionVideoParts'
@@ -91,22 +90,19 @@ interface AiVideoStudioProps {
   /** Unawaited gallery load. The history list is the only caller of `use()`. */
   galleryPromise?: Promise<VideoGalleryPayload>
   maxConcurrent: number
-  autoRouterEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
   initialRecreation?: VideoRecreation
   /** Creator New Direction (Video V01–V05, ENG-871/874). Server-only flag, read by the page. Default false. */
   newDirection?: boolean
 }
 
-export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, initialRecreation, autoRouterEnabled = false, newDirection = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, initialRecreation, newDirection = false }: AiVideoStudioProps) {
   const router = useRouter()
   const handleRecreate = (id: string) => {
     if (initialRecreation?.id === id) router.refresh()
     else router.push(savedRecreationUrl('video', id))
   }
   const isPhone = useIsPhoneViewport()
-  const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft && !initialRecreation ? 'auto' : 'manual')
-  const [autoPrompt, setAutoPrompt] = useState('')
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [hasMore, setHasMore] = useState(initialHasMore)
@@ -163,7 +159,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       ? sanitizeVideoCreationPrefill(initialDraft)
       : consumeCreationPrefill('video')
     if (!draft) return
-    setCreationMode('manual')
     const prefill = {
       prompt: draft.prompt,
       model: draft.model,
@@ -549,7 +544,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       options: video.options,
     }, video.publisher_id)
     if (!prefill) throw new Error('Could not prepare this video.')
-    setCreationMode('manual')
     setRetryData({
       prompt: prefill.prompt,
       negativePrompt: prefill.negativePrompt,
@@ -701,32 +695,12 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
             }}
           />
         )}
-        {creationMode === 'auto' ? (
-          <div className={newDirection ? 'min-h-0 flex-1 overflow-y-auto py-5' : 'min-h-0 flex-1 overflow-y-auto px-6 py-5'}>
-            <AutoVideoGeneratorForm onGenerate={generate} onPromptChange={setAutoPrompt}
-              isSubmitting={isSubmitting} availableSlots={availableSlots} onChooseModel={model => {
-                setRetryData(null)
-                setCreationPrefill({ prompt: autoPrompt, model })
-                setCreationMode('manual')
-              }} onChangeSettings={(plan, inputs) => {
-                setRetryData(null)
-                setCreationPrefill(manualVideoPrefillFromAutoPlan(plan, inputs))
-                setCreationMode('manual')
-              }} />
-          </div>
-        ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
-              isSubmitting={isSubmitting} isImportingReference={isImportingReference}
-              prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}
-              newDirection={newDirection}
-              onAutoSelect={autoRouterEnabled ? () => {
-                if (isImportingReference) return
-                setAutoPrompt('')
-                setCreationMode('auto')
-              } : undefined} />
-          </div>
-        )}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
+            isSubmitting={isSubmitting} isImportingReference={isImportingReference}
+            prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}
+            newDirection={newDirection} />
+        </div>
       </div>
     )
   }
@@ -738,7 +712,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       setAppliedTemplate({ title: template.title, snapshot: form.applyTemplate({ prompt: template.prompt }) })
       return
     }
-    setCreationMode('manual')
     setRetryData(null)
     setCreationPrefill({ prompt: template.prompt })
   }

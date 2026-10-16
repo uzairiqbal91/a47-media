@@ -5,7 +5,6 @@ import { AiImageStudio } from './AiImageStudio'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { toast } from 'sonner'
-import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 
 const { push, refresh } = vi.hoisted(() => ({ push: vi.fn(), refresh: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push, refresh }) }))
@@ -21,21 +20,6 @@ const failedImage: AiImageGeneration = {
   reference_image_url: JSON.stringify(['https://example.test/reference.png']),
   created_at: '2026-08-30T10:00:00.000Z',
   updated_at: '2026-08-30T10:00:00.000Z',
-}
-
-const autoPlan: AutoImagePlan = {
-  version: 1,
-  inputFingerprint: 'a'.repeat(64),
-  model: 'gpt-image-2.5-flare',
-  aspectRatio: '16:9',
-  quality: 'high',
-  size: '16:9',
-  imageCount: 1,
-  reasonCode: 'prompt_fidelity',
-  reason: 'Best for precise prompt following and detailed single images.',
-  warnings: ['Fine-detail generation can take longer.'],
-  estimatedCredits: 1,
-  source: 'ai',
 }
 
 const completedImage = (
@@ -68,147 +52,14 @@ afterEach(() => {
 })
 
 describe('AiImageStudio desktop generation', () => {
-  it('starts in Auto mode and configures before generation', () => {
+  it('starts on GPT Image 2.5 Flare with no Auto option', async () => {
+    const user = userEvent.setup()
     render(<AiImageStudio initialImages={[]} />)
-
-    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('Auto')
-    expect(screen.getByRole('button', { name: 'Configure' })).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Advanced settings' })).not.toBeInTheDocument()
-  })
-
-  it('configures ordered inputs, previews the approved plan, and generates that exact plan', async () => {
-    const user = userEvent.setup()
-    const referenceUrls = [
-      'https://media.example/reference-one.png',
-      'https://media.example/reference-two.png',
-    ]
-    let uploadIndex = 0
-    const fetch = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      if (input === '/api/v1/ai-images/upload-reference') {
-        return Promise.resolve(new Response(JSON.stringify({ url: referenceUrls[uploadIndex++] }), { status: 200 }))
-      }
-      if (input === '/api/v1/ai-images/configure') {
-        return Promise.resolve(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
-      }
-      if (input === '/api/v1/ai-images' && init?.method === 'POST') {
-        return Promise.resolve(new Response(JSON.stringify({ images: [] }), { status: 200 }))
-      }
-      if (input === '/api/v1/ai-images') {
-        return Promise.resolve(new Response(JSON.stringify({ images: [] }), { status: 200 }))
-      }
-      throw new Error(`Unexpected fetch: ${String(input)}`)
-    })
-    vi.stubGlobal('fetch', fetch)
-
-    const { container } = render(<AiImageStudio initialImages={[]} />)
-    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A wide investigative-news illustration')
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]')
-    expect(input).not.toBeNull()
-    await user.upload(input!, [
-      new File(['one'], 'one.png', { type: 'image/png' }),
-      new File(['two'], 'two.png', { type: 'image/png' }),
-    ])
-    expect(await screen.findByRole('img', { name: 'Reference 2' })).toHaveAttribute('src', referenceUrls[1])
-    await user.click(screen.getByRole('button', { name: 'Configure' }))
-
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Automatic image configuration' })).toBeVisible())
-    const configureCall = fetch.mock.calls.find(([input]) => input === '/api/v1/ai-images/configure')
-    expect(JSON.parse(String(configureCall?.[1]?.body))).toEqual({
-      prompt: 'A wide investigative-news illustration',
-      referenceImages: referenceUrls,
-      imageCount: 1,
-    })
-    expect(screen.getByLabelText('Model')).toHaveTextContent('GPT Image 2.5 Flare')
-    expect(screen.getByLabelText('Aspect ratio')).toHaveTextContent('Landscape (16:9)')
-    expect(screen.getByLabelText('Quality')).toHaveTextContent('High')
-    expect(screen.getByLabelText('Reason')).toHaveTextContent(autoPlan.reason)
-    expect(screen.getByLabelText('Warnings')).toHaveTextContent(autoPlan.warnings[0])
-    expect(screen.getByLabelText('Estimated usage')).toHaveTextContent('$0.01')
-
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
-
-    const generationCall = fetch.mock.calls.find(([input, init]) => input === '/api/v1/ai-images' && init?.method === 'POST')
-    expect(generationCall).toBeDefined()
-    expect(JSON.parse(String(generationCall?.[1]?.body))).toMatchObject({
-      prompt: 'A wide investigative-news illustration',
-      count: 1,
-      model: 'gpt-image-2.5-flare',
-      quality: 'high',
-      gpt_size: '16:9',
-      autoPlan,
-    })
-  })
-
-  it('invalidates the approved plan after prompt or reference-set changes', async () => {
-    const user = userEvent.setup()
-    const fetch = vi.fn().mockImplementation((input: RequestInfo | URL) => {
-      if (input === '/api/v1/ai-images/configure') {
-        return Promise.resolve(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
-      }
-      if (input === '/api/v1/ai-images/upload-reference') {
-        return Promise.resolve(new Response(JSON.stringify({ url: 'https://media.example/reference.png' }), { status: 200 }))
-      }
-      throw new Error(`Unexpected fetch: ${String(input)}`)
-    })
-    vi.stubGlobal('fetch', fetch)
-
-    const { container } = render(<AiImageStudio initialImages={[]} />)
-    const prompt = screen.getByRole('textbox', { name: 'Describe your image' })
-    await user.type(prompt, 'A newsroom portrait')
-    await user.click(screen.getByRole('button', { name: 'Configure' }))
-    expect(await screen.findByRole('region', { name: 'Automatic image configuration' })).toBeVisible()
-
-    await user.type(prompt, ' at dusk')
-    expect(screen.queryByRole('region', { name: 'Automatic image configuration' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Configure' })).toBeEnabled()
-
-    await user.click(screen.getByRole('button', { name: 'Configure' }))
-    expect(await screen.findByRole('region', { name: 'Automatic image configuration' })).toBeVisible()
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]')
-    expect(input).not.toBeNull()
-    await user.upload(input!, new File(['reference'], 'reference.png', { type: 'image/png' }))
-    expect(screen.queryByRole('region', { name: 'Automatic image configuration' })).not.toBeInTheDocument()
-  })
-
-  it('clears a stale plan on 409 and does not replace its preview', async () => {
-    const user = userEvent.setup()
-    const replacementPlan = { ...autoPlan, model: 'nano-banana-pro' as const }
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        error: 'Image configuration is stale. Configure again.',
-        plan: replacementPlan,
-      }), { status: 409 }))
-    vi.stubGlobal('fetch', fetch)
-
-    render(<AiImageStudio initialImages={[]} />)
-    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A wide illustration')
-    await user.click(screen.getByRole('button', { name: 'Configure' }))
-    expect(await screen.findByLabelText('Model')).toHaveTextContent('GPT Image 2.5 Flare')
-
-    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
-
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Configure' })).toBeEnabled())
-    expect(screen.queryByRole('region', { name: 'Automatic image configuration' })).not.toBeInTheDocument()
-    expect(screen.queryByText('Nano Banana Pro')).not.toBeInTheDocument()
-    expect(toast.error).toHaveBeenCalledWith('Image configuration is stale. Configure again.', { description: undefined })
-  })
-
-  it('copies the approved real settings into Manual mode', async () => {
-    const user = userEvent.setup()
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }),
-    ))
-
-    render(<AiImageStudio initialImages={[]} />)
-    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A wide illustration')
-    await user.click(screen.getByRole('button', { name: 'Configure' }))
-    await user.click(await screen.findByRole('button', { name: 'Change settings' }))
 
     expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2.5')
-    expect(screen.getByRole('button', { name: 'Landscape' })).toHaveAttribute('aria-pressed', 'true')
-    await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
-    expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: 'Configure' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Choose image model' }))
+    expect(screen.queryByRole('option', { name: 'Auto' })).not.toBeInTheDocument()
   })
 
   it('imports an inspiration reference into the user-owned image bucket before prefilling it', async () => {

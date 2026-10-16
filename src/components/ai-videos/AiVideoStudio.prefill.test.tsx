@@ -21,11 +21,8 @@ vi.mock('./VideoHistoryList', () => ({
   ) : null,
 }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
-vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData, onAutoSelect }: { prefillData: unknown; onAutoSelect?: () => void }) => (
-  <>
-    <button onClick={onAutoSelect}>Select Auto from model picker</button>
-    <output data-testid="video-prefill">{JSON.stringify(prefillData)}</output>
-  </>
+vi.mock('./VideoGeneratorForm', () => ({ VideoGeneratorForm: ({ prefillData }: { prefillData: unknown }) => (
+  <output data-testid="video-prefill">{JSON.stringify(prefillData)}</output>
 ) }))
 vi.mock('./VideoReferenceUploader', () => ({
   VideoReferenceUploader: ({ onChange }: { onChange: (refs: unknown[]) => void }) => (
@@ -40,39 +37,14 @@ describe('AiVideoStudio creation prefill', () => {
   beforeEach(() => sessionStorage.clear())
   afterEach(() => vi.unstubAllGlobals())
 
-  it('keeps the default flag-off flow Manual with no selector', () => {
+  it('always starts Manual with no Auto selector', () => {
     render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
     expect(screen.getByTestId('video-prefill')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Video creation mode' })).not.toBeInTheDocument()
   })
 
-  it('moves between Auto configuration and the manual model picker without mode pills', async () => {
-    const user = userEvent.setup()
-    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} autoRouterEnabled />)
-    expect(screen.getByRole('region', { name: 'Automatic video generator' })).toBeInTheDocument()
-    expect(screen.queryByTestId('video-prefill')).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Video creation mode' })).not.toBeInTheDocument()
-
-    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A quiet forest' } })
-    await user.click(screen.getByRole('button', { name: 'Attach Auto reference' }))
-    await user.click(screen.getByRole('button', { name: 'Choose video model' }))
-    await user.click(screen.getByRole('option', { name: /Seedance 2\.5/i }))
-    expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
-    expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({ prompt: 'A quiet forest', model: 'seedance-2-5' })
-
-    await user.click(screen.getByRole('button', { name: 'Select Auto from model picker' }))
-    expect(screen.getByRole('region', { name: 'Automatic video generator' })).toBeInTheDocument()
-  })
-
-  it('starts initial drafts in Manual even when Auto is enabled', () => {
-    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} autoRouterEnabled initialDraft={{ mode: 'video', prompt: 'My initial draft' }} />)
-    expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
-    expect(screen.getByTestId('video-prefill')).toHaveTextContent('My initial draft')
-    expect(screen.queryByRole('group', { name: 'Video creation mode' })).not.toBeInTheDocument()
-  })
-
-  it.each(['source', 'inspiration'] as const)('mounts Manual before a session %s import and cannot overwrite Auto', async source => {
+  it.each(['source', 'inspiration'] as const)('mounts Manual before a session %s import', async source => {
     saveCreationPrefill({ mode: 'video', prompt: 'Imported scene', ...(source === 'source'
       ? { sourceImageId: '44444444-4444-4444-8444-444444444444' }
       : { referenceUrl: '/inspiration/images/monumental-gateway.webp' }) })
@@ -84,16 +56,13 @@ describe('AiVideoStudio creation prefill', () => {
       return new Promise<Response>(resolve => { finishImport = resolve })
     })
     vi.stubGlobal('fetch', fetch)
-    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} autoRouterEnabled />)
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(source === 'source' ? 1 : 2))
     expect(screen.queryByRole('button', { name: 'Choose a model' })).not.toBeInTheDocument()
     await act(async () => {
       finishImport(new Response(JSON.stringify({ url: 'https://storage.test/import.webp' })))
     })
     await waitFor(() => expect(screen.getByTestId('video-prefill')).toBeInTheDocument())
-    await userEvent.click(screen.getByRole('button', { name: 'Select Auto from model picker' }))
-    expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('')
-    expect(screen.queryByTestId('video-prefill')).not.toBeInTheDocument()
   })
 
   it('consumes a safe refined-video prefill with original model, settings, and negative prompt', async () => {
@@ -238,7 +207,7 @@ describe('AiVideoStudio creation prefill', () => {
       status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
       credit_cost: 10, credits_refunded: false, storage_provider: 'supabase',
     } as AiVideoGeneration
-    render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} autoRouterEnabled />)
+    render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
 
     await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
 
@@ -271,7 +240,7 @@ describe('AiVideoStudio creation prefill', () => {
       credit_cost: 10, credits_refunded: false, storage_provider: 'supabase',
     } as AiVideoGeneration
     try {
-      render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} autoRouterEnabled />)
+      render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} />)
       await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
       expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
         prompt: 'Original prompt',

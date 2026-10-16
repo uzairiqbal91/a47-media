@@ -22,6 +22,7 @@ import {
 } from '@/lib/ai/ai-image-models'
 import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { ImageModelSelector } from './ImageModelSelector'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { ImagePromptBar } from './ImagePromptBar'
 import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { AutoImagePlanPreview } from './AutoImagePlanPreview'
@@ -111,8 +112,9 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
-  const [modelSelection, setModelSelection] = useState<ImageModelSelection>(initialRecreation?.model ?? 'auto')
-  const [manualModel, setManualModel] = useState<ImageModelId>(initialRecreation?.model ?? 'seedream')
+  // ENG-1315: the studio opens on a real model. Auto stays available to the dashboard home box and MCP.
+  const [modelSelection, setModelSelection] = useState<ImageModelSelection>(initialRecreation?.model ?? DEFAULT_GPT_IMAGE_MODEL)
+  const [manualModel, setManualModel] = useState<ImageModelId>(initialRecreation?.model ?? DEFAULT_GPT_IMAGE_MODEL)
   const [autoPlan, setAutoPlan] = useState<AutoImagePlan | null>(null)
   const [isConfiguring, setIsConfiguring] = useState(false)
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
@@ -503,12 +505,12 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   // prop list is how the phone sheet and the desktop panel drift apart.
   const modelSelector = (
     <ImageModelSelector
-      selectedModel={modelSelection}
+      selectedModel={manualModel}
       onSelect={(selection) => {
         if (isConfiguring) return
         setAutoPlan(null)
         setModelSelection(selection)
-        if (selection !== 'auto') setManualModel(selection)
+        setManualModel(selection)
       }}
     />
   )
