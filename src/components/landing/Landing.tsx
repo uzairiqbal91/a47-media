@@ -13,7 +13,8 @@ import './landing.css'
 // The wall cards, the studio examples, the use-case showcase, the gallery and the FAQ are filled in
 // by landing-runtime.ts. Every claim here stands on its own: the prototype's build notes aren't
 // shipped, so a line they qualified was checked against the product code or softened (ENG-1015).
-export function Landing() {
+// showPricing: the footer links to /pricing once it is switched on (ENG-1301, isPricingPageEnabled).
+export function Landing({ showPricing = false }: { showPricing?: boolean } = {}) {
   const rootRef = useRef<HTMLDivElement>(null)
   const router = useRouter()
 
@@ -319,6 +320,7 @@ export function Landing() {
           <div className="col"><h3>Company</h3><ul>
             <li><Link href="/about-us">About us</Link></li>
             <li><Link href="/contact">Contact</Link></li>
+            {showPricing && <li><Link href="/pricing">Pricing</Link></li>}
           </ul></div>
           <div className="col"><h3>Legal</h3><ul>
             <li><Link href="/terms-of-service">Terms</Link></li>
