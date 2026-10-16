@@ -3,6 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_REFERENCE_IMAGE_SIZE } from '@/lib/ai/ai-image-models'
 import { prepareAutoImageReferenceThumbnails } from '@/lib/ai/ai-image-auto-references'
 
+// ENG-1305: the image bucket is private, so each reference is signed before it is downloaded.
+const signedUrl = (url: string) => `${url}?token=signed`
+vi.mock('@/lib/storage/studio-signed-playback', () => ({
+  studioUrlForVendorFetch: vi.fn(async (url: string) => signedUrl(url)),
+}))
+
 const SUPA = 'https://proj.supabase.co'
 const USER_ID = 'user-123'
 const ownedUrl = (name: string) => `${SUPA}/storage/v1/object/public/ai-generated-images/${USER_ID}/${name}`
@@ -24,7 +30,7 @@ describe('prepareAutoImageReferenceThumbnails', () => {
     const red = await solidPng(1200, 800, '#ff0000')
     const blue = await solidPng(300, 900, '#0000ff')
     const fetchMock = vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
-      const bytes = String(url).endsWith('red.png') ? red : blue
+      const bytes = String(url).includes('red.png') ? red : blue
       return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'image/png' } })
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -37,8 +43,8 @@ describe('prepareAutoImageReferenceThumbnails', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) throw new Error('Expected thumbnails')
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
-      ownedUrl('red.png'),
-      ownedUrl('blue.png'),
+      signedUrl(ownedUrl('red.png')),
+      signedUrl(ownedUrl('blue.png')),
     ])
     expect(fetchMock.mock.calls.every(([, init]) => init?.signal instanceof AbortSignal)).toBe(true)
     expect(fetchMock.mock.calls.every(([, init]) => init?.redirect === 'error')).toBe(true)

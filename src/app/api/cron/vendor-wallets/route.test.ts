@@ -11,6 +11,7 @@ const readFalWalletMock = vi.fn()
 const readOpenRouterWalletMock = vi.fn()
 const readApifyWalletMock = vi.fn()
 const readMonidWalletMock = vi.fn()
+const readTopazWalletMock = vi.fn()
 const probeVendorAuthMock = vi.fn()
 vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ops/vendor-wallets')>()
@@ -20,6 +21,7 @@ vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
     readOpenRouterWallet: (...args: unknown[]) => readOpenRouterWalletMock(...args),
     readApifyWallet: (...args: unknown[]) => readApifyWalletMock(...args),
     readMonidWallet: (...args: unknown[]) => readMonidWalletMock(...args),
+    readTopazWallet: (...args: unknown[]) => readTopazWalletMock(...args),
     probeVendorAuth: (...args: unknown[]) => probeVendorAuthMock(...args),
   }
 })
@@ -60,6 +62,9 @@ beforeEach(() => {
   readApifyWalletMock.mockResolvedValue({ ok: true, provider: 'apify', remaining: 150, lastTopup: 199, dailyBurn: 1, source: 'test' })
   readMonidWalletMock.mockReset()
   readMonidWalletMock.mockResolvedValue({ ok: true, provider: 'monid', remaining: 50, lastTopup: 100, dailyBurn: 1, source: 'test' })
+  // ENG-1250 added Topaz to the cron; healthy by default so it can't raise an alarm a test didn't ask for.
+  readTopazWalletMock.mockReset()
+  readTopazWalletMock.mockResolvedValue({ ok: true, provider: 'topaz', remaining: 50, lastTopup: 100, dailyBurn: 1, source: 'test' })
   reportOpsAlertMock.mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
   readFalWalletMock.mockReset()
   readOpenRouterWalletMock.mockReset()
