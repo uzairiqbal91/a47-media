@@ -7,11 +7,30 @@ import path from 'node:path'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
-import { buildKitVideoArgs, composeKitStill, composeKitVideo, cropForBox, kitSubtitleAvoid, kitSubtitleRecipe, segmentsSeconds } from '../compose-kit-page'
+import { buildKitVideoArgs, composeFailureMessage, composeKitStill, composeKitVideo, cropForBox, ffmpegReason, kitSubtitleAvoid, kitSubtitleRecipe, segmentsSeconds } from '../compose-kit-page'
 import { clearSubtitleBand } from '../reel-subtitles'
 import { renderKitPage } from '../render-kit-page'
 import { kitPageFor } from '../video-kit'
 import { videoPreset } from '../video-kit-presets'
+
+describe('ENG-1344 — ffmpegReason', () => {
+  it('drops progress lines split by carriage returns and keeps the real error', () => {
+    const stderr = '  Metadata:\n    encoder : Lavc61.3.100 aac\nframe=    0 fps=0.0 q=0.0 size=       0KiB time=N/A\rframe=    8 fps=4.0 q=27.0 size=     256KiB time=00:00:00.20\r[out#0/mp4] Error opening output file\nConversion failed!\n'
+    expect(ffmpegReason(stderr)).toBe('encoder : Lavc61.3.100 aac [out#0/mp4] Error opening output file Conversion failed!')
+  })
+  it('a cut stopped by its limit says "timed out" (prepare-reel retries on that)', () => {
+    const err = Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGKILL', stderr: 'frame=  97 fps= 10\r' })
+    expect(composeFailureMessage(err, 330_000)).toBe('The video timed out after 330 s and was stopped.')
+    expect(/timed out/i.test(composeFailureMessage(err, 330_000))).toBe(true)
+  })
+  it('a stderr flood is not reported as a timeout', () => {
+    const err = Object.assign(new Error('stdout maxBuffer length exceeded'), { killed: true, code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', stderr: 'Past duration 0.99 too large\n' })
+    expect(composeFailureMessage(err, 330_000)).toBe('The video could not be made: Past duration 0.99 too large')
+  })
+  it('is empty when ffmpeg printed only progress', () => {
+    expect(ffmpegReason('frame=    1 fps=0.7\rframe=    8 fps=4.0\r')).toBe('')
+  })
+})
 
 describe('cropForBox', () => {
   it('takes the largest crop of the box shape inside the clean area, around the focus', () => {

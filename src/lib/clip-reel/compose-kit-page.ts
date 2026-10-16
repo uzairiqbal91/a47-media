@@ -16,7 +16,7 @@ import sharp from 'sharp'
 
 import { blurGroundSteps } from './blur-ground'
 import { BITRATE_CEILING, LONG_WINDOW_SECONDS } from './compose-brand-reel'
-import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath } from './compose-seventy-thirty'
+import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath, redactUrls } from './compose-seventy-thirty'
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { PixelBox } from './render-kit-page'
 import { REEL_MAX_OUTPUT_BYTES } from './reel-geometry'
@@ -307,6 +307,23 @@ export async function fillBox(image: Buffer, box: { width: number; height: numbe
   return sharp(upright.data).extract({ left: crop.x, top: crop.y, width: Math.min(crop.width, w - crop.x), height: Math.min(crop.height, h - crop.y) }).resize(box.width, box.height).png().toBuffer()
 }
 
+/** The last lines of ffmpeg's output that are not progress (`frame= … speed=`), links redacted. */
+export function ffmpegReason(stderr: string): string {
+  return redactUrls(stderr.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line && !/^frame=|^size=/.test(line)).slice(-3).join(' '))
+}
+
+type ExecError = Error & { killed?: boolean; code?: unknown; stderr?: string }
+
+/**
+ * ENG-1344 — why a cut failed, in words a person can use. A cut stopped by its limit says it
+ * "timed out" (prepare-reel retries a render once on exactly that); a stderr flood also sets
+ * `killed`, so only a kill that is not the buffer limit counts as the clock.
+ */
+export function composeFailureMessage(error: ExecError, timeoutMs: number): string {
+  if (error.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return `The video timed out after ${Math.round(timeoutMs / 1000)} s and was stopped.`
+  return `The video could not be made: ${ffmpegReason(error.stderr ?? '') || error.message}`
+}
+
 /** Make a video page or reel. Throws ComposeError when ffmpeg fails or the file is over the size cap. */
 export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ seconds: number; bytes: number }> {
   const ffmpeg = ffmpegBinaryPath()
@@ -324,11 +341,11 @@ export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ 
     ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], clipBands: params.segments.flatMap((s) => textBandsOnCanvas(s, params.mediaBox)), durationSeconds: seconds, workDir: params.workDir })
     : null
   const args = buildKitVideoArgs({ canvas: params.canvas, mediaBox: params.mediaBox, segments: params.segments, pagePath, still, subtitles, outPath: params.outPath })
+  const timeout = params.timeoutMs ?? FFMPEG_TIMEOUT_MS
   try {
-    await execFileAsync(ffmpeg, args, { timeout: params.timeoutMs ?? FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })
+    await execFileAsync(ffmpeg, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 })
   } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr ?? ''
-    throw new ComposeError(`The video page could not be made: ${stderr.split('\n').filter(Boolean).slice(-3).join(' ') || (error as Error).message}`)
+    throw new ComposeError(composeFailureMessage(error as ExecError, timeout))
   }
   const { size } = await stat(params.outPath)
   if (size > REEL_MAX_OUTPUT_BYTES) throw new ComposeError(`The video page is ${(size / 1e6).toFixed(1)} MB, over the ${(REEL_MAX_OUTPUT_BYTES / 1e6).toFixed(0)} MB limit.`)
