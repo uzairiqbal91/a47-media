@@ -127,7 +127,7 @@
     },
     {
       "path": "/api/cron/vendor-wallets",
-      "schedule": "0 4 * * *"
+      "schedule": "0 4,10,16,22 * * *"
     },
     {
       "path": "/api/cron/preference-dream",

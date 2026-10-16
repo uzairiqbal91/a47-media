@@ -4,6 +4,7 @@ import { accountConcurrencyLimit, getAccountCount, getAccountCounts } from '@/li
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS } from '@/lib/ai/seedance-face-route'
 import { TOPAZ_USD_PER_CREDIT } from '@/lib/usage/prices'
+import { PING_USERS } from '@/lib/ops/urgent-alerts'
 
 /**
  * ENG-731 — vendor prepaid remaining + threshold math.
@@ -18,11 +19,7 @@ import { TOPAZ_USD_PER_CREDIT } from '@/lib/usage/prices'
 
 export const WALLET_KIND = 'vendor_wallet'
 
-export const PING_USERS = [
-  { id: '8d6050fd-d50c-4c4f-a312-4395c438ea39', label: 'ken' },
-  { id: '89505921-38f6-4bf3-a6ed-5cf6b02387e4', label: 'andreteow01' },
-  { id: '55aada3c-ca83-44de-9730-01fd3af924a4', label: 'haris' },
-] as const
+export { PING_USERS }
 
 export const PING_ASSIGNEE_ID = PING_USERS[0].id
 export const PING_SUBSCRIBER_IDS = PING_USERS.map((user) => user.id)
@@ -37,8 +34,10 @@ export const WARN_DAYS = 7
 export const CRITICAL_DAYS = 3
 
 const FETCH_MS = 12_000
-const DEFAULT_FAL_LAST_TOPUP_USD = 200
-const DEFAULT_FAL_LAST_TOPUP_AT = '2026-09-16'
+const DAY_MS = 24 * 60 * 60 * 1000
+/** ENG-1321 — Fal's spend per day is the average of this many days of real spend. */
+export const FAL_BURN_WINDOW_DAYS = 7
+const FAL_USAGE_MAX_PAGES = 10
 
 export type ThresholdLevel = 'ok' | 'warn' | 'critical'
 
@@ -158,14 +157,20 @@ function envFloat(name: string): number | null {
   return Number.isFinite(value) && value > 0 ? value : null
 }
 
-export async function readFalWallet(fetchJson: JsonFetch = defaultJsonFetch): Promise<WalletRead> {
+/**
+ * ENG-1321 — Fal's money left comes from its billing API; its spend per day from its usage API
+ * (the same Admin `FAL_BILLING_KEY`), averaged over {@link FAL_BURN_WINDOW_DAYS} days. Nothing is
+ * hard-coded: a top-up shows on the next check with no code or Vercel change. Fal has no "% of last
+ * top-up" rule (`lastTopup` is null); it is critical at ≤ 3 days left or $0, warn at ≤ 7 days.
+ * When the usage API cannot be read, `dailyBurn` is null and the cron falls back to our own Fal
+ * costs ({@link ledgerDailyBurn}).
+ */
+export async function readFalWallet(fetchJson: JsonFetch = defaultJsonFetch, now = new Date()): Promise<WalletRead> {
   const key = process.env.FAL_BILLING_KEY?.trim() || process.env.FAL_KEY?.trim()
   if (!key) return { ok: false, provider: 'fal', reason: 'missing_key', detail: 'FAL_BILLING_KEY and FAL_KEY are unset' }
+  const headers = { Authorization: `Key ${key}`, Accept: 'application/json' }
 
-  const { status, json } = await fetchJson('https://api.fal.ai/v1/account/billing?expand=credits', {
-    Authorization: `Key ${key}`,
-    Accept: 'application/json',
-  })
+  const { status, json } = await fetchJson('https://api.fal.ai/v1/account/billing?expand=credits', headers)
   if (status === 401 || status === 403) {
     return {
       ok: false,
@@ -181,16 +186,75 @@ export async function readFalWallet(fetchJson: JsonFetch = defaultJsonFetch): Pr
   if (remaining == null) {
     return { ok: false, provider: 'fal', reason: 'parse', detail: 'Fal billing JSON had no credits.current_balance' }
   }
-  const lastTopup = envFloat('FAL_LAST_TOPUP_USD') ?? DEFAULT_FAL_LAST_TOPUP_USD
-  const topupAt = process.env.FAL_LAST_TOPUP_AT?.trim() || DEFAULT_FAL_LAST_TOPUP_AT
+  const dailyBurn = await falDailyBurn(fetchJson, headers, now)
   return {
     ok: true,
     provider: 'fal',
     remaining,
-    lastTopup,
-    dailyBurn: dailyBurnFromTopup(remaining, lastTopup, topupAt),
-    source: 'GET /v1/account/billing?expand=credits',
+    lastTopup: null,
+    dailyBurn,
+    source: dailyBurn == null
+      ? 'GET /v1/account/billing?expand=credits'
+      : `GET /v1/account/billing?expand=credits + /v1/models/usage (${FAL_BURN_WINDOW_DAYS} days)`,
   }
+}
+
+/** Sum of `cost_total` over the last {@link FAL_BURN_WINDOW_DAYS} days ÷ days, or null if unreadable. */
+export async function falDailyBurn(
+  fetchJson: JsonFetch,
+  headers: Record<string, string>,
+  now = new Date(),
+): Promise<number | null> {
+  try {
+    const start = new Date(now.getTime() - FAL_BURN_WINDOW_DAYS * DAY_MS).toISOString()
+    let total = 0
+    let cursor: string | null = null
+    for (let page = 0; page < FAL_USAGE_MAX_PAGES; page += 1) {
+      const params = new URLSearchParams({
+        start,
+        end: now.toISOString(),
+        expand: 'summary',
+        bound_to_timeframe: 'false',
+        limit: '100',
+      })
+      if (cursor) params.set('cursor', cursor)
+      const { status, json } = await fetchJson(`https://api.fal.ai/v1/models/usage?${params}`, headers)
+      if (status !== 200) return null
+      const body = json as { summary?: unknown; has_more?: unknown; next_cursor?: unknown } | null
+      if (!Array.isArray(body?.summary)) return null
+      for (const item of body.summary as Array<{ cost_total?: unknown; cost?: unknown } | null>) {
+        total += num(item?.cost_total) ?? num(item?.cost) ?? 0
+      }
+      if (body.has_more !== true || typeof body.next_cursor !== 'string') return total / FAL_BURN_WINDOW_DAYS
+      cursor = body.next_cursor
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Fallback spend per day from our own cost records (`workspace_cost_ledger`, ENG-1141) over the
+ * last {@link FAL_BURN_WINDOW_DAYS} days. Null when the read fails.
+ */
+export async function ledgerDailyBurn(
+  service: SupabaseClient,
+  provider: string,
+  now = new Date(),
+): Promise<number | null> {
+  const since = new Date(now.getTime() - FAL_BURN_WINDOW_DAYS * DAY_MS).toISOString()
+  const { data, error } = await service
+    .from('workspace_cost_ledger')
+    .select('cost_usd')
+    .eq('provider', provider)
+    .gte('created_at', since)
+  if (error) return null
+  const total = ((data ?? []) as Array<{ cost_usd: unknown }>).reduce(
+    (sum, row) => sum + (moneyValue(row.cost_usd) ?? 0),
+    0,
+  )
+  return total / FAL_BURN_WINDOW_DAYS
 }
 
 /**
@@ -514,6 +578,62 @@ export function alarmKey(provider: string, arm: 'warn' | 'critical' | 'could_not
   dedupeKey: string
 } {
   return { kind: WALLET_KIND, dedupeKey: `vendor_wallet:${provider}:${arm}` }
+}
+
+export type WalletArm = 'warn' | 'critical' | 'could_not_measure' | 'auth'
+
+/**
+ * ENG-1321 — the arms a successful read proves are over: a read that worked ends "cannot be read",
+ * and the level reached ends the other levels (critical supersedes warn; ok ends both).
+ */
+export function recoveredWalletArms(level: ThresholdLevel): WalletArm[] {
+  if (level === 'ok') return ['could_not_measure', 'warn', 'critical']
+  if (level === 'warn') return ['could_not_measure', 'critical']
+  return ['could_not_measure', 'warn']
+}
+
+/**
+ * ENG-1321 — close a vendor's open or noted alerts that the latest check shows are fixed, so a
+ * top-up stops the reminders without anyone pressing a button. A later recurrence reopens the row
+ * (and emails again) through `reportOpsAlert`'s normal reopen. Returns the dedupe keys it closed.
+ */
+export async function resolveRecoveredWalletAlarms(
+  service: SupabaseClient,
+  provider: string,
+  arms: WalletArm[],
+  note: string,
+  now = new Date(),
+): Promise<string[]> {
+  const keys = arms.map((arm) => alarmKey(provider, arm).dedupeKey)
+  const { data, error } = await service
+    .from('ops_alerts')
+    .select('id, dedupe_key, context')
+    .eq('kind', WALLET_KIND)
+    .in('dedupe_key', keys)
+    .in('status', ['open', 'acked'])
+  if (error) {
+    console.error('[vendor-wallets] recovered-alarm read failed:', error.message)
+    return []
+  }
+  const closed: string[] = []
+  for (const row of (data ?? []) as Array<{ id: string; dedupe_key: string; context: unknown }>) {
+    const context = row.context && typeof row.context === 'object' && !Array.isArray(row.context)
+      ? (row.context as Record<string, unknown>)
+      : {}
+    const { error: updateError } = await service
+      .from('ops_alerts')
+      .update({
+        status: 'resolved',
+        resolved_by: null,
+        resolved_at: now.toISOString(),
+        context: { ...context, autoResolved: note, autoResolvedAt: now.toISOString() },
+      })
+      .eq('id', row.id)
+      .in('status', ['open', 'acked'])
+    if (updateError) console.error('[vendor-wallets] auto-resolve failed:', updateError.message)
+    else closed.push(row.dedupe_key)
+  }
+  return closed
 }
 
 const QUEUE_PROVIDERS = ['byteplus', 'higgsfield', 'fal', 'kling', 'dashscope'] as const

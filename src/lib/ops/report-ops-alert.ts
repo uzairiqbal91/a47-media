@@ -26,6 +26,8 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { noticeAfterReport } from '@/lib/ops/notify-urgent-alert'
+
 /** Bounded CAS retries for the reopen before falling back to an unconditional force-reopen. */
 const CAS_REOPEN_RETRIES = 3
 
@@ -41,6 +43,10 @@ export interface OpsAlertResult {
   alertId: string | null
   /** The context AS STORED after this call — the merge result, so a caller can read its own keys back. */
   context: Record<string, unknown>
+  /** The row's status after this call (`open` after an insert or reopen). Null on a drop. */
+  status: string | null
+  /** The row's occurrence count after this call. 0 on a drop. */
+  occurrenceCount: number
 }
 
 export interface OpsAlertReport {
@@ -55,7 +61,7 @@ export interface OpsAlertReport {
   signal?: AbortSignal
 }
 
-const DROPPED: OpsAlertResult = { outcome: 'dropped', alertId: null, context: {} }
+const DROPPED: OpsAlertResult = { outcome: 'dropped', alertId: null, context: {}, status: null, occurrenceCount: 0 }
 
 /** The stored context, narrowed. A non-object jsonb value is treated as absent, never spread. */
 function storedContext(value: unknown): Record<string, unknown> {
@@ -65,6 +71,30 @@ function storedContext(value: unknown): Record<string, unknown> {
 }
 
 export async function reportOpsAlert(
+  serviceClient: SupabaseClient,
+  report: OpsAlertReport,
+): Promise<OpsAlertResult> {
+  const result = await upsertOpsAlert(serviceClient, report)
+  // ENG-1321 — urgent kinds email and ring the bell. Best-effort; a failure leaves `result` as the
+  // upsert stored it. When the notice lands, its bookkeeping is part of the stored context: the
+  // editorial watchdog writes that object back, and dropping `urgent` there would email every day.
+  if (result.outcome !== 'dropped' && result.alertId) {
+    const urgent = await noticeAfterReport(serviceClient, {
+      id: result.alertId,
+      kind: report.kind,
+      dedupeKey: report.dedupeKey,
+      message: report.message,
+      context: result.context,
+      status: result.status,
+      outcome: result.outcome,
+      occurrenceCount: result.occurrenceCount,
+    })
+    if (urgent) return { ...result, context: { ...result.context, urgent } }
+  }
+  return result
+}
+
+async function upsertOpsAlert(
   serviceClient: SupabaseClient,
   report: OpsAlertReport,
 ): Promise<OpsAlertResult> {
@@ -131,6 +161,8 @@ export async function reportOpsAlert(
         outcome: reopened ? 'reopened' : 'bumped',
         alertId: existing.id,
         context: mergedContext,
+        status: reopened ? 'open' : (existing.status ?? 'open'),
+        occurrenceCount: (existing.occurrence_count ?? 1) + 1,
       }
     }
 
@@ -177,6 +209,8 @@ export async function reportOpsAlert(
       outcome: 'inserted',
       alertId: (insertedRows?.[0] as { id?: string } | undefined)?.id ?? null,
       context: insertContext,
+      status: 'open',
+      occurrenceCount: 1,
     }
   } catch (err) {
     // Absolute backstop: alerting must never break (or mask) the calling path.

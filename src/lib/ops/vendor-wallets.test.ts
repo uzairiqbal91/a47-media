@@ -4,6 +4,7 @@ import {
   dailyBurnFromTopup,
   evaluatePrepaid,
   formatVideoConcurrency,
+  ledgerDailyBurn,
   openRouterDailyBurn,
   probeVendorAuth,
   readApifyWallet,
@@ -12,6 +13,7 @@ import {
   readOpenRouterWallet,
   readTopazWallet,
   readVideoConcurrency,
+  recoveredWalletArms,
   walletMentionLine,
   walletRunbook,
   type VideoConcurrencySnapshot,
@@ -187,6 +189,75 @@ describe('readFalWallet', () => {
     }))
     expect(read.ok).toBe(true)
     expect(read.ok === true && read.remaining).toBe(195.04)
+  })
+
+  // ENG-1321 — no hard-coded top-up: spend per day is Fal's own last 7 days.
+  const now = new Date('2026-10-16T04:00:00.000Z')
+  const billing = { status: 200, json: { credits: { current_balance: 16.34, currency: 'USD' } } }
+
+  it('takes spend per day from Fal usage over 7 days and has no "% of top-up"', async () => {
+    process.env.FAL_BILLING_KEY = 'admin-key'
+    const urls: string[] = []
+    const read = await readFalWallet(async (url) => {
+      urls.push(url)
+      if (url.includes('/v1/account/billing')) return billing
+      return { status: 200, json: { summary: [{ cost_total: 40 }, { cost_total: 5.92 }], has_more: false, next_cursor: null } }
+    }, now)
+    expect(read).toMatchObject({ ok: true, remaining: 16.34, lastTopup: null })
+    expect(read.ok === true && read.dailyBurn).toBeCloseTo(45.92 / 7)
+    expect(read.ok === true && read.source).toContain('/v1/models/usage (7 days)')
+    const usage = new URL(urls[1]!)
+    expect(usage.pathname).toBe('/v1/models/usage')
+    expect(usage.searchParams.get('expand')).toBe('summary')
+    expect(usage.searchParams.get('start')).toBe('2026-10-09T04:00:00.000Z')
+    expect(usage.searchParams.get('end')).toBe(now.toISOString())
+  })
+
+  it('follows usage pages until has_more is false', async () => {
+    process.env.FAL_BILLING_KEY = 'admin-key'
+    const read = await readFalWallet(async (url) => {
+      if (url.includes('/v1/account/billing')) return billing
+      return url.includes('cursor=')
+        ? { status: 200, json: { summary: [{ cost_total: 7 }], has_more: false, next_cursor: null } }
+        : { status: 200, json: { summary: [{ cost_total: 7 }], has_more: true, next_cursor: 'Mg==' } }
+    }, now)
+    expect(read.ok === true && read.dailyBurn).toBe(2)
+  })
+
+  it('leaves spend per day empty (for the cost-ledger fallback) when usage cannot be read', async () => {
+    process.env.FAL_BILLING_KEY = 'admin-key'
+    const read = await readFalWallet(async (url) => (url.includes('/v1/account/billing') ? billing : { status: 403, json: null }), now)
+    expect(read).toMatchObject({ ok: true, remaining: 16.34, dailyBurn: null, lastTopup: null })
+  })
+
+  it('is critical at 2.5 days left and only warn at 5 days, without a top-up amount', () => {
+    expect(evaluatePrepaid({ remaining: 16.34, lastTopup: null, dailyBurn: 6.56 }).level).toBe('critical')
+    expect(evaluatePrepaid({ remaining: 32.8, lastTopup: null, dailyBurn: 6.56 }).level).toBe('warn')
+    expect(evaluatePrepaid({ remaining: 500, lastTopup: null, dailyBurn: 6.56 }).level).toBe('ok')
+  })
+})
+
+describe('ledgerDailyBurn (ENG-1321 fallback)', () => {
+  it('averages our own recorded costs for the vendor over 7 days', async () => {
+    const calls: Array<[string, unknown]> = []
+    const query = {
+      select: () => query,
+      eq: (column: string, value: unknown) => { calls.push([column, value]); return query },
+      gte: (column: string, value: unknown) => { calls.push([column, value]); return query },
+      then: (resolve: (value: unknown) => unknown) =>
+        Promise.resolve({ data: [{ cost_usd: '40.5' }, { cost_usd: 23.44 }], error: null }).then(resolve),
+    }
+    const burn = await ledgerDailyBurn({ from: () => query } as never, 'fal', new Date('2026-10-16T04:00:00.000Z'))
+    expect(burn).toBeCloseTo(63.94 / 7)
+    expect(calls).toEqual([['provider', 'fal'], ['created_at', '2026-10-09T04:00:00.000Z']])
+  })
+})
+
+describe('recoveredWalletArms (ENG-1321)', () => {
+  it('a reading that worked ends "cannot be read"; the level reached ends the others', () => {
+    expect(recoveredWalletArms('ok')).toEqual(['could_not_measure', 'warn', 'critical'])
+    expect(recoveredWalletArms('warn')).toEqual(['could_not_measure', 'critical'])
+    expect(recoveredWalletArms('critical')).toEqual(['could_not_measure', 'warn'])
   })
 })
 

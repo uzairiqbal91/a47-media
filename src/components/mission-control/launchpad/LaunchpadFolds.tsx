@@ -14,6 +14,7 @@ import { ClientRow } from '@/components/mission-control/launchpad/ClientRow'
 import { readFoldState, writeFoldState, type FoldId } from '@/lib/mission-control/fold-state'
 import type { LaunchpadClient, NeedsYouModel } from '@/lib/mission-control/launchpad'
 import type { OpsAlertList } from '@/lib/mission-control/ops-alerts'
+import { isUrgentAlert } from '@/lib/ops/urgent-alerts'
 
 /**
  * The four collapsed rows below the tile grid: Needs you, Onboarding, Test clients, Platform alerts.
@@ -82,6 +83,8 @@ export function LaunchpadFolds({
     (opsAlerts?.alerts?.filter((a) => a.status !== 'resolved').length ?? 0)
   const alertCount =
     alerts.filter((a) => a.status !== 'resolved').length + Math.max(0, unresolvedBeyondCap)
+  // ENG-1321 — an open urgent alert (one that emails and rings the bell) turns the count red.
+  const urgentOpen = alerts.some((a) => a.status === 'open' && isUrgentAlert(a))
 
   useEffect(() => {
     setOpen(readFoldState(userId))
@@ -199,6 +202,7 @@ export function LaunchpadFolds({
           id="platform-alerts"
           title="Platform alerts"
           count={(opsAlerts?.partial ?? false) ? null : alertCount}
+          urgent={urgentOpen}
         >
           <div className="px-5 pb-4">
             {(opsAlerts?.partial ?? false) ? (
@@ -221,6 +225,7 @@ function FoldItem({
   title,
   count,
   accent,
+  urgent,
   children,
   ref,
 }: {
@@ -229,6 +234,8 @@ function FoldItem({
   /** `null` renders no number — used when the count could not be established. */
   count: number | null
   accent?: boolean
+  /** ENG-1321 — red count: something urgent is open. */
+  urgent?: boolean
   children: React.ReactNode
   ref?: React.Ref<HTMLDivElement>
 }) {
@@ -242,7 +249,9 @@ function FoldItem({
               <span
                 className={cn(
                   'text-sm tabular-nums',
-                  accent ? 'font-semibold text-primary' : 'text-muted-foreground',
+                  urgent
+                    ? 'font-semibold text-destructive'
+                    : accent ? 'font-semibold text-primary' : 'text-muted-foreground',
                 )}
               >
                 {count.toLocaleString()}
