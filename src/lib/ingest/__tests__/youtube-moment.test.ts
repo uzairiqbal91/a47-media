@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
+import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionRequests, sectionStartSeconds, sectionTimeframe, safeShrinkArgs, shrinkArgs, SOUND_ONLY_REASON, SOUND_ONLY_THEN_NOTHING_REASON, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -149,6 +149,14 @@ describe('downloading only the moment', () => {
     expect(sectionRequests(null)).toEqual({ videoQuality: 'best', outputFormat: 'mp4' })
     expect(sectionRequests(1)).toEqual({ videoQuality: 'best', outputFormat: 'mkv' })
     expect(sectionRequests(2)).toEqual({ videoQuality: 'best', outputFormat: 'webm' })
+  })
+
+  it('ENG-1340 — the second conversion makes plain 8-bit 4:2:0 frames at a constant rate with rebuilt timestamps (PURE)', () => {
+    const args = safeShrinkArgs('/in.mkv', '/out.mp4')
+    expect(args.slice(args.indexOf('-fflags'), args.indexOf('-fflags') + 2)).toEqual(['-fflags', '+genpts'])
+    expect(args[args.indexOf('-vf') + 1]).toMatch(/format=yuv420p$/)
+    expect(args).toEqual(expect.arrayContaining(['-fps_mode', 'cfr', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-c:a', 'aac']))
+    expect(args.at(-1)).toBe('/out.mp4')
   })
 
   it('a copy that cannot be shrunk is no clip, said plainly', async () => {

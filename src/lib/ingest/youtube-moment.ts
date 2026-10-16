@@ -225,17 +225,44 @@ export async function shrinkSection(path: string, timeoutMs: number, options: { 
   // Only the container is wrong (H.264 at 1080p or less): copied into an MP4, not encoded again.
   const remux = !needsShrink(probed) && probed.videoCodec === 'h264'
   const args = remux ? ['-hide_banner', '-loglevel', 'error', '-y', '-i', path, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out] : shrinkArgs(path, out)
-  try {
-    await execFileAsync(binary, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 })
+  const startedAt = Date.now()
+  const run = async (argv: string[], ms: number) => {
+    await execFileAsync(binary, argv, { timeout: ms, maxBuffer: 4 * 1024 * 1024 })
     await rename(out, path)
-    return { ok: true, bytes: (await stat(path)).size }
+    return { ok: true as const, bytes: (await stat(path)).size }
+  }
+  try {
+    return await run(args, timeoutMs)
   } catch (error) {
     await rm(out, { force: true }).catch(() => undefined)
     const failed = error as { killed?: boolean; stderr?: string }
-    console.error('[youtube-moment] shrink failed', { probed, killed: failed.killed, stderr: failed.stderr?.slice(-300) })
+    console.error('[youtube-moment] shrink failed', { probed, remux, killed: failed.killed, stderr: failed.stderr?.slice(-1500) })
     const big = Math.max(probed.width ?? 0, probed.height ?? 0) > 1920
-    return { ok: false, reason: failed.killed ? `converting its ${big ? '4K ' : ''}copy took too long` : 'its copy could not be converted' }
+    if (failed.killed) return { ok: false, reason: `converting its ${big ? '4K ' : ''}copy took too long` }
+    // ENG-1340 (staging, 16 Oct) — a VP9 MKV section failed in x264 with "Invalid argument" on the
+    // functions' build: once more with every frame made plain 8-bit 4:2:0 at a constant rate, its
+    // timestamps rebuilt, while the time allows.
+    const leftMs = timeoutMs - (Date.now() - startedAt)
+    if (leftMs < 20_000) return { ok: false, reason: 'its copy could not be converted' }
+    try {
+      return await run(safeShrinkArgs(path, out), leftMs)
+    } catch (again) {
+      await rm(out, { force: true }).catch(() => undefined)
+      const second = again as { killed?: boolean; stderr?: string }
+      console.error('[youtube-moment] shrink failed again', { killed: second.killed, stderr: second.stderr?.slice(-1500) })
+      return { ok: false, reason: second.killed ? `converting its ${big ? '4K ' : ''}copy took too long` : 'its copy could not be converted' }
+    }
   }
+}
+
+/**
+ * ENG-1340 — the second, plainest conversion: timestamps rebuilt, 8-bit 4:2:0 frames at a constant
+ * rate, a deep muxing queue, the sound resampled to stay in step. An HDR copy loses its 10 bits here;
+ * the later steps tone-map what they get. PURE.
+ */
+export function safeShrinkArgs(input: string, output: string): string[] {
+  const fit = "scale=w='if(gte(iw,ih),min(1920,iw),min(1080,iw))':h='if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,format=yuv420p"
+  return ['-hide_banner', '-loglevel', 'error', '-y', '-fflags', '+genpts', '-i', input, '-vf', fit, '-fps_mode', 'cfr', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-af', 'aresample=async=1', '-c:a', 'aac', '-b:a', '160k', '-max_muxing_queue_size', '4096', '-movflags', '+faststart', output]
 }
 
 type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number, options?: { force?: boolean }) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null; hasAudio?: boolean } | null> }
