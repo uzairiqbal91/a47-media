@@ -51,6 +51,7 @@ import {
   photoWindowGate,
   prekeyReference,
   providerWindowBox,
+  photoUnderTint,
   readReferencePhotoSpot,
   slideWindowBox,
   type PhotoWindowDetection,
@@ -490,6 +491,25 @@ export function withPixelReadPhotoSpots(
     const photoSpots = layout.photoSpots.map((spot, index) => {
       if (spot.pixelReading) return spot
       const reading = readReferencePhotoSpot(image, spot.box, { limits: photoSpotCopyLimits(spot.box, layout, components) })
+      // ENG-1358 — the photo runs on under the copy, darkened, to the slide's edge: the whole slide is
+      // its spot (full-bleed, ENG-984), the tint drawn as a scrim, and no fade into a panel.
+      // Only the reference's one photo spot (review): a whole-slide spot would cover any other.
+      const underTint = layout.photoSpots!.length === 1 ? photoUnderTint(image, spot.box, reading) : null
+      if (underTint) {
+        changed = true
+        changes.push({ position: entry.position, spot: index, under_tint: { from: spot.box, scrim: underTint.scrim } })
+        const overlayRoles = components
+          ? Array.from(new Set([...spot.overlayRoles, ...photoSpotOverlayRoles(underTint.box, components)])).slice(0, 8)
+          : spot.overlayRoles
+        const { fade: _fade, ...rest } = spot
+        return {
+          ...rest,
+          box: underTint.box,
+          overlayRoles,
+          scrims: [...(spot.scrims ?? []).filter((scrim) => scrim.side !== underTint.scrim.side), underTint.scrim].slice(0, 2),
+          pixelReading: { analysedBox: spot.box, runOn: 0, underTint: true },
+        }
+      }
       const ranOn = reading.runOn > 0
       // Review, round 3 — the pixels read ONE side (the spot's inner edge): their fade adds that side
       // to the analysis's, or confirms it. It never takes away a fade the analysis gave another side.

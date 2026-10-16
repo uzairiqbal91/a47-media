@@ -112,6 +112,8 @@ export function lastSearchForSlide(renderMetadata: unknown, position: number): {
   const triedQueries = Array.from(new Set([
     ...strings(record(deck.commons).queries, MAX_TRIED_QUERIES),
     ...strings(record(deck.openverse).queries, MAX_TRIED_QUERIES),
+    // ENG-1358 — and the wider round's.
+    ...strings(record(deck.try_harder).queries, MAX_TRIED_QUERIES),
   ]))
   return { excludePages: excludePages.slice(0, MAX_EXCLUDED_PAGES), triedQueries: triedQueries.slice(0, MAX_TRIED_QUERIES) }
 }
