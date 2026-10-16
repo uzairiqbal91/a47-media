@@ -31,6 +31,7 @@ import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/con
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
+import { recordVersionRejection } from '@/lib/content/content-log'
 
 const COMPLIANCE_REQUIRED = { error: 'compliance_gate_required' as const }
 
@@ -201,6 +202,7 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
       const content = row.content
       const actorId = opened.actorId
       const client = opened.supabase
+      await recordVersionRejection(client, contentOutputId, reason)
       after(() =>
         recordRejectionLearning({
           client,

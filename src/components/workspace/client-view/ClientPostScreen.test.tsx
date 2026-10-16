@@ -210,6 +210,49 @@ describe('ClientPostScreen', () => {
     expect(screen.queryByRole('button', { name: 'Request changes' })).not.toBeInTheDocument()
   })
 
+  it('shows who made each version and why a version was rejected', async () => {
+    routes({
+      detail: {
+        status: 200,
+        body: detail({
+          contentLog: [
+            {
+              version: 1,
+              generatedAt: '2026-10-13T09:00:00.000Z',
+              createdBy: 'The agent',
+              createdByKind: 'agent',
+              rejection: { issue: 'Too long', feedback: 'Cut the last line' },
+              changed: null,
+              nextVersion: 2,
+            },
+            {
+              version: 2,
+              generatedAt: '2026-10-14T09:00:00.000Z',
+              createdBy: 'Ada',
+              createdByKind: 'staff',
+              rejection: null,
+              changed: 'Cut the last line.',
+              previousVersion: 1,
+            },
+          ],
+        }),
+      },
+    })
+    render(<ClientPostScreen pieceId="piece-1" />)
+
+    const items = await screen.findAllByRole('listitem')
+    const logItems = items.filter((item) => item.closest('[aria-label="Content log"]'))
+    expect(logItems).toHaveLength(2)
+    expect(logItems[0]).toHaveTextContent('v1')
+    expect(logItems[0]).toHaveTextContent('The agent')
+    expect(logItems[0]).toHaveTextContent('Changes requested: Too long')
+    expect(logItems[0]).toHaveTextContent('Feedback: Cut the last line')
+    expect(logItems[1]).toHaveTextContent('v2')
+    expect(logItems[1]).toHaveTextContent('Ada (staff)')
+    expect(logItems[1]).toHaveTextContent('What changed: Cut the last line.')
+    expect(logItems[1]).not.toHaveTextContent('Changes requested')
+  })
+
   it('shows a post with changes requested as being reworked, quoting the request', async () => {
     routes({ detail: { status: 200, body: detail({ reviewStatus: 'rejected', rejectionReason: 'Show the can, not a glass' }) } })
     render(<ClientPostScreen pieceId="piece-1" />)

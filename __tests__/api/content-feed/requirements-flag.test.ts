@@ -171,6 +171,11 @@ function makeFeedClient(options: {
   return { client, attempts }
 }
 
+/** The feed page query. #1665 also reads `content_log` on the same table after the page lands. */
+function feedAttempts(attempts: Attempt[]) {
+  return attempts.filter((attempt) => attempt.select.includes('guideline_verdict'))
+}
+
 async function callFeed(client: unknown, query = `workspace_id=${WS}`) {
   vi.mocked(createClient).mockResolvedValue({
     auth: { getUser: async () => ({ data: { user: { id: USER } } }) },
@@ -203,8 +208,8 @@ describe('the content feed surfaces the requirements flag (R7)', () => {
   it('names the flag column in the select', async () => {
     const { client, attempts } = makeFeedClient({ rows: [row({ id: CO })] })
     await callFeed(client)
-    expect(attempts).toHaveLength(1)
-    expect(attempts[0].select).toContain('article_requirements_status')
+    expect(feedAttempts(attempts)).toHaveLength(1)
+    expect(feedAttempts(attempts)[0].select).toContain('article_requirements_status')
   })
 })
 
@@ -251,8 +256,8 @@ describe('the pre-migration window (KTD4, AE6)', () => {
     const { status, body } = await callFeed(client)
 
     expect(status).toBe(200)
-    expect(attempts).toHaveLength(2)
-    expect(attempts[1].select).not.toContain('article_requirements_status')
+    expect(feedAttempts(attempts)).toHaveLength(2)
+    expect(feedAttempts(attempts)[1].select).not.toContain('article_requirements_status')
     // Every item reads as unflagged rather than the request 500ing.
     expect(body.items[0].requirementsFlagged).toBe(false)
     expect(body.items[0].requirementsStatus).toBeNull()
@@ -273,13 +278,14 @@ describe('the pre-migration window (KTD4, AE6)', () => {
 
     await callFeed(client, `workspace_id=${WS}&cursor=${encodeURIComponent(cursor)}&limit=5`)
 
-    expect(attempts).toHaveLength(2)
+    const feed = feedAttempts(attempts)
+    expect(feed).toHaveLength(2)
     // Identical in everything except the select list. That is the property the shared builder buys.
-    expect(attempts[1].eq).toEqual(attempts[0].eq)
-    expect(attempts[1].in).toEqual(attempts[0].in)
-    expect(attempts[1].limit).toBe(attempts[0].limit)
-    expect(attempts[1].eq).toContainEqual(['client_workspace_id', WS])
-    expect(attempts[1].limit).toBe(6)
+    expect(feed[1].eq).toEqual(feed[0].eq)
+    expect(feed[1].in).toEqual(feed[0].in)
+    expect(feed[1].limit).toBe(feed[0].limit)
+    expect(feed[1].eq).toContainEqual(['client_workspace_id', WS])
+    expect(feed[1].limit).toBe(6)
   })
 
   it('does NOT serve another workspace’s piece in the degraded state', async () => {

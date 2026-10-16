@@ -165,6 +165,24 @@ async function expectReviewOnlyRefusal(response: Response) {
   await expect(response.json()).resolves.toMatchObject({ message: EXTERNAL_REVIEW_ONLY_MESSAGE })
 }
 
+function reviewWrites() {
+  return h.updates.filter((u) => 'review_status' in u.values)
+}
+
+function contentLogOnlyWrites() {
+  return h.updates.filter((u) => !('review_status' in u.values))
+}
+
+/** A reject may also write the version log. That write may only set `content_log`. */
+function expectContentLogOnlyWrites(count: number) {
+  const logUpdates = contentLogOnlyWrites()
+  expect(logUpdates).toHaveLength(count)
+  for (const update of logUpdates) {
+    expect(update.table).toBe('content_outputs')
+    expect(Object.keys(update.values)).toEqual(['content_log'])
+  }
+}
+
 /** Each refused (b) route, called the way the browser calls it. */
 const refused: Array<[string, () => Promise<Response>]> = [
   [
@@ -241,12 +259,13 @@ describe('an external (allowlisted) user on their own workspace', () => {
       { params: Promise.resolve({ id: CONTENT }) },
     )
     expect(response.status).toBe(200)
-    expect(h.updates).toEqual([
+    expect(reviewWrites()).toEqual([
       {
         table: 'content_outputs',
         values: expect.objectContaining({ review_status: 'rejected', rejection_reason: 'Off brand' }),
       },
     ])
+    expectContentLogOnlyWrites(1)
   })
 
   it('with an UNCONFIRMED email gets no allowlist access at all, so cannot even review', async () => {
@@ -283,6 +302,13 @@ describe.each(['owner', 'staff'] as const)('the workspace %s can review', (who) 
       params: Promise.resolve({ id: CONTENT }),
     })
     expect(response.status).toBe(200)
+    if (status === 'rejected') {
+      expect(reviewWrites()).toEqual([
+        { table: 'content_outputs', values: expect.objectContaining({ review_status: status, reviewed_by: USER_OF[who] }) },
+      ])
+      expectContentLogOnlyWrites(1)
+      return
+    }
     expect(h.updates).toEqual([
       { table: 'content_outputs', values: expect.objectContaining({ review_status: status, reviewed_by: USER_OF[who] }) },
     ])
@@ -350,7 +376,8 @@ describe('an agent-video storyboard (approving it starts a paid render)', () => 
     actAs('external')
     expect((await feed({ action: 'reject', rejection_reason: 'Wrong tone' })).status).toBe(200)
     expect((await bearer(EXTERNAL, { action: 'reject', rejection_reason: 'Wrong tone' })).status).toBe(200)
-    expect(h.updates.map((u) => u.values.review_status)).toEqual(['rejected', 'rejected'])
+    expect(reviewWrites().map((u) => u.values.review_status)).toEqual(['rejected', 'rejected'])
+    expectContentLogOnlyWrites(2)
   })
 
   it.each(['owner', 'staff'] as const)('the %s can still approve it, on both paths', async (who) => {

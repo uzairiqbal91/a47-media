@@ -636,7 +636,7 @@ export function ContentDetailPanel({
         {detail && !loading && detail.contentLog ? (
           <div className="mb-4">
             <ContentLog entries={detail.contentLog} links={versionPageLinks(detail.contentLog, detail.renderVariants, (variantId) => {
-              const params = new URLSearchParams(searchParams.toString())
+              const params = new URLSearchParams(searchParams?.toString() ?? '')
               params.set('variant', variantId)
               return `${pathname}?${params.toString()}`
             })} />
@@ -654,7 +654,7 @@ export function ContentDetailPanel({
             onApproveBlockedReasonChange={setApproveBlockedReason}
             canReview={canReview}
             viewOnly={viewOnly}
-            previewVariantId={searchParams.get('variant')}
+            previewVariantId={searchParams?.get('variant') ?? null}
           />
         )}
       </div>

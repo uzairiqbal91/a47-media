@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { recordVersionRejection } from '@/lib/content/content-log'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed } from '@/lib/compliance/publish-guard'
 import { publishContentOutputHeadless } from '@/lib/social/publish-headless'
@@ -47,6 +48,13 @@ vi.mock('@/lib/compliance/gate', async (importOriginal) => {
 })
 vi.mock('@/lib/learning/record-rejection', () => ({
   recordRejectionLearning: vi.fn(),
+}))
+vi.mock('@/lib/content/content-log', () => ({
+  recordVersionRejection: vi.fn(async () => undefined),
+}))
+vi.mock('next/server', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/server')>()),
+  after: vi.fn(),
 }))
 
 const CONTENT_ID = '44444444-4444-4444-8444-444444444444'
@@ -175,6 +183,31 @@ describe('Bearer review and publish', () => {
       review_status: 'approved',
       reviewed_by: ACTOR_ID,
     }))
+    expect(recordVersionRejection).not.toHaveBeenCalled()
+  })
+
+  it('records a reject on the version log', async () => {
+    const { chains } = setTables({
+      content_outputs: { data: { ...output(), review_status: 'rejected' }, error: null },
+      compliance_workspace_config: { data: null, error: null },
+    })
+    const res = await call(postReview, 'POST', 'http://localhost/api/v1/content/x/review', {
+      action: 'reject',
+      rejection_reason: 'Too long',
+    })
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({
+      role: 'propose',
+      content_output_id: CONTENT_ID,
+      action: 'reject',
+      review_status: 'rejected',
+    })
+    expect(chains.content_outputs.update).toHaveBeenCalledWith(expect.objectContaining({
+      review_status: 'rejected',
+      reviewed_by: ACTOR_ID,
+      rejection_reason: 'Too long',
+    }))
+    expect(recordVersionRejection).toHaveBeenCalledWith(expect.anything(), CONTENT_ID, 'Too long')
   })
 
   it('refuses a regulated piece instead of writing review_status', async () => {
