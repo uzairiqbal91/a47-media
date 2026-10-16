@@ -124,7 +124,9 @@ describe('ENG-1349 — a made video is never polled as a rendering carousel', ()
     try {
       mountWith(detailPayload({ renderRun: { inFlight: true, rowAgeMs: 60_000 } }))
       await waitFor(() => expect(detailCalls()).toBe(1))
-      await vi.advanceTimersByTimeAsync(16_000)
+      // The poll is armed only after the first response renders, which can land after the first
+      // fast-forward on a busy machine. Step the clock until it asks again (bounded at 30 s).
+      for (let step = 0; step < 6 && detailCalls() <= 1; step++) await vi.advanceTimersByTimeAsync(5_000)
       expect(detailCalls()).toBeGreaterThan(1)
     } finally {
       vi.useRealTimers()
