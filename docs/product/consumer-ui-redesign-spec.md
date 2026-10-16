@@ -1,8 +1,12 @@
 # Consumer UI Redesign Specification
 
-**Desktop source mockups:** `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-redesign/ui-redesign-mockups`
+**Desktop source mockups:** Git commit `958a01b8f`, under `ui-redesign-mockups/`.
 
-**Approved mobile direction:** `/Users/leongshiwei/ShiWei_Local_Mac/1_Projects/A47/ui-redesign/ui-redesign-mockups/mobile`
+**Approved mobile direction:** The same commit, under `ui-redesign-mockups/mobile/`.
+
+Recover the reference images outside the application checkout with `git archive 958a01b8f ui-redesign-mockups | tar -x -C /path/to/reference-folder`.
+
+Before rewriting Git history, preserve this snapshot and update these commit references.
 
 **Scope:** The self-serve creator experience: authentication, first-run onboarding, Home, Create, Library, account settings, credits, and help. Mission Control, client workspaces, Story Studio, Reels, and publishing workflows retain their current information architecture.
 

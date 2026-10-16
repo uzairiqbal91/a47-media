@@ -18,6 +18,7 @@ import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { chatReelCents } from '@/lib/usage/prices'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
+import { isYouTubeShortUrl, youtubeVideoId } from '@/lib/ingest/youtube-clips'
 
 export { chatReelsEnabled }
 
@@ -113,6 +114,7 @@ export async function executeMakeReel(
       workspaceId: scope.workspaceId,
       requestedBy: scope.actorUserId,
       conversationId,
+      taskId: taskId ?? null,
       // Filled in by the find step with the chosen clip and its ORIGINAL creator.
       sourcePostUrl: postUrl ?? '',
       platform: target?.ok && (target.platform === 'instagram' || target.platform === 'tiktok' || target.platform === 'x') ? target.platform : 'x',
@@ -170,13 +172,16 @@ export function sourceSentence(postUrl: string | null, roundup: readonly string[
 }
 
 /** ENG-1236 — the Instagram, TikTok and X video links in the operator's words, in order, once each. PURE. */
-export function pastedVideoLinks(text: string): string[] {
+export function pastedVideoLinks(text: string, options: { youtubeShorts?: boolean; youtubeVideos?: boolean } = {}): string[] {
   const links: string[] = []
   for (const raw of text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? []) {
     // A link at the end of a sentence or in brackets keeps none of the punctuation around it.
     const url = raw.replace(/[.,;:!?)\]}>]+$/, '')
     const target = classifyReelSourceUrl(url)
-    if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x')) continue
+    // Andre, 15 Oct — a pasted YouTube Short is footage too, where the caller can credit its channel.
+    // Andre, 15 Oct — and, with long videos on, any YouTube video (only its moment is downloaded).
+    const youtube = target.ok && target.platform === 'youtube' && (options.youtubeVideos || (options.youtubeShorts && isYouTubeShortUrl(url)))
+    if (!target.ok || (!youtube && target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x')) continue
     const key = postKey(url)
     if (key && !links.some((link) => postKey(link) === key)) links.push(url)
   }
@@ -340,6 +345,10 @@ export async function unusedTurnLinks(service: SupabaseClient, conversationId: s
 
 /** The part of a post link that names the post (its path), lower-cased, for matching what was pasted. PURE. */
 export function postKey(url: string): string | null {
+  // ENG-1330 (review of #1758) — every YouTube video is youtube.com/watch?v=<id>: by path alone, any two
+  // were "the same post" (a "yes" to one video's price could match another's). Its id is the key.
+  const youtubeId = youtubeVideoId(url)
+  if (youtubeId) return `youtube.com/video/${youtubeId}`.toLowerCase()
   try {
     const parsed = new URL(url)
     const path = parsed.pathname.replace(/\/+$/, '')

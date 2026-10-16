@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { imageThumbnailPath } from './image-thumbnail-path'
 
 export const AI_VIDEO_BUCKET = 'ai_videos'
 export const VIDEO_SIGNED_TTL_SECONDS = 3600
@@ -184,17 +185,19 @@ export async function withStudioImagePlayback<T extends {
   rows: T[],
 ): Promise<T[]> {
   if (!studioSignedPlaybackEnabled(user) || rows.length === 0) return rows
-  const pathByIndex = rows.map((row) => imageObjectPathForSign(row))
+  const pathByIndex = rows.map((row) => row.publisher_id === user.id ? imageObjectPathForSign(row) : null)
+  const thumbnailByIndex = pathByIndex.map(imageThumbnailPath)
   const signed = await signStudioObjectUrls(
     service,
     AI_IMAGE_BUCKET,
-    pathByIndex.filter((path): path is string => Boolean(path)),
+    [...pathByIndex, ...thumbnailByIndex].filter((path): path is string => Boolean(path)),
     IMAGE_SIGNED_TTL_SECONDS,
   )
   return rows.map((row, index) => {
     const path = pathByIndex[index]
     const signedUrl = path ? signed.get(path) : undefined
-    return signedUrl ? { ...row, image_url: signedUrl } : row
+    const thumbnailPath = thumbnailByIndex[index]
+    return { ...row, ...(signedUrl ? { image_url: signedUrl } : {}), thumbnail_url: thumbnailPath ? signed.get(thumbnailPath) ?? null : null }
   })
 }
 

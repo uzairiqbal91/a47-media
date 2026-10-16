@@ -53,8 +53,8 @@ beforeEach(() => {
 })
 
 describe('the re-pin', () => {
-  it('watches on Gemini 3.8 Flash and keeps 2.5 Flash as the named fallback', () => {
-    expect(GEMINI_VIDEO_MODEL).toBe('google/gemini-3.8-flash')
+  it('watches on Gemini 4 Argon (ENG-1317, Andre 15 Oct) and keeps 2.5 Flash as the named fallback', () => {
+    expect(GEMINI_VIDEO_MODEL).toBe('google/gemini-4-argon')
     expect(GEMINI_VIDEO_FALLBACK_MODEL).toBe('google/gemini-2.5-flash')
     // Never the moving alias on a measurement-sensitive path.
     expect(GEMINI_VIDEO_MODEL.startsWith('~')).toBe(false)

@@ -1,0 +1,490 @@
+/**
+ * ENG-1250 — Topaz video upscale: price, start and finish one job.
+ *
+ * Money moves only on our `video_upscales` row: charged with `deduct_credits` (dedupe = row id),
+ * refunded only through `refund_video_upscale_credits`. The price is always a fresh Topaz quote
+ * made on the server; a price from the browser is only compared, never charged.
+ *
+ * A job whose outcome at Topaz is unknown is `checking`. Only a status read moves it on; no timer
+ * fails it or refunds it (critical-invariants: indeterminate is not failed).
+ */
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
+import {
+  acceptTopazRequest,
+  alreadyAtTarget,
+  createTopazQuote,
+  readTopazStatus,
+  topazInFlight,
+  TopazApiError,
+  UPSCALE_MAX_SOURCE_SECONDS,
+  upscaleOutputSize,
+  type UpscaleSource,
+  type UpscaleTarget,
+} from '@/lib/ai/topaz-video-upscale'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { AI_VIDEO_BUCKET, studioSignedResponseUrl, videoObjectPathForSign, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
+import { uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { topazCostUsd, topazUpscaleCents } from '@/lib/usage/prices'
+import { DEFAULT_TOPAZ_MODEL_ID, topazModelLabel, type TopazChoice } from '@/lib/ai/topaz-models'
+
+/** Off unless switched on: a new paid action, held off production until Andre's written OK. */
+export function videoUpscaleEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.VIDEO_UPSCALE_ENABLED === 'true'
+}
+
+const MAX_SOURCE_BYTES = 300 * 1024 * 1024
+/** A 4K minute can be large; Topaz's file is held 7 days, so a failed copy is retried, not lost. */
+const MAX_RESULT_BYTES = 500 * 1024 * 1024
+/** A copy that started this long ago and never finished may be claimed again. */
+const FINISHING_LEASE_MS = 10 * 60 * 1000
+/** A row charged but not yet accepted for this long was interrupted between the two steps. */
+const SUBMIT_STALL_MS = 2 * 60 * 1000
+
+export type UpscaleSourceInput = { generationId: string } | { uploadUrl: string }
+
+export interface UpscaleSourceRef {
+  storagePath: string
+  generationId: string | null
+}
+
+export class UpscaleError extends Error {
+  constructor(message: string, public readonly status: number, public readonly code: string) {
+    super(message)
+    this.name = 'UpscaleError'
+  }
+}
+
+export interface UpscaleQuote {
+  cents: number
+  credits: number
+  requestId: string
+  target: UpscaleTarget
+  modelId: string
+  durationSec: number
+  source: { width: number; height: number; frameRate: number }
+  output: { width: number; height: number }
+  /** Processing seconds Topaz expects once it has the file, upper bound. */
+  etaSeconds: number | null
+}
+
+export interface UpscaleRow {
+  id: string
+  publisher_id: string
+  source_generation_id: string | null
+  target: UpscaleTarget
+  topaz_model: string
+  topaz_request_id: string
+  topaz_credits: number
+  credit_cost: number
+  status: string
+  output_width: number
+  output_height: number
+  source_duration_sec: number
+  processing_started_at: string | null
+  finishing_started_at: string | null
+  updated_at: string
+  created_at: string
+}
+
+export const UPSCALE_ROW_COLUMNS =
+  'id, publisher_id, source_generation_id, target, topaz_model, topaz_request_id, topaz_credits, credit_cost, status, output_width, output_height, source_duration_sec, processing_started_at, finishing_started_at, updated_at, created_at'
+
+export function isUpscaleTarget(value: unknown): value is UpscaleTarget {
+  return value === '1080p' || value === '4k'
+}
+
+// ── Source ─────────────────────────────────────────────────────────────────────────────
+
+/** The caller's own finished video, or their own upload. Anything else is not found. */
+export async function resolveUpscaleSource(
+  service: SupabaseClient,
+  userId: string,
+  input: UpscaleSourceInput,
+): Promise<UpscaleSourceRef> {
+  if ('uploadUrl' in input) {
+    const path = ownAiVideoStoragePath(input.uploadUrl, userId)
+    if (!path || !/\.(mp4|mov)$/i.test(path)) throw new UpscaleError('Video not found', 404, 'not_found')
+    return { storagePath: path, generationId: null }
+  }
+  const { data: row } = await service
+    .from('ai_video_generations')
+    .select('id, publisher_id, status, storage_path, storage_provider, video_url')
+    .eq('id', input.generationId)
+    .eq('publisher_id', userId)
+    .maybeSingle()
+  if (!row) throw new UpscaleError('Video not found', 404, 'not_found')
+  if (row.status !== 'completed') throw new UpscaleError('Wait until the video finishes', 409, 'not_ready')
+  const path = videoObjectPathForSign(row)
+  if (!path) throw new UpscaleError('This video is not in our storage yet. Try again in a minute.', 409, 'not_stored')
+  return { storagePath: path, generationId: row.id }
+}
+
+async function signSource(service: SupabaseClient, storagePath: string): Promise<string> {
+  try {
+    return await studioSignedResponseUrl(service, AI_VIDEO_BUCKET, storagePath, VIDEO_SIGNED_TTL_SECONDS)
+  } catch {
+    throw new UpscaleError('Video not found', 404, 'not_found')
+  }
+}
+
+/** Downloads the source once to read its real size, length, shape, frame rate and audio. */
+export async function inspectUpscaleSource(service: SupabaseClient, storagePath: string): Promise<UpscaleSource> {
+  const signedUrl = await signSource(service, storagePath)
+  const response = await fetch(signedUrl, { signal: AbortSignal.timeout(60_000) }).catch(() => null)
+  if (!response?.ok) throw new UpscaleError('Could not read this video', 422, 'unreadable')
+  const declared = Number(response.headers.get('content-length') ?? 0)
+  if (declared > MAX_SOURCE_BYTES) throw new UpscaleError('This video file is too large to upscale', 413, 'too_large')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (bytes.byteLength > MAX_SOURCE_BYTES) throw new UpscaleError('This video file is too large to upscale', 413, 'too_large')
+
+  const container = /\.mov$/i.test(storagePath) ? 'mov' : 'mp4'
+  const dir = await mkdtemp(join(tmpdir(), 'upscale-'))
+  try {
+    const file = join(dir, `source.${container}`)
+    await writeFile(file, bytes)
+    const probed = await probeMedia(file)
+    const { durationSeconds, width, height, frameRate } = probed
+    if (!durationSeconds || !width || !height || !frameRate) {
+      throw new UpscaleError('Could not read this video', 422, 'unreadable')
+    }
+    if (durationSeconds > UPSCALE_MAX_SOURCE_SECONDS + 0.5) {
+      throw new UpscaleError(`Videos up to ${UPSCALE_MAX_SOURCE_SECONDS} seconds can be upscaled. This one is ${Math.round(durationSeconds)} seconds.`, 422, 'too_long')
+    }
+    return {
+      signedUrl,
+      container,
+      sizeBytes: bytes.byteLength,
+      durationSec: Math.min(durationSeconds, UPSCALE_MAX_SOURCE_SECONDS),
+      frameRate,
+      width,
+      height,
+      hasAudio: probed.hasAudio,
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+// ── Quote ──────────────────────────────────────────────────────────────────────────────
+
+function webhookUrl(upscaleId: string): string | null {
+  const secret = process.env.TOPAZ_WEBHOOK_SECRET?.trim()
+  const site = process.env.NEXT_PUBLIC_SITE_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+  if (!secret || !site) return null
+  return `${site}/api/webhook/topaz-upscale?token=${encodeURIComponent(secret)}&id=${upscaleId}`
+}
+
+/** Free: a fresh Topaz quote for this source and target, priced in usage cents. */
+export async function quoteUpscale(
+  source: UpscaleSource,
+  target: UpscaleTarget,
+  upscaleId?: string,
+  choice: TopazChoice = { modelId: DEFAULT_TOPAZ_MODEL_ID, settings: {} },
+): Promise<UpscaleQuote> {
+  if (alreadyAtTarget(source.width, source.height, target)) {
+    throw new UpscaleError(target === '4k' ? 'This video is already 4K' : 'This video is already 1080p or sharper', 422, 'already_at_target')
+  }
+  let quote
+  try {
+    quote = await createTopazQuote(source, target, upscaleId ? webhookUrl(upscaleId) : null, choice)
+  } catch (error) {
+    if (error instanceof TopazApiError && error.failureClass === 'rejected') {
+      throw new UpscaleError('Topaz could not take this video', 422, 'vendor_rejected')
+    }
+    throw new UpscaleError('Could not get a price right now. Try again in a minute.', 503, 'vendor_unavailable')
+  }
+  return {
+    cents: topazUpscaleCents(quote.credits),
+    credits: quote.credits,
+    requestId: quote.requestId,
+    target,
+    modelId: choice.modelId,
+    durationSec: source.durationSec,
+    source: { width: source.width, height: source.height, frameRate: source.frameRate },
+    output: upscaleOutputSize(source.width, source.height, target),
+    etaSeconds: quote.timeRange?.[1] ?? null,
+  }
+}
+
+// ── Start ──────────────────────────────────────────────────────────────────────────────
+
+export type StartUpscaleResult =
+  | { kind: 'started'; id: string; status: 'processing' | 'checking'; cents: number }
+  | { kind: 'price_changed'; quote: UpscaleQuote }
+  | { kind: 'insufficient'; required: number }
+
+/**
+ * Re-quotes, charges that price, then accepts the job at Topaz. The charge happens before the
+ * accept, so a failed charge never reaches Topaz. A price above what the person was shown is
+ * returned to them to confirm again, never charged silently.
+ */
+export async function startUpscale(
+  service: SupabaseClient,
+  userId: string,
+  ref: UpscaleSourceRef,
+  target: UpscaleTarget,
+  shownCents: number,
+  choice: TopazChoice = { modelId: DEFAULT_TOPAZ_MODEL_ID, settings: {} },
+): Promise<StartUpscaleResult> {
+  const id = randomUUID()
+  const source = await inspectUpscaleSource(service, ref.storagePath)
+  const quote = await quoteUpscale(source, target, id, choice)
+  if (quote.cents > shownCents) return { kind: 'price_changed', quote }
+
+  const { error: insertError } = await service.from('video_upscales').insert({
+    id,
+    publisher_id: userId,
+    source_generation_id: ref.generationId,
+    source_storage_path: ref.storagePath,
+    target,
+    topaz_model: choice.modelId,
+    topaz_settings: choice.settings,
+    source_width: source.width,
+    source_height: source.height,
+    source_frame_rate: source.frameRate,
+    source_duration_sec: source.durationSec,
+    output_width: quote.output.width,
+    output_height: quote.output.height,
+    topaz_request_id: quote.requestId,
+    topaz_credits: quote.credits,
+    credit_cost: quote.cents,
+    status: 'charging',
+  })
+  if (insertError) {
+    console.error('[video-upscale] insert failed:', insertError.message)
+    throw new UpscaleError('Could not start the upscale', 500, 'insert_failed')
+  }
+
+  const { error: deductError } = await service.rpc('deduct_credits', {
+    p_publisher_id: userId,
+    p_amount: quote.cents,
+    p_description: `Video upscale to ${target === '4k' ? '4K' : '1080p'} with ${topazModelLabel(choice.modelId)} — ${Math.round(source.durationSec)}s — ${quote.cents} cents of usage`,
+    p_dedupe_id: id,
+  })
+  if (deductError) {
+    if (deductError.message?.includes('Insufficient credits')) {
+      await service.from('video_upscales').delete().eq('id', id).eq('status', 'charging')
+      return { kind: 'insufficient', required: quote.cents }
+    }
+    // The RPC may have committed before the error reached us. The refund only returns a charge
+    // that exists, so it is safe either way.
+    console.error('[video-upscale] deduct failed:', deductError.message)
+    await failAndRefund(service, id, 'charging', 'Could not charge for the upscale')
+    throw new UpscaleError('Could not charge for the upscale', 500, 'charge_failed')
+  }
+
+  await service.from('video_upscales').update({ status: 'submitting', updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'charging')
+
+  try {
+    await acceptTopazRequest(quote.requestId)
+  } catch (error) {
+    if (error instanceof TopazApiError && (error.failureClass === 'rejected' || error.failureClass === 'config')) {
+      await failAndRefund(service, id, 'submitting', 'Topaz did not take the job')
+      throw new UpscaleError('Topaz could not take this video. You were not charged.', 502, 'vendor_rejected')
+    }
+    await service
+      .from('video_upscales')
+      .update({ status: 'checking', error_message: error instanceof Error ? error.message.slice(0, 240) : 'accept outcome unknown', updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .eq('status', 'submitting')
+    return { kind: 'started', id, status: 'checking', cents: quote.cents }
+  }
+
+  const now = new Date().toISOString()
+  await service
+    .from('video_upscales')
+    .update({ status: 'processing', processing_started_at: now, updated_at: now })
+    .eq('id', id)
+    .eq('status', 'submitting')
+  return { kind: 'started', id, status: 'processing', cents: quote.cents }
+}
+
+// ── Refund ─────────────────────────────────────────────────────────────────────────────
+
+/** Moves `from` → failed, then refunds once. Never refunds a row another handler already moved. */
+export async function failAndRefund(
+  service: SupabaseClient,
+  id: string,
+  from: string | string[],
+  reason: string,
+): Promise<boolean> {
+  const states = Array.isArray(from) ? from : [from]
+  const { data: claimed } = await service
+    .from('video_upscales')
+    .update({ status: 'failed', error_message: reason.slice(0, 240), updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .in('status', states)
+    .select('id, publisher_id, credit_cost')
+    .maybeSingle()
+  if (!claimed) return false
+
+  try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
+    const { error } = await service.rpc('refund_video_upscale_credits', {
+      p_upscale_id: id,
+      p_description: `Video upscale refund — ${reason} — ${claimed.credit_cost} cents`,
+    })
+    if (error) throw new Error(error.message)
+  } catch (error) {
+    await reportRefundFailure(service, {
+      dedupeKey: id,
+      message: `Video upscale refund of ${claimed.credit_cost} cents failed — ${reason}`,
+      context: { table: 'video_upscales', rpc: 'refund_video_upscale_credits', publisherId: claimed.publisher_id, amount: claimed.credit_cost, error: error instanceof Error ? error.message : String(error) },
+    })
+  }
+  return true
+}
+
+// ── Finish ─────────────────────────────────────────────────────────────────────────────
+
+async function copyResult(service: SupabaseClient, row: UpscaleRow, downloadUrl: string): Promise<string> {
+  const parsed = new URL(downloadUrl)
+  if (parsed.protocol !== 'https:') throw new Error('Topaz returned a non-https download link')
+  const response = await fetch(downloadUrl, { signal: AbortSignal.timeout(240_000) })
+  if (!response.ok) throw new Error(`Topaz download HTTP ${response.status}`)
+  const declared = Number(response.headers.get('content-length') ?? 0)
+  if (declared > MAX_RESULT_BYTES) throw new Error('Upscaled file is larger than 500MB')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (bytes.byteLength > MAX_RESULT_BYTES) throw new Error('Upscaled file is larger than 500MB')
+
+  const generationId = randomUUID()
+  const stored = await uploadVideoToStorage(bytes, row.publisher_id, generationId, service, true)
+  const now = new Date().toISOString()
+  const { error } = await service.from('ai_video_generations').insert({
+    id: generationId,
+    publisher_id: row.publisher_id,
+    prompt: `Upscaled to ${row.target === '4k' ? '4K' : '1080p'} with ${topazModelLabel(row.topaz_model)}`,
+    model: 'topaz-proteus',
+    provider: 'topaz',
+    options: {
+      resolution: row.target === '4k' ? '4K' : '1080p',
+      upscale: { id: row.id, width: row.output_width, height: row.output_height },
+    },
+    status: 'completed',
+    external_task_id: row.topaz_request_id,
+    storage_path: stored.storagePath,
+    storage_provider: stored.storageProvider,
+    video_url: stored.videoUrl,
+    // Already in our storage: the re-upload cron must never pick this row up.
+    reupload_status: 'completed',
+    reupload_completed_at: now,
+    duration_sec: Math.round(Number(row.source_duration_sec)),
+    // Paid for on the video_upscales row.
+    credit_cost: 0,
+    parent_video_id: row.source_generation_id,
+    completed_at: now,
+    completed_via: 'poll',
+  })
+  if (error) throw new Error(`Library row insert failed: ${error.message}`)
+  return generationId
+}
+
+async function finish(service: SupabaseClient, row: UpscaleRow, downloadUrl: string): Promise<'completed' | 'busy' | 'retry'> {
+  const now = Date.now()
+  const leaseCutoff = new Date(now - FINISHING_LEASE_MS).toISOString()
+  // One handler copies the file: claim from an open state, or take over an expired lease.
+  const { data: claimed } = await service
+    .from('video_upscales')
+    .update({ status: 'finishing', finishing_started_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString() })
+    .eq('id', row.id)
+    .or(`status.in.(processing,checking,submitting),and(status.eq.finishing,finishing_started_at.lt.${leaseCutoff})`)
+    .select('id')
+    .maybeSingle()
+  if (!claimed) return 'busy'
+
+  try {
+    const generationId = await copyResult(service, row, downloadUrl)
+    const done = new Date().toISOString()
+    await service
+      .from('video_upscales')
+      .update({ status: 'completed', result_generation_id: generationId, completed_at: done, updated_at: done, error_message: null })
+      .eq('id', row.id)
+      .eq('status', 'finishing')
+    recordVendorCost({
+      provider: 'topaz',
+      operation: 'video_upscale',
+      costUsd: topazCostUsd(row.topaz_credits),
+      basis: 'rate_table',
+      units: { credits: row.topaz_credits, target: row.target, seconds: Number(row.source_duration_sec) },
+      externalId: row.topaz_request_id,
+      attribution: { publisherId: row.publisher_id },
+    })
+    return 'completed'
+  } catch (error) {
+    // Topaz finished and billed; the file waits there for 7 days. Leave the lease to expire and retry.
+    console.error(`[video-upscale] copy of ${row.id} failed:`, error)
+    await service
+      .from('video_upscales')
+      .update({ error_message: error instanceof Error ? error.message.slice(0, 240) : 'copy failed', updated_at: new Date().toISOString() })
+      .eq('id', row.id)
+      .eq('status', 'finishing')
+    return 'retry'
+  }
+}
+
+export type ReconcileOutcome = 'completed' | 'failed' | 'in_flight' | 'checking' | 'busy' | 'retry' | 'skipped'
+
+/** Reads the job at Topaz and moves our row to match. Safe to run from any number of callers. */
+export async function reconcileUpscale(service: SupabaseClient, row: UpscaleRow): Promise<ReconcileOutcome> {
+  if (row.status === 'completed' || row.status === 'failed' || row.status === 'charging') return 'skipped'
+  if (row.status === 'submitting' && Date.now() - Date.parse(row.updated_at) < SUBMIT_STALL_MS) return 'skipped'
+
+  const touch = (patch: Record<string, unknown>) => {
+    const now = new Date().toISOString()
+    return service.from('video_upscales').update({ ...patch, last_checked_at: now, updated_at: now }).eq('id', row.id).eq('status', row.status)
+  }
+
+  let status
+  try {
+    status = await readTopazStatus(row.topaz_request_id)
+  } catch (error) {
+    if (error instanceof TopazApiError && error.failureClass === 'rejected' && row.status !== 'checking') {
+      // Topaz says the job does not exist. Unknown is not failed: hold it for a person.
+      await touch({ status: 'checking', error_message: error.message.slice(0, 240) })
+      await reportOpsAlert(service, {
+        kind: 'video_upscale_unknown',
+        dedupeKey: row.id,
+        message: `Video upscale ${row.id}: Topaz has no record of request ${row.topaz_request_id}. Charge held; check Topaz before refunding.`,
+        context: { upscaleId: row.id, publisherId: row.publisher_id, cents: row.credit_cost },
+      })
+      return 'checking'
+    }
+    return row.status === 'checking' ? 'checking' : 'in_flight'
+  }
+
+  if (status.status === 'complete') {
+    if (!status.downloadUrl) return 'in_flight'
+    return finish(service, row, status.downloadUrl)
+  }
+  if (status.status === 'failed' || status.status === 'canceled') {
+    const reason = status.errorCode ? `Topaz ${status.status}: ${status.errorCode}` : `Topaz ${status.status}`
+    await failAndRefund(service, row.id, [row.status], reason)
+    return 'failed'
+  }
+  if (status.status === 'requested') {
+    // Never accepted: Topaz reserved nothing, so the charge goes back.
+    if (row.status === 'submitting' || row.status === 'checking') {
+      await failAndRefund(service, row.id, [row.status], 'Topaz never started the job')
+      return 'failed'
+    }
+    return 'in_flight'
+  }
+  if (topazInFlight(status.status)) {
+    await touch({
+      status: row.status === 'finishing' ? 'finishing' : 'processing',
+      topaz_status: status.status,
+      topaz_progress: status.progress,
+      ...(row.processing_started_at ? {} : { processing_started_at: new Date().toISOString() }),
+    })
+    return 'in_flight'
+  }
+  await touch({ topaz_status: status.status })
+  return row.status === 'checking' ? 'checking' : 'in_flight'
+}

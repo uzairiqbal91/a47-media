@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { reviewShowcasePost } from '@/lib/dashboard/showcase-intake-store'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
-import { showcaseCanvasPictures, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
+import { calculateShowcaseCreditCost, showcaseCanvasPictures, showcaseRerunPlan, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
 import { buildShowcaseCanvasGraph } from '@/lib/dashboard/showcase-canvas'
 import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
@@ -150,23 +150,29 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
   const service = await createServiceClient()
   const { data: row, error: rowError } = await service
     .from('showcase_intake')
-    .select('id, settings, model_key, reviewed_by')
+    .select('id, settings, model_key, reviewed_by, draft_task_id')
     .eq('id', id)
     .single()
 
   if (rowError || !row) throw new Error('Showcase post not found')
 
-  const targetResolution = typeof resolution === 'string' && resolution ? resolution : '1080p'
-  const currentSettings = ((row.settings || {}) as Record<string, unknown>)
-  const duration = (currentSettings.duration as number) || (currentSettings.prefillDuration as number) || 10
-  const { calculateShowcaseCreditCost } = await import('@/lib/dashboard/showcase-intake')
-  const cost = calculateShowcaseCreditCost(row.model_key, duration, targetResolution)
+  const currentSettings = ((row.settings || {}) as ShowcaseDraft['settings'])
+  const plan = showcaseRerunPlan({
+    modelKey: row.model_key,
+    settings: currentSettings,
+    draftTaskId: row.draft_task_id,
+    requestedResolution: typeof resolution === 'string' ? resolution : null,
+  })
+  const cost = calculateShowcaseCreditCost(row.model_key, plan.duration, plan.resolution)
+  const chargeId = crypto.randomUUID()
+  const usageChargeRef = `dd:${chargeId}`
 
   if (cost > 0) {
     const { error: deductErr } = await service.rpc('deduct_credits', {
       p_publisher_id: actorId,
       p_amount: cost,
-      p_description: `Showcase rerun — ${row.model_key || 'video'} ${targetResolution} (${cost} credits)`,
+      p_description: `Showcase rerun — ${row.model_key || 'video'} ${plan.resolution} ${plan.duration}s (${cost} credits)`,
+      p_dedupe_id: chargeId,
     })
     if (deductErr) {
       if (deductErr.message?.includes('Insufficient credits')) {
@@ -176,28 +182,43 @@ export async function retryShowcaseGenerationAction(formData: FormData) {
     }
   }
 
-  const settings = {
+  const settings: ShowcaseDraft['settings'] & { creditCost?: number; usageChargeRef?: string } = {
     ...currentSettings,
-    resolution: targetResolution,
+    resolution: plan.resolution,
     creditCost: cost,
+    ...(cost > 0 ? { usageChargeRef } : {}),
+    rerunFinal: plan.restartDraft,
   }
+  if (plan.restartDraft) delete settings.draftAccount
 
   const { error: updateError } = await service
     .from('showcase_intake')
     .update({
-      status: 'finalizing',
+      status: plan.restartDraft ? 'generating' : 'finalizing',
       byteplus_task_id: null,
       final_video_url: null,
       generation_error: null,
       generation_claimed_at: null,
       settings,
       reviewed_by: actorId,
+      ...(plan.restartDraft ? { draft_task_id: null, preview_video_url: null } : {}),
       ...(typeof title === 'string' && title.trim() ? { title: title.trim() } : {}),
       ...(typeof prompt === 'string' && prompt.trim() ? { prompt: prompt.trim(), owned_prompt: prompt.trim() } : {}),
     })
     .eq('id', id)
 
-  if (updateError) throw new Error(`Failed to reset showcase post: ${updateError.message}`)
+  if (updateError) {
+    if (cost > 0) {
+      const { error: refundError } = await service.rpc('refund_credits', {
+        p_publisher_id: actorId,
+        p_amount: cost,
+        p_description: `Showcase rerun refund — ${id} (${cost} credits)`,
+        p_usage_ref: usageChargeRef,
+      })
+      if (refundError) console.error('[showcase-review] rerun refund failed', refundError.message)
+    }
+    throw new Error(`Failed to reset showcase post: ${updateError.message}`)
+  }
 
   try {
     const { advanceShowcaseRecreations } = await import('@/lib/dashboard/showcase-recreation')
@@ -371,7 +392,7 @@ export async function openShowcaseCanvas(formData: FormData) {
     sheetUrl,
     extraUrls,
     ratio: row.settings?.aspectRatio ?? null,
-    duration: row.settings?.prefillDuration ?? null,
+    duration: row.settings?.duration ?? row.settings?.prefillDuration ?? null,
     generateAudio: row.settings?.generateAudio !== false,
   })
   const parsed = parseGraphStateInput(graph)

@@ -1557,7 +1557,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       // The describer the painter's own references use (one vision call; the anchor's prewarm shares
       // its cache). With no key nothing is read, and slides paint with the cover's headline alone.
       coverSubjects = process.env.OPENROUTER_API_KEY?.trim()
-        ? describeStyleReference(png, 'image/png').then((described) => described.excludedSubjects ?? []).catch(() => [])
+        ? describeStyleReference(png, 'image/png', paintAttribution).then((described) => described.excludedSubjects ?? []).catch(() => [])
         : Promise.resolve([])
     }
     /** `promise`, or null once `ms` has passed (or when it rejects). */
@@ -2079,6 +2079,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               allowed: brandJudgeAllowed,
               wordless: expectedLines.length === 0,
               timeoutMs: Math.min(WORD_CHECK_TIMEOUT_MS, slideLeftMs()),
+              attribution: paintAttribution,
             })
           : { status: 'unavailable', reason: 'word check not configured' }
         const brandTokensForCheck = await brandWordTokens()

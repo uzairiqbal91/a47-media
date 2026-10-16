@@ -12,7 +12,10 @@ import {
   maxReferenceImagesFor,
   type ChoosableImageModelId,
   type ImageModelId,
+  type AutoImageIntent,
 } from '@/lib/ai/ai-image-models'
+
+export { AUTO_IMAGE_INTENTS, AUTO_IMAGE_INTENT_LABELS, type AutoImageIntent } from '@/lib/ai/ai-image-models'
 
 const AUTO_MODEL_PRIORITY = [
   'gpt-image-2.5-sunburst',
@@ -66,28 +69,6 @@ export interface AutoImageInputs {
   prompt: string
   referenceImages: string[]
   imageCount: number
-}
-
-export const AUTO_IMAGE_INTENTS = [
-  'new_image',
-  'reference_edit',
-  'precise_composition',
-  'text_layout',
-  'product_brand',
-  'character_consistency',
-  'fast_draft',
-] as const
-
-export type AutoImageIntent = typeof AUTO_IMAGE_INTENTS[number]
-
-export const AUTO_IMAGE_INTENT_LABELS: Record<AutoImageIntent, string> = {
-  new_image: 'New image',
-  reference_edit: 'Reference edit',
-  precise_composition: 'Precise composition',
-  text_layout: 'Text-heavy layout',
-  product_brand: 'Product or brand asset',
-  character_consistency: 'Character consistency',
-  fast_draft: 'Fast draft',
 }
 
 const REFERENCE_INTENTS = new Set<AutoImageIntent>([

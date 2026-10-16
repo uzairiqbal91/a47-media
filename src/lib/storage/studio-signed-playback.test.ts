@@ -11,11 +11,39 @@ import {
   signStudioObjectUrls,
   videoObjectPathForSign,
   withStudioVideoPlayback,
+  withStudioImagePlayback,
 } from './studio-signed-playback'
 
 vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: vi.fn(),
 }))
+
+describe('owned image thumbnail playback', () => {
+  it('signs an existing sibling thumbnail with the original in one expiring batch', async () => {
+    const createSignedUrls = vi.fn().mockResolvedValue({ data: [
+      { path: 'publisher/image.png', signedUrl: 'https://signed/original', error: null },
+      { path: 'publisher/image.png.thumb.webp', signedUrl: 'https://signed/thumbnail', error: null },
+    ], error: null })
+    const rows = await withStudioImagePlayback({ storage: { from: () => ({ createSignedUrls }) } } as never, { id: 'publisher' }, [{ publisher_id: 'publisher', storage_path: 'publisher/image.png', image_url: 'original' }])
+    expect(createSignedUrls).toHaveBeenCalledOnce()
+    expect(createSignedUrls).toHaveBeenCalledWith(['publisher/image.png', 'publisher/image.png.thumb.webp'], 600)
+    expect(rows[0]).toMatchObject({ image_url: 'https://signed/original', thumbnail_url: 'https://signed/thumbnail' })
+  })
+
+  it('keeps originals when a legacy image has no thumbnail and never signs foreign rows', async () => {
+    const createSignedUrls = vi.fn().mockResolvedValue({ data: [
+      { path: 'publisher/image.png', signedUrl: 'https://signed/original', error: null },
+      { path: 'publisher/image.png.thumb.webp', signedUrl: null, error: 'Object not found' },
+    ], error: null })
+    const rows = await withStudioImagePlayback({ storage: { from: () => ({ createSignedUrls }) } } as never, { id: 'publisher' }, [
+      { publisher_id: 'publisher', storage_path: 'publisher/image.png', image_url: 'original' },
+      { publisher_id: 'other', storage_path: 'other/private.png', image_url: 'foreign' },
+    ])
+    expect(createSignedUrls).toHaveBeenCalledWith(['publisher/image.png', 'publisher/image.png.thumb.webp'], 600)
+    expect(rows[0]).toMatchObject({ image_url: 'https://signed/original', thumbnail_url: null })
+    expect(rows[1].image_url).toBe('foreign')
+  })
+})
 
 import { createServiceClient } from '@/lib/supabase/service'
 

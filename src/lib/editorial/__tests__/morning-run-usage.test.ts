@@ -6,7 +6,7 @@ import { runMorningPlan } from '../morning-run'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 /**
- * ENG-1144 — the morning run is paid by the workspace's client account (149 cents, its two trend
+ * ENG-1144 — the morning run is paid by the workspace's client account (198 cents, its two trend
  * scans included). Out of usage: the day is NOT claimed and nothing is spent, a `skipped` run row
  * says why (once a day), and the next sweep runs it as soon as usage is back.
  */
@@ -69,7 +69,7 @@ describe('runMorningPlan — the client account is out of usage', () => {
     expect(runs[0].summary).toMatchObject({ plan_date: '2026-09-07', reason: 'client_out_of_usage' })
   })
 
-  it('resumes by itself once usage is back: the same morning is claimed and charged 149 cents once', async () => {
+  it('resumes by itself once usage is back: the same morning is claimed and charged 198 cents once', async () => {
     billing.gate = { run: false, reason: 'client_out_of_usage', message: 'Paused' }
     await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { assemblePack: vi.fn() } })
 

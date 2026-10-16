@@ -24,6 +24,7 @@ import {
   type CarouselSlideChangeAction,
 } from '@/lib/content/carousel-slide-change'
 import { PHOTO_DESK_MIN_SHORT_SIDE_PX } from '@/lib/content/carousel-photo-desk'
+import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
 import {
   cleanPhotoSubject,
   copyWithSlidePhotoRequests,
@@ -660,6 +661,9 @@ async function paintAndApply(
     }
     saved = next
   }
+  // Read the log BEFORE selection. Selecting a render clears `rejection_reason` on the row;
+  // the snapshot is what keeps that reject on the version it belongs to.
+  const logBefore = await readPieceLogSnapshot(client, target.contentOutputId).catch(() => null)
   // The selection itself; the compliance bookkeeping after it is its own step (review round 1): a
   // failure there must never undo a selection that happened.
   const { error: selectError } = await client.rpc('select_content_render_variant', { p_variant_id: variant.id })
@@ -680,6 +684,14 @@ async function paintAndApply(
   } catch (error) {
     console.warn('[change-carousel-slides] compliance edit hook failed after the selection:', error instanceof Error ? error.message : error)
   }
+  const maker = await resolveCreator(client, input.actorUserId).catch(() => ({ createdBy: 'The agent' as const, createdByKind: 'agent' as const }))
+  await appendPieceVersion(client, logBefore, {
+    createdBy: maker.createdBy,
+    createdByKind: maker.createdByKind,
+    changed: target.action === 'add' ? `Added ${named}.` : `Redid ${named}.`,
+    key: `variant:${variant.id}`,
+    previousVariantId: target.sourceVariantId,
+  })
   if (target.added && saved && target.added.lessonCheck) {
     // ENG-989 — the new slides' lesson record joins the piece's; the refresh holds a broken one for review.
     const previous = (piece?.lesson_check && typeof piece.lesson_check === 'object' ? piece.lesson_check : null) as LessonCheckRecord | null

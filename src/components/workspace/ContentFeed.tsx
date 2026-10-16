@@ -122,6 +122,26 @@ export function resolveHasConnectedDestination(input: {
   return null
 }
 
+/** One normal feed card per version, newest first. A piece with a single version stays one card. */
+export function expandChatVersions(items: FeedItem[]): FeedItem[] {
+  return items.flatMap((item) => {
+    const versions = [...(item.contentLog ?? [])].sort((a, b) => b.version - a.version)
+    if (versions.length < 2) return [item]
+    const newest = versions[0].version
+    return versions.map((entry) => {
+      const slide = entry.imageUrls?.find((url) => url.trim().length > 0) ?? null
+      return {
+        ...item,
+        contentLog: undefined,
+        versionChip: entry.version,
+        openVariantId: entry.version === newest ? undefined : entry.variantId,
+        thumbnailUrl: slide ?? item.thumbnailUrl,
+        currentVersion: entry.version === newest,
+      }
+    })
+  })
+}
+
 function partitionPinnedFeedItems(
   items: FeedItem[],
   pinConversationId: string | null | undefined,
@@ -198,16 +218,22 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const openId = searchParams.get(OPEN_PIECE_PARAM)
 
   const setOpenId = useCallback(
-    (id: string | null) => {
+    (id: string | null, variantId?: string) => {
       // A no-op close is the common case, not an edge one: rejecting from the FEED LIST runs the
       // same accepted-rejection path as rejecting from an open piece, with nothing open. Pushing
       // the URL you are already on is not free in the App Router — it scrolls to top, refetches the
       // route's RSC payload, and adds a history entry identical to the current one, so Back has to
       // be pressed twice.
-      if ((searchParams.get(OPEN_PIECE_PARAM) ?? null) === id) return
+      const nextVariant = variantId?.trim() || null
+      if (
+        (searchParams.get(OPEN_PIECE_PARAM) ?? null) === id
+        && (searchParams.get('variant') ?? null) === nextVariant
+      ) return
       const next = new URLSearchParams(searchParams.toString())
       if (id) next.set(OPEN_PIECE_PARAM, id)
       else next.delete(OPEN_PIECE_PARAM)
+      if (nextVariant) next.set('variant', nextVariant)
+      else next.delete('variant')
       const query = next.toString()
       router.push(query ? `${pathname}?${query}` : pathname)
     },
@@ -421,6 +447,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     () => partitionPinnedFeedItems(items, pinConversationId),
     [items, pinConversationId],
   )
+  const mineCards = useMemo(() => expandChatVersions(mine), [mine])
 
   // Infinite scroll via IntersectionObserver (replaces scroll event listener)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -1264,25 +1291,28 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
   const renderCards = (list: FeedItem[]) => (
     <div className={listClass}>
-      {list.map((item) => (
+      {list.map((item) => {
+        const actionable = item.currentVersion !== false
+        return (
         <ContentFeedItem
-          key={item.id}
+          key={item.versionChip != null ? `${item.id}-v${item.versionChip}` : item.id}
           item={item}
           workspaceId={workspace.id}
           fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
           regulated={regulated}
           canRetract={canRetract}
-          onApprove={canReview ? handleApprove : undefined}
-          onReject={canReview ? handleReject : undefined}
-          onRetract={!isExternalUser && canReview ? handleRetract : undefined}
-          onPublish={!isExternalUser && canReview ? handlePublish : undefined}
+          onApprove={actionable && canReview ? handleApprove : undefined}
+          onReject={actionable && canReview ? handleReject : undefined}
+          onRetract={actionable && !isExternalUser && canReview ? handleRetract : undefined}
+          onPublish={actionable && !isExternalUser && canReview ? handlePublish : undefined}
           hasConnectedDestination={hasConnectedDestination}
           onOpen={setOpenId}
           isActioning={actioningId === item.id}
           variant={viewMode}
           viewOnly={isExternalUser}
         />
-      ))}
+        )
+      })}
     </div>
   )
 
@@ -1377,10 +1407,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
         {grouped ? (
           <div className="space-y-6">
-            {mine.length > 0 && (
-              <section aria-label={`From this chat, ${mine.length}`}>
-                <FeedGroupHeading label="From this chat" count={mine.length} />
-                {renderCards(mine)}
+            {mineCards.length > 0 && (
+              <section aria-label={`From this chat, ${mineCards.length}`}>
+                <FeedGroupHeading label="From this chat" count={mineCards.length} />
+                {renderCards(mineCards)}
               </section>
             )}
             {rest.length > 0 && (

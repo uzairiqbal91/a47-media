@@ -26,6 +26,20 @@ function subscribeModal(listener: () => void) {
   }
 }
 
+/** Seek a tenth of a second in so a posterless card paints a frame instead of staying empty. */
+export function cardVideoFrameSrc(src: string, hasPoster: boolean): string {
+  if (hasPoster || src.includes('#')) return src
+  return `${src}#t=0.1`
+}
+
+/**
+ * Chrome reports a 16px box when the clip has no picture to draw.
+ * That box is not a frame: stretched with object-cover it becomes a solid black tile.
+ */
+export function cardVideoHasFrame(video: { videoWidth: number; videoHeight: number }): boolean {
+  return video.videoWidth > 16 && video.videoHeight > 16
+}
+
 export function VisibleCardVideo({ src, poster, paused = false, className }: {
   src: string; poster?: string | null; paused?: boolean; className?: string
 }) {
@@ -63,10 +77,15 @@ export function VisibleCardVideo({ src, poster, paused = false, className }: {
     return () => video.pause()
   }, [allowed, loaded, src])
 
-  return <video ref={ref} src={loaded ? src : undefined} poster={poster || undefined} muted loop playsInline
-    preload={loaded && reduced && !poster ? 'metadata' : 'none'} aria-hidden="true" tabIndex={-1}
-    onPlaying={event => setReady(event.currentTarget.videoWidth > 0)}
-    onLoadedData={event => { if (reduced && !poster) setReady(event.currentTarget.videoWidth > 0) }}
+  const showFrame = !poster
+  const paintFrame = (video: HTMLVideoElement) => setReady(cardVideoHasFrame(video))
+
+  return <video ref={ref} src={loaded ? cardVideoFrameSrc(src, Boolean(poster)) : undefined} poster={poster || undefined} muted loop playsInline
+    preload={loaded && showFrame ? 'metadata' : 'none'} aria-hidden="true" tabIndex={-1}
+    onPlaying={event => paintFrame(event.currentTarget)}
+    onLoadedData={event => paintFrame(event.currentTarget)}
+    onSeeked={event => paintFrame(event.currentTarget)}
+    onResize={event => paintFrame(event.currentTarget)}
     onError={() => setReady(false)}
-    className={cn('pointer-events-none absolute inset-0 size-full object-cover', ready && (!reduced || !poster) ? 'opacity-100' : 'opacity-0', className)} />
+    className={cn('pointer-events-none absolute inset-0 h-full w-full object-cover', ready && (!reduced || !poster) ? 'opacity-100' : 'opacity-0', className)} />
 }

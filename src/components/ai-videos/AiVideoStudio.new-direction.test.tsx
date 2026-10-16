@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -127,7 +127,8 @@ describe('AiVideoStudio · Creator New Direction', () => {
 
     await user.click(within(preview).getByRole('button', { name: 'Use template' }))
     expect(prompt()).toHaveValue(template.prompt)
-    expect(screen.getByRole('status')).toHaveTextContent(`Template applied: ${template.title}`)
+    // The stage's own polite region (ENG-1307: "… is ready") is a second status; find the banner by its text.
+    expect(screen.getAllByRole('status').find(region => region.textContent?.includes('Template applied'))).toHaveTextContent(`Template applied: ${template.title}`)
     expect(fetch).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole('button', { name: 'Undo' }))
@@ -180,6 +181,41 @@ describe('AiVideoStudio · Creator New Direction', () => {
     expect(within(filtered).getByRole('button', { name: 'Open template: Lifestyle' })).toBeInTheDocument()
   })
 
+  it('keeps checking a hidden video until the tab is shown, and slows down once the row is 10 minutes old', async () => {
+    vi.useFakeTimers()
+    const visibility = { state: 'hidden' as DocumentVisibilityState }
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility.state })
+    const processing: AiVideoGeneration = {
+      ...completed,
+      id: 'video-live',
+      status: 'processing',
+      video_url: null,
+      created_at: new Date(Date.now() - 11 * 60_000).toISOString(),
+    }
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(processing), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      renderStudio([processing])
+      expect(screen.getByRole('progressbar', { name: 'Generating A lighthouse at dawn' })).toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000) })
+      expect(fetcher).not.toHaveBeenCalled()
+      expect(screen.getByRole('progressbar', { name: 'Generating A lighthouse at dawn' })).toBeInTheDocument()
+
+      visibility.state = 'visible'
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState')
+      vi.useRealTimers()
+    }
+  })
+
   it('lists creations as cards that open the video preview', async () => {
     const user = userEvent.setup()
     renderStudio([completed])
@@ -189,5 +225,25 @@ describe('AiVideoStudio · Creator New Direction', () => {
 
     await user.click(card)
     expect(screen.getByRole('dialog', { name: 'Video preview' })).toHaveTextContent('A lighthouse at dawn')
+  })
+
+  it('labels a cancelled video Cancelled, not "Didn’t work" (ENG-1308)', async () => {
+    renderStudio([{ ...completed, id: 'video-2', status: 'cancelled', video_url: null, credits_refunded: true }])
+    expect(await screen.findByText('Cancelled')).toBeInTheDocument()
+    expect(screen.getByText('Credits returned')).toBeInTheDocument()
+    expect(screen.queryByText('Didn’t work')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Open ${completed.prompt}, cancelled` })).toBeInTheDocument()
+  })
+
+  it('shows list view as compact rows with no video files (ENG-1311)', async () => {
+    const user = userEvent.setup()
+    renderStudio([completed])
+    await user.click(await screen.findByRole('radio', { name: 'List view' }))
+    const list = screen.getByRole('list', { name: 'Creations' })
+    expect(list.querySelector('video, img')).toBeNull()
+    expect(within(list).getByText('Seedance 2.0 · 5 s · 1080p')).toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: `Download ${completed.prompt}` })).toBeInTheDocument()
+    await user.click(within(list).getByRole('button', { name: new RegExp(`^${completed.prompt}`) }))
+    expect(screen.getByRole('dialog', { name: 'Video preview' })).toHaveTextContent(completed.prompt)
   })
 })

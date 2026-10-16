@@ -93,25 +93,21 @@ export async function lookupAllowlistedWorkspaceIds(
   if (!blocked.ok) return { ok: false, error: blocked.error }
   if (blocked.blocked) return emptyAllowlist()
 
-  const { data: exactRows, error: exactError } = await client.rpc('get_allowlisted_workspaces', {
-    p_email: email,
-  })
+  const domain = canShareAllowlistByDomain(email) ? allowlistEmailDomain(email) : null
+  const [{ data: exactRows, error: exactError }, { data: domainRows, error: domainError }] = await Promise.all([
+    client.rpc('get_allowlisted_workspaces', { p_email: email }),
+    domain
+      ? client.from('external_workspace_allowlist').select('workspace_id, email').like('email', `%@${domain}`)
+      : Promise.resolve({ data: [], error: null }),
+  ])
   if (exactError) {
     return { ok: false, error: exactError.message ?? 'allowlist RPC failed' }
   }
 
   const exactIds = idsFromAllowlistRows(exactRows)
-  if (!canShareAllowlistByDomain(email)) {
+  if (!domain) {
     return { ok: true, workspaceIds: exactIds, exactIds, inheritedIds: [] }
   }
-
-  const domain = allowlistEmailDomain(email)
-  if (!domain) return { ok: true, workspaceIds: exactIds, exactIds, inheritedIds: [] }
-
-  const { data: domainRows, error: domainError } = await client
-    .from('external_workspace_allowlist')
-    .select('workspace_id, email')
-    .like('email', `%@${domain}`)
 
   if (domainError) {
     return { ok: false, error: domainError.message ?? 'allowlist domain lookup failed' }

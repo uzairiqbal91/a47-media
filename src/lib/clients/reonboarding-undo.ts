@@ -393,7 +393,9 @@ async function undoLook(
     'guidelines',
     'avatar_url',
     'watermark',
-    'video_config',
+    // NOT `video_config`. A direction change only re-reads the sources and never writes it, so
+    // putting the snapshot back could only undo something done since — and it holds the stock
+    // narrator, so an undo silently changed who reads the brand's videos and audio (ENG-1332).
   ] as const
 
   const patch: Record<string, unknown> = {}

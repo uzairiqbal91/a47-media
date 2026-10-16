@@ -11,7 +11,8 @@ import {
   type VideoGenerationMode,
 } from '@/lib/ai/ai-video-models'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
-import { SCALE_CHART_CATALOG_ID, SCALE_CHART_MODEL } from '@/lib/studio/scale-chart'
+import { CHARACTER_LOCK_MODEL } from '@/lib/studio/character-lock'
+import { CHARACTER_LOCK_CATALOG_ID, SCALE_CHART_CATALOG_ID, SCALE_CHART_MODEL } from '@/lib/studio/scale-chart'
 import {
   POWER_NODE_KIND_LABEL,
   NODE_INPUT_KINDS,
@@ -101,11 +102,14 @@ export function canvasVideoModeChoices(
   ]
 }
 
-/** ENG-1166: a fixed casting script, so every casting clip shows the same turns on the same plain set. */
+/**
+ * ENG-1166: a fixed casting script, so every casting clip shows the same turns on the same plain set.
+ * Says "character", not "person", so it reads right for the animals and creatures Character lock makes (ENG-1190).
+ */
 export const CYBER_CASTING_PROMPT =
-  'Casting tape of the person in @Image 1. Plain light grey studio background, steady camera at chest height, soft even light. ' +
-  'The person faces the camera, turns slightly to their left, back to the camera, slightly to their right, then faces the camera again. ' +
-  'Calm, natural movement. Same face, hair, body and clothes throughout. No other people, no text, no music.'
+  'Casting tape of the character in @Image 1. Plain light grey studio background, steady camera at chest height, soft even light. ' +
+  'The character faces the camera, turns slightly to their left, back to the camera, slightly to their right, then faces the camera again. ' +
+  'Calm, natural movement. Same face, body, colours and clothes throughout. No other characters, no text, no music.'
 
 const TOOL_ENTRIES: CatalogEntry[] = [
   {
@@ -131,6 +135,16 @@ const TOOL_ENTRIES: CatalogEntry[] = [
   },
 ]
 
+/** ENG-1250 — Topaz upscale. Wire a video in, pick a model and size in the Inspector; outputs the sharper copy. */
+const UPSCALE_ENTRY: CatalogEntry = {
+  id: 'tool-upscale',
+  category: 'tools',
+  boxKind: 'upscale',
+  title: POWER_NODE_KIND_LABEL.upscale,
+  subtitle: 'Upscale a video to 1080p or 4K',
+  provider: 'Topaz',
+}
+
 /** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
 const CONSISTENT_ENTRIES: CatalogEntry[] = [
   {
@@ -143,7 +157,24 @@ const CONSISTENT_ENTRIES: CatalogEntry[] = [
     modelId: SCALE_CHART_MODEL,
     group: 'consistent',
   },
+  {
+    id: CHARACTER_LOCK_CATALOG_ID,
+    category: 'image',
+    boxKind: 'imageGen',
+    title: 'Character lock',
+    subtitle: 'Make up a person, seen from every side',
+    provider: AI_IMAGE_MODELS[CHARACTER_LOCK_MODEL].provider,
+    modelId: CHARACTER_LOCK_MODEL,
+    group: 'consistent',
+  },
 ]
+
+/** Catalog id of the Cyber casting preset (ENG-1166). Adding a Character lock adds one wired to it. */
+export const CYBER_CASTING_CATALOG_ID = 'tool-cyber-casting'
+
+export function isCharacterLockData(data: Pick<PowerNodeData, 'catalogId'> | null | undefined): boolean {
+  return data?.catalogId === CHARACTER_LOCK_CATALOG_ID
+}
 
 export function isScaleChartData(data: Pick<PowerNodeData, 'catalogId'> | null | undefined): boolean {
   return data?.catalogId === SCALE_CHART_CATALOG_ID
@@ -157,7 +188,7 @@ export function isScaleChartData(data: Pick<PowerNodeData, 'catalogId'> | null |
 function cyberCastingEntry(seedanceReference: CatalogEntry): CatalogEntry {
   return {
     ...seedanceReference,
-    id: 'tool-cyber-casting',
+    id: CYBER_CASTING_CATALOG_ID,
     category: 'tools',
     title: 'Cyber casting',
     subtitle: 'Casting clip of a repeat character',
@@ -233,7 +264,11 @@ export function getPowerStudioCatalog(): CatalogEntry[] {
   if (!cachedCatalog) {
     const videos = videoEntries()
     const seedanceReference = videos.find(entry => entry.id === SEEDANCE_25_REFERENCE_CATALOG_ID)
-    const tools = seedanceReference ? [...TOOL_ENTRIES, cyberCastingEntry(seedanceReference)] : TOOL_ENTRIES
+    const tools = [
+      ...TOOL_ENTRIES,
+      ...(seedanceReference ? [cyberCastingEntry(seedanceReference)] : []),
+      ...(process.env.NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED === 'true' ? [UPSCALE_ENTRY] : []),
+    ]
     cachedCatalog = [...tools, ...CONSISTENT_ENTRIES, ...imageEntries(), ...videos].map(entry => ({
       ...entry,
       card: CATALOG_CARD_COPY[entry.id],
@@ -321,9 +356,11 @@ export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
         ? 0
         : entry.id === SCALE_CHART_CATALOG_ID
           ? 2
-          : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
-            ? 1
-            : 0,
+          : entry.id === CHARACTER_LOCK_CATALOG_ID
+            ? 0
+            : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
+              ? 1
+              : 0,
     durationSec: null,
   }
 }

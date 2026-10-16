@@ -40,6 +40,9 @@ const safeResultSchema = z.strictObject({
   outputId: z.string().uuid().optional(),
   status: z.string().max(100).optional(),
   url: z.string().url().max(2048).optional(),
+  // ENG-1336 — a failed step's error text, so "Show details" shows why after a reload. The model was
+  // given the same text; capped by TOOL_ERROR_MAX_CHARS at the producer.
+  error: z.string().max(1000).optional(),
 })
 
 /**
@@ -285,7 +288,11 @@ export function createMessageStore(client?: AgentMessageStoreClient) {
       const previous = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
         ? row.metadata as Record<string, unknown>
         : {}
-      const metadata = agentMessageMetadataSchema.safeParse({ ...previous, ...parsed.metadata, success: false })
+      // `result` merges one level down: a Failed rewrite adds its error beside the sources already shown.
+      const result = parsed.metadata.result && previous.result && typeof previous.result === 'object'
+        ? { result: { ...(previous.result as Record<string, unknown>), ...parsed.metadata.result } }
+        : {}
+      const metadata = agentMessageMetadataSchema.safeParse({ ...previous, ...parsed.metadata, ...result, success: false })
       if (!metadata.success) return row
       const updated = await db.from('agent_messages').update({
         content: parsed.content,

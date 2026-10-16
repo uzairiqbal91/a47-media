@@ -55,7 +55,7 @@ Open the matching folder in Cursor before editing.
 | a47news-nextjs | **A47 News** |
 | a47-trigger | **A47 Engine** |
 
-See `.cursor/rules/linear-tickets.mdc`.
+See the `linear-tickets` skill (`.claude/skills/linear-tickets/SKILL.md`).
 
 ## Docs to load by task type (this repo)
 

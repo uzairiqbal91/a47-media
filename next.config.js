@@ -70,6 +70,8 @@ const nextConfig = {
     'unpdf',
     '@volcengine/tos-sdk',
     '@vercel/oidc',
+    // ENG-1333 R4 — the Sandbox SDK (authenticates with @vercel/oidc, kept external above too).
+    '@vercel/sandbox',
     // Tesseract launches its Node worker from a package-relative script. Bundling rewrites
     // __dirname to .next/dev and leaves worker_threads pointing at a file that does not exist.
     'tesseract.js',
@@ -148,7 +150,9 @@ const nextConfig = {
    * explicitly include that staged copy.
    */
   outputFileTracingExcludes: {
-    '*': [FFMPEG_BINARY],
+    // The trace guard refuses docs and retired mockups in every function. Excludes run
+    // after includes, so this does not remove the FFmpeg or OCR files named above.
+    '*': [FFMPEG_BINARY, './docs/**', './dev_resources/ui-redesign-mockups/**'],
     // This route's trace also picks up the repo (public videos, docs, source). Those files are not
     // read at runtime. Drop them so the staged binary can fit under the 250MB function limit.
     // Do not exclude node_modules/showcase-ffmpeg — that is the binary this route burns with.

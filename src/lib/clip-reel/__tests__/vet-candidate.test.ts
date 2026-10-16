@@ -186,7 +186,7 @@ describe('vetCandidate', () => {
     })
 
     it('review: a copy whose own plan is a drop is NOT adopted (the original is cropped instead)', async () => {
-      m.watch.mockResolvedValueOnce(fitWith([captions])).mockResolvedValueOnce({ ...WATCH_OK, analysis: { story_point: 'copy', keepClear: [], clutter: [{ kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }] } })
+      m.watch.mockResolvedValueOnce(fitWith([captions])).mockResolvedValueOnce({ ...WATCH_OK, analysis: { story_point: 'copy', keepClear: [], clutter: [{ kind: 'captions', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }] } })
       m.findCopy.mockResolvedValueOnce({ postUrl: 'https://x.com/clean/status/1111111111111111111', account: '@clean', path: '/tmp/copy.mp4', bytes: 5, caption: 'copy', creditAccount: '@creator', creditPostUrl: 'u', creditPlatform: 'x' })
       expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
       expect(lastWrite()[2].analysis).toMatchObject({ clean_plan: { kind: 'crop' } })

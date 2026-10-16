@@ -53,12 +53,13 @@ Detailed subsystem rules live in [docs/engineering/critical-invariants.md](./doc
 
 Use `a47-ecosystem` before cross-product work, `engineering-discipline` for non-trivial work, `devil-review` for multi-step plans, `deslop-council` after implementation, and `codebase-council` for architecture exploration.
 
-Default Linear project: **A47 Newsroom**. See `.cursor/rules/linear-tickets.mdc`.
+Default Linear project: **A47 Newsroom**. See the `linear-tickets` skill (`.claude/skills/linear-tickets/SKILL.md`).
 
 ## Commands and completion
 
 ```bash
-npm run dev    # :3000 — webpack + 8GB heap
+npm run dev    # :3000 — Turbopack + 8GB heap + local Workflow UI
+npm run dev:webpack # Webpack fallback with the same Workflow UI
 npm run build  # next build
 npm run test:run
 npm run docs:check

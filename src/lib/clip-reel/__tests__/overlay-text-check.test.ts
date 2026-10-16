@@ -20,7 +20,9 @@ describe('the frames and the reply', () => {
 
   it('an overlay in every frame spans the window; one in a middle frame only, around it', () => {
     const items = overlaysAsClutter({ overlays: [{ kind: 'captions', top: 0.2, bottom: 0.26, frames: [1, 2, 3] }, { kind: 'watermark', top: 0.9, bottom: 0.95, frames: [2] }] }, WINDOW)
-    expect(items[0]).toEqual({ kind: 'captions', top: 0.2, bottom: 0.26, from_seconds: 10, to_seconds: 30 })
+    // No left/right given: across the whole width (ENG-1322).
+    expect(items[0]).toEqual({ kind: 'captions', top: 0.2, bottom: 0.26, left: 0, right: 1, from_seconds: 10, to_seconds: 30 })
+    expect(overlaysAsClutter({ overlays: [{ kind: 'watermark', top: 0.86, bottom: 0.94, left: 0.62, right: 1.02, frames: [1, 2, 3] }] }, WINDOW)[0]).toMatchObject({ left: 0.62, right: 1 })
     // Seen only in the middle frame: possibly on screen from the frame before to the frame after.
     expect(items[1]).toMatchObject({ kind: 'watermark', from_seconds: 13, to_seconds: 27 })
     // Seen in the first frame only: it may last until the next frame (review, 9 Oct).
@@ -31,10 +33,17 @@ describe('the frames and the reply', () => {
 
   it('the prompt keeps the scene\'s own text and the poster\'s own handle out, asks for tight bands', () => {
     const prompt = overlayCheckPrompt('@thedubailist')
-    expect(prompt).toMatch(/NOT text that is part of the filmed scene/)
-    expect(prompt).toMatch(/NOT the poster's own handle or logo in a corner \(the video was posted by @thedubailist\)/)
-    expect(prompt).toMatch(/tight to the text itself/)
-    expect(overlayCheckPrompt(null)).not.toMatch(/poster's own handle/)
+    expect(prompt).toMatch(/text that is part of the filmed scene/)
+    expect(prompt).toMatch(/posted by @thedubailist/)
+    expect(prompt).toMatch(/NOT @thedubailist's own/)
+    expect(prompt).toMatch(/tight to it/)
+    // ENG-1322 (Andre, 15 Oct) — only what someone else put on top; the creator's own text is not listed.
+    expect(prompt).toMatch(/ONLY marks someone OTHER than the video's creator/)
+    expect(prompt).toMatch(/produced video's own titles, name banners, lower thirds, graphics/)
+    // A social-post caption block counts whoever posted it (live check, 15 Oct: a news account's caption over a UAE clip).
+    expect(prompt).toMatch(/WHOEVER posted it/)
+    expect(prompt).toMatch(/When unsure, do not list it/)
+    expect(overlayCheckPrompt(null)).not.toMatch(/NOT @/)
   })
 })
 
@@ -68,7 +77,7 @@ describe('checkOverlayText', () => {
 
 describe('ENG-1294 — subtitles of the speech are not clutter (Andre, 14 Oct)', () => {
   it('the overlay check never lists them', () => {
-    expect(overlayCheckPrompt('videoclaw')).toMatch(/NOT subtitles: the words being SPOKEN/)
+    expect(overlayCheckPrompt('videoclaw')).toMatch(/subtitles of the words being spoken/)
     expect(overlayCheckPrompt(null)).not.toMatch(/captions or subtitles/)
   })
 })

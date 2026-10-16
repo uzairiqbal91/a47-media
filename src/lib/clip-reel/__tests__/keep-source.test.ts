@@ -43,6 +43,14 @@ describe('planKeptCopy', () => {
 })
 
 describe('rebaseOntoCut', () => {
+  it('ENG-1317 — moves the sentences and scene changes onto the copy, dropping what it left out', () => {
+    const breaks = { from: 20, to: 100, sentences: [{ start: 25, end: 29 }, { start: 40, end: 48 }, { start: 95, end: 99 }], cuts: [22, 49.5, 98] }
+    const { analysis } = rebaseOntoCut({ startSeconds: 40, endSeconds: 60 }, { breaks } as Record<string, unknown>, { fromSeconds: 10, seconds: 80, originalSeconds: 200 })
+    expect((analysis as { breaks: unknown }).breaks).toEqual({ from: 10, to: 80, sentences: [{ start: 15, end: 19 }, { start: 30, end: 38 }], cuts: [12, 39.5] })
+    const gone = rebaseOntoCut({ startSeconds: 0, endSeconds: 5 }, { breaks: { ...breaks, from: 150, to: 190 } } as Record<string, unknown>, { fromSeconds: 0, seconds: 100, originalSeconds: 200 })
+    expect((gone.analysis as { breaks?: unknown }).breaks).toBeUndefined()
+  })
+
   const cut = { fromSeconds: 170, seconds: 90, originalSeconds: 285 }
 
   it('moves the window, the watch\'s moments, sentence ends, clutter and a trim plan onto the copy, and records the cut', () => {
@@ -144,6 +152,17 @@ describe('ENG-1294 — a clip\'s own subtitles move onto the cut copy too', () =
     expect((analysis as { subtitles: unknown[] }).subtitles).toEqual([
       { top: 0.8, bottom: 0.9, from_seconds: 5, to_seconds: 40 },
       { top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null },
+    ])
+  })
+})
+
+describe('ENG-1322 — blurred marks move onto a cut copy\'s clock', () => {
+  it('shifts each patch, and drops one the copy no longer holds', () => {
+    const analysis = { clean_plan: { kind: 'blur', note: 'n', patches: [{ left: 0.6, top: 0.8, right: 0.9, bottom: 0.9, from_seconds: 40, to_seconds: 50 }, { left: 0, top: 0, right: 0.2, bottom: 0.1, from_seconds: 5, to_seconds: 8 }, { left: 0, top: 0, right: 0.2, bottom: 0.1, from_seconds: null, to_seconds: null }] } }
+    const { analysis: moved } = rebaseOntoCut({ startSeconds: 35, endSeconds: 60 }, analysis, { fromSeconds: 30, seconds: 40 } as never)
+    expect((moved as typeof analysis).clean_plan.patches).toEqual([
+      { left: 0.6, top: 0.8, right: 0.9, bottom: 0.9, from_seconds: 10, to_seconds: 20 },
+      { left: 0, top: 0, right: 0.2, bottom: 0.1, from_seconds: null, to_seconds: null },
     ])
   })
 })

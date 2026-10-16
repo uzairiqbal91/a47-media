@@ -10,6 +10,7 @@ import {
   readFalWallet,
   readMonidWallet,
   readOpenRouterWallet,
+  readTopazWallet,
   readVideoConcurrency,
   walletMentionLine,
   walletRunbook,
@@ -461,5 +462,36 @@ describe('readMonidWallet (ENG-1159)', () => {
       if (url.includes('/balance')) return { status: 200, json: { balance: {} } }
       return { status: 200, json: { items: [] } }
     })).toMatchObject({ ok: false, reason: 'parse' })
+  })
+})
+
+describe('readTopazWallet (ENG-1250)', () => {
+  const original = process.env.TOPAZ_API_KEY
+  afterEach(() => {
+    if (original === undefined) delete process.env.TOPAZ_API_KEY
+    else process.env.TOPAZ_API_KEY = original
+  })
+
+  it('reads credits as USD at $0.10 and burns from the 30-day usage', async () => {
+    process.env.TOPAZ_API_KEY = 'topaz-key'
+    const seen: string[] = []
+    const read = await readTopazWallet(async (url, headers) => {
+      seen.push(url)
+      expect(headers['X-API-Key']).toBe('topaz-key')
+      if (url.endsWith('/credits/balance')) return { status: 200, json: { available_credits: 420, reserved_credits: 0, total_credits: 420 } }
+      return { status: 200, json: { total_credits: 60 } }
+    })
+    expect(read).toMatchObject({ ok: true, provider: 'topaz', lastTopup: 50 })
+    if (!read.ok) throw new Error('expected ok')
+    expect(read.remaining).toBeCloseTo(42)
+    expect(read.dailyBurn).toBeCloseTo(0.2)
+    expect(seen[1]).toContain('/credit-usage?period=30d')
+  })
+
+  it('reports a missing or rejected key', async () => {
+    delete process.env.TOPAZ_API_KEY
+    await expect(readTopazWallet(async () => ({ status: 200, json: {} }))).resolves.toMatchObject({ ok: false, reason: 'missing_key' })
+    process.env.TOPAZ_API_KEY = 'bad'
+    await expect(readTopazWallet(async () => ({ status: 401, json: null }))).resolves.toMatchObject({ ok: false, reason: 'forbidden' })
   })
 })

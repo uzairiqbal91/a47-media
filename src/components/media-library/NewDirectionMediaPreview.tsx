@@ -15,12 +15,13 @@
  */
 
 import { useEffect, useState } from 'react'
-import { Download, FileAudio, Pencil, RotateCcw, Video, WandSparkles } from 'lucide-react'
+import { Download, FileAudio, Pencil, RotateCcw, Sparkles, Video, WandSparkles } from 'lucide-react'
 import { PreviewDialog, type PreviewSetting } from '@/components/creation/preview-dialog'
 import { RecipePrompt } from '@/components/creation/recipe-panel'
 import { AudioPlayer, formatAudioTime } from '@/components/creation/audio-player'
 import { downloadFile } from '@/components/ai-videos/utils'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
+import { canRecreateLibraryItem } from '@/lib/dashboard/saved-recreation'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 import { formatUsageDollars } from '@/lib/usage/prices'
 
@@ -35,6 +36,8 @@ export interface NewDirectionPreviewProps {
   onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>
   onDelete: (item: MediaLibraryItem) => Promise<void>
   onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void
+  /** Opens the studio with this item's saved settings (ENG-1309: Recreate moved here from the card). */
+  onRecreate?: (item: MediaLibraryItem) => void
 }
 
 /** Rename + favourite state shared by both previews (the same rules as LibraryImagePreview). */
@@ -130,7 +133,7 @@ function neighbours(item: MediaLibraryItem, items: MediaLibraryItem[]) {
 
 const capitalise = (value: string) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : value)
 
-export function NewDirectionImagePreview({ open, item, items, onOpenChange, onOpenItem, onUpdate, onDelete, onCreate }: NewDirectionPreviewProps) {
+export function NewDirectionImagePreview({ open, item, items, onOpenChange, onOpenItem, onUpdate, onDelete, onCreate, onRecreate }: NewDirectionPreviewProps) {
   const meta = usePreviewMetadata(item, onUpdate)
   const { index, previous, next } = neighbours(item, items)
   return (
@@ -160,6 +163,7 @@ export function NewDirectionImagePreview({ open, item, items, onOpenChange, onOp
           onSelect: () => { if (item.mediaUrl) void downloadFile(item.mediaUrl, `image-${item.id.slice(0, 8)}.png`) },
         },
         { label: 'Animate in Video', icon: Video, onSelect: () => onCreate(item, 'video') },
+        ...recreateAction(item, onRecreate),
       ]}
       favourite={meta.favorite}
       onFavouriteChange={(next) => void meta.setFavourite(next)}
@@ -190,7 +194,7 @@ export function audioFormat(item: MediaLibraryItem): 'WAV' | 'MP3' {
   }
 }
 
-export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOpenItem, onUpdate, onDelete, onCreate }: NewDirectionPreviewProps) {
+export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOpenItem, onUpdate, onDelete, onCreate, onRecreate }: NewDirectionPreviewProps) {
   const meta = usePreviewMetadata(item, onUpdate)
   const { index, previous, next } = neighbours(item, items)
   const [expired, setExpired] = useState(false)
@@ -249,6 +253,7 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
       status={`${kind} · ${statusLabel}`}
       media={media}
       backdropSrc="/studio/voice-cover.jpg"
+      initialFocus="[data-audio-play]"
       index={index}
       total={items.length}
       onPrevious={previous && onOpenItem ? () => onOpenItem(previous) : undefined}
@@ -265,18 +270,25 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
         onSelect: () => {
           if (item.mediaUrl) void downloadFile(item.mediaUrl, `${music ? 'music' : scene ? 'sound-scene' : 'voiceover'}-${item.id.slice(0, 8)}.${format.toLowerCase()}`)
         },
-      }]}
+      }, ...recreateAction(item, onRecreate)]}
       favourite={meta.favorite}
       onFavouriteChange={(next) => void meta.setFavourite(next)}
       onRename={meta.startRename}
       titleContent={meta.titleContent}
       error={meta.error}
-      onDelete={async () => {
+      // ENG-1312: cards open the preview while audio is still running; Delete waits until it has settled.
+      onDelete={item.status === 'completed' || (item.status === 'failed' && item.refunded) ? async () => {
         meta.setError(null)
         await onDelete(item)
         onOpenChange(false)
-      }}
+      } : undefined}
       onEscapeKeyDown={meta.onEscapeKeyDown}
     />
   )
+}
+
+function recreateAction(item: MediaLibraryItem, onRecreate?: (item: MediaLibraryItem) => void) {
+  return onRecreate && item.status === 'completed' && canRecreateLibraryItem(item)
+    ? [{ label: 'Recreate', icon: Sparkles, onSelect: () => onRecreate(item) }]
+    : []
 }

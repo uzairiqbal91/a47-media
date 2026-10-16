@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
@@ -25,6 +25,19 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('MediaLibrary · Creator New Direction', () => {
+  it.each([true, false])('uses stored thumbnails only on cards, recovers to the original, and opens the original (newDirection=%s)', async (newDirection) => {
+    const preview = 'https://media.example/thumb.webp'
+    render(<MediaLibrary newDirection={newDirection} initialItems={[{ ...IMAGE, posterUrl: preview }]} />)
+    const card = screen.getByRole('button', { name: `Open image: ${IMAGE.title}` })
+    const image = (newDirection ? card.closest('article') : card)?.querySelector('img')!
+    expect(image).toHaveAttribute('src', preview)
+    fireEvent.error(image)
+    expect(image).toHaveAttribute('src', IMAGE.mediaUrl)
+    await userEvent.click(card)
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByAltText(IMAGE.title)).toHaveAttribute('src', IMAGE.mediaUrl)
+  })
+
   it('keeps the same requests behind the new filter chips', async () => {
     const user = userEvent.setup()
     fetchMock().mockImplementation(async () => response({ items: [IMAGE, VOICE], nextCursor: null }))

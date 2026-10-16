@@ -2,7 +2,7 @@
  * @vitest-environment node
  */
 import { NextResponse } from 'next/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
 import { CANNOT_SPEND, getSoundSceneLink, startImage, startSoundScene, startVideo } from '@/lib/mcp/start-media'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
@@ -25,7 +25,7 @@ vi.mock('@/lib/ai/audio-scene-api', () => ({
   publicAudioScene: vi.fn(async (_client, _publisherId, row: { id: string; status: string }) => ({
     id: row.id,
     status: row.status,
-    outputUrl: row.status === 'completed' ? 'https://signed.example/scene.mp3' : null,
+    outputUrl: row.status === 'completed' ? 'https://proj.supabase.co/owned/scene.mp3' : null,
     errorMessage: row.status === 'failed' ? 'The sound scene failed.' : null,
   })),
 }))
@@ -46,15 +46,29 @@ const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const SCENE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
   process.env.STUDIO_SIGNED_PLAYBACK = '0'
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(TINY_PNG, {
+    status: 200,
+    headers: { 'content-type': 'image/png' },
+  })))
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('start media', () => {
   it('reports the usage held for the image and returns the finished link', async () => {
     vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
-      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://proj.supabase.co/owned/image.png' }],
     }))
     vi.mocked(createServiceClient).mockResolvedValue({
       from: () => makeChain({
@@ -62,7 +76,7 @@ describe('start media', () => {
           id: IMAGE_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/image.png',
+          image_url: 'https://proj.supabase.co/owned/image.png',
           created_at: '2026-09-30T00:00:00Z',
           error_message: null,
         },
@@ -70,10 +84,14 @@ describe('start media', () => {
       }),
     } as never)
 
-    const text = await startImage(PUBLISHER_ID, 'a red paper boat')
-    expect(text).toBe(
-      `Started. This used up to ${formatUsageDollars(imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'medium'))} of usage; what it did not use comes back.\nImage ready\nhttps://cdn.example/image.png\nid: ${IMAGE_ID}`,
-    )
+    const result = await startImage(PUBLISHER_ID, 'a red paper boat')
+    expect(result).toEqual({
+      text: `Started. This used up to ${formatUsageDollars(imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'medium'))} of usage; what it did not use comes back.\nImage ready\nhttps://proj.supabase.co/owned/image.png\nid: ${IMAGE_ID}`,
+      image: {
+        data: TINY_PNG.toString('base64'),
+        mimeType: 'image/png',
+      },
+    })
     expect(runPublisherImagePost).toHaveBeenCalledWith(
       expect.anything(),
       PUBLISHER_ID,
@@ -82,7 +100,7 @@ describe('start media', () => {
 
   it('passes the chosen shape, model, and quality', async () => {
     vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
-      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://proj.supabase.co/owned/image.png' }],
     }))
     vi.mocked(createServiceClient).mockResolvedValue({
       from: () => makeChain({
@@ -90,7 +108,7 @@ describe('start media', () => {
           id: IMAGE_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/image.png',
+          image_url: 'https://proj.supabase.co/owned/image.png',
           created_at: '2026-09-30T00:00:00Z',
           error_message: null,
         },
@@ -118,11 +136,11 @@ describe('start media', () => {
 
   it('accepts advertised shape and quality labels and plans Auto or a missing field', async () => {
     vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
-      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://proj.supabase.co/owned/image.png' }],
     }))
 
     const rejected = await startImage(PUBLISHER_ID, { prompt: 'a red paper boat', shape: 'Triangle' })
-    expect(rejected).toMatch(/Shape must be Square/)
+    expect(rejected.text).toMatch(/Shape must be Square/)
     expect(runPublisherImagePost).not.toHaveBeenCalled()
 
     await startImage(PUBLISHER_ID, {
@@ -196,16 +214,60 @@ describe('start media', () => {
     expect(text).not.toContain('http')
   })
 
-  it('returns a ready sound scene link for the owner', async () => {
+  it('returns a ready sound scene link with an MCP audio block for the owner', async () => {
+    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(mp3, {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    })))
     vi.mocked(createServiceClient).mockResolvedValue({
       from: () => makeChain({
         data: { id: SCENE_ID, publisher_id: PUBLISHER_ID, status: 'completed' },
         error: null,
       }),
     } as never)
-    await expect(getSoundSceneLink(PUBLISHER_ID, SCENE_ID)).resolves.toBe(
-      `Sound scene ready\nhttps://signed.example/scene.mp3\nid: ${SCENE_ID}`,
-    )
+    await expect(getSoundSceneLink(PUBLISHER_ID, SCENE_ID)).resolves.toEqual({
+      text: `Sound scene ready\nhttps://proj.supabase.co/owned/scene.mp3\nid: ${SCENE_ID}`,
+      audio: {
+        data: mp3.toString('base64'),
+        mimeType: 'audio/mpeg',
+      },
+    })
+  })
+
+  it('returns not found for another publisher sound scene without fetching bytes', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => makeChain({
+        data: { id: SCENE_ID, publisher_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', status: 'completed' },
+        error: null,
+      }),
+    } as never)
+    await expect(getSoundSceneLink(PUBLISHER_ID, SCENE_ID)).resolves.toEqual({
+      text: 'Not found. This account has no item with that id.',
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('keeps text only when the sound scene body is over the preview budget', async () => {
+    const { MCP_AUDIO_PREVIEW_MAX_BYTES, MCP_AUDIO_PREVIEW_TOO_LARGE } = await import('@/lib/mcp/audio-preview')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0xff, 0xfb]), {
+      status: 200,
+      headers: {
+        'content-type': 'audio/mpeg',
+        'content-length': String(MCP_AUDIO_PREVIEW_MAX_BYTES + 1),
+      },
+    })))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => makeChain({
+        data: { id: SCENE_ID, publisher_id: PUBLISHER_ID, status: 'completed' },
+        error: null,
+      }),
+    } as never)
+    await expect(getSoundSceneLink(PUBLISHER_ID, SCENE_ID)).resolves.toEqual({
+      text: `Sound scene ready\nhttps://proj.supabase.co/owned/scene.mp3\nid: ${SCENE_ID}\n${MCP_AUDIO_PREVIEW_TOO_LARGE}`,
+    })
   })
 })
 

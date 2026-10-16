@@ -1180,7 +1180,7 @@ export function createAgentToolRegistry(
         + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
       inputSchema: z.object({
         story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
-        post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess. A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
+        post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (YouTube, Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess, and never a placeholder: with find_video, leave post_url out (staging, 15 Oct: a made-up YouTube link was sent beside find_video). A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
         stories: z.array(z.string().trim().min(1).max(300)).max(styledVideoEnabled() ? STYLED_MAX_STORIES : 4).optional()
           .describe(styledVideoEnabled()
@@ -1192,6 +1192,7 @@ export function createAgentToolRegistry(
           story_count: z.number().int().min(1).max(STYLED_MAX_STORIES).optional().describe('With brief: how many stories (pages) the operator asked for.'),
           slides_from_video: z.number().int().min(2).max(8).optional().describe('ONLY for a carousel of several slides cut from ONE video (each slide a different moment of it): how many slides. Put the video link in post_url (from this message, or the link an earlier video in this chat was made from).'),
           subtitles: z.boolean().optional().describe('false ONLY when the operator asked for no subtitles. Subtitles are on by default wherever someone speaks.'),
+          find_video: z.string().trim().max(300).optional().describe('ONLY when the operator asks you to FIND a particular existing video (a talk, interview, keynote, episode) with no link: who, where and what it is, in a few words (e.g. "Garry Tan talk at Y Combinator, about 2 hours"). Searched at any date and shown in the plan to confirm. Leave story out.'),
           reference_url: workflowHttpUrl('ONLY when the operator pasted a link to copy the LOOK of ("in the style of <link>", "following this reference <link>", "make it look like <link>"): that link, exactly as they pasted it in THIS message. It is a style, never footage or a source: do not also put it in post_url. A style NAME ("the A47 News style", "my Evolving style") goes in style, never here.').max(2_048).optional(),
         } : {}),
       }),

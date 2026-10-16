@@ -88,9 +88,16 @@ export const GUIDELINE_APPROVAL_NOTE =
  *    about the five named sections only, and says nothing about what else may reach the writer.
  */
 export const IMMEDIATE_SECTIONS_NOTE =
-  'Brand colours, watermark, video, cloned voice and brand sources save as soon as you change ' +
-  'them, and none of them waits for approval — they shape how the work looks and sounds rather ' +
-  'than what a story says.'
+  'Identity and Styles (brand colours, logo, fonts, the narrator, stock or cloned voice, watermark, ' +
+  'carousel and video styles, and brand sources) save as soon as you change them, and none of them ' +
+  'waits for approval — they shape how the work looks and sounds rather than what a story says.'
+
+/**
+ * ENG-1332 — the one line the Rules screen opens with. The two notes above stay one click away
+ * ("How changes apply"), word for word: they were a paragraph before anything useful on the screen.
+ */
+export const RULES_SUMMARY_LINE =
+  'Saved changes reach the writer from the next story. Marking them reviewed records who checked.'
 
 /**
  * Pending edits, as any viewer sees it (KTD4).
@@ -193,40 +200,33 @@ export const RULES_REVIEW_UNKNOWN =
  * ENG-481 — which outputs each Brand Setup section actually steers, as chips on the overview and
  * on each screen.
  *
- * Static on purpose: the answer comes from reading the generation paths, not from a row. It was
- * verified 2026-09-03 (see the ENG-481 scope comment) and changes only when a generation path
- * changes — which is when this list must change with it, or the page lies.
+ * Static on purpose: the answer comes from reading the generation paths, not from a row. It
+ * changes only when a generation path changes — which is when this list must change with it, or
+ * the page lies.
  *
  *  - Voice: the House Lens reaches every prompt that writes words — the article writer, the
  *    carousel and graphic copy passes (and the captions they produce), the audio-script prompts,
  *    the video storyboard, and the chat assistant's system prompt.
- *  - Rules: the editorial guideline reaches the same set. Round 2 of ENG-481 wired the three that
- *    lacked it (the video storyboard, the standalone podcast path, the carousel text-fit rewriter).
- *  - Look: visual identity, colour overrides, fonts and the logo reach carousels and single
- *    graphics; the visual brief and watermark reach article hero and body images.
- *  - Sound: the narration voice reaches video voiceovers; the cloned voice reaches audio pieces.
+ *  - Rules: the editorial guideline reaches the same set.
+ *  - Identity (ENG-1332): the logo, colours and fonts reach carousels, graphics and every video
+ *    style; the visual brief and watermark reach article hero and body images; the narrator reads
+ *    chat's AI videos and audio pieces (morning videos and reels have no narrator).
+ *  - Styles (ENG-1332): the chosen carousel style reaches image carousels and graphics; the video
+ *    styles reach morning and chat reels, video carousels and photo slideshows.
  */
-export const BRAND_SECTION_USED_BY: Record<'voice' | 'rules' | 'look' | 'sound', readonly string[]> = {
+export const BRAND_SECTION_USED_BY: Record<'voice' | 'rules' | 'identity' | 'styles', readonly string[]> = {
   voice: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Chat assistant'],
   rules: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Chat assistant'],
-  look: ['Carousels', 'Graphics', 'Article images'],
-  sound: ['Video voiceovers', 'Audio'],
+  identity: ['Carousels', 'Graphics', 'Videos', 'Article images', 'Narration'],
+  styles: ['Carousels', 'Graphics', 'Reels', 'Video carousels', 'Slideshows'],
 }
 
-/**
- * KTD10, stated on the Sound screen and its card: these settings shape narration and moving
- * pictures only. The writer does not read them.
- */
-export const SOUND_NOT_READ_BY_WRITER =
-  'These shape video and narration only. The writer does not read them, and the chat assistant ' +
-  'can tell you what they say but does not use them to write.'
-
 /** The four sections' names and one-line ledes, shared by the overview cards and the screens. */
-export const BRAND_SECTION_META: Record<'voice' | 'rules' | 'look' | 'sound', { title: string; lede: string }> = {
+export const BRAND_SECTION_META: Record<'voice' | 'rules' | 'identity' | 'styles', { title: string; lede: string }> = {
   voice: { title: 'Voice', lede: 'How this client writes.' },
   rules: { title: 'Rules', lede: 'What the writer must and must not do.' },
-  look: { title: 'Look', lede: 'Colours, typefaces, logo, watermark.' },
-  sound: { title: 'Sound', lede: 'The voice that narrates, and how video looks.' },
+  identity: { title: 'Identity', lede: 'Logo, colours, fonts and the narrator voice.' },
+  styles: { title: 'Styles', lede: 'The looks carousels and videos are made in.' },
 }
 
 /** ENG-634 — Look is empty. Do not imply they must post or add Instagram first. */

@@ -305,6 +305,7 @@ async function prepareReference(
   host: string | undefined,
   describeStyle: boolean,
   contentMaxEdgePx?: number,
+  attribution?: CostAttribution,
 ): Promise<{
   image?: { base64: string; mimeType: string }
   trace: ReferenceTraceEntry
@@ -363,8 +364,8 @@ async function prepareReference(
       // other (7–13 s and 3–9 s back to back at the head of a painted slide on prod). Same two
       // calls, same inputs, same outputs; only the waiting overlaps.
       const [described, masked] = await Promise.all([
-        describeStyle ? describeStyleReference(buf, mimeType) : Promise.resolve(undefined),
-        maskReferenceFaces(buf, mimeType),
+        describeStyle ? describeStyleReference(buf, mimeType, attribution) : Promise.resolve(undefined),
+        maskReferenceFaces(buf, mimeType, attribution),
       ])
       if (described) {
         if (described.summary) styleSummary = described.summary
@@ -520,6 +521,8 @@ async function inlineReferences(
   describeStyle = false,
   prewarm?: ReferencePrewarm,
   contentMaxEdgePx?: number,
+  /** ENG-1141 — the run and workspace the reference reads are spent on. */
+  attribution?: CostAttribution,
 ): Promise<{
   images: Array<{ base64: string; mimeType: string }>
   trace: GraphicImageResult['referenceTrace']
@@ -541,13 +544,13 @@ async function inlineReferences(
       // references only, and a warmed copy would not have been fitted.
       const fitsContent = labels[index] === 'content' && Boolean(contentMaxEdgePx)
       const warmed = fitsContent ? undefined : prewarm?.take(url, labels[index], describeStyle)
-      if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx)
+      if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution)
       const joined = await warmed
       if (joined.trace.status !== 'dropped') return { ...joined, trace: { ...joined.trace, index, label: labels[index] } }
       // A shared preparation that was dropped was never THIS call's own attempt: it makes one, a
       // moment later (still inside the rung's reference deadline).
       await new Promise((resolve) => setTimeout(resolve, SHARED_DROP_RETRY_DELAY_MS))
-      const own = await prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx)
+      const own = await prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution)
       return { ...own, trace: { ...own.trace, index, label: labels[index], retriedAfterSharedDrop: true as const } }
     }),
   )
@@ -659,7 +662,7 @@ export async function generateGraphicImage(
         inlining = (async () => {
           const referencesStartedAt = Date.now()
           const result = refUrls.length
-            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx)
+            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, opts.attribution)
             : { images: [], trace: [], styleDescriptions: [] }
           inlined = result.images
           referenceTrace = result.trace

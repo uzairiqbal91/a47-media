@@ -178,7 +178,7 @@ async function loadAudioStudioGallery(
   }
 }
 
-export default async function AiAudioPage({ searchParams }: { searchParams?: Promise<{ mode?: string; recreate?: string }> } = {}) {
+export default async function AiAudioPage({ searchParams }: { searchParams?: Promise<{ mode?: string; recreate?: string }> }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')

@@ -266,7 +266,7 @@ describe('AiImageStudio desktop generation', () => {
 
     await user.click(screen.getByRole('button', { name: `Open image: ${older.prompt}` }))
 
-    const dialog = screen.getByRole('dialog', { name: older.prompt })
+    const dialog = await screen.findByRole('dialog', { name: older.prompt }, { timeout: 10_000 })
     expect(within(dialog).getByRole('img', { name: older.prompt })).toBeInTheDocument()
   })
 
@@ -277,7 +277,7 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
 
-    const dialog = screen.getByRole('dialog', { name: image.prompt })
+    const dialog = await screen.findByRole('dialog', { name: image.prompt })
     expect(within(dialog).getByRole('button', { name: 'Create variation' })).toHaveClass('bg-primary')
     expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
@@ -293,6 +293,21 @@ describe('AiImageStudio desktop generation', () => {
     expect(within(dialog).queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument()
   })
 
+  it('opens from the keyboard, closes with Escape, and reopens the selected image', async () => {
+    const user = userEvent.setup()
+    const image = completedImage('keyboard-image', 'Keyboard image', '2026-08-30T10:00:00.000Z')
+    render(<AiImageStudio initialImages={[image]} />)
+
+    const card = screen.getByRole('button', { name: `Open image: ${image.prompt}` })
+    card.focus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog', { name: image.prompt })).toBeVisible()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await user.click(card)
+    expect(await screen.findByRole('dialog', { name: image.prompt })).toBeVisible()
+  })
+
   it('hides navigation controls at image boundaries', async () => {
     const user = userEvent.setup()
     const first = completedImage('first', 'First image', '2026-08-29T10:00:00.000Z')
@@ -301,7 +316,7 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[first, second]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${first.prompt}` }))
 
-    const dialog = screen.getByRole('dialog', { name: first.prompt })
+    const dialog = await screen.findByRole('dialog', { name: first.prompt })
     expect(within(dialog).queryByRole('button', { name: 'Previous creation' })).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Next creation' })).toBeInTheDocument()
 
@@ -321,7 +336,8 @@ describe('AiImageStudio desktop generation', () => {
 
     render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
-    await user.click(screen.getByRole('button', { name: 'Delete image' }))
+    const dialog = await screen.findByRole('dialog', { name: image.prompt })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete image' }))
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Delete service unavailable')

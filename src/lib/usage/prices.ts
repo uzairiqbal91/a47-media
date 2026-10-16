@@ -262,6 +262,26 @@ export function videoUsageCents(input: VideoUsageInput): number {
   return usageCents(billedSeconds * rate)
 }
 
+// ── Video upscale (Topaz) ───────────────────────────────────────────────────────────────
+
+/**
+ * ENG-1250 — Topaz bills its own credits: $0.10 each on the Developer plan (500 a month). The
+ * account is billed in Malaysia, so we self-account 8% service tax on it (Andre to confirm on the
+ * ticket). A job's price is its quote's LOWER bound (what Topaz bills) × these × 2.25.
+ */
+export const TOPAZ_USD_PER_CREDIT = 0.1
+export const TOPAZ_TAX_MULTIPLIER = 1.08
+
+/** Vendor cost (tax included) of a Topaz job billed `credits`. */
+export function topazCostUsd(credits: number): number {
+  if (!Number.isFinite(credits) || credits <= 0) return 0
+  return Math.ceil(credits) * TOPAZ_USD_PER_CREDIT * TOPAZ_TAX_MULTIPLIER
+}
+
+export function topazUpscaleCents(credits: number): number {
+  return usageCents(topazCostUsd(credits))
+}
+
 // ── Images ──────────────────────────────────────────────────────────────────────────────
 
 /** Fixed-price image models: vendor cost per image, tax included. */
@@ -422,8 +442,11 @@ export function styledVideoCents(videoPages: number): number {
 export const STYLED_VIDEO_MAX_CENTS = styledVideoCents(STYLED_VIDEO_MAX_VIDEO_PAGES)
 /** A chat message or scheduled agent run: exact cost × 2.25, about this much typically. */
 export const CHAT_MESSAGE_TYPICAL_CENTS = 22
-/** Morning editorial run including its two trend scans (estimate). */
-export const MORNING_RUN_CENTS = usageCents(0.66)
+/**
+ * Morning editorial run including its two trend scans: 88¢, the measured median of 40 production
+ * runs, 8–14 Oct (ENG-1141; Andre, 15 Oct). Busy watch-list workspaces run up to $1.37.
+ */
+export const MORNING_RUN_CENTS = usageCents(0.88)
 /** ENG-1144 — a morning video reel (repost and trim a clip): up to 1.6¢ measured. */
 export const REEL_CENTS = usageCents(0.016)
 /** ENG-1144 — brand research or a brand-kit re-run: up to 50¢ (its built-in cap). The first is free. */

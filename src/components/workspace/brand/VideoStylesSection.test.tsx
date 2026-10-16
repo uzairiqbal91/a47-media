@@ -30,11 +30,15 @@ describe('VideoStylesSection', () => {
     expect(JSON.parse(String(post[1]!.body))).toEqual({ action: 'use_preset', presetId: 'a47_reel' })
   })
 
-  it('shows no changes to someone who may only look', async () => {
+  it('ENG-1332 — shows a client only the look in use for each kind, and no changes', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(styles), { status: 200 })))
     render(<VideoStylesSection workspaceId="ws-1" canEdit={false} />)
-    await screen.findByText('A47 News reel')
+    expect((await screen.findAllByText('Evolving AI reel')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Cream editorial').length).toBeGreaterThan(0)
+    expect(screen.queryByText('A47 News reel')).toBeNull()
+    expect(screen.queryByText('Evolving AI carousel')).toBeNull()
     expect(screen.queryByRole('button', { name: /Use for new/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Learn a look' })).toBeNull()
   })
 })
 

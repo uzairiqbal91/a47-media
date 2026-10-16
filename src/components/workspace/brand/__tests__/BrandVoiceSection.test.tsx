@@ -79,24 +79,32 @@ function mockFetch(payload: Record<string, unknown>) {
 
 beforeEach(() => vi.clearAllMocks())
 
+/** ENG-1332 — the list and the recorder sit behind the Narrator tile's "Change". */
+async function renderOpen() {
+  render(<BrandVoiceSection workspaceId={WS} />)
+  await waitFor(() => expect(screen.queryByLabelText('Loading voices')).not.toBeInTheDocument())
+  fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+}
+
 describe('what is in use', () => {
   it('says nothing is chosen, and names the stock narrator as what happens meanwhile', async () => {
     mockFetch({})
     render(<BrandVoiceSection workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByTestId('brand-voice-current')).toHaveTextContent(/Not set/))
-    expect(screen.getByTestId('brand-voice-current')).toHaveTextContent(/stock narrator/)
+    await waitFor(() => expect(screen.getByTestId('brand-voice-current')).toHaveTextContent('The stock voice'))
+    expect(screen.getByText(/default narrator reads/)).toBeInTheDocument()
   })
 
   it('names the cloned voice when one is in use', async () => {
     mockFetch({ brandVoice: { kind: 'clone', id: 'clone-1' }, clones: [CLONE] })
     render(<BrandVoiceSection workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByTestId('brand-voice-current')).toHaveTextContent('Currently: Amna'))
+    await waitFor(() => expect(screen.getByTestId('brand-voice-current')).toHaveTextContent('Amna'))
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
     expect(within(screen.getByTestId('voice-row-Amna')).getByText('In use')).toBeInTheDocument()
   })
 
   it('marks exactly one row as in use', async () => {
     mockFetch({ brandVoice: { kind: 'stock', slug: 'elevenlabs-liam', source: 'voice_samples' }, clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
     expect(screen.getAllByText('In use')).toHaveLength(1)
     expect(within(screen.getByTestId('voice-row-Liam')).getByText('In use')).toBeInTheDocument()
@@ -106,7 +114,7 @@ describe('what is in use', () => {
 describe('choosing a voice', () => {
   it('links a clone by id', async () => {
     const { posts } = mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(within(screen.getByTestId('voice-row-Amna')).getByRole('button', { name: 'Use' }))
@@ -120,7 +128,7 @@ describe('choosing a voice', () => {
     // wholesale write. That is exactly what made a stale copy dangerous: any client holding the
     // blob could move the voice. The voice now travels alone and the server keeps the rest.
     const { posts } = mockFetch({})
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
 
     fireEvent.click(within(screen.getByTestId('voice-row-Liam')).getByRole('button', { name: 'Use' }))
@@ -132,7 +140,7 @@ describe('choosing a voice', () => {
 
   it('offers no Use button on the voice already in use', async () => {
     mockFetch({ brandVoice: { kind: 'stock', slug: 'elevenlabs-liam', source: 'voice_samples' } })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
     expect(within(screen.getByTestId('voice-row-Liam')).queryByRole('button', { name: 'Use' })).toBeNull()
   })
@@ -141,7 +149,7 @@ describe('choosing a voice', () => {
 describe('cloning the client’s voice', () => {
   it('will not open until someone states the client agreed', async () => {
     mockFetch({})
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     const open = await screen.findByRole('button', { name: /record or upload a sample/i })
     expect(open).toBeDisabled()
     expect(screen.queryByTestId('clone-sheet')).toBeNull()
@@ -152,7 +160,7 @@ describe('cloning the client’s voice', () => {
 
   it('hands the sheet the client, so the voice belongs to the workspace', async () => {
     mockFetch({})
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await screen.findByRole('button', { name: /record or upload a sample/i })
 
     fireEvent.click(screen.getByRole('checkbox'))
@@ -163,7 +171,7 @@ describe('cloning the client’s voice', () => {
 
   it('says a clone is still being built rather than showing it as choosable', async () => {
     mockFetch({ clones: [{ ...CLONE, status: 'registering', sampleUrl: null }] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByText(/Building “Amna”/)).toBeInTheDocument())
     expect(screen.queryByTestId('voice-row-Amna')).toBeNull()
   })
@@ -172,7 +180,7 @@ describe('cloning the client’s voice', () => {
 describe('previews', () => {
   it('disables the play control for a voice with no recorded sample', async () => {
     mockFetch({ stockVoices: [{ ...STOCK_LIAM, slug: 'mute', voice_label: 'Mute', public_url: null }] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Mute')).toBeInTheDocument())
     expect(screen.getByRole('button', { name: /No preview for Mute/ })).toBeDisabled()
   })
@@ -193,7 +201,7 @@ describe('the stock catalogue', () => {
 
   it('lists every voice the catalogue returns', async () => {
     mockFetch({ stockVoices: many })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Cherry')).toBeInTheDocument())
     expect(screen.getByTestId('voice-row-Voice 0')).toBeInTheDocument()
     expect(screen.getByTestId('voice-row-Voice 11')).toBeInTheDocument()
@@ -201,7 +209,7 @@ describe('the stock catalogue', () => {
 
   it('filters a long list down by name', async () => {
     mockFetch({ stockVoices: many })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Cherry')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Filter stock voices'), { target: { value: 'cherry' } })
@@ -212,7 +220,7 @@ describe('the stock catalogue', () => {
 
   it('says so when the filter matches nothing, rather than looking broken', async () => {
     mockFetch({ stockVoices: many })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Cherry')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Filter stock voices'), { target: { value: 'zzzz' } })
@@ -222,25 +230,32 @@ describe('the stock catalogue', () => {
 
   it('plays a stock preview straight from its public sample', async () => {
     mockFetch({})
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Play Liam' })).toBeEnabled()
   })
 
-  it('explains a voice held in the older catalogue instead of showing nothing selected', async () => {
-    mockFetch({ brandVoice: { kind: 'stock', slug: 'walter', source: 'video_voices' } })
-    render(<BrandVoiceSection workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByTestId('brand-voice-current')).toHaveTextContent('walter'))
-    expect(screen.getByText(/older narration voice that is not in the list/)).toBeInTheDocument()
-    // And it must not mark an unrelated row as in use.
-    expect(screen.queryByText('In use')).toBeNull()
+  it('ENG-1332 — offers no paid "Hear it" on a teammate\'s own clone (the studio refuses it)', async () => {
+    mockFetch({ brandVoice: { kind: 'clone', id: 'clone-9' }, clones: [{ ...CLONE, id: 'clone-9', name: 'Haris', belongsTo: 'teammate' }] })
+    await renderOpen()
+    const row = await screen.findByTestId('voice-row-Haris')
+    expect(within(row).queryByRole('button', { name: /Hear it/ })).toBeNull()
+    expect(within(row).queryByRole('button', { name: /Remove/ })).toBeNull()
+  })
+
+  it('ENG-1332 — says whose each cloned voice is: the client\'s, or your own lent to them', async () => {
+    mockFetch({ clones: [{ ...CLONE, belongsTo: 'client' }, { ...CLONE, id: 'clone-2', name: 'Ken', belongsTo: 'you' }] })
+    await renderOpen()
+    expect(await screen.findByText('This client\'s voice')).toBeInTheDocument()
+    expect(screen.getByText('Your own voices')).toBeInTheDocument()
+    expect(within(screen.getByTestId('voice-row-Ken')).getByText(/your personal clone/)).toBeInTheDocument()
   })
 })
 
 describe('hearing a cloned voice say something', () => {
   it('sends the typed line to the paid studio path and plays what comes back', async () => {
     const { posts } = mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Text for Amna to read'), { target: { value: 'Good evening.' } })
@@ -252,14 +267,14 @@ describe('hearing a cloned voice say something', () => {
 
   it('says on the button that it costs a credit, so nothing is charged silently', async () => {
     mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
     expect(screen.getByRole('button', { name: /Hear it — \$0\.01/ })).toBeInTheDocument()
   })
 
   it('will not spend a credit on an empty line', async () => {
     const { posts } = mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Text for Amna to read'), { target: { value: '   ' } })
@@ -270,7 +285,7 @@ describe('hearing a cloned voice say something', () => {
 
   it('offers no such box on a stock voice, which already has a sample', async () => {
     mockFetch({})
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: /Hear it/ })).toBeNull()
   })
@@ -279,7 +294,7 @@ describe('hearing a cloned voice say something', () => {
 describe('deleting a cloned voice', () => {
   it('asks first, and says the spent credits are not coming back', async () => {
     const { deletes } = mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
@@ -292,7 +307,7 @@ describe('deleting a cloned voice', () => {
 
   it('deletes only after the second click', async () => {
     const { deletes } = mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
@@ -303,7 +318,7 @@ describe('deleting a cloned voice', () => {
 
   it('backs out without deleting', async () => {
     const { deletes } = mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
@@ -343,7 +358,7 @@ describe('playback', () => {
     // second press paused the first take instead of playing the one just paid for.
     const built = captureAudio()
     mockFetch({ clones: [CLONE] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: /Hear it/ }))
@@ -357,7 +372,7 @@ describe('playback', () => {
   it('still stops a sample when its own play button is pressed again', async () => {
     const built = captureAudio()
     mockFetch({})
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Liam')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Play Liam' }))
@@ -375,7 +390,7 @@ describe('two client voices', () => {
 
   it('gives each its own text box', async () => {
     mockFetch({ clones: [CLONE, SECOND] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Ken')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Text for Amna to read'), { target: { value: 'Only Amna.' } })
@@ -386,7 +401,7 @@ describe('two client voices', () => {
 
   it('sends the box belonging to the voice that was asked', async () => {
     const { posts } = mockFetch({ clones: [CLONE, SECOND] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Ken')).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Text for Ken to read'), { target: { value: 'Ken speaking.' } })
@@ -400,7 +415,7 @@ describe('two client voices', () => {
 describe('what the delete confirmation promises about money', () => {
   it('names the credits THIS voice was charged, not the current price', async () => {
     mockFetch({ clones: [{ ...CLONE, creditsCharged: 15 }] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
@@ -411,7 +426,7 @@ describe('what the delete confirmation promises about money', () => {
 
   it('does not claim credits are lost when they were already refunded', async () => {
     mockFetch({ clones: [{ ...CLONE, creditsRefunded: true }] })
-    render(<BrandVoiceSection workspaceId={WS} />)
+    await renderOpen()
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))

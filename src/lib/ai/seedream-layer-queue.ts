@@ -9,6 +9,7 @@ import { priceSeedreamLayerBundle } from './seedream-layer-pricing'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { priceSeedreamLayers } from '@/lib/costs/vendor-rates'
 import type { SeedreamLayerOriginEnv } from './seedream-layer-runtime'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 const BUCKET = 'image-layer-assets'
 const MAX_ASSET_BYTES = 30 * 1024 * 1024
@@ -144,6 +145,9 @@ async function processClaimedSeedreamLayerJob(
   try {
     let providerResponse = job.provider_response
     if (!claim.resume_persistence) {
+      // AI images live in a private bucket: Seedream needs a signed link. Signed before the
+      // submit mark, so a signing failure is never mistaken for a sent request.
+      const sourceImageUrl = await studioUrlForVendorFetch(job.source_image_url)
       const { data: submitted, error: submittedError } = await client.from('image_layer_decompositions').update({
         provider_submitted_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       }).eq('id', job.id).eq('claim_token', job.claim_token).eq('status', 'processing')
@@ -154,7 +158,7 @@ async function processClaimedSeedreamLayerJob(
       }
       providerAttempted = true
       const parsed = await decomposeSeedreamImage({
-        imageUrls: [job.source_image_url], prompt: job.prompt ?? undefined,
+        imageUrls: [sourceImageUrl], prompt: job.prompt ?? undefined,
         size: job.size, timeoutMs: 210_000,
       })
       // ENG-1141 — the split is billed per returned asset; keyed on the job so a resume is one row.

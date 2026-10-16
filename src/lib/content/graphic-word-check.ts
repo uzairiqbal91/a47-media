@@ -21,6 +21,7 @@ import sharp from 'sharp'
 import { z } from 'zod'
 
 import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 export const GRAPHIC_WORD_CHECK_MODEL = GEMINI_FLASH_MODEL
 export const WORD_CHECK_TIMEOUT_MS = 30_000
@@ -81,6 +82,8 @@ export async function checkGraphicWords(
     wordless: boolean
     timeoutMs?: number
     vision?: typeof callOpenRouterVisionWithFinishReason
+    /** ENG-1141 — the run and workspace the check is spent on. */
+    attribution?: CostAttribution
   },
 ): Promise<GraphicWordCheck> {
   const vision = params.vision ?? callOpenRouterVisionWithFinishReason
@@ -111,6 +114,7 @@ export async function checkGraphicWords(
         maxRetries: WORD_CHECK_MAX_RETRIES,
         responseFormat: { type: 'json_object' },
         tag: 'graphic.word-check',
+        attribution: params.attribution,
       },
     )
     if (completion.finishReason === 'length') {

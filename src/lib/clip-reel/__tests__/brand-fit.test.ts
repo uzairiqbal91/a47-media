@@ -48,7 +48,7 @@ describe('the brand-fit prompt', () => {
 
 describe('the verdict', () => {
   it('a clear fit passes', () => {
-    expect(readBrandFit(BRAND_FIT_EXAMPLE)).toEqual({ fits: true, score: 8, reason: BRAND_FIT_EXAMPLE.reason, hardRule: null, viralScore: 7, promo: false })
+    expect(readBrandFit(BRAND_FIT_EXAMPLE)).toEqual({ fits: true, score: 8, reason: BRAND_FIT_EXAMPLE.reason, hardRule: null, viralScore: 7, promo: false, offLimits: null })
   })
 
   it('a hard rule or a low score is never a fit, whatever the model said', () => {
@@ -100,7 +100,7 @@ describe('ENG-1182 — a video the operator pasted (Andre, 10 Oct)', () => {
     const styled = brandFitPromptBlock({ ...base, operatorChose: true, storyChosen: true, styledPaste: true })
     expect(styled).toMatch(/company's own promo, launch or product video is allowed here/)
     expect(styled).toMatch(/"promo": true/)
-    expect(styled).toContain('"promo":false}')
+    expect(styled).toContain('"promo":false,"off_limits":""}')
     expect(styled).not.toMatch(/a company promoting/)
     expect(styled).toMatch(/an accident, a crime, a death or a disaster/)
     // A chat reel's pasted clip (a repost) keeps refusing a company's own promo.
@@ -112,12 +112,20 @@ describe('ENG-1182 — a video the operator pasted (Andre, 10 Oct)', () => {
     expect(readBrandFit({ ...promo, promo: 'yes' }, { operatorChose: true })?.promo).toBe(false)
   })
 
-  it('a style-matched video\'s pasted clip skips the brand\'s banned beats, never the routine off-limits or red lines (Andre, 14 Oct)', () => {
-    const rules = { ...base, bannedBeats: ['Founder profiles — treats individuals as the story', 'Routine off-limits: war and active conflict'], redLines: ['no crypto promotion'] }
+  it('a style-matched video\'s pasted clip skips the banned beats; off-limits topics are named and flagged, never refused; red lines still refuse (Andre, 14 + 15 Oct)', () => {
+    const rules = { ...base, offLimits: ['party politics'], bannedBeats: ['Founder profiles — treats individuals as the story', 'Routine off-limits: war and active conflict'], redLines: ['no crypto promotion'] }
     const styled = brandFitPromptBlock({ ...rules, operatorChose: true, storyChosen: true, styledPaste: true })
     expect(styled).not.toMatch(/Founder profiles/)
-    expect(styled).toMatch(/Never covered: Routine off-limits: war and active conflict/)
+    expect(styled).toMatch(/Sensitive topics for this brand: party politics; Routine off-limits: war and active conflict\. The operator pasted this video, so a sensitive topic does NOT refuse it/)
+    expect(styled).not.toMatch(/Off limits:|Never covered:/)
+    expect(styled).toMatch(/fits is true unless the video breaks a hard rule, a red line or a "we never" rule\./)
     expect(styled).toMatch(/Red lines: no crypto promotion/)
+    expect(styled).toMatch(/"off_limits":""/)
+    // Staging, 15 Oct (KiniTV, Anwar's 1998 arrest): made, the topic named for the plan card.
+    const verdict = { fits: true, score: 6, reason: 'A political speech; it breaks no hard rule.', hard_rule: 'none', viral_score: 6, promo: false, off_limits: 'party politics' }
+    expect(readBrandFit(verdict, { operatorChose: true, styledPaste: true })).toMatchObject({ fits: true, offLimits: 'party politics' })
+    // Only a style-matched paste carries the flag.
+    expect(readBrandFit(verdict, { operatorChose: true })?.offLimits).toBeNull()
     // A chat reel's pasted clip (a repost) keeps every banned beat.
     expect(brandFitPromptBlock({ ...rules, operatorChose: true })).toMatch(/Never covered: Founder profiles/)
   })

@@ -30,17 +30,20 @@ import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
-import { searchYouTubeClips } from '@/lib/ingest/youtube-clips'
+import { isYouTubeShortUrl, longVideosEnabled, searchYouTubeClips, youtubeOEmbed, youtubeVideoId } from '@/lib/ingest/youtube-clips'
+import { checkYouTubeCuttable } from '@/lib/ingest/youtube-moment'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
-import { refundChatReel } from './chat-reel-store'
+import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
 import { interleave, watchListVideosForStory, type WatchListVideo } from './chat-watch-list'
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
-import { costRefRows, type ReelSourcePlatform } from './reel-store'
+import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
 import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
-import { findCleanArea } from './styled-clean-area'
+import { cleanEndsOf, storedBreaksOf } from './clip-edges'
+import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
+import { huntTalk } from './styled-talk-hunt'
 import { sourceKindOf } from '@/lib/content/official-account'
 import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
 export { sourceKindOf }
@@ -53,6 +56,12 @@ import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetRef, videoPreset } from './
 export const STYLED_SEARCH_OPERATION = 'styled_video_search' as const
 export const STYLED_WRITER_OPERATION = 'styled_video_writer' as const
 const STEP_BUDGET_MS = 270_000
+/**
+ * A long video's own slot (ENG-1282): its moment's transcript, pick, cut and 4K conversion, then the
+ * watch, measured 15 Oct at ~4 + 10 + 71 + 5 + ~45 s before a ~120 s watch — more than 270 s. Inside
+ * the route's 450 s and the 8-minute stale line (REEL_STALE_AFTER_MS).
+ */
+export const LONG_VIDEO_SLOT_BUDGET_MS = 420_000
 /** Left for the writer after research: two calls at most, each bounded by what is left of the slot. */
 const WRITER_NEEDS_MS = 120_000
 /** ENG-1279 — the photo check stops this long before the slot's budget runs out (the plan must save). */
@@ -69,6 +78,8 @@ function callTimeout(deadline: number): number {
   return Math.min(60_000, deadline - Date.now() - 15_000)
 }
 const SEARCH_HOURS = 7 * 24
+/** Andre, 15 Oct — a particular video to find is searched over this long on X and TikTok (YouTube: any date). */
+const FIND_SEARCH_HOURS = 2 * 365 * 24
 /** Pages hunted per slot: each may download and watch two clips. */
 const PAGES_PER_SLOT = 2
 
@@ -80,6 +91,8 @@ interface StyledRow {
   chat_charge: unknown
   cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }> | null
   styled: unknown
+  /** ENG-1141 — read for `taskId`, the agent task the spend is written against. */
+  chat_request: Record<string, unknown> | null
 }
 
 type Deps = {
@@ -96,10 +109,14 @@ type Deps = {
   learnReference?: typeof learnVideoKitFromLinks
   referenceBudgetMs?: number
   searchYouTube?: typeof searchYouTubeClips
+  /** Andre, 15 Oct — who posted a pasted YouTube Short (test seam). */
+  youtubeInfo?: typeof youtubeOEmbed
+  /** ENG-1330 — test seam: whether a YouTube video can be cut into parts. */
+  checkCuttable?: typeof checkYouTubeCuttable
   now?: Date
 }
 
-const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, chat_charge, cost_refs, styled'
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, chat_charge, cost_refs, styled, chat_request'
 
 /** Claim the row for one step (queued + planning → making). Null when another slot has it or it moved on. */
 async function claim(service: SupabaseClient, reelId: string): Promise<{ row: StyledRow; request: StyledRequest } | null> {
@@ -123,7 +140,7 @@ async function claim(service: SupabaseClient, reelId: string): Promise<{ row: St
 }
 
 /** Fail the row with a plain reason, free any kept clips and refund the hold once. */
-async function failStyled(service: SupabaseClient, row: StyledRow, reason: string, costRefs: ReelCostRef[], request?: StyledRequest | null): Promise<void> {
+async function failStyled(service: SupabaseClient, row: StyledRow, reason: string, costRefs: ReelCostRef[], request?: StyledRequest | null, chatMessage?: string): Promise<void> {
   await service.from('editorial_reels').update({
     status: 'failed',
     error: reason,
@@ -134,6 +151,8 @@ async function failStyled(service: SupabaseClient, row: StyledRow, reason: strin
   // A plan already shown on its card says it stopped, and leaves the review queue.
   if (request?.draftPieceId) await closeDraftPiece(service, request.draftPieceId, 'failed', reason).catch(() => undefined)
   await refundChatReel(service, row, reason)
+  // Nothing was shown yet: the chat says it stopped (Andre, 15 Oct).
+  if (!request?.draftPieceId) await tellChatVideoFailed(service, row, reason, chatMessage)
 }
 
 /**
@@ -165,7 +184,7 @@ async function keepPlanAfterSwapSlip(service: SupabaseClient, row: StyledRow, re
  * Its one-off look from a reference goes too, unless someone saved it. Best effort.
  */
 export async function freePlanClips(service: SupabaseClient, request: StyledRequest): Promise<void> {
-  await freeClips(service, [...request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]), request.moments?.base].filter((c): c is StyledClip => Boolean(c)))
+  await freeClips(service, [...request.plan.pages.flatMap((page) => [page.clip, ...page.moreClips]), request.moments?.base, ...(request.moments?.talk?.slides.map((slot) => slot.clip) ?? [])].filter((c): c is StyledClip => Boolean(c)))
   if (request.referenceStyleId) {
     await service.from('brand_reel_styles').delete().eq('id', request.referenceStyleId).eq('origin', 'chat_reference').neq('status', 'confirmed').then(() => undefined, () => undefined)
   }
@@ -202,11 +221,13 @@ function existingCosts(row: StyledRow): ReelCostRef[] {
 
 // ── Writer ──────────────────────────────────────────────────────────────────────────────────────
 
+/** A string cut to `max` rather than refused (staging, 16 Oct: a stat line a few characters long lost a whole reel). */
+const clipped = (max: number) => z.string().transform((v) => v.trim().slice(0, max))
 const pageWordsSchema = z.object({
-  headline: z.string().min(1).max(140),
-  body: z.string().max(320).default(''),
-  stat: z.string().max(40).optional(),
-  clip_moment: z.string().max(160).default(''),
+  headline: clipped(140).pipe(z.string().min(1)),
+  body: clipped(320).default(''),
+  stat: clipped(40).optional().catch(undefined),
+  clip_moment: clipped(160).default(''),
 })
 const writerReplySchema = z.object({
   // A cover or end card that is empty or off-shape is dropped (planPages writes its own), never the whole reply.
@@ -277,18 +298,23 @@ export function unsupportedNumbers(text: string, research: string): string[] {
 /** The plan's pages from the writer's reply. PURE. */
 export function planPages(format: StyledRequest['format'], stories: readonly ResearchedStory[], reply: WriterReply, brandName: string): StyledPage[] {
   const empty = { moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }
-  const story = (s: ResearchedStory, words: WriterReply['pages'][number], role: 'inside' | 'reel'): StyledPage => ({
-    role,
-    story: s.story,
-    newsId: s.newsId,
-    sources: s.sources,
-    headline: words.headline.trim(),
-    body: words.body.trim(),
-    ...(words.stat ? { stat: words.stat.trim() } : {}),
-    clipMoment: words.clip_moment.trim() || s.story,
-    kind: 'video',
-    ...empty,
-  })
+  const story = (s: ResearchedStory, words: WriterReply['pages'][number], role: 'inside' | 'reel'): StyledPage => {
+    const headline = words.headline.trim()
+    return {
+      role,
+      story: s.story,
+      newsId: s.newsId,
+      // ENG-1339 — the story research found, kept apart from the headline a person may edit.
+      searchFor: headline,
+      sources: s.sources,
+      headline,
+      body: words.body.trim(),
+      ...(words.stat ? { stat: words.stat.trim() } : {}),
+      clipMoment: words.clip_moment.trim() || s.story,
+      kind: 'video',
+      ...empty,
+    }
+  }
   if (format === 'reel') return [story(stories[0], reply.pages[0], 'reel')]
   const inside = stories.map((s, i) => story(s, reply.pages[i], 'inside'))
   const cover: StyledPage = {
@@ -360,8 +386,24 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     // ENG-1297 — slides from one video: no research and no writer. The hunt watches and keeps the
     // video once; its storyboard picks the moments and writes the slides.
     if (request.moments) {
-      const m = request.moments
-      const postText = await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
+      let m = request.moments
+      // ENG-1326 (Andre, 15 Oct) — "find that talk and make a carousel of it": the video is searched for
+      // first (YouTube and X, any date); the plan shows it, credited, for the operator to confirm.
+      if (!m.url && m.find) {
+        const found = await findSlidesVideo(m.find, { service, row, deps })
+        if (!found) return failStyled(service, row, `No video matching "${m.find}" was found on YouTube or X. Paste its link and ask again.`, costRefs, request)
+        m = { ...m, url: found }
+        request = { ...request, moments: m, pastedUrls: [found] }
+      }
+      // R4 (Andre, 16 Oct: plans in under 5 minutes) — the check runs beside the research, not in a slot before it.
+      const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
+      const checking = isTalkCarousel(request) && m.cutChecked === undefined
+        ? (deps.checkCuttable ?? checkYouTubeCuttable)(m.url, { waitMs: CUT_CHECK_WAIT_MS, sink }).catch(() => ({ cuttable: null }))
+        : null
+      // ENG-1326 — a YouTube video's own words are its title (its transcript is read by the hunt).
+      const postText = youtubeVideoId(m.url)
+        ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.title || null
+        : await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
       const handle = handleFromPostUrl(m.url) ?? ''
       // The slides' words come from the video, but a piece whose only source is one social post can never
       // publish as fact (staging, 14 Oct: the 7-slide Videoclaw carousel was refused at posting, "researched
@@ -369,8 +411,20 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       // does, pinned as its source, so the verified sources it finds (the launch's press release) ship with
       // the slides. Research that finds nothing leaves the post alone: the piece is made, and posting
       // says why it cannot go out.
-      const researched = await research({ topic: postText ?? m.url, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - 20_000, recency: storyRecency, posture: 'current_news', sourceUrls: [m.url] })
-        .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message }))
+      const [check, researched] = await Promise.all([
+        checking,
+        research({ topic: postText ?? m.url, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - 20_000, recency: storyRecency, posture: 'current_news', sourceUrls: [m.url] })
+          .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message })),
+      ])
+      // ENG-1330 (Andre, 16 Oct: "check, then refuse plainly") — some YouTube videos cannot be cut into
+      // parts affordably (staging: 3 s of Kalanick's a16z interview cost 84¢ and never arrived): 3 seconds
+      // not arriving in time, the request stops (refunded) and the chat says so plainly.
+      if (check) {
+        if ('runId' in check && check.runId) costRefs.push({ provider: 'apify', externalId: check.runId, costUsd: check.costUsd ?? null, recorded: true })
+        if (check.cuttable === false) return failStyled(service, row, 'YouTube would not let this video be cut into parts: even 3 seconds of it did not download in time.', costRefs, request, UNCUTTABLE_MESSAGE)
+        m = { ...m, cutChecked: true }
+        request = { ...request, moments: m }
+      }
       const sources = researched.ok && researched.article.sources.length
         ? researched.article.sources.map((s) => ({ url: s.url, title: s.title ?? '', source_name: s.source_name ?? '', ...(s.published_date ? { published_date: s.published_date } : {}) }))
         : [{ url: m.url, title: '', source_name: handle }]
@@ -385,6 +439,14 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       return
     }
 
+    // Andre, 15 Oct — a particular video to FIND: no research; its one page hunts the description at any
+    // date and the plan shows what it found, for the person to confirm. The video is its own source.
+    if (request.findVideo) {
+      request = { ...request, plan: { ...request.plan, status: 'hunting', pages: [{ role: request.format === 'reel' ? 'reel' : 'inside', story: request.findVideo, sources: [], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }] } }
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId)
+      return
+    }
     // A brief picks its stories first, in a slot of its own.
     if (!request.stories.length && request.brief) {
       const found = await research({ topic: request.brief, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: briefRecency, posture: 'current_news' })
@@ -547,7 +609,10 @@ async function writePages(
     const recorded = await recordOpenRouterCost(service, { workspaceId: row.client_workspace_id, actorUserId: row.requested_by, operation: STYLED_WRITER_OPERATION, completion })
     costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
     const reply = readWriterReply(parseAIResponse(completion.content))
-    if (!reply || completion.finishReason === 'length') { why = 'the writer\'s answer was not in the asked shape.'; feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue }
+    if (!reply || completion.finishReason === 'length') {
+      console.warn('[styled-video] writer reply unusable', { reelId: row.id, attempt, finishReason: completion.finishReason, reply: completion.content.slice(0, 600) })
+      why = 'the writer\'s answer was not in the asked shape.'; feedback = '\n\nYour last answer was not valid JSON in the asked shape. Answer again.'; continue
+    }
     // One page per story, in order: a missing page would carry another story's words.
     if (reply.pages.length < stories.length) { why = `the writer gave ${reply.pages.length} pages for ${stories.length} stories.`; feedback = `\n\nWrite exactly ${stories.length} pages, one per story, in order.`; continue }
     // Deterministic check: a page states no number its own research does not.
@@ -561,6 +626,27 @@ async function writePages(
     return reply
   }
   return { failed: why }
+}
+
+/**
+ * A found video's headline and words, from the clip itself (its title, what it shows, what is said in
+ * it): the writer's own rules, its numbers checked against those words. Its title when the writer fails.
+ */
+async function writeFoundVideoWords(service: SupabaseClient, row: StyledRow, request: StyledRequest, page: StyledPage, clip: StyledClip, said: string, deps: Deps, costRefs: ReelCostRef[], deadline: number): Promise<Pick<StyledPage, 'headline' | 'body' | 'stat'>> {
+  const fallback = { headline: clip.caption.slice(0, 90) || page.story || '', body: '' }
+  const identity = await loadBrandIdentity(row.client_workspace_id, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null)
+  const story: ResearchedStory = {
+    story: page.story ?? request.findVideo ?? '',
+    newsId: '',
+    title: clip.caption || page.story || '',
+    summary: clip.shows,
+    article: said ? `Said in the clip: ${said}` : clip.shows,
+    sources: page.sources,
+  }
+  const written = await writePages(service, row, { ...request, format: 'reel' }, [story], identity?.name || 'the brand', deps.write ?? callOpenRouterWithFinishReason, costRefs, deadline).catch(() => null)
+  const words = written && !('failed' in written) ? written.pages[0] : null
+  if (!words?.headline.trim()) return fallback
+  return { headline: words.headline.trim(), body: words.body.trim(), ...(words.stat ? { stat: words.stat.trim() } : {}) }
 }
 
 // ── Step 2: hunt ────────────────────────────────────────────────────────────────────────────────
@@ -580,6 +666,38 @@ export function rankClipCandidates<T extends { account: string }>(candidates: re
   // By handle only, as the clip is labelled: a channel NAME is not unique (any re-upload can be "Muse").
   const rankOf = (c: T) => SOURCE_RANK[sourceKindOf(c.account, story)]
   return candidates.map((c, i) => ({ c, i, r: rankOf(c) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.c)
+}
+
+const SEARCH_STOP_WORDS = new Set(['the', 'an', 'of', 'for', 'to', 'in', 'on', 'and', 'or', 'about', 'this', 'that', 'with', 'from', 'its', 'is', 'are', 'was', 'at', 'by', 'as', 'it'])
+
+/** A phrase's words for comparing two phrases: lower case, no small words, a plural's "s" off. PURE. */
+function contentWords(text: string): Set<string> {
+  return new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 2 && !SEARCH_STOP_WORDS.has(w))
+    .map((w) => (w.length > 3 ? w.replace(/s$/, '') : w)))
+}
+
+/**
+ * ENG-1339 — what a page's clip is searched for, and the story the clip judge holds it to.
+ *
+ * The ask alone, as before, when the story research found (`searchFor`, fixed when the plan is
+ * written) shares at least half its words: a specific ask ("Fable 5.5", "Garry Tan's advice for
+ * founders") searches better than an editorial headline. When they share less, the ask named no
+ * subject of its own (staging, 16 Oct: "Latest Formula 1 race result this month" was searched as is,
+ * found a slideshow and an ad, and the reel failed though research had found "Verstappen wins
+ * Singapore Grand Prix"): both are searched, the research's first, and the judge reads both. A page
+ * with no research (a video to find, or a plan written before `searchFor`) keeps its story. PURE.
+ */
+export function clipSearchOf(page: Pick<StyledPage, 'story' | 'searchFor'>): { queries: string[]; judge: string | undefined } {
+  const ask = page.story?.trim() ?? ''
+  const found = page.searchFor?.trim() ?? ''
+  const one = ask || found
+  if (!ask || !found) return { queries: one ? [one] : [], judge: one || undefined }
+  const askWords = contentWords(ask)
+  const foundWords = contentWords(found)
+  const shared = [...askWords].filter((w) => foundWords.has(w)).length
+  if (!askWords.size || shared * 2 >= askWords.size) return { queries: [ask], judge: ask }
+  return { queries: [found, ask], judge: `${found} — ${ask}` }
 }
 
 /** A watched clip as the plan keeps it. */
@@ -618,18 +736,49 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     height,
     hasAudio: true,
     window: { startSeconds: watched.window.startSeconds, endSeconds: watched.window.endSeconds },
-    clean: { x: clean.clean.x / width, y: clean.clean.y / height, width: clean.clean.width / width, height: clean.clean.height / height },
+    clean: share(clean.clean, width, height),
     focus: { x: clean.focus.x / width, y: clean.focus.y / height },
     croppedAround: clean.clutter,
+    content: share(clean.content, width, height),
+    ...(clean.patches.length ? { patches: clean.patches.map((r) => share(r, width, height)) } : {}),
     shows: String((watched.analysis as { story_point?: unknown }).story_point ?? '').slice(0, 200),
     fitScore: watched.fitScore,
     sourceKind: operatorChose ? 'news' : sourceKindOf(watched.video.account, story),
     sensitive: false,
     promo: operatorChose && Boolean(watched.promo),
     ...(operatorChose && watched.graphicsKept ? { graphics: true } : {}),
+    ...(operatorChose && watched.offLimits ? { offLimits: watched.offLimits } : {}),
     ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
+    ...withCleanEnds(cleanEndsOf(storedBreaksOf(watched.analysis), watched.window)),
+    ...withTextBands(watched.analysis.keepClear),
   }
 }
+
+/** The watch's text rows (not faces), kept for the subtitles to stay off (Andre, 15 Oct). PURE. */
+export function withTextBands(keepClear: unknown): Pick<StyledClip, 'textBands'> {
+  const bands = (Array.isArray(keepClear) ? keepClear : [])
+    .filter((b): b is { top: number; bottom: number; kind?: string } => typeof b?.top === 'number' && typeof b?.bottom === 'number' && b.kind !== 'face')
+    .map((b) => ({ top: Math.max(0, Math.min(1, b.top)), bottom: Math.max(0, Math.min(1, b.bottom)) }))
+    .filter((b) => b.bottom > b.top)
+    .slice(0, 8)
+  return bands.length ? { textBands: bands } : {}
+}
+
+const withCleanEnds = (cleanEnds: number[] | undefined) => (cleanEnds ? { cleanEnds } : {})
+/** A slide's own framing on its clip (fractions); none: the clip keeps the one it has. PURE. */
+function framingOf(area: CleanArea | null, width: number, height: number): Partial<StyledClip> {
+  if (!area) return {}
+  return {
+    clean: share(area.clean, width, height),
+    focus: { x: area.focus.x / width, y: area.focus.y / height },
+    croppedAround: area.clutter,
+    content: share(area.content, width, height),
+    patches: area.patches.length ? area.patches.map((r) => share(r, width, height)) : undefined,
+  }
+}
+
+/** A rectangle in source pixels as fractions of the frame. PURE. */
+const share = (r: { x: number; y: number; width: number; height: number }, width: number, height: number) => ({ x: r.x / width, y: r.y / height, width: r.width / width, height: r.height / height })
 
 export async function huntStyledClips(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claim(service, reelId)
@@ -641,7 +790,9 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     await service.from('editorial_reels').update({ status: 'queued', claimed_at: null }).eq('id', reelId).eq('status', 'making')
     return planStyledVideo(service, reelId, deps)
   }
-  const deadline = Date.now() + STEP_BUDGET_MS
+  // ENG-1326 — a carousel from a long YouTube video: every slot downloads and shrinks its parts.
+  const longSlot = request.plan.pages.some((p) => p.pendingLong && !p.pendingShort) || isTalkCarousel(request)
+  const deadline = Date.now() + (longSlot ? LONG_VIDEO_SLOT_BUDGET_MS : STEP_BUDGET_MS)
   const timeLeft = () => deadline - Date.now()
   const costRefs = existingCosts(row)
   const workDirs: string[] = []
@@ -657,7 +808,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       if (await keepPlanAfterSwapSlip(service, row, request, costRefs, fresh, deps.dispatchMake)) return
       return failStyled(service, row, 'The never-repost list could not be read, so no clip was chosen. Try again in a minute.', costRefs, request)
     }
-    const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }
+    const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
     const ctx: WatchContext = {
       service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
       // The operator named the stories: the clip must show its story, never fit the brand's beat.
@@ -684,6 +835,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     const hunted = await Promise.allSettled(todo.slice(0, PAGES_PER_SLOT).map(async ({ page, index }) => {
       // Each page keeps its own reasons (the two pages of a slot run side by side).
       const pageCtx: WatchContext = { ...ctx, reasons: [] }
+      const clipSearch = clipSearchOf(page)
+      const clipStory = clipSearch.judge
       // V7 — the alternate a person picked: watched like any searched clip (the story, the brand's
       // rules, never-repost). Used, it replaces the page's clip; refused, the page keeps what it had.
       if (page.swapTo) {
@@ -693,7 +846,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         // A pick of a link the operator pasted is still theirs (review of #1681): judged and kept as pasted.
         const pastedPick = request.pastedUrls.includes(pick.postUrl)
         const watched = !onAnother && isReelPlatform(pick.platform)
-          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : page.story ?? null, pastedPick).catch(() => null)
+          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : clipStory ?? null, pastedPick).catch(() => null)
           : null
         if (!watched) {
           const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'
@@ -704,7 +857,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         taken.add(pick.postUrl)
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)
-        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, ...(pastedPick ? { keepGraphics: true } : {}) })
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, account: watched.video.account })
         const clip = asClip(watched, clean, page.story, pastedPick)
         fresh.push(clip)
         swapped.add(index)
@@ -716,11 +869,21 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       }
       // The operator's links first: a reel uses them all (joined), a carousel one per story page, in order.
       const pasted = request.format === 'reel' ? request.pastedUrls : request.pastedUrls.slice(insideIndex(index), insideIndex(index) + 1)
-      const pastedCandidates: ChatCandidate[] = pasted.map((url): ChatCandidate | null => {
+      const pastedCandidates: ChatCandidate[] = (await Promise.all(pasted.map(async (url): Promise<ChatCandidate | null> => {
         const target = classifyReelSourceUrl(url)
-        // A pasted YouTube link is not a clip source (its creator cannot be named from the link).
-        return target.ok && target.platform !== 'youtube' && isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
-      }).filter((c): c is ChatCandidate => Boolean(c))
+        if (!target.ok) return null
+        if (target.platform === 'youtube') {
+          // Andre, 15 Oct — a pasted YouTube Short is footage, credited to the channel YouTube names. Any
+          // other YouTube video, with long videos on, is cut to its moment like a long one found by search
+          // (its length cannot be checked first): the moment of the page's story, or of its own title.
+          const short = isYouTubeShortUrl(url)
+          if (!short && !longVideosEnabled()) return null
+          const info = await (deps.youtubeInfo ?? youtubeOEmbed)(url).catch(() => null)
+          if (!info?.handle) { pageCtx.reasons.push('The YouTube video\'s channel could not be named, so it cannot be credited.'); return null }
+          return short ? { postUrl: url, account: info.handle, platform: 'youtube', caption: '' } : { postUrl: url, account: info.handle, platform: 'youtube', caption: info.title, long: true }
+        }
+        return isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
+      }))).filter((c): c is ChatCandidate => Boolean(c))
       let candidates: ChatCandidate[] = pastedCandidates
       if (page.pendingLong) {
         // The page's own slot: only the clips put off for want of time, in order — a pasted clip already
@@ -729,21 +892,25 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
           { ...page.pendingLong, platform: page.pendingLong.platform as ChatCandidate['platform'], ...(page.pendingShort ? {} : { long: true }) },
           ...(page.pendingMore ?? []).map(({ long, ...c }) => ({ ...c, platform: c.platform as ChatCandidate['platform'], ...(long ? { long: true } : {}) })),
         ]
-      } else if (!candidates.length && page.story) {
-        const [searched, listed, youtube] = await Promise.all([
-          (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
-          watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: [page.story], blocked, sink }).then((m) => m.get(page.story ?? '') ?? []).catch(() => [] as WatchListVideo[]),
+      // A pasted talk that cannot be used is said so, never swapped for a search (it is the video asked for).
+      } else if (!candidates.length && clipSearch.queries.length && !(request.findVideo && request.pastedUrls.length)) {
+        const listedByStory = watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: clipSearch.queries, blocked, sink }).catch(() => new Map<string, WatchListVideo[]>())
+        // ENG-1339 — one search per phrase (two only when the ask named no subject), the research's first.
+        const perQuery = await Promise.all(clipSearch.queries.map((topic) => Promise.all([
+          (deps.search ?? searchTopicVideos)({ topic, platforms: ['x', 'tiktok'], sinceHours: request.findVideo ? FIND_SEARCH_HOURS : SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
+          listedByStory.then((m) => m.get(topic) ?? []),
           // ENG-1272 — recent YouTube Shorts and short videos (official channels' launch clips, mostly).
-          (deps.searchYouTube ?? searchYouTubeClips)({ topic: page.story, sinceHours: SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
-        ])
-        const found = [
+          (deps.searchYouTube ?? searchYouTubeClips)({ topic, sinceHours: request.findVideo ? null : SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
+        ])))
+        const seen = new Set<string>()
+        const found = perQuery.flatMap(([searched, listed, youtube]) => [
           ...interleave(listed, searched ? chatShortlist(searched.videos, blocked) : [])
             .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: v.platform as ChatCandidate['platform'], caption: v.caption })),
           ...youtube
             // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
             .filter((v) => !(['instagram', 'tiktok', 'x', 'youtube'] as const).some((p) => blocked.has(neverRepostKey(p, v.account))))
             .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: 'youtube' as const, caption: v.caption, ...(v.long ? { long: true } : {}) })),
-        ]
+        ]).filter((c) => !seen.has(c.postUrl) && Boolean(seen.add(c.postUrl)))
         candidates = rankClipCandidates(found, page.story).map(({ postUrl, account, platform, caption, ...rest }) => ({ postUrl, account, platform, caption, ...('long' in rest && rest.long ? { long: true } : {}) }))
       }
       const operatorChose = pastedCandidates.length > 0
@@ -754,6 +921,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       // off to a slot of its own instead (once), if nothing else on the page is used.
       // Every clip reached too late is kept (staging, 14 Oct: only the first was; a second was refused).
       const deferred: ChatCandidate[] = []
+      // What each kept clip says (the watch's own reading): a found video's words are written from it.
+      const heard = new Map<string, string>()
       for (const candidate of candidates.slice(0, operatorChose ? 4 : 3)) {
         if (!operatorChose && chosen.length >= 1) break
         // Another page's clip is neither watched again nor offered here as an alternate.
@@ -765,12 +934,15 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         if (mayWaitForOwnSlot(page, tried.size) && timeLeft() < watchNeedsMs(candidate)) { deferred.push(candidate); tried.add(candidate.postUrl); continue }
         taken.add(candidate.postUrl)
         tried.add(candidate.postUrl)
-        const watched = await watch(pageCtx, candidate, operatorChose ? null : (page.story ?? null), operatorChose).catch(() => null)
+        // A pasted long video is still cut for a story: what the operator asked for, and its own title.
+        const story = operatorChose ? (candidate.long ? [clipStory, candidate.caption].filter(Boolean).join(' — ') || null : null) : (clipStory ?? null)
+        const watched = await watch(pageCtx, candidate, story, operatorChose).catch(() => null)
         if (!watched) continue
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)
-        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, ...(operatorChose ? { keepGraphics: true } : {}) })
+        const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, account: watched.video.account })
         const clip = asClip(watched, clean, page.story, operatorChose)
+        heard.set(clip.postUrl, [watched.analysis.story_point, watched.analysis.spoken_words].filter((t): t is string => typeof t === 'string' && Boolean(t.trim())).join('\n'))
         chosen.push(clip)
         fresh.push(clip)
       }
@@ -778,7 +950,14 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       // A long video's own slot keeps the alternates the first slot found (its only candidate is that video).
       const alternates = page.pendingLong ? page.alternates : candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4)
       if (chosen.length) {
-        pages[index] = { ...page, ...longDone, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
+        // A found video is its own source (Andre, 15 Oct: no news articles needed).
+        const found = request.findVideo && !page.sources.length ? { sources: [{ url: chosen[0].postUrl, title: chosen[0].caption.slice(0, 200), source_name: chosen[0].account }] } : {}
+        // Staging, 15 Oct — a found video's plan had no words ("No headline"): no research ran to write
+        // them from. They are written from the clip itself: its title, what it shows, what is said in it.
+        const words = request.findVideo && !page.headline
+          ? await writeFoundVideoWords(service, row, request, { ...page, ...found }, chosen[0], heard.get(chosen[0].postUrl) ?? '', deps, costRefs, deadline)
+          : {}
+        pages[index] = { ...page, ...longDone, ...found, ...words, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
       } else if (deferred.length) {
         // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
         pages[index] = { ...page, ...waitingClips(deferred), alternates }
@@ -792,6 +971,12 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
 
     request = { ...request, plan: { ...request.plan, pages } }
     const remaining = pages.some((p) => p.swapTo || (p.kind === 'video' && !p.clip && !p.clipNote && !p.useClipOfPage))
+    // A video to FIND that was not found ends here, saying so: never a reel of a still photo instead.
+    if (request.findVideo && !remaining && !pages.some((p) => p.clip)) {
+      await freeClips(service, fresh)
+      const lead = request.pastedUrls.length ? 'The video you pasted could not be used.' : `No video matching "${request.findVideo}" could be found or used on YouTube, X or TikTok.`
+      return failStyled(service, row, `${lead} ${pages[0]?.clipNote ?? ''}`.trim(), costRefs, request)
+    }
     if (remaining) {
       if (await saveAndQueue(service, reelId, request, costRefs, 'planning')) {
         await freeClips(service, replaced)
@@ -883,8 +1068,54 @@ async function withCheckedPhotos(service: SupabaseClient, row: StyledRow, reques
   }
 }
 
+/**
+ * ENG-1326 — the video a "find that talk and make a carousel" names: YouTube first (a talk, a keynote,
+ * a podcast is usually there; a long one only while long videos are on), then X, by the clip ranking.
+ * Null when nothing was found.
+ */
+export async function findSlidesVideo(find: string, p: { service: SupabaseClient; row: StyledRow; deps: Deps }): Promise<string | null> {
+  const sink = { service: p.service, workspaceId: p.row.client_workspace_id, actorUserId: p.row.requested_by, taskId: reelLedgerLink(p.row).taskId }
+  const [youtube, searched] = await Promise.all([
+    (p.deps.searchYouTube ?? searchYouTubeClips)({ topic: find, sinceHours: null, sink, now: p.deps.now }).catch(() => []),
+    (p.deps.search ?? searchTopicVideos)({ topic: find, platforms: ['x'], sinceHours: FIND_SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: p.deps.now }).catch(() => null),
+  ])
+  const candidates = [
+    ...rankClipCandidates(youtube.filter((v) => !v.long || longVideosEnabled()), find),
+    ...rankClipCandidates(searched?.videos ?? [], find),
+  ]
+  return candidates[0]?.postUrl ?? null
+}
+
+/**
+ * ENG-1333 (Andre, 16 Oct: "say why + offer options") — the chat's message when no clip shows the
+ * reel's story: what the closest clips were, that nothing was charged, and what to do next. PURE.
+ */
+export function noClipMessage(story: string, why: string): string {
+  const about = story.trim() ? story.trim().replace(/[.!?]+$/, '').slice(0, 120) : 'this story'
+  const closest = why.replace(/\s+/g, ' ').trim().slice(0, 240)
+  return `I couldn't find a clip that actually shows ${about}${closest ? ` (${closest.replace(/[.]+$/, '')})` : ''}. Nothing was made or charged. Paste a video link (YouTube, Instagram, TikTok or X), or I can make it as a photo carousel instead.`
+}
+
+/** ENG-1330 — how long the 3-second check waits: finding the video (15–45 s) and a clear-case download (60 s). */
+const CUT_CHECK_WAIT_MS = 120_000
+/** ENG-1330 (Andre, 16 Oct) — the chat's words for a YouTube video that cannot be cut into parts. */
+export const UNCUTTABLE_MESSAGE = 'YouTube won\'t let us cut this video into parts (even a 3-second piece didn\'t download in time). Nothing was made or charged. Paste the same video from X, TikTok or Instagram, or try a different YouTube video.'
+
+/** ENG-1326 — a one-video carousel from a YouTube video that is not a Short: cut from its transcript's moments. PURE. */
+export function isTalkCarousel(request: Pick<StyledRequest, 'moments'>): boolean {
+  const url = request.moments?.url
+  return Boolean(url && youtubeVideoId(url) && !isYouTubeShortUrl(url))
+}
+
 /** ENG-1297 — a storyboard needs this much of a slot: one look at the whole video, maybe asked again. */
 const STORYBOARD_NEEDS_MS = 160_000
+/**
+ * ENG-1322 — framing the slides (three frames and one short vision call each, in parallel): needs this
+ * much left in the slot, the call itself capped so the finish after it still fits (review of #1723: a
+ * storyboard re-ask leaves ~30–70 s, and a 75 s floor skipped every slide).
+ */
+const SLIDE_FRAMING_NEEDS_MS = 40_000
+const SLIDE_FRAMING_CALL_MS = 20_000
 
 /**
  * ENG-1297 — the hunt of a one-video carousel. Slot 1 watches the operator's video (their clip:
@@ -906,20 +1137,40 @@ async function huntMoments(p: {
   const { service, row, ctx, costRefs, fresh, timeLeft, deps } = p
   let request = p.request
   const m = request.moments!
+  // ENG-1326 — a long YouTube video: its transcript picks the moments; each slide is its own part.
+  if (isTalkCarousel(request)) {
+    await huntTalk({
+      service, row, request, ctx, costRefs, fresh, timeLeft,
+      hooks: {
+        save: async (next) => {
+          if (await saveAndQueue(service, row.id, next, costRefs, 'planning')) { await deps.dispatchHunt?.(row.id); return true }
+          await freeClips(service, fresh)
+          return false
+        },
+        fail: (reason, next) => failStyled(service, row, reason, costRefs, next),
+        finish: async (next) => { await finishPlan(service, row, next, costRefs, fresh, timeLeft) },
+      },
+    })
+    return
+  }
   let local: { path: string; bytes: number } | null = null
   if (!m.base) {
     const target = classifyReelSourceUrl(m.url)
-    if (!target.ok || target.platform === 'youtube' || !isReelPlatform(target.platform)) {
-      return failStyled(service, row, 'That link is not a video post the slides can be cut from (an Instagram, TikTok or X post).', costRefs, request)
+    // ENG-1326 — a YouTube Short is watched and kept whole, as any short clip (credited to its channel).
+    const short = target.ok && target.platform === 'youtube' && isYouTubeShortUrl(m.url)
+    if (!target.ok || (target.platform === 'youtube' && !short) || (!short && !isReelPlatform(target.platform))) {
+      return failStyled(service, row, 'That link is not a video post the slides can be cut from (an Instagram, TikTok or X post, or a YouTube video).', costRefs, request)
     }
-    const watched = await p.watch({ ...ctx, keepWhole: true }, { postUrl: m.url, account: handleFromPostUrl(m.url) ?? '', platform: target.platform, caption: '' }, null, true).catch(() => null)
+    const account = short ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.handle ?? '' : handleFromPostUrl(m.url) ?? ''
+    if (short && !account) return failStyled(service, row, 'The YouTube video\'s channel could not be named, so it cannot be credited.', costRefs, request)
+    const watched = await p.watch({ ...ctx, keepWhole: true }, { postUrl: m.url, account, platform: target.platform as ChatCandidate['platform'], caption: '' }, null, true).catch(() => null)
     if (!watched) return failStyled(service, row, `The video could not be used: ${ctx.reasons.slice(0, 2).join(' ') || 'it could not be watched.'}`, costRefs, request)
     const seconds = watched.probed.durationSeconds
     const workDir = await mkdtemp(join(tmpdir(), `styled-moments-${row.id.slice(0, 8)}-`))
     ctx.workDirs.push(workDir)
-    // Where the picture is clean, looked at across the whole video (every slide is a different part of it).
-    const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: { startSeconds: 0, endSeconds: seconds }, costRefs, keepGraphics: true })
-    const base = asClip(watched, clean, undefined, true)
+    // ENG-1322 — framed per slide once the moments are picked (one framing for the whole video cut the
+    // Videoclaw prompt box off all 7 slides, staging 15 Oct): the whole frame until then.
+    const base = asClip(watched, wholeFrame(watched.probed.width, watched.probed.height), undefined, true)
     fresh.push(base)
     const subtitles = ((watched.analysis as { subtitles?: TimedBand[] }).subtitles ?? []).map((band) => ({ from_seconds: band.from_seconds ?? null, to_seconds: band.to_seconds ?? null }))
     request = { ...request, moments: { ...m, base, subtitles, seconds } }
@@ -952,7 +1203,10 @@ async function huntMoments(p: {
       externalId: `${row.id}:storyboard-transcript`, budgetMs: Math.min(40_000, timeLeft() - 130_000),
     }).catch(() => null)
     : null
-  if (heard?.cost) costRefs.push(heard.cost)
+  if (heard) costRefs.push(...heard.costs)
+  // ENG-1317 — without the words the storyboard's clock drifts and no edge is placed on a sentence.
+  if (heard && (!heard.ok || !heard.words.length)) console.warn('[styled-moments] the storyboard transcript heard nothing', { reelId: row.id, reason: heard.ok ? 'no words' : heard.reason })
+  if (!heard) console.warn('[styled-moments] the storyboard transcript was skipped', { reelId: row.id, timeLeftMs: timeLeft() })
   const picked = await pickStoryMoments({
     service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by,
     videoPath: local.path, bytes: local.bytes, seconds, slides: moments.slides,
@@ -961,6 +1215,19 @@ async function huntMoments(p: {
   })
   if ('failed' in picked) return failStyled(service, row, `The video could not be cut into slides: ${picked.failed}.`, costRefs, request)
   const { ownSubtitles: _whole, ...clip } = base
+  // ENG-1322 (Andre, 15 Oct) — each slide framed for what is on screen in its own moment, in parallel;
+  // no time left: the whole frame (when unsure, nothing is cut).
+  const videoPath = local.path
+  const framed = await Promise.all(picked.moments.map(async (moment, i): Promise<CleanArea | null> => {
+    if (timeLeft() < SLIDE_FRAMING_NEEDS_MS) return null
+    const callMs = Math.min(SLIDE_FRAMING_CALL_MS, timeLeft() - 25_000)
+    const slideDir = await mkdtemp(join(tmpdir(), `styled-frame-${row.id.slice(0, 8)}-${i}-`))
+    ctx.workDirs.push(slideDir)
+    return findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath, workDir: slideDir, width: base.width, height: base.height, window: { startSeconds: moment.startSeconds, endSeconds: moment.endSeconds }, costRefs, account: base.account, timeoutMs: callMs, retries: 0 }).catch(() => null)
+  }))
+  const unframed = framed.filter((f) => !f?.checked).length
+  // Unframed slides show the whole picture on a blurred copy: nothing is cut, but nothing is cleaned either.
+  if (unframed) console.warn('[styled-moments] slides not framed; shown whole', { reelId: row.id, unframed, of: framed.length, timeLeftMs: timeLeft() })
   const template = request.plan.pages[0]
   const pages: StyledPage[] = picked.moments.map((moment, i) => {
     const window = { startSeconds: moment.startSeconds, endSeconds: moment.endSeconds }
@@ -972,7 +1239,7 @@ async function huntMoments(p: {
       body: moment.body,
       clipMoment: moment.shows,
       // Their own subtitles in this moment: ours stay off this slide (ENG-1294).
-      clip: { ...clip, window, shows: moment.shows, ...(hasOwnSubtitles({ subtitles: moments.subtitles }, window) ? { ownSubtitles: true } : {}) },
+      clip: { ...clip, ...framingOf(framed[i], base.width, base.height), window, shows: moment.shows, ...(hasOwnSubtitles({ subtitles: moments.subtitles }, window) ? { ownSubtitles: true } : {}) },
       moreClips: [],
       alternates: [],
       useClipOfPage: undefined,
@@ -1014,7 +1281,10 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
     pages[i] = firstWithClip >= 0 ? { ...page, kind: 'video', useClipOfPage: firstWithClip + 1 } : { ...page, kind: 'photo', useClipOfPage: undefined, clipNote: 'No story has a clip, so the cover is a photo.' }
   }
   if (request.format === 'reel' && !pages[0]?.clip) {
-    await failStyled(service, row, `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`, costRefs, request)
+    // ENG-1333 (Andre, 16 Oct) — a reel is made only of a clip that shows its story; none did: no reel,
+    // and the chat says why and what to do next.
+    const reason = `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`
+    await failStyled(service, row, reason, costRefs, request, noClipMessage((pages[0] && clipSearchOf(pages[0]).queries[0]) ?? request.stories[0] ?? '', pages[0]?.clipNote ?? ''))
     return false
   }
   await withCheckedPhotos(service, row, request, pages, timeLeft)
@@ -1099,7 +1369,7 @@ export async function recoverStalledSwap(service: SupabaseClient, row: { id: str
 
 /** What the draft piece shows of each plan page. PURE. */
 export function planPieceSummary(pages: readonly StyledPage[]): Array<Record<string, unknown>> {
-  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics) } }))
+  return pages.map((p) => ({ kind: p.kind, headline: p.headline, flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fan_upload: p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics), off_limits: [p.clip, ...p.moreClips].find((c) => c?.offLimits)?.offLimits ?? null } }))
 }
 
 /**

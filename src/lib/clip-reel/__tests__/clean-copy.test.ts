@@ -15,7 +15,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({
 vi.mock('sharp', () => ({ default: () => ({ resize: () => ({ jpeg: () => ({ toBuffer: async () => Buffer.from('jpg') }) }) }) }))
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
 
-import { copySearchQuery, findCleanCopy, planAroundClutter, shiftBands } from '../clean-copy'
+import { cleanClipFilter, copySearchQuery, findCleanCopy, planAroundClutter, planPatches, shiftBands, withoutPatched } from '../clean-copy'
 
 const WINDOW = { startSeconds: 2, endSeconds: 30 }
 const captions = { kind: 'captions' as const, top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }
@@ -38,12 +38,12 @@ describe('planAroundClutter', () => {
 
   it('a face inside the band to crop, clutter mid-frame, or too much lost: dropped with the reason', () => {
     expect(planAroundClutter([captions], [{ top: 0.6, bottom: 0.85, kind: 'face' }], WINDOW, 40)).toEqual({ kind: 'drop', reason: 'Dropped: captions burned in, and no clean copy was found.' })
-    expect(planAroundClutter([{ kind: 'graphic', top: 0.4, bottom: 0.55, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toMatchObject({ kind: 'drop', reason: expect.stringMatching(/graphics burned in/) })
+    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.55 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop', reason: expect.stringMatching(/captions burned in/) })
     expect(planAroundClutter([{ ...captions, top: 0.72 }, { kind: 'watermark', top: 0, bottom: 0.25, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toMatchObject({ kind: 'drop' })
   })
 
   it('review: clutter that appears MID-way is not "opening" clutter (never a 30-second cut)', () => {
-    expect(planAroundClutter([{ kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: 20, to_seconds: 25 }], [], { startSeconds: 0, endSeconds: 60 }, 60)).toMatchObject({ kind: 'drop' })
+    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.6, from_seconds: 20, to_seconds: 25 }], [], { startSeconds: 0, endSeconds: 60 }, 60)).toMatchObject({ kind: 'drop' })
   })
 
   it('review: a band reaching the crop limit is not cut flush; the drop names what blocked it', () => {
@@ -52,11 +52,25 @@ describe('planAroundClutter', () => {
   })
 
   it('clutter only in the opening seconds: the reel starts after it', () => {
-    expect(planAroundClutter([{ kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 5 }], [], WINDOW, 40)).toEqual({ kind: 'trim', startSeconds: 5.3, note: 'Starts after the clutter in the opening seconds.' })
+    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 5 }], [], WINDOW, 40)).toEqual({ kind: 'trim', startSeconds: 5.3, note: 'Starts after the clutter in the opening seconds.' })
   })
 
   it('opening clutter that leaves too little after it is not trimmed away', () => {
-    expect(planAroundClutter([{ kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 20 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop' })
+    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 20 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop' })
+  })
+
+  it('ENG-1322 — the creator\'s own graphics are never clutter (Andre, 15 Oct)', () => {
+    expect(planAroundClutter([{ kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
+  })
+
+  it('ENG-1322 — a corner logo or watermark is blurred where it sits, the frame kept whole', () => {
+    const tiktok = { kind: 'watermark' as const, top: 0.86, bottom: 0.94, left: 0.62, right: 0.95, from_seconds: 4, to_seconds: 30 }
+    expect(planAroundClutter([tiktok], [{ top: 0.3, bottom: 0.9, kind: 'face' }], WINDOW, 40)).toEqual({ kind: 'blur', patches: [{ left: 0.62, top: 0.86, right: 0.95, bottom: 0.94, from_seconds: 4, to_seconds: 30 }], note: 'Blurred a watermark on it where it sits.' })
+    // With a caption bar cropped off the bottom, a mark in the kept picture is still blurred.
+    const logo = { kind: 'outlet_logo' as const, top: 0.03, bottom: 0.11, left: 0.04, right: 0.2, from_seconds: null, to_seconds: null }
+    expect(planAroundClutter([captions, logo], [], WINDOW, 40)).toMatchObject({ kind: 'crop', bottom: 0.22, patches: [{ left: 0.04, top: 0.03 }] })
+    // A mark too big to be a logo is not blurred: the clip is not used.
+    expect(planAroundClutter([{ ...logo, top: 0.2, bottom: 0.7, left: 0.1, right: 0.5 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop', reason: expect.stringMatching(/another outlet's logo/) })
   })
 })
 
@@ -118,5 +132,24 @@ describe('findCleanCopy', () => {
     const search = vi.fn()
     expect(await findCleanCopy({ ...base(), timeLeft: () => 60_000, search: search as never })).toBeNull()
     expect(search).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1322 — blurring marks where they sit', () => {
+  const mark = { left: 0.62, top: 0.86, right: 0.95, bottom: 0.94, from_seconds: 12, to_seconds: 30 }
+  it('blurs each patch on the span\'s own clock, then crops the bands', () => {
+    const filter = cleanClipFilter({ top: 0, bottom: 0.22 }, [mark], 10)
+    expect(filter).toMatch(/^\[0:v\]split\[k0a\]\[k0b\];\[k0b\]crop=max\(2\\,trunc\(iw\*0\.3300\/2\)\*2\)/)
+    expect(filter).toMatch(/gblur=sigma=18\[k0c\]/)
+    expect(filter).toMatch(/overlay=trunc\(W\*0\.6200\/2\)\*2:trunc\(H\*0\.8600\/2\)\*2:enable='between\(t,1\.50,20\.50\)'\[k0\]/)
+    expect(filter).toMatch(/\[k0\]crop=iw:trunc\(ih\*0\.7800\/2\)\*2:0:trunc\(ih\*0\.0000\/2\)\*2\[v\]$/)
+    expect(cleanClipFilter({ top: 0.1, bottom: 0 })).toBe('[0:v]crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2[v]')
+  })
+  it('a plan\'s patches, and the clutter left once they are blurred', () => {
+    expect(planPatches({ kind: 'blur', patches: [mark] })).toEqual([mark])
+    expect(planPatches({ kind: 'trim' })).toEqual([])
+    expect(planPatches(undefined)).toEqual([])
+    const item = { kind: 'watermark' as const, top: 0.86, bottom: 0.94, left: 0.62, right: 0.95, from_seconds: 12, to_seconds: 30 }
+    expect(withoutPatched([item, { ...item, top: 0.1, bottom: 0.2 }], [mark])).toEqual([{ ...item, top: 0.1, bottom: 0.2 }])
   })
 })

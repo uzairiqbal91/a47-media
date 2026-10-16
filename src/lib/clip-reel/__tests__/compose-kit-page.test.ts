@@ -187,3 +187,34 @@ describe.skipIf(!E2E || !existsSync(path.join(E2E ?? '', 'race1080.mp4')))('comp
     await sharp(jpg).toFile(out('photo_page.jpg'))
   }, 60_000)
 })
+
+describe('ENG-1322 — fill the box only when it holds what matters; otherwise the whole picture on a blurred copy', () => {
+  it('fills when the crop holds the content, re-centres on it when needed, blurs when no crop can', async () => {
+    const { framingForBox } = await import('../compose-kit-page')
+    const clean = { x: 0, y: 0, width: 1920, height: 1080 }
+    // A face in the middle: a tall box's crop holds it.
+    expect(framingForBox({ clean, focus: { x: 960, y: 500 }, content: { x: 800, y: 200, width: 320, height: 700 } }, { width: 1080, height: 1350 }).fit).toBe('fill')
+    // The subject at the right, the content in the middle: centred on the content, it still fits.
+    const recentred = framingForBox({ clean, focus: { x: 1800, y: 500 }, content: { x: 700, y: 200, width: 500, height: 700 } }, { width: 1080, height: 1350 })
+    expect(recentred.fit).toBe('fill')
+    expect(recentred.crop.x).toBeLessThanOrEqual(700)
+    // A chat box at top-left and a person at the right (Videoclaw, 15 Oct): a tall box cannot hold both.
+    const whole = framingForBox({ clean, focus: { x: 1300, y: 600 }, content: { x: 60, y: 120, width: 1800, height: 940 } }, { width: 1080, height: 1350 })
+    expect(whole).toMatchObject({ fit: 'blur', crop: clean })
+    // Older plans have no content: they fill, as before.
+    expect(framingForBox({ clean, focus: { x: 960, y: 540 } }, { width: 1080, height: 1350 }).fit).toBe('fill')
+  })
+
+  it('a blurred fit lays the whole picture over a blurred, dimmed copy; patches are blurred in place first', async () => {
+    const { segmentVideoFilter } = await import('../compose-kit-page')
+    const steps = segmentVideoFilter({ crop: { x: 0, y: 0, width: 1920, height: 1080 }, fit: 'blur', patches: [{ x: 1600, y: 940, width: 280, height: 100 }] }, 0, { width: 940, height: 560 }).join(';')
+    expect(steps).toMatch(/\[0:v\]split\[s0p0a\]\[s0p0b\]/)
+    expect(steps).toMatch(/crop=280:100:1600:940,gblur=sigma=25/)
+    expect(steps).toMatch(/overlay=1600:940\[s0p0\]/)
+    expect(steps).toMatch(/scale=236:140:force_original_aspect_ratio=increase,crop=236:140,gblur/)
+    expect(steps).toMatch(/force_original_aspect_ratio=decrease:force_divisible_by=2/)
+    expect(steps).toMatch(/overlay=\(W-w\)\/2:\(H-h\)\/2\[s0o\];\[s0o\]setsar=1,.*\[v0\]$/)
+    // A fill is the old crop-and-scale.
+    expect(segmentVideoFilter({ crop: { x: 2, y: 4, width: 100, height: 60 } }, 1, { width: 940, height: 560 })).toEqual([expect.stringMatching(/^\[1:v\]crop=100:60:2:4,scale=940:560:flags=lanczos,setsar=1/)])
+  })
+})

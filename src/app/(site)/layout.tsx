@@ -23,8 +23,8 @@ export const metadata: Metadata = {
   twitter: { card: 'summary_large_image' },
 }
 
-// Contact, Privacy and Terms in the landing's look (ENG-1186). The old B2B chrome stays in
-// (marketing) for /about-us until Andre's About copy lands.
+// About us (ENG-1300), Contact, Privacy and Terms in the landing's look (ENG-1186). About us
+// lays the same header over its dark hero (src/components/about/about.css).
 export default function SiteLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className={`${fraunces.variable} site-r5`}>

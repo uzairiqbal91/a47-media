@@ -6,7 +6,7 @@ import { resolveWorkspaceActorForRender } from '@/lib/workspace/render-workspace
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
 import { loadUndoableReonboarding } from '@/lib/clients/reonboarding-history'
-import { loadBrandSoundSummary } from '@/lib/clients/brand-setup-summary'
+import { brandStylesSummary, loadBrandSoundSummary, loadVideoStyleNames } from '@/lib/clients/brand-setup-summary'
 import { deriveBrandSetupStatus } from '@/lib/clients/brand-setup-status'
 import { BRAND_SCREEN_PARAM, parseBrandScreen } from '@/lib/clients/brand-screen-param'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
@@ -16,7 +16,7 @@ import { BrandScreen } from '@/components/workspace/brand/BrandScreen'
 import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 
 /**
- * ENG-481 — Brand Setup. `/w/[workspaceId]/brand`, and `?screen=voice|rules|look|sound`.
+ * ENG-481 — Brand Setup. `/w/[workspaceId]/brand`, and `?screen=voice|rules|identity|styles`.
  *
  * ─── One route, two shapes ───
  *
@@ -64,14 +64,17 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
   const isStaff = await isStaffActor(client, user.id)
 
   const live = isWorkspaceUnlocked(workspace.onboarding_status)
-  const [data, currentUserDisplayName, sound] = await Promise.all([
+  const [data, currentUserDisplayName, sound, videoStyles] = await Promise.all([
     loadBrandBook(client, { workspaceId, workspaceName: workspace.name, live }),
     resolvePublisherDisplayName(client, user.id),
-    // Only the overview's Sound card needs the voice settings; the screens do not.
+    // Only the overview's Identity card needs the narrator; the screens do not.
     screen ? Promise.resolve(null) : loadBrandSoundSummary(client, workspaceId),
+    // ENG-1332 — the Styles card's video style names. `client` is the actor's service client.
+    screen ? Promise.resolve(null) : loadVideoStyleNames(client, workspaceId),
   ])
 
   if (!screen) {
+    const styles = brandStylesSummary(videoStyles, data.visualIdentity)
     const status = deriveBrandSetupStatus({
       live,
       masterLens: data.masterLens
@@ -88,6 +91,7 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
       colorOverrides: data.colorOverrides,
       hasUploadedLogo: data.hasUploadedLogo,
       sound,
+      styles,
     })
     // ENG-564 — read only for the operators who could act on it. A non-staff owner is never
     // offered the undo, so resolving it for them would be a query whose answer is discarded.

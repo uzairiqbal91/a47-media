@@ -22,7 +22,7 @@ const m = vi.hoisted(() => ({
   freePlan: vi.fn(async (..._a: unknown[]) => undefined),
   rpc: vi.fn(async (..._a: unknown[]) => ({ error: null })),
 }))
-vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund, settleChatReelCharge: m.settle }))
+vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund, settleChatReelCharge: m.settle, tellChatVideoFailed: vi.fn(async () => undefined) }))
 vi.mock('../styled-video-planner', async (importOriginal) => ({ ...(await importOriginal<typeof import('../styled-video-planner')>()), freePlanClips: m.freePlan }))
 vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: vi.fn(async () => ({ name: 'Torchlight 10' })) }))
 vi.mock('../reel-brand', () => ({ loadReelBranding: vi.fn(async () => ({ colors: { groundHex: '#000000', accentHex: '#ff0000', inkHex: '#ffffff' }, logo: null })) }))
@@ -51,7 +51,7 @@ vi.mock('../reel-subtitles', async (importOriginal) => ({
     const all = (JSON.parse(readFileSync(path.join(E2E!, 'words_agent.json'), 'utf8')) as Array<[number, string]>).map(([t, w]) => [t - 1254.9, w] as [number, string])
     const end = params.startSeconds + params.durationSeconds
     const words = all.filter(([t]) => t >= params.startSeconds && t <= end).map(([t, text], i, list) => ({ text, start: t - params.startSeconds, end: (list[i + 1]?.[0] ?? t + 0.4) - params.startSeconds }))
-    return words.length ? { ok: true, words, cost: { provider: 'fal', externalId: null, costUsd: 0, recorded: true } } : { ok: false, reason: 'no speech' }
+    return words.length ? { ok: true, words, costs: [{ provider: 'fal', externalId: null, costUsd: 0, recorded: true }] } : { ok: false, reason: 'no speech', costs: [] }
   }),
 }))
 vi.mock('@/lib/net/safe-fetch', () => ({
@@ -132,11 +132,22 @@ describe('pages and caption', () => {
     expect(clipsOfPage(carouselPages, 3)).toEqual([])
   })
 
-  it('uses a few seconds on the cover and the kit\'s length elsewhere; a reel joins clips up to its length', () => {
+  it('a page is as long as its moment (ENG-1317); a borrowed cover plays a few seconds to a clean break; a reel joins clips up to its length', () => {
     const kit = videoPreset('evolving_reel')
-    expect(clipWindows([clip(1)], 'cover', videoPreset('cream_editorial'))).toMatchObject([{ startSeconds: 2, endSeconds: 8 }])
-    const joined = clipWindows([clip(1), clip(2), clip(3)], 'reel', { ...kit, pacing: { minSeconds: 5, maxSeconds: 20 } })
-    expect(joined.map(({ clip: c, ...w }) => [c.postUrl, w])).toEqual([[clip(1).postUrl, { startSeconds: 2, endSeconds: 14 }], [clip(2).postUrl, { startSeconds: 2, endSeconds: 10 }]])
+    const cream = videoPreset('cream_editorial')
+    expect(clipWindows([clip(1)], 'cover', cream)).toMatchObject([{ startSeconds: 2, endSeconds: 14 }])
+    expect(clipWindows([clip(1, { window: { startSeconds: 0, endSeconds: 90 } })], 'inside', { ...cream, pacing: { minSeconds: 5, maxSeconds: 8 } })).toMatchObject([{ startSeconds: 0, endSeconds: 60 }])
+    expect(clipWindows([clip(1)], 'cover', cream, true)).toMatchObject([{ startSeconds: 2, endSeconds: 8 }])
+    expect(clipWindows([clip(1, { cleanEnds: [5.5, 9, 13] })], 'cover', cream, true)).toMatchObject([{ startSeconds: 2, endSeconds: 5.5 }])
+    expect(clipWindows([clip(1, { cleanEnds: [9, 11.5] })], 'cover', cream, true)).toMatchObject([{ startSeconds: 2, endSeconds: 9 }])
+    // A reel's clips share 60 s, whatever the style's length (Andre, 14 Oct). The second clip does not
+    // fit whole: it ends at its last clean break inside the time left.
+    const reelKit = { ...kit, pacing: { minSeconds: 5, maxSeconds: 20 } }
+    const long = { window: { startSeconds: 0, endSeconds: 40 } }
+    const joined = clipWindows([clip(1, long), clip(2, { ...long, cleanEnds: [12, 19.5, 25] }), clip(3)], 'reel', reelKit)
+    expect(joined.map(({ clip: c, ...w }) => [c.postUrl, w])).toEqual([[clip(1).postUrl, { startSeconds: 0, endSeconds: 40 }], [clip(2).postUrl, { startSeconds: 0, endSeconds: 19.5 }]])
+    // With no clean break known, a later clip is left out rather than cut mid-sentence.
+    expect(clipWindows([clip(1, long), clip(2, long), clip(3)], 'reel', reelKit).map((w) => w.clip.postUrl)).toEqual([clip(1).postUrl])
     // A clip too short to use is skipped, and the next window keeps ITS clip.
     const skipped = clipWindows([clip(1, { window: { startSeconds: 0, endSeconds: 0.5 } }), clip(2)], 'reel', kit)
     expect(skipped.map((w) => w.clip.postUrl)).toEqual([clip(2).postUrl])

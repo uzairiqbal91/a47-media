@@ -15,7 +15,11 @@ import {
   showcaseStillAspect,
   showcaseStorageObjectPath,
   showcaseVideoDuration,
+  showcaseCreateDuration,
+  showcaseRerunPlan,
   showcaseVideoPrompt,
+  fitShowcasePrompt,
+  rewriteShowcaseReferences,
   suggestShowcaseTitle,
   toShowcaseDraft,
   calculateShowcaseCreditCost,
@@ -44,13 +48,14 @@ function video(overrides: Partial<CommunityPost> = {}): CommunityPost {
 }
 
 describe('showcase intake', () => {
-  it('keeps one newest unseen Seedance video and clamps a 30 second post to 15', () => {
+  it('keeps one newest unseen Seedance video and keeps a 30 second post at 30', () => {
     const older = video({ id: 'older', published_at: 1_700_000_000 })
     const newer = video({ id: 'newer', published_at: 1_786_700_000 })
     const picture = video({ id: 'pic', results: { raw: { type: 'image', url: 'https://cdn.example/a.webp' } } })
     const picked = pickDailyIntake([older, picture, newer], new Set())
     expect(picked.map((draft) => draft.sourceId)).toEqual(['newer', 'older'])
-    expect(picked[0]?.settings.prefillDuration).toBe(15)
+    expect(picked[0]?.settings.prefillDuration).toBe(30)
+    expect(pickDailyIntake([video({ id: 'long', params: { prompt: 'x', duration: 45 } })], new Set())[0]?.settings.prefillDuration).toBe(30)
     expect(picked[0]?.reviewVideoUrl).toBe('https://cdn.example/out.mp4')
     expect(pickDailyIntake([newer], new Set(['newer']))).toEqual([])
     const many = Array.from({ length: 8 }, (_, index) => video({ id: `v${index}`, published_at: 1_700_000_000 + index }))
@@ -84,7 +89,42 @@ describe('showcase intake', () => {
     expect(SHOWCASE_VARIATION_PROMPT).toMatch(/different face/i)
     expect(showcaseStillAspect('9:16')).toBe('9:16')
     expect(showcaseStillAspect('4:3')).toBe('16:9')
-    expect(showcaseVideoDuration(30)).toBe(15)
+    expect(showcaseVideoDuration(30)).toBe(30)
+    expect(showcaseVideoDuration(45)).toBe(30)
+    // ENG-1296: rows imported under the old 15s cap are made at their source length.
+    expect(showcaseCreateDuration({ duration: 30, prefillDuration: 15 })).toBe(30)
+    expect(showcaseCreateDuration({ duration: null, prefillDuration: 9 })).toBe(9)
+    expect(showcaseCreateDuration(null)).toBe(5)
+    // Genjutsu follows its clip: whole seconds, capped at 30, never the Seedance clamp.
+    expect(showcaseCreateDuration({ duration: 24.2, prefillDuration: 24.2 }, 'genjutsu-motion-transfer')).toBe(25)
+    expect(showcaseCreateDuration({ duration: 41 }, 'genjutsu-restyle')).toBe(30)
+    expect(showcaseCreateDuration({ duration: 2 }, 'genjutsu-motion-transfer')).toBe(2)
+    expect(showcaseCreateDuration({ duration: 30, prefillDuration: 15 }, 'seedance-2-5')).toBe(30)
+    // A 15s draft is started over. A draft already made at 30s is promoted. Seedance is always 1080p.
+    expect(showcaseRerunPlan({
+      modelKey: 'seedance-2-5',
+      settings: { duration: 30, prefillDuration: 15 },
+      draftTaskId: 'draft-15',
+      requestedResolution: '720p',
+    })).toEqual({ duration: 30, resolution: '1080p', restartDraft: true })
+    expect(showcaseRerunPlan({
+      modelKey: 'seedance-2-5',
+      settings: { duration: 30, prefillDuration: 15, madeDuration: 30 },
+      draftTaskId: 'draft-30',
+      requestedResolution: '720p',
+    })).toEqual({ duration: 30, resolution: '1080p', restartDraft: false })
+    expect(showcaseRerunPlan({
+      modelKey: 'seedance-2-5',
+      settings: { duration: 45, prefillDuration: 30 },
+      draftTaskId: null,
+      requestedResolution: '1080p',
+    })).toEqual({ duration: 30, resolution: '1080p', restartDraft: true })
+    expect(showcaseRerunPlan({
+      modelKey: 'genjutsu-motion-transfer',
+      settings: { duration: 24.2 },
+      draftTaskId: null,
+      requestedResolution: '720p',
+    })).toEqual({ duration: 25, resolution: '720p', restartDraft: false })
     const prompt = showcaseVideoPrompt('Original scene')
     expect(prompt).toMatch(/attached reference image/)
     expect(prompt).toMatch(/do not copy a name/i)
@@ -131,6 +171,15 @@ describe('showcase intake', () => {
     expect(card?.type).toBe('video')
     expect(card?.previewSrc).toBe('https://cdn.example/our-video.mp4')
     expect(card?.posterSrc).toBe('https://cdn.example/our-still.png')
+    expect(publishedShowcaseCard({
+      id: 'row-missing-poster',
+      title: 'yernaz',
+      prompt: 'Original scene',
+      settings: { duration: 9, prefillDuration: 9, width: 1080, height: 1920, aspectRatio: '9:16', resolution: '1080p', generateAudio: true },
+      owned_poster_path: '',
+      owned_video_url: 'https://cdn.example/our-video.mp4',
+      source_published_at: '2026-09-09T00:00:00.000Z',
+    }, 2)?.posterSrc).toBe('')
     expect(card?.previewSrc).not.toContain('higgsfield')
     expect(showcaseStorageObjectPath(
       'https://example.supabase.co/storage/v1/object/public/ai_videos/user/clip-logo.mp4',
@@ -170,6 +219,39 @@ describe('showcase intake', () => {
       .toBe('Motion Transfer')
   })
 
+  it('keeps number settings and a leading article out of titles (ENG-1299)', () => {
+    expect(suggestShowcaseTitle('Create a 30-second first-person POV video: On a rainy evening'))
+      .toBe('First-person Pov Rainy')
+    expect(suggestShowcaseTitle('Prompt:\nLocation: Authentic hillside residential neighborhood in Busan'))
+      .toBe('Authentic Hillside Residential')
+  })
+
+  it('rewrites Higgsfield references to the assets we send (ENG-1299)', () => {
+    const prompt = 'The woman in @image_1 sits in a scene similar to @image_2. <<<image_1>>> again, moves like @Video1.'
+    expect(rewriteShowcaseReferences(prompt, true))
+      .toBe('The woman in @Image1 sits in a scene similar to @Image1. @Image1 again, moves like.')
+    expect(rewriteShowcaseReferences(prompt, false))
+      .toBe('The woman in sits in a scene similar to. again, moves like.')
+    const id = '5cbfc1ae-3348-41f4-8153-30d5543ef018'
+    expect(rewriteShowcaseReferences(`<<<${id}>>> eats with <<<${id.replace('5', '6')}>>>`, true, { [id]: 'girl' }))
+      .toBe('girl eats with')
+    const draft = toShowcaseDraft(video({ params: { prompt: `<<<${id}>>> runs`, duration: 8, reference_elements: [{ id, name: 'girl' }] } }))
+    expect(draft?.settings.referenceElementNames).toEqual({ [id]: 'girl' })
+  })
+
+  it('fits a long prompt by cutting the middle so the ending survives (ENG-1299)', () => {
+    const long = `Opening scene. ${'Middle detail. '.repeat(600)}No subtitles, no logo, no watermark.`
+    const fitted = fitShowcasePrompt(long, 5000)
+    expect(fitted.length).toBeLessThanOrEqual(5000)
+    expect(fitted.startsWith('Opening scene.')).toBe(true)
+    expect(fitted.endsWith('No subtitles, no logo, no watermark.')).toBe(true)
+    expect(fitShowcasePrompt('short', 5000)).toBe('short')
+    const sent = showcaseVideoPrompt(long)
+    expect(sent.length).toBeLessThanOrEqual(5000)
+    expect(sent).toMatch(/^The person on screen must match/)
+    expect(sent.endsWith('no watermark.')).toBe(true)
+  })
+
   it('calculates credit costs for showcase re-runs accurately', () => {
     // ENG-1142: Genjutsu and Seedance usage in cents
     expect(calculateShowcaseCreditCost('genjutsu-motion-transfer', 10, '1080p')).toBe(3668)
@@ -179,6 +261,13 @@ describe('showcase intake', () => {
     // Seedance 2.5: usage in cents
     expect(calculateShowcaseCreditCost('seedance-2-5', 10, '1080p')).toBe(1847)
     expect(calculateShowcaseCreditCost('seedance-2-5', 10, '720p')).toBe(572)
+    // ENG-1296: 30s is double the old 15s cap, and a 45s source is charged at 30s.
+    expect(calculateShowcaseCreditCost('seedance-2-5', 15, '1080p')).toBe(2770)
+    expect(calculateShowcaseCreditCost('seedance-2-5', 30, '1080p')).toBe(5539)
+    expect(calculateShowcaseCreditCost('seedance-2-5', 15, '480p')).toBe(546)
+    expect(calculateShowcaseCreditCost('seedance-2-5', 30, '480p')).toBe(1092)
+    expect(calculateShowcaseCreditCost('genjutsu-motion-transfer', 15, '1080p')).toBe(5502)
+    expect(calculateShowcaseCreditCost('genjutsu-motion-transfer', 30, '1080p')).toBe(11003)
   })
 
   it('repairs a supabase reference url that is missing /storage/v1', () => {

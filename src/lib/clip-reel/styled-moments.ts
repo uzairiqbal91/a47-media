@@ -22,15 +22,20 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { decideVideoTransport } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
+import { clipBreaks, cleanWindow, type ClipBreaks } from './clip-edges'
 import type { ReelCostRef } from './reel-watch'
+import { sceneCutsNear } from './scene-cuts'
 
 export const STORYBOARD_TAG = 'styled.storyboard'
 const STORYBOARD_LEDGER_OPERATION = 'styled_storyboard'
 
-/** The cover is the hook: a few seconds (the maker shows a cover for 6 s at most). */
-export const MOMENT_COVER_SECONDS = { min: 2, max: 6 } as const
-/** A slide's moment: long enough to show something, short enough to keep the carousel moving. */
-export const MOMENT_SLIDE_SECONDS = { min: 3, max: 15 } as const
+/**
+ * ENG-1317 (Andre, 14 Oct) — the story sets each slide's length, the cover's too: a moment runs until
+ * its sentence and its shot finish, up to Instagram's 60 s per slide. The minimums keep a slide long
+ * enough to show something.
+ */
+export const MOMENT_COVER_SECONDS = { min: 2, max: 60 } as const
+export const MOMENT_SLIDE_SECONDS = { min: 3, max: 60 } as const
 /** A slide's words, as the style's text boxes take them. */
 const HEADLINE_MAX = 60
 const BODY_MAX = 200
@@ -86,11 +91,11 @@ export function storyboardSystem(slides: number): string {
     `Cut it into exactly ${slides} slides that, read in order, tell the video's story: each slide is a DIFFERENT moment of this same video.`,
     '',
     'Rules — each one is checked:',
-    `1. Slide 1 is the cover: the hook, the moment that makes someone stop scrolling, ${MOMENT_COVER_SECONDS.min}–${MOMENT_COVER_SECONDS.max} seconds.`,
-    `2. Every other slide is ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} seconds, one beat of the story (for a launch: the problem, the product, what it does, the examples, the payoff).`,
+    '1. Slide 1 is the cover: the hook, the moment that makes someone stop scrolling: short and punchy (one line or one striking shot), complete in itself.',
+    `2. Every other slide is one beat of the story (for a launch: the problem, the product, what it does, the examples, the payoff), as long as that beat needs: at least ${MOMENT_SLIDE_SECONDS.min} seconds, at most ${MOMENT_SLIDE_SECONDS.max}.`,
     '   The LAST slide closes the story: the payoff, the result, the launch line or the founder\'s closing words (never the end card). Spread the slides across the whole video, not only its first half.',
     '3. Slides 2 onwards are in the order the moments happen in the video, and never overlap each other. The cover may be any moment, but not one another slide uses.',
-    '4. Each moment starts and ends on a natural break: a finished sentence or a cut, and ends BEFORE the next beat begins (a new prompt on screen, a new scene, a new example). Never the end card, logo sting or "follow us" screen.',
+    '4. Each moment starts at the START of a sentence or a shot and ends when its sentence and its shot have finished: never in the middle of a word, a sentence or a shot. It ends BEFORE the next beat begins (a new prompt on screen, a new scene, a new example). Never the end card, logo sting or "follow us" screen.',
     '5. No two slides show the same thing: pick moments that move the story on.',
     '6. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
     '',
@@ -105,11 +110,14 @@ export function storyboardSystem(slides: number): string {
 }
 
 /**
- * The model's moments, as the code holds them to the rules: inside the video, the cover short, the
- * slides after it in order and never overlapping (a later one starts where the earlier ended, or is
- * dropped when too little is left), never the cover's own moment again. At most `slides`. PURE.
+ * The model's moments, as the code holds them to the rules: inside the video, the slides after the
+ * cover in order and never overlapping (a later one starts after the earlier ended, or is dropped when
+ * too little is left), never the cover's own moment again. At most `slides`.
+ *
+ * ENG-1317 — with the video's `breaks` (its sentences and scene changes), every edge lands on a clean
+ * one: a sentence finishes, a shot is not cut to a sliver. Without them, the model's times. PURE.
  */
-export function readMoments(raw: unknown, slides: number, seconds: number): StoryMoment[] {
+export function readMoments(raw: unknown, slides: number, seconds: number, breaks?: ClipBreaks): StoryMoment[] {
   const parsed = replySchema.safeParse(Array.isArray(raw) ? { moments: raw } : raw)
   if (!parsed.success) return []
   const items = parsed.data.moments.flatMap((item) => {
@@ -117,26 +125,58 @@ export function readMoments(raw: unknown, slides: number, seconds: number): Stor
     return m.success ? [m.data] : []
   })
   const round = (t: number) => Math.round(t * 100) / 100
-  const fit = (m: z.infer<typeof momentSchema>, limits: { min: number; max: number }): StoryMoment | null => {
-    const start = Math.max(0, m.start_seconds)
-    const end = Math.min(seconds, m.end_seconds, start + limits.max)
-    if (start >= seconds || end - start < limits.min) return null
+  // `floor`: the end of the slide before; a slide starting inside it starts after it.
+  const fit = (m: z.infer<typeof momentSchema>, limits: { min: number; max: number }, floor = 0): StoryMoment | null => {
+    const asked = { startSeconds: Math.max(0, m.start_seconds), endSeconds: Math.min(seconds, m.end_seconds) }
+    if (Math.max(asked.startSeconds, floor) >= seconds) return null
+    const window = breaks
+      ? cleanWindow(asked, breaks, { duration: seconds, min: limits.min, max: limits.max, floor })
+      : { startSeconds: Math.max(asked.startSeconds, floor), endSeconds: Math.min(asked.endSeconds, Math.max(asked.startSeconds, floor) + limits.max) }
+    const { startSeconds: start, endSeconds: end } = window
+    if (end - start < limits.min) return null
     return { startSeconds: round(start), endSeconds: round(end), headline: m.headline.slice(0, HEADLINE_MAX), body: m.body.slice(0, BODY_MAX), shows: m.shows.slice(0, 200) }
   }
-  const [first, ...rest] = items
-  const cover = first ? fit(first, MOMENT_COVER_SECONDS) : null
-  if (!cover) return []
-  const overlapsCover = (m: StoryMoment) => m.startSeconds < cover.endSeconds && m.endSeconds > cover.startSeconds
+  // The cover is the model's first moment. One it placed outside the video (staging, 15 Oct: Argon named
+  // 106.5 s in a 93 s video, twice) no longer sinks the storyboard: the earliest usable moment is the
+  // cover instead, and the rest are the slides.
+  let [first, ...rest] = items
+  let cover = first ? fit(first, MOMENT_COVER_SECONDS) : null
+  if (!cover && rest.length) {
+    const ordered = [...rest].sort((a, b) => a.start_seconds - b.start_seconds)
+    const index = ordered.findIndex((m) => fit(m, MOMENT_COVER_SECONDS) !== null)
+    if (index >= 0) {
+      first = ordered[index]
+      cover = fit(first, MOMENT_COVER_SECONDS)
+      rest = ordered.filter((_, i) => i !== index)
+    }
+  }
+  if (!cover || !first) return []
+  const coverAsked = first
+  const coverMoment: StoryMoment = cover
+  const overlapsCover = (m: StoryMoment) => m.startSeconds < coverMoment.endSeconds && m.endSeconds > coverMoment.startSeconds
   const kept: StoryMoment[] = []
   for (const item of [...rest].sort((a, b) => a.start_seconds - b.start_seconds)) {
-    const previous = kept.at(-1)
-    // A slide that starts inside the one before starts where that one ended.
-    const moved = previous && item.start_seconds < previous.endSeconds ? { ...item, start_seconds: previous.endSeconds } : item
-    const slide = fit(moved, MOMENT_SLIDE_SECONDS)
+    const floor = kept.at(-1)?.endSeconds ?? 0
+    let slide = fit(item, MOMENT_SLIDE_SECONDS, floor)
+    // A slide that carries on from the cover (the cover's finished sentence, not the model, ran into
+    // the slide) starts after it, rather than being lost (review of #1704). The cover's own moment
+    // asked again is still dropped.
+    if (slide && overlapsCover(slide) && item.start_seconds >= coverAsked.end_seconds) slide = fit(item, MOMENT_SLIDE_SECONDS, Math.max(floor, coverMoment.endSeconds))
     if (!slide || overlapsCover(slide)) continue
     kept.push(slide)
   }
-  return [cover, ...kept].slice(0, slides)
+  return [coverMoment, ...kept].slice(0, slides)
+}
+
+/** The model's moments placed past the video's end, named for the re-ask ("moment 1 (the cover) at 106.5–112 s"). PURE. */
+export function pastTheEnd(raw: unknown, seconds: number): string[] {
+  const parsed = replySchema.safeParse(Array.isArray(raw) ? { moments: raw } : raw)
+  if (!parsed.success) return []
+  return parsed.data.moments.flatMap((item, i) => {
+    const m = momentSchema.safeParse(item)
+    if (!m.success || (m.data.start_seconds < seconds && m.data.end_seconds <= seconds + 0.5)) return []
+    return [`moment ${i + 1}${i === 0 ? ' (the cover)' : ''} at ${m.data.start_seconds}–${m.data.end_seconds} s`]
+  })
 }
 
 /** How many moments a storyboard must give to be used: all asked, or one short when 6+ were asked. PURE. */
@@ -159,6 +199,8 @@ export async function pickStoryMoments(params: {
   costRefs: ReelCostRef[]
   timeLeft: () => number
   call?: typeof callOpenRouterVideoDetailed
+  /** Test seam: the scene changes near these times. */
+  sceneCuts?: typeof sceneCutsNear
 }): Promise<{ moments: StoryMoment[] } | { failed: string }> {
   let transport = decideVideoTransport(params.bytes, params.seconds)
   if (transport.kind === 'refuse') return { failed: transport.message }
@@ -181,6 +223,19 @@ export async function pickStoryMoments(params: {
     ] : []),
   ].join('\n')
   const call = params.call ?? callOpenRouterVideoDetailed
+  // ENG-1317 — the slides' edges on clean breaks: the transcript's sentences, and the scene changes
+  // found around where the edges land (by the model's times and by the words).
+  // No words heard (no transcript, or it failed) is not silence: the model's times are kept then.
+  const words = params.spoken ?? []
+  const byWords = clipBreaks(words, [])
+  const breaksFor = async (reply: unknown): Promise<ClipBreaks | undefined> => {
+    if (!words.length) return undefined
+    const edges = [...readMoments(reply, params.slides, params.seconds), ...readMoments(reply, params.slides, params.seconds, byWords)]
+      .flatMap((m) => [m.startSeconds, m.endSeconds])
+    const budget = Math.min(20_000, params.timeLeft() - 60_000)
+    const cuts = edges.length && budget > 3_000 ? await (params.sceneCuts ?? sceneCutsNear)(params.videoPath, edges, params.seconds, budget) : []
+    return clipBreaks(words, cuts)
+  }
   let correction = ''
   let best: StoryMoment[] = []
   let lastError = 'no answer'
@@ -200,12 +255,31 @@ export async function pickStoryMoments(params: {
       const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: STORYBOARD_LEDGER_OPERATION, completion })
       params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
       if (completion.finishReason !== 'stop') { lastError = `the answer was cut short (${completion.finishReason ?? 'no reason'})`; continue }
-      const moments = readMoments(parseAIResponse(completion.content), params.slides, params.seconds)
+      const reply = parseAIResponse(completion.content)
+      // Clean edges never cost a slide: if placing them on clean breaks leaves fewer moments than the
+      // model's own times, the model's times are used (staging, 15 Oct: 0 of 7 after cleaning).
+      const asked = readMoments(reply, params.slides, params.seconds)
+      const breaks = await breaksFor(reply)
+      const cleaned = breaks ? readMoments(reply, params.slides, params.seconds, breaks) : asked
+      if (cleaned.length < asked.length) {
+        console.warn('[styled-moments] clean edges lost moments; the model\'s times are kept', {
+          asked: asked.length, cleaned: cleaned.length, seconds: params.seconds, words: params.spoken?.length ?? 0, cuts: breaks?.cuts.length ?? 0,
+          sentences: breaks?.sentences.slice(0, 12).map((s) => [Math.round(s.start * 10) / 10, Math.round(s.end * 10) / 10]),
+          moments: asked.map((m) => [m.startSeconds, m.endSeconds]),
+        })
+      }
+      if (!asked.length) {
+        console.warn('[styled-moments] no moment read from the storyboard', { seconds: params.seconds, reply: completion.content.slice(0, 600) })
+      }
+      const moments = cleaned.length >= asked.length ? cleaned : asked
       if (moments.length > best.length) best = moments
       // The full count first; one short is accepted only once the re-ask is used (staging, 14 Oct: 6 of 7, never asked again).
       if (best.length >= params.slides || (attempt > 0 && best.length >= enoughMoments(params.slides))) return { moments: best }
       lastError = `only ${best.length} of the ${params.slides} moments were inside the video, in order and without overlap`
-      correction = `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover ${MOMENT_COVER_SECONDS.min}–${MOMENT_COVER_SECONDS.max} s.`
+      const pastEnd = pastTheEnd(reply, params.seconds)
+      correction = `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover at least ${MOMENT_COVER_SECONDS.min} s and not a moment another slide uses.`
+        + (pastEnd.length ? ` ${pastEnd.join('; ')} ${pastEnd.length === 1 ? 'is' : 'are'} past the video's end at ${length} s: take each moment's time from the transcript lines above, where its words are said.` : '')
+      if (pastEnd.length) console.warn('[styled-moments] moments past the video\'s end', { seconds: params.seconds, pastEnd, firstLine: params.spoken?.[0]?.start ?? null, lastWord: params.spoken?.at(-1)?.end ?? null, words: params.spoken?.length ?? 0 })
     } catch (error) {
       // A call that failed may still have been billed: its cost is unknown, never zero.
       params.costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })

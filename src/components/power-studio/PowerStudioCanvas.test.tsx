@@ -166,6 +166,8 @@ vi.mock('@xyflow/react', () => ({
   useNodes: () => mockFlowNodes,
   // Measuring never finishes in jsdom, so the overlap tidy-up stays out of the way.
   useNodesInitialized: () => false,
+  useViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+  ViewportPortal: ({ children }: { children?: unknown }) => <div>{children as never}</div>,
   useReactFlow: () => ({
     screenToFlowPosition: (point: { x: number; y: number }) => point,
   }),
@@ -255,8 +257,8 @@ describe('power studio catalog', () => {
       'uploadVideo',
       'videoGen',
     ])
-    // Six image models plus the Scale chart (ENG-1191).
-    expect(catalogByCategory('image')).toHaveLength(7)
+    // Six image models plus the Scale chart (ENG-1191) and the Character lock (ENG-1190).
+    expect(catalogByCategory('image')).toHaveLength(8)
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2.5-flare')).toBe(true)
     // ENG-1138 — GPT Image 2 is retired and is not offered as a new box.
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(false)
@@ -699,6 +701,61 @@ describe('Power Studio canvas', () => {
     fireEvent.click(tile!)
     const ids = [...container.querySelectorAll('[data-node-id]')].map(node => node.getAttribute('data-node-id'))
     expect(ids.filter(id => id?.startsWith('imageGen-'))).toHaveLength(2)
+  })
+
+  it('adds a Character lock with a Cyber casting block already wired to it, and shows its form (ENG-1190)', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
+    const tile = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Character lock'))
+    expect(tile).toBeTruthy()
+    fireEvent.click(tile!)
+    const ids = [...container.querySelectorAll('[data-node-id]')].map(node => node.getAttribute('data-node-id'))
+    expect(ids.filter(id => id?.startsWith('imageGen-'))).toHaveLength(2)
+    expect(ids.filter(id => id?.startsWith('videoGen-'))).toHaveLength(2)
+    const lockId = ids.find(id => id?.startsWith('imageGen-') && id !== 'imageGen-1')!
+    const castingId = ids.find(id => id?.startsWith('videoGen-') && id !== 'videoGen-1')!
+    const castingTitles = [...container.querySelectorAll(`[data-node-id="${castingId}"] input`)].map(input => (input as HTMLInputElement).value)
+    expect(castingTitles).toContain('Cyber casting')
+    expect(container.querySelector(`[data-edge-id="e-${lockId}-${castingId}-ref-1"]`)).toBeTruthy()
+    expect(container.querySelector(`[data-node-id="${lockId}"]`)?.getAttribute('data-selected')).toBe('true')
+    // ENG-1190 — until step 1 is answered, the block opens its questions instead of running,
+    // and the panel hides its own Run button while the questions are open.
+    const lockBlock = container.querySelector(`[data-node-id="${lockId}"]`)!
+    expect(within(lockBlock as HTMLElement).getByRole('button', { name: 'Answer the questions first' })).toBeTruthy()
+    expect(within(lockBlock as HTMLElement).queryByRole('button', { name: /Run Model/ })).toBeNull()
+    const panel = () => screen.getByLabelText('Node inspector')
+    expect(within(panel()).queryByRole('button', { name: /Run Model/ })).toBeNull()
+
+    // The questions, one step at a time: kind, style, which animal, anything else.
+    const form = () => screen.getByLabelText('Character lock settings')
+    expect(within(form()).getByText('Step 1 of 4')).toBeTruthy()
+    fireEvent.click(within(form()).getByRole('button', { name: /Animal/ }))
+    expect(within(lockBlock as HTMLElement).getByRole('button', { name: /Run Model/ })).toBeTruthy()
+    expect(within(form()).getByText('What style?')).toBeTruthy()
+    fireEvent.click(within(form()).getByRole('button', { name: /3D animated/ }))
+    expect(within(form()).getByText('Which animal?')).toBeTruthy()
+    const next = within(form()).getByRole('button', { name: 'Next' }) as HTMLButtonElement
+    expect(next.disabled).toBe(true)
+    fireEvent.click(within(form()).getByRole('button', { name: /Fox/ }))
+    expect(next.disabled).toBe(false)
+    fireEvent.click(next)
+    fireEvent.change(within(form()).getByLabelText('Anything else'), { target: { value: 'orange fur, blue scarf' } })
+    expect(within(form()).getByRole('button', { name: /Make sheet · \$0\.54/ })).toBeTruthy()
+    fireEvent.click(within(form()).getByRole('button', { name: 'Back' }))
+    expect(within(form()).getByText('Which animal?')).toBeTruthy()
+
+    // "Describe it yourself": kind, style, then one box. Make sheet waits for some words.
+    fireEvent.click(within(form()).getByRole('button', { name: 'Back' }))
+    fireEvent.click(within(form()).getByRole('button', { name: 'Back' }))
+    fireEvent.click(within(form()).getByRole('button', { name: /Describe it yourself/ }))
+    expect(within(form()).getByText('Step 2 of 3')).toBeTruthy()
+    fireEvent.click(within(form()).getByRole('button', { name: /Cartoon/ }))
+    expect(within(form()).getByText('Step 3 of 3')).toBeTruthy()
+    const make = within(form()).getByRole('button', { name: /Make sheet/ }) as HTMLButtonElement
+    expect(make.disabled).toBe(true)
+    fireEvent.change(within(form()).getByLabelText('Describe your character'), { target: { value: 'A robot chef with a red apron' } })
+    expect(make.disabled).toBe(false)
+    expect(within(form()).getByText('29 / 300')).toBeTruthy()
   })
 
   it('keeps prompt text and media wells inside their blocks', async () => {

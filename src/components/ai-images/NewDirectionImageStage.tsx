@@ -3,15 +3,19 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Tabs } from '@/components/ui/tabs'
-import { StudioIntro } from '@/components/creation/studio-intro'
+import { STARTER_COVER_RATIO, StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { TemplateCard } from '@/components/creation/template-card'
-import { CreationCard } from '@/components/creation/creation-card'
+import { CreationCard, LiveRegion, useAnnouncer } from '@/components/creation/creation-card'
+import { useGenerationFinish } from '@/components/creation/generating-tile'
+import { estimateGenerationSeconds } from '@/lib/studio/generation-estimate'
+import { imageDownloadName, useBlobDownload } from '@/components/creation/use-blob-download'
+import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { TemplatePreviewDialog } from '@/components/creation/template-preview-dialog'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
 import { a47Button } from '@/components/creation/button-types'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
-import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
+import { imageModelDisplay, type AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { inspirationCatalog, type ImageInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 
 const STARTER_TEMPLATES = inspirationCatalog.filter(
@@ -22,9 +26,12 @@ const LIBRARY_TEMPLATES = inspirationCatalog.filter(
   (item): item is ImageInspirationItem => item.type === 'image',
 ).slice(0, 8)
 
+const isGenerating = (image: AiImageGeneration) => image.status === 'pending' || image.status === 'processing'
+const isReady = (image: AiImageGeneration) => image.status === 'completed'
+
 function cardState(image: AiImageGeneration, selectedId: string | null): 'default' | 'selected' | 'generating' | 'failed' {
   if (image.status === 'failed') return 'failed'
-  if (image.status === 'pending' || image.status === 'processing') return 'generating'
+  if (isGenerating(image)) return 'generating'
   if (image.id === selectedId) return 'selected'
   return 'default'
 }
@@ -46,7 +53,6 @@ export function NewDirectionImageStage({
   onOpen,
   onRetry,
   onUseTemplate,
-  onRecreate,
   paused = false,
 }: {
   images: AiImageGeneration[]
@@ -58,10 +64,10 @@ export function NewDirectionImageStage({
   onOpen: (image: AiImageGeneration) => void
   onRetry: (image: AiImageGeneration) => void
   onUseTemplate: (prompt: string) => void
-  onRecreate?: (image: AiImageGeneration) => void
   paused?: boolean
 }) {
   const [tab, setTab] = useState<StageTab>('creations')
+  const { download, busyKeys } = useBlobDownload()
   const [preview, setPreview] = useState<ImageInspirationItem | null>(null)
   const applyTemplate = (item: ImageInspirationItem) => {
     onUseTemplate(item.prompt)
@@ -69,7 +75,16 @@ export function NewDirectionImageStage({
     setTab('creations')
   }
   const creations = images
-  const count = images.filter((image) => image.status === 'completed' || image.status === 'pending' || image.status === 'processing').length
+  const count = images.filter((image) => isReady(image) || isGenerating(image)).length
+  const { message, announce } = useAnnouncer()
+  const isFinishing = useGenerationFinish(images, isGenerating, isReady, cardTitle, announce)
+  // One submit adds its placeholders with one created_at: "1 of 4 · about 20 s".
+  const batches = new Map<string, string[]>()
+  for (const image of images) if (isGenerating(image)) batches.set(image.created_at, [...(batches.get(image.created_at) ?? []), image.id])
+  const batchLead = (image: AiImageGeneration) => {
+    const batch = batches.get(image.created_at) ?? []
+    return batch.length > 1 ? `${batch.indexOf(image.id) + 1} of ${batch.length}` : undefined
+  }
 
   return (
     <Tabs value={tab} onValueChange={(value) => setTab(value as StageTab)} className="flex min-h-0 flex-1 flex-col">
@@ -84,14 +99,17 @@ export function NewDirectionImageStage({
       />
       <StagePanel value="creations">
         {creations.length === 0 ? (
-          <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-10 py-6">
-            <StudioIntro
-              as="h1"
-              title="Image Studio"
-              subtitle="Start with an idea, or make one your own."
-              illustrationSrc="/studio/image-studio-illustration.png"
-            />
-            <TemplateMasonry label="Starter templates" ratios={STARTER_TEMPLATES.map(item => item.width / item.height)} className="w-full">
+          <StudioEmptyState
+            studio="image"
+            title="Image Studio"
+            subtitle="Start with an idea, or make one your own."
+            action={
+              <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setTab('templates')}>
+                Browse all templates
+              </Button>
+            }
+          >
+            <StarterRow label="Starter templates">
               {STARTER_TEMPLATES.map((item) => (
                 <TemplateCard
                   key={item.id}
@@ -100,33 +118,58 @@ export function NewDirectionImageStage({
                   detail={item.prompt}
                   coverSrc={item.previewSrc}
                   templateId={item.id}
-                  aspectRatio={item.width / item.height}
+                  aspectRatio={STARTER_COVER_RATIO}
                   paused={paused || Boolean(preview)}
                   onOpen={() => setPreview(item)}
                   onRecreate={() => applyTemplate(item)}
                 />
               ))}
-            </TemplateMasonry>
-            <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setTab('templates')}>
-              Browse all templates
-            </Button>
-          </div>
+            </StarterRow>
+          </StudioEmptyState>
+        ) : view === 'list' ? (
+          // ENG-1311: compact rows, no thumbnails. Failed images stay out of the list, as in Video Studio.
+          <StageList label="Creations">
+            {creations.filter((image) => image.status !== 'failed').map((image) => (
+              <CreationRow
+                key={image.id}
+                id={`image:${image.id}`}
+                kind="image"
+                title={cardTitle(image)}
+                detail={[imageModelDisplay(image.model)?.label, image.size].filter(Boolean).join(' · ') || 'Image'}
+                createdAt={image.created_at}
+                selected={image.id === selectedId}
+                onOpen={() => onOpen(image)}
+                generating={isGenerating(image) || isFinishing(image.id) ? { startedAt: image.created_at, estimateSeconds: estimateGenerationSeconds({ kind: 'image', model: image.model }) } : undefined}
+                finishing={isFinishing(image.id)}
+                download={image.status === 'completed' && image.image_url ? {
+                  busy: busyKeys.has(image.id),
+                  onDownload: () => void download(image.id, image.image_url!, imageDownloadName(image.id, image.image_url!)),
+                } : undefined}
+              />
+            ))}
+          </StageList>
         ) : (
-          <StageGrid label="Creations" compact={view === 'grid'} className={view === 'list' ? 'grid-cols-1' : undefined}>
+          <StageGrid label="Creations" compact>
             {creations.map((image) => (
               <CreationCard
                 key={image.id}
                 id={`image:${image.id}`}
-                state={cardState(image, selectedId)}
+                state={isFinishing(image.id) ? 'generating' : cardState(image, selectedId)}
                 title={cardTitle(image)}
                 meta={[image.model, image.size].filter(Boolean).join(' · ') || 'Image'}
-                src={image.image_url}
-                progress={image.status === 'processing' || image.status === 'pending' ? 0.35 : null}
+                src={image.thumbnail_url ?? image.image_url}
+                fallbackSrc={image.image_url}
+                startedAt={image.created_at}
+                estimateSeconds={estimateGenerationSeconds({ kind: 'image', model: image.model })}
+                finishing={isFinishing(image.id)}
+                lead={batchLead(image)}
                 onOpen={() => onOpen(image)}
                 onRetry={() => onRetry(image)}
-                onRecreate={onRecreate ? () => onRecreate(image) : undefined}
+                download={image.status === 'completed' && image.image_url ? {
+                  busy: busyKeys.has(image.id),
+                  onDownload: () => void download(image.id, image.image_url!, imageDownloadName(image.id, image.image_url!)),
+                } : undefined}
                 paused={paused || Boolean(preview)}
-                variant={view}
               />
             ))}
           </StageGrid>
@@ -167,6 +210,7 @@ export function NewDirectionImageStage({
           onUse={() => applyTemplate(preview)}
         />
       )}
+      <LiveRegion message={message} />
     </Tabs>
   )
 }

@@ -99,7 +99,7 @@ afterEach(() => {
 })
 
 describe('New Direction Library video tiles', () => {
-  it.each(['grid', 'list'] as const)('gives eight off-screen videos no file address in %s view', (view) => {
+  it.each(['grid'] as const)('gives eight off-screen videos no file address in %s view', (view) => {
     installObserver()
     const { container } = renderLibrary(Array.from({ length: 8 }, (_, index) => video(index + 1)), view)
 
@@ -109,43 +109,51 @@ describe('New Direction Library video tiles', () => {
     for (const tile of tiles) expect(tile).toHaveAttribute('preload', 'none')
   })
 
-  it.each(['list'] as const)('loads metadata for the two tiles marked on screen in %s view', (view) => {
-    const observers = installObserver()
-    const { container } = renderLibrary(Array.from({ length: 8 }, (_, index) => video(index + 1)), view)
+  it('loads no video, image or poster in list view (ENG-1311: compact rows)', () => {
+    installObserver()
+    const { container } = renderLibrary([...Array.from({ length: 8 }, (_, index) => video(index + 1, `https://media.example/poster-${index}.jpg`)), image], 'list')
 
-    expect(observers).toHaveLength(8)
-    act(() => {
-      observers[0].callback([{ isIntersecting: true, target: observers[0].element! }])
-      observers[1].callback([{ isIntersecting: true, target: observers[1].element! }])
-    })
-
-    const loaded = container.querySelectorAll('video[src]')
-    expect(loaded).toHaveLength(2)
-    expect(loaded[0]).toHaveAttribute('src', 'https://media.example/clip-1.mp4')
-    expect(loaded[1]).toHaveAttribute('src', 'https://media.example/clip-2.mp4')
-    for (const tile of loaded) expect(tile).toHaveAttribute('preload', 'metadata')
-    expect(container.querySelectorAll('video:not([src])')).toHaveLength(6)
+    expect(container.querySelector('video, img')).toBeNull()
+    expect(screen.getAllByRole('button', { name: /^Open (video|image): / })).toHaveLength(9)
   })
 
-  it.each(['list'] as const)('drops the file address once the first frame is painted in %s view', (view) => {
+  it('uses a saved first frame and otherwise paints the clip frame on screen', () => {
     const observers = installObserver()
-    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({ drawImage() {} }) as unknown as CanvasRenderingContext2D)
-    const toDataURL = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,frame')
-    const { container } = renderLibrary([video(1)], view)
-    act(() => {
-      observers[0].callback([{ isIntersecting: true, target: observers[0].element! }])
-    })
-    const tile = container.querySelector('video')
-    expect(tile).toHaveAttribute('src', 'https://media.example/clip-1.mp4')
-    Object.defineProperty(tile, 'videoWidth', { configurable: true, value: 16 })
-    Object.defineProperty(tile, 'videoHeight', { configurable: true, value: 9 })
-    act(() => {
-      tile?.dispatchEvent(new Event('loadeddata'))
-    })
-    expect(container.querySelector('video')).toBeNull()
-    expect(container.querySelector('img[src="data:image/jpeg;base64,frame"]')).toBeTruthy()
-    getContext.mockRestore()
-    toDataURL.mockRestore()
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const framed = { ...video(1), videoOptions: { firstFrameUrl: 'https://media.example/beach.jpg' } }
+    const { container, rerender } = renderLibrary([framed], 'grid')
+    expect(container.querySelector('img[src="https://media.example/beach.jpg"]')).toBeInTheDocument()
+    expect(container.querySelectorAll('video[src]')).toHaveLength(0)
+
+    rerender(
+      <NewDirectionLibraryView
+        filters={filters}
+        onFiltersChange={vi.fn()}
+        view="grid"
+        onViewChange={vi.fn()}
+        state="ready"
+        error={null}
+        loadMoreError={null}
+        loadingMore={false}
+        items={[video(2)]}
+        hasMore={false}
+        filtered={false}
+        onRetry={vi.fn()}
+        onLoadMore={vi.fn()}
+        onClearFilters={vi.fn()}
+        onStartCreating={vi.fn()}
+        onFavorite={vi.fn()}
+        onOpen={vi.fn()}
+        dialog={null}
+      />,
+    )
+    const tile = container.querySelector('video')!
+    expect(tile).not.toHaveAttribute('src')
+    expect(container.querySelector('[data-cover="placeholder"]')).toHaveClass('bg-muted')
+    act(() => observers.at(-1)?.callback([{ isIntersecting: true, intersectionRatio: 1, target: tile } as never]))
+    expect(tile).toHaveAttribute('src', 'https://media.example/clip-2.mp4#t=0.1')
+    expect(tile).toHaveAttribute('preload', 'metadata')
   })
 
   it('shows a poster while the video address stays empty', () => {

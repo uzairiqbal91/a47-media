@@ -56,6 +56,8 @@ function ImageListDetails({ image, onOpen }: { image: AiImageGeneration; onOpen?
 
 export function ImageCard({ image, onClick, onDelete, onRetry, presentation, view = 'grid' }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null)
+  const previewSrc = image.thumbnail_url && image.thumbnail_url !== failedThumbnail ? image.thumbnail_url : image.image_url
   const [now, setNow] = useState(() => new Date(image.created_at).getTime())
   const frameTestId = presentation === 'library' ? 'library-image-frame' : undefined
   const isList = view === 'list'
@@ -136,7 +138,8 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation, vie
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={image.image_url}
+            src={previewSrc!}
+            onError={() => setFailedThumbnail(image.thumbnail_url ?? null)}
             alt={image.prompt.slice(0, 80)}
             loading="lazy"
             className="block h-full w-full object-cover"

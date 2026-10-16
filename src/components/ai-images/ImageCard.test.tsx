@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -29,6 +29,14 @@ afterEach(() => {
 })
 
 describe('ImageCard processing state', () => {
+  it('renders a stored preview and falls back to the original when the preview cannot load', () => {
+    const { container } = render(<ImageCard image={{ ...completedImage, thumbnail_url: 'https://media.example/thumb.webp' }} onClick={() => undefined} />)
+    const image = container.querySelector('img')!
+    expect(image).toHaveAttribute('src', 'https://media.example/thumb.webp')
+    fireEvent.error(image)
+    expect(image).toHaveAttribute('src', completedImage.image_url)
+  })
+
   it('hydrates without changing the initial elapsed generation time', async () => {
     const serverTime = new Date('2026-08-30T10:00:12.000Z')
     const clientTime = new Date('2026-08-30T10:00:23.000Z')

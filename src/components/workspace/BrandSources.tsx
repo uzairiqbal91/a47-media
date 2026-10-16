@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
-import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon, ChevronRight, Check, LayoutGrid, Link2 } from 'lucide-react'
+import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ChevronRight, Check, LayoutGrid, Link2 } from 'lucide-react'
 import { ReferenceSetCard, type ReferenceSetTile } from './ReferenceSetCard'
 import type { ReferenceSet, ReferenceSetItemRole } from '@/lib/brand/reference-sets'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
@@ -16,9 +16,9 @@ import {
   type TextFreeSlideProfileLike,
 } from '@/lib/content/carousel-style-text-free-slides'
 import { BrandFonts } from './BrandFonts'
-import { BrandColors } from './BrandColors'
-import { LogoPlacementControl } from './LogoPlacementControl'
-import { EndCardControl } from './EndCardControl'
+import { BrandTile, TileAction } from './brand/BrandTile'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 
 /**
  * Brand Sources — the operator-facing trigger for brand-image ingestion.
@@ -143,6 +143,7 @@ const SOURCES = [
 ]
 
 const STALE_RUN_AFTER_MS = 6 * 60 * 1000
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i
 
 /** "Upload 22 Sep" in the person's own day — the server would name it after UTC (ENG-786). */
 function localUploadSetName(now: Date = new Date()): string {
@@ -242,7 +243,28 @@ function nothingToRemove(kind: string, counts: { removed: number; kept: number }
   return kind === 'uploads' || counts.kept === 0
 }
 
-export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
+/**
+ * ENG-1332 — which part of Brand Setup this mounts. `identity`: the logo, fonts, colours and the
+ * look in words (Identity screen). `styles`: the sources, pictures and carousel styles (Styles
+ * screen). One component, so both parts keep sharing one read of the brand kit.
+ */
+export type BrandSourcesView = 'identity' | 'styles'
+
+export function BrandSources({
+  workspaceId,
+  canEdit = true,
+  view = 'styles',
+  colorOverrides = null,
+  stylesHref,
+}: {
+  workspaceId: string
+  canEdit?: boolean
+  view?: BrandSourcesView
+  /** Colours set by hand before ENG-1332. They still apply; the Colours tile says so. */
+  colorOverrides?: BrandColorOverrides | null
+  /** Where sources are managed, for the Identity view's link. */
+  stylesHref?: string
+}) {
   const [sourceType, setSourceType] = useState<'instagram' | 'instagram_post' | 'website'>('instagram')
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
@@ -267,14 +289,22 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
   const [busySetIds, setBusySetIds] = useState<Set<string>>(new Set())
   /** "Make a set from selected": tick loose pictures, then one click makes the set. */
   const [selectMode, setSelectMode] = useState(false)
+  // ENG-1332 — the reference library panel, and the carousel style opened from the gallery.
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [openSetId, setOpenSetId] = useState<string | null>(null)
+  // A link ending in #sources (Identity's "Sources ›") opens the library straight away.
+  useEffect(() => {
+    if (view === 'styles' && canEdit && typeof window !== 'undefined' && window.location.hash === '#sources') setLibraryOpen(true)
+  }, [view, canEdit])
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [makingSet, setMakingSet] = useState(false)
   /** ENG-772 — the server holds more pictures than one response carries; said under the header. */
   const [truncated, setTruncated] = useState(false)
+  // ENG-1332 — the first read takes a second or two; until it lands, tiles say so rather than "none".
+  const [loaded, setLoaded] = useState(false)
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
   const [selectingStyleKey, setSelectingStyleKey] = useState<string | null>(null)
-  const [hoveredStyleKey, setHoveredStyleKey] = useState<string | null>(null)
   const [styleAnalysisState, setStyleAnalysisState] = useState<{
     status: 'analysing' | 'ready' | 'failed'
     message: string
@@ -322,6 +352,8 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
       }
     } catch {
       /* transient — the poll will try again */
+    } finally {
+      setLoaded(true)
     }
   }, [workspaceId])
 
@@ -888,22 +920,6 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
     }
   }
 
-  async function selectCarouselStyle(carousel: CarouselGroup) {
-    const ids = carouselStyleReferenceIds(carousel.slides)
-    const complete = carousel.slides.length === carousel.slideCount && ids.length === carousel.slideCount
-    await saveStyleReference({
-      key: `${carousel.ingestRunId}:${carousel.postKey}`,
-      ids,
-      slideCount: carousel.slideCount,
-      complete,
-      kind: complete ? 'complete_carousel' : 'partial_carousel',
-      successMessage: (storedSlideCount, storedComplete) =>
-        storedComplete === false
-          ? `Partial style selected — ${ids.length} of ${storedSlideCount} slides are available, so future ${storedSlideCount}-slide carousels will be brand-adapted`
-          : `Style selected — exact-reference carousels will use ${storedSlideCount} slides`,
-    })
-  }
-
   async function selectSetStyle(set: ReferenceSet) {
     const live = set.items.filter((item) => item.enabled && isUsableAsset(item.assetId)).map((item) => item.assetId)
     await saveStyleReference({
@@ -924,60 +940,6 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
           + (missing.length > 0 ? `. No ${missing.join(' or ')} — a brand-safe fallback will be used` : '')
       },
     })
-  }
-
-  async function selectSingleImageStyle(asset: Asset) {
-    await saveStyleReference({
-      key: `single:${asset.id}`,
-      ids: [asset.id],
-      slideCount: 1,
-      complete: true,
-      kind: 'single_image_seed',
-      successMessage: () =>
-        'Single-image style selected — carousels will match one slide and derive the rest',
-    })
-  }
-
-  async function saveAssignedStyleRoles(
-    assignments: NonNullable<VisualIdentity['style_reference_assignments']>,
-    key: string,
-  ) {
-    const order = { cover: 0, content: 1, closing: 2 } as const
-    // ENG-705 — a picture switched off for AI cannot hold a role. A stored assignment can still
-    // name one (a kit written before the rule, or a scorer flag the screen has not refetched), and
-    // the server refuses such a body; leaving it out here means a role change never fails on it.
-    const ordered = [...assignments]
-      .filter((assignment) => isUsableAsset(assignment.asset_id))
-      .sort((left, right) => order[left.slide_class] - order[right.slide_class])
-    const leftOut = assignments.filter((assignment) => !isUsableAsset(assignment.asset_id))
-    const leftOutNote = leftOut.length > 0
-      ? ` — the ${leftOut.map((assignment) => ROLE_LABEL[assignment.slide_class]).join(' and ')} role on a switched-off picture was removed`
-      : ''
-    await saveStyleReference({
-      key,
-      ids: ordered.map((assignment) => assignment.asset_id),
-      slideCount: 3,
-      complete: ordered.length === 3,
-      kind: 'multi_seed_set',
-      assignments: ordered,
-      successMessage: () =>
-        (ordered.length === 3
-          ? 'Cover, content, and ending styles are ready'
-          : `${ordered.length} style role${ordered.length === 1 ? '' : 's'} selected — missing roles will use brand-safe fallbacks`) + leftOutNote,
-    })
-  }
-
-  async function assignStyleRole(
-    asset: Asset,
-    slideClass: 'cover' | 'content' | 'closing',
-  ) {
-    const current = identity?.style_reference_assignments ?? []
-    const next = current.filter(
-      (assignment) =>
-        assignment.asset_id !== asset.id && assignment.slide_class !== slideClass,
-    )
-    next.push({ asset_id: asset.id, slide_class: slideClass })
-    await saveAssignedStyleRoles(next, `role:${slideClass}:${asset.id}`)
   }
 
   // U6/R16: delete behind an inline confirm. Past posts are untouched — they hold their own
@@ -1129,8 +1091,6 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
     return selected.length === ids.length && selected.every((id, index) => id === ids[index])
   }
 
-  const assignedStyleRoles = identity?.style_reference_assignments ?? []
-  const ROLE_LABEL = { cover: 'Cover', content: 'Content', closing: 'Ending' } as const
   /** ENG-705 — the eye of every picture the screen knows, by id; rebuilt only when the lists change. */
   const usableById = useMemo(() => {
     const map = new Map<string, boolean>()
@@ -1140,8 +1100,6 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
   }, [assets, carousels])
   /** Is this picture on for AI as the screen currently knows it? Unknown pictures count as on. */
   const isUsableAsset = (assetId: string) => usableById.get(assetId) ?? true
-  const assignedRoleForAsset = (assetId: string) =>
-    assignedStyleRoles.find((assignment) => assignment.asset_id === assetId)?.slide_class
 
   function renderAssetTile(asset: Asset) {
     const href = asset.source?.postUrl ?? asset.sourceUrl ?? asset.url
@@ -1507,33 +1465,9 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
                 <div className="flex items-center gap-2">
                   {canEdit && (
                     <>
-                  <Button
-                    type="button"
-                    variant={isSelectedStyle(ids) ? 'secondary' : 'outline'}
-                    size="sm"
-                    disabled={selectingStyleKey !== null || ids.length === 0}
-                    onClick={() => selectCarouselStyle(carousel)}
-                    onMouseEnter={() => setHoveredStyleKey(`${carousel.ingestRunId}:${carousel.postKey}`)}
-                    onMouseLeave={() => setHoveredStyleKey(null)}
-                    onFocus={() => setHoveredStyleKey(`${carousel.ingestRunId}:${carousel.postKey}`)}
-                    onBlur={() => setHoveredStyleKey(null)}
-                    className="h-7 px-2 text-xs"
-                  >
-                    {selectingStyleKey === `${carousel.ingestRunId}:${carousel.postKey}` && (
-                      <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                    )}
-                    {selectingStyleKey === `${carousel.ingestRunId}:${carousel.postKey}`
-                      ? 'Analysing…'
-                      : ids.length === 0
-                      ? 'All slides off for AI'
-                      : isSelectedStyle(ids)
-                      ? hoveredStyleKey === `${carousel.ingestRunId}:${carousel.postKey}`
-                        ? 'Rescan'
-                        : 'Selected style'
-                      : 'Use this style'}
-                  </Button>
-                  {/* ENG-786 — the same controls as an uploaded set: the first edit turns this
-                      read-time group into a set (ENG-785 step 5); selecting it as is keeps today's path. */}
+                  {/* ENG-786 — the first edit turns this read-time group into a set (ENG-785 step 5).
+                      ENG-1332 — it is also the only way an Instagram carousel becomes a style: the
+                      set lands in the Carousel styles gallery, where styles are picked. */}
                   <Button
                     type="button"
                     variant="ghost"
@@ -1541,10 +1475,10 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
                     disabled={busySetIds.has(`${carousel.ingestRunId}:${carousel.postKey}`)}
                     onClick={() => void materialiseCarousel(carousel)}
                     className="h-7 px-2 text-xs"
-                    title="Rename it, reorder the slides, pick a Cover and Ending, switch slides off"
+                    title="Save it to Carousel styles, where you can rename it, reorder the slides, pick a Cover and Ending, and use it"
                   >
                     {busySetIds.has(`${carousel.ingestRunId}:${carousel.postKey}`) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-                    Edit as a set
+                    Save as a style
                   </Button>
                     </>
                   )}
@@ -1572,94 +1506,9 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
           ) })}
           {groupSingles.length > 0 && (
             <div className="space-y-2 rounded-md border border-border p-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="font-sans text-xs font-medium text-foreground">
-                    Single-image styles and references
-                  </p>
-                  <p className="font-sans text-[11px] text-muted-foreground">
-                    Assign up to one Cover, Content, and Ending reference. Missing roles use brand-safe fallback layouts.
-                  </p>
-                </div>
-                {canEdit && assignedStyleRoles.some((assignment) => isUsableAsset(assignment.asset_id)) && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={selectingStyleKey !== null}
-                    onClick={() => saveAssignedStyleRoles(assignedStyleRoles, 'role:rescan')}
-                    className="h-7 shrink-0 px-2 text-xs"
-                  >
-                    {selectingStyleKey === 'role:rescan' && (
-                      <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                    )}
-                    Rescan styles
-                  </Button>
-                )}
-              </div>
+              <p className="font-sans text-xs font-medium text-foreground">Single pictures</p>
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-                {groupSingles.map((asset) => (
-                  <div key={asset.id} className="space-y-1.5">
-                    {renderAssetTile(asset)}
-                    {asset.kind === 'image' && !asset.usable ? (
-                      // ENG-705 — switched off for AI means it cannot be a style, so the controls
-                      // are gone rather than greyed: the hint says what to do instead.
-                      <p
-                        className="text-center font-sans text-[10px] leading-tight text-muted-foreground"
-                        data-testid={`style-controls-off-${asset.id}`}
-                      >
-                        Switched off for AI — turn it on to use it as a style
-                      </p>
-                    ) : asset.kind === 'image' && canEdit ? (
-                      <div className="space-y-1">
-                        <select
-                          aria-label={`Style role for ${asset.id}`}
-                          value={assignedRoleForAsset(asset.id) ?? ''}
-                          disabled={selectingStyleKey !== null}
-                          onChange={(event) => {
-                            const value = event.target.value
-                            if (value === 'cover' || value === 'content' || value === 'closing') {
-                              void assignStyleRole(asset, value)
-                            }
-                          }}
-                          className="h-7 w-full rounded-md border border-input bg-background px-1.5 font-sans text-[11px] text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <option value="">Assign role…</option>
-                          <option value="cover">Cover</option>
-                          <option value="content">Content</option>
-                          <option value="closing">Ending</option>
-                        </select>
-                        <Button
-                          type="button"
-                          variant={isSelectedStyle([asset.id]) ? 'secondary' : 'ghost'}
-                          size="sm"
-                          disabled={selectingStyleKey !== null}
-                          onClick={() => selectSingleImageStyle(asset)}
-                          onMouseEnter={() => setHoveredStyleKey(`single:${asset.id}`)}
-                          onMouseLeave={() => setHoveredStyleKey(null)}
-                          onFocus={() => setHoveredStyleKey(`single:${asset.id}`)}
-                          onBlur={() => setHoveredStyleKey(null)}
-                          className="h-6 w-full px-1 text-[10px]"
-                        >
-                          {selectingStyleKey === `single:${asset.id}` && (
-                            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                          )}
-                          {selectingStyleKey === `single:${asset.id}`
-                            ? 'Analysing…'
-                            : isSelectedStyle([asset.id])
-                              ? hoveredStyleKey === `single:${asset.id}`
-                                ? 'Rescan'
-                                : 'Selected style'
-                              : 'Use as style'}
-                        </Button>
-                      </div>
-                    ) : (
-                      <p className="text-center font-sans text-[10px] text-muted-foreground">
-                        Reference only
-                      </p>
-                    )}
-                  </div>
-                ))}
+                {groupSingles.map(renderAssetTile)}
               </div>
             </div>
           )}
@@ -1670,12 +1519,256 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
 
   const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
 
+  if (view === 'identity' && !loaded) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-border bg-card p-4 font-sans text-sm text-muted-foreground" role="status">
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the logo, fonts and colours…
+      </div>
+    )
+  }
+
+  if (view === 'identity') {
+    const pictureColours = (identity?.palette ?? []).filter((c) => HEX_COLOUR.test(c)).slice(0, 8)
+    const siteColours = (identity?.website_signal?.colors ?? []).filter((c) => HEX_COLOUR.test(c) && !pictureColours.some((p) => p.toLowerCase() === c.toLowerCase())).slice(0, 6)
+    const handSet = Object.values(colorOverrides ?? {}).filter((v) => typeof v === 'string' && v.length > 0).length
+    const words = identity
+      ? ([
+          ['Mood', identity.mood],
+          ['Photography', identity.photography_style],
+          ['Composition', identity.composition],
+          ['Subjects', identity.subjects?.slice(0, 8).join(', ')],
+        ] as const).filter(([, value]) => Boolean(value))
+      : []
+    return (
+      <div className="grid gap-4 lg:grid-cols-2" data-testid="identity-tiles">
+        <BrandTile
+          title="Logo"
+          testId="logo-tile"
+          note={primaryLogo ? (primaryLogo.uploaded ? 'Uploaded by your team.' : 'Read from their sources.') : 'No logo yet.'}
+          action={canEdit ? (
+            <TileAction disabled={uploadingLogo} onClick={() => logoInputRef.current?.click()}>
+              {uploadingLogo ? 'Uploading…' : primaryLogo ? 'Replace' : 'Upload'}
+            </TileAction>
+          ) : undefined}
+        >
+          <div className="grid h-28 place-items-center overflow-hidden rounded-md border border-dashed border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-3">
+            {primaryLogo ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={primaryLogo.url} alt="Logo" className="h-full w-full object-contain" />
+            ) : (
+              <span className="font-sans text-xs text-muted-foreground">Transparent PNG or WebP works best.</span>
+            )}
+          </div>
+          <input
+            ref={logoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            hidden
+            onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
+          />
+        </BrandTile>
+
+        <BrandFonts workspaceId={workspaceId} canEdit={canEdit} learned={identity?.typography || null} />
+
+        <BrandTile
+          title="Colours"
+          className="lg:col-span-2"
+          testId="colours-tile"
+          note={pictureColours.length + siteColours.length > 0
+            ? `Learned from ${[pictureColours.length ? 'their pictures' : '', siteColours.length ? 'their website' : ''].filter(Boolean).join(' and ')}.`
+            : 'Nothing learned yet. Add a source and the colours are read from it.'}
+        >
+          {pictureColours.length + siteColours.length > 0 && (
+            <div className="flex flex-wrap gap-3">
+              {[...pictureColours.map((c) => ({ c, from: 'pictures' })), ...siteColours.map((c) => ({ c, from: 'website' }))].map(({ c, from }) => (
+                <div key={`${from}:${c}`} className="flex w-16 flex-col gap-1">
+                  <span className="h-11 rounded-md border border-border" style={{ backgroundColor: c }} aria-label={`${c}, from their ${from}`} />
+                  <span className="font-mono text-[10.5px] uppercase text-muted-foreground">{c}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {handSet > 0 && (
+            <p className="font-sans text-xs text-muted-foreground">
+              {handSet} colour{handSet === 1 ? ' was' : 's were'} set by hand earlier and still {handSet === 1 ? 'applies' : 'apply'} to carousels and videos.
+            </p>
+          )}
+        </BrandTile>
+
+        <BrandTile
+          title="Their look in words"
+          className="lg:col-span-2"
+          testId="look-words-tile"
+          note="Read from their sources. The chat assistant and article pictures follow it."
+          action={stylesHref ? <a href={stylesHref} className="font-sans text-[13px] font-semibold text-primary hover:underline">Sources ›</a> : undefined}
+        >
+          {words.length > 0 ? (
+            <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+              {words.map(([label, value]) => (
+                <div key={label} className="min-w-0">
+                  <dt className="font-sans text-xs text-muted-foreground">{label}</dt>
+                  <dd className="font-sans text-[13px] text-foreground">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="font-sans text-sm text-muted-foreground">Nothing read yet. Add their Instagram or website in Styles, under Sources.</p>
+          )}
+        </BrandTile>
+      </div>
+    )
+  }
+
+  // ENG-1332 — the style in use when it is not one of the sets (an Instagram carousel or single
+  // pictures picked before the gallery): shown first, marked In use, so the gallery never hides it.
+  const looseStyleIds = identity?.style_reference_kind !== 'reference_set' ? identity?.style_reference_asset_ids ?? [] : []
+  const looseStyleCarousel = looseStyleIds.length > 0
+    ? carousels.find((group) => isSelectedStyle(carouselStyleReferenceIds(group.slides))) ?? null
+    : null
+  const openSet = openSetId ? referenceSets.find((set) => set.id === openSetId) ?? null : null
+  const setThumb = (set: ReferenceSet) => {
+    const first = set.items.find((item) => item.enabled && item.role === 'cover') ?? set.items.find((item) => item.enabled) ?? set.items[0]
+    return first ? setTilesById.get(first.assetId)?.url ?? null : null
+  }
+
   return (
-    <section className="space-y-4">
-      {/* ENG-481 round 2 — Add a source leads, always visible: everything below is read from the
-          sources, so the control that adds one is the first thing on the screen, not something
-          folded away. One row: type, reference, Add, and the upload link for images a scrape
-          cannot reach. */}
+    <>
+      <BrandTile
+        title="Carousel styles"
+        testId="carousel-styles-tile"
+        note={!loaded
+          ? 'Loading the styles…'
+          : looseStyleIds.length > 0 || referenceSets.some((set) => isSelectedSet(set)) || (canEdit && referenceSets.length > 0)
+          ? 'New carousels and graphics are made in the style marked In use.'
+          : 'No styles yet: carousels use the house layout in the brand\'s colours.'}
+        action={canEdit ? <TileAction onClick={() => setLibraryOpen(true)}>Sources &amp; pictures</TileAction> : undefined}
+      >
+        {styleAnalysisState && (
+          <div
+            role="status"
+            className={`flex items-center gap-2 rounded-md border px-3 py-2 font-sans text-xs ${
+              styleAnalysisState.status === 'failed' ? 'border-destructive/30 text-destructive' : 'border-border text-muted-foreground'
+            }`}
+          >
+            {styleAnalysisState.status === 'analysing' && <Loader2 className="h-3 w-3 animate-spin" />}
+            {styleAnalysisState.message}
+          </div>
+        )}
+        {!loaded ? (
+          <p className="flex items-center gap-2 font-sans text-sm text-muted-foreground" role="status">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the styles…
+          </p>
+        ) : (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="carousel-styles-gallery">
+          {looseStyleIds.length > 0 && (
+            <div className="flex min-w-0 flex-col gap-1.5" data-testid="style-thumb-loose">
+              <div className="relative aspect-[4/5] overflow-hidden rounded-md border border-border bg-muted outline outline-2 outline-offset-1 outline-primary">
+                {setTilesById.get(looseStyleIds[0])?.url && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={setTilesById.get(looseStyleIds[0])!.url} alt="" className="h-full w-full object-cover" />
+                )}
+                <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">In use</span>
+              </div>
+              <span className="truncate font-sans text-[13px] font-medium text-foreground">Picked pictures</span>
+              <span className="font-sans text-[11px] text-muted-foreground">
+                {looseStyleIds.length} slide{looseStyleIds.length === 1 ? '' : 's'}
+                {canEdit && looseStyleCarousel ? (
+                  <>
+                    {' · '}
+                    <button type="button" className="text-primary hover:underline disabled:opacity-50" disabled={busySetIds.has(`${looseStyleCarousel.ingestRunId}:${looseStyleCarousel.postKey}`)} onClick={() => void materialiseCarousel(looseStyleCarousel)}>
+                      Save as a style
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            </div>
+          )}
+          {/* ENG-1332 — a client sees the style in use, not every saved one or the raw pictures. */}
+          {referenceSets.filter((set) => canEdit || isSelectedSet(set)).map((set) => {
+            const thumb = setThumb(set)
+            const inUse = isSelectedSet(set)
+            const open = openSetId === set.id
+            return (
+              <button
+                key={set.id}
+                type="button"
+                onClick={() => setOpenSetId(open ? null : set.id)}
+                aria-expanded={open}
+                data-testid={`style-thumb-${set.id}`}
+                className="flex min-w-0 flex-col gap-1.5 text-left"
+              >
+                <span className={`relative block aspect-[4/5] w-full overflow-hidden rounded-md border border-border bg-muted ${inUse ? 'outline outline-2 outline-offset-1 outline-primary' : ''} ${open ? 'ring-2 ring-foreground/40' : ''}`}>
+                  {thumb && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />
+                  )}
+                  {inUse && <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-2 py-0.5 font-sans text-[10px] font-semibold text-primary-foreground">In use</span>}
+                </span>
+                <span className="truncate font-sans text-[13px] font-medium text-foreground">{set.name}</span>
+                <span className="font-sans text-[11px] text-muted-foreground">{set.items.filter((item) => item.enabled).length} slides</span>
+              </button>
+            )
+          })}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => { setLibraryOpen(true); setSelectMode(true); setSelectedIds(new Set()) }}
+              className="flex aspect-[4/5] items-center justify-center rounded-md border border-dashed border-border p-3 text-center font-sans text-xs text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+            >
+              + New style from pictures
+            </button>
+          )}
+        </div>
+        )}
+        {openSet && (
+          <div className="space-y-2 border-t border-border pt-3" data-testid="open-style">
+            <div className="flex items-center justify-between">
+              <p className="font-sans text-xs text-muted-foreground">Order is the slide order. Pick a Cover and an Ending, switch slides off, or use it.</p>
+              <TileAction onClick={() => setOpenSetId(null)}>Close</TileAction>
+            </div>
+            <ReferenceSetCard
+              key={openSet.id}
+              set={openSet}
+              tilesById={setTilesById}
+              otherSets={referenceSets.filter((other) => other.id !== openSet.id).map((other) => ({ id: other.id, name: other.name }))}
+              selected={isSelectedSet(openSet)}
+              selecting={selectingStyleKey !== null}
+              selectingThis={selectingStyleKey === `set:${openSet.id}`}
+              busy={busySetIds.has(openSet.id)}
+              note={isSelectedSet(openSet) ? textFreeNote : null}
+              onUseStyle={() => void selectSetStyle(openSet)}
+              onRename={(name) => void editSet(openSet.id, { action: 'rename', name }, () => toast.success(`Renamed to "${name}"`))}
+              onReorder={(assetIds) => void editSet(openSet.id, { action: 'reorder', asset_ids: assetIds })}
+              onSetRole={(assetId, role: ReferenceSetItemRole | null) => void editSet(openSet.id, { action: 'set_role', asset_id: assetId, role })}
+              onSetEnabled={(assetId, enabled) => void editSet(openSet.id, { action: 'set_enabled', asset_id: assetId, enabled }, (data) => {
+                const dropped = data.dropped_role as string | null | undefined
+                if (!enabled) toast.success(dropped ? `Slide off — its ${dropped === 'cover' ? 'Cover' : 'Ending'} role was removed` : 'Slide off — it is left out of the style')
+              })}
+              onRemoveItem={(assetId) => void editSet(openSet.id, { action: 'remove_item', asset_id: assetId }, () => toast.success('Slide taken out of the set — the picture stays'))}
+              onMoveItem={(assetId, toSetId) => void editSet(openSet.id, { action: 'move_item', asset_id: assetId, to_set_id: toSetId })}
+              onDelete={() => { setOpenSetId(null); void deleteSet(openSet) }}
+              canEdit={canEdit}
+            />
+          </div>
+        )}
+        {/* The chosen style's note stays in view while another style is open. */}
+        {(!openSet || !isSelectedSet(openSet)) && textFreeNote && (
+          <p role="note" className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 font-sans text-xs text-foreground">
+            {textFreeNote}
+          </p>
+        )}
+      </BrandTile>
+
+      {/* ENG-1332 — the reference library: everything about sources and raw pictures, on demand. */}
+      <Sheet open={libraryOpen} onOpenChange={(open) => { setLibraryOpen(open); if (!open) { setSelectMode(false); setSelectedIds(new Set()) } }}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-3xl">
+          <SheetHeader>
+            <SheetTitle>Sources &amp; pictures</SheetTitle>
+            <SheetDescription>
+              The pictures styles are learned from. Adding a source also updates the brand&apos;s colours and look.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="mt-5 space-y-4" data-testid="reference-library">
       {canEdit && (
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
         <Label className="w-28 shrink-0 font-sans text-sm font-semibold text-foreground">Add a source</Label>
@@ -1758,139 +1851,6 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
         </div>
       )}
 
-      {/* Typefaces, then the logo, then colours — each at the full column width. These editors
-          were built for it: five colour roles in a row and three font pickers do not fit in a
-          third of the page, and the first cut's three-column grid collapsed them into each other. */}
-      <BrandFonts workspaceId={workspaceId} canEdit={canEdit} />
-      <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <ImageIcon className="h-4 w-4 text-muted-foreground" />
-          <div>
-            <Label className="font-sans text-sm text-foreground">Primary logo</Label>
-            <p className="font-sans text-xs text-muted-foreground mt-0.5">
-              Used as the exact logo layer in carousels and editable exports. Template logos are never reused.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="grid h-20 w-28 place-items-center overflow-hidden rounded-md border border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-2">
-            {primaryLogo ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={primaryLogo.url} alt="Primary logo" className="max-h-full max-w-full object-contain" />
-            ) : (
-              <span className="font-sans text-[11px] text-muted-foreground">No logo</span>
-            )}
-          </div>
-          <input
-            ref={logoInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            hidden
-            onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
-          />
-          <div>
-            {canEdit && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={uploadingLogo}
-              onClick={() => logoInputRef.current?.click()}
-              className="text-[13px]"
-            >
-              {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
-              {primaryLogo ? 'Replace logo' : 'Upload logo'}
-            </Button>
-            )}
-            {canEdit && (
-            <p className="font-sans text-[11px] text-muted-foreground mt-1">
-              Transparent PNG or WebP recommended. Original file is preserved.
-            </p>
-            )}
-          </div>
-        </div>
-        <LogoPlacementControl workspaceId={workspaceId} hasLogo={Boolean(primaryLogo)} canEdit={canEdit} />
-        <EndCardControl workspaceId={workspaceId} canEdit={canEdit} />
-      </div>
-      <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} canEdit={canEdit} />
-
-      {/* What we learned about their look — the extracted visual identity (Stage 2b) */}
-      {identity &&
-      (identity.palette?.length || identity.mood || identity.photography_style || identity.composition) ? (
-        <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-2.5">
-          <p className="font-display text-sm font-semibold text-foreground">
-            What we learned about their look
-          </p>
-          {identity.palette && identity.palette.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Palette</span>
-              <div className="flex gap-1.5">
-                {identity.palette
-                  .filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
-                  .slice(0, 8)
-                  .map((c) => (
-                    <span
-                      key={c}
-                      className="h-5 w-5 rounded border border-black/10"
-                      style={{ backgroundColor: c }}
-                      title={c}
-                    />
-                  ))}
-              </div>
-            </div>
-          )}
-          {(
-            [
-              ['Mood', identity.mood],
-              ['Photography', identity.photography_style],
-              ['Composition', identity.composition],
-              ['Typography', identity.typography],
-            ] as const
-          ).map(([label, val]) =>
-            val ? (
-              <div key={label} className="flex gap-2">
-                <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">{label}</span>
-                <span className="font-sans text-[13px] text-foreground">{val}</span>
-              </div>
-            ) : null,
-          )}
-          {identity.subjects && identity.subjects.length > 0 && (
-            <div className="flex gap-2">
-              <span className="font-sans text-xs text-muted-foreground w-24 shrink-0">Subjects</span>
-              <span className="font-sans text-[13px] text-foreground">
-                {identity.subjects.slice(0, 8).join(', ')}
-              </span>
-            </div>
-          )}
-        </div>
-      ) : null}
-
-      {identity?.website_signal && (
-        <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-          <div>
-            <p className="font-display text-sm font-semibold text-foreground">Website signal</p>
-            <p className="font-sans text-xs text-muted-foreground">
-              Read directly from the site&apos;s HTML and stylesheets. Kept separate from image-derived colours.
-            </p>
-          </div>
-          {identity.website_signal.colors.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {identity.website_signal.colors.map((color) => (
-                <span key={color} className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-                  <span
-                    className="h-5 w-5 rounded border border-border"
-                    style={{ backgroundColor: color }}
-                    aria-label={`Website colour ${color}`}
-                  />
-                  {color}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="font-sans text-sm text-muted-foreground">No static website colours were found.</p>
-          )}
-        </div>
-      )}
-
       {/* ENG-481 round 2 — references grouped by SOURCE, one collapsed row each.
           Andre: "if you have ten different references, then it goes on ten different rows … the
           more you add, the more it becomes." Each source (a handle, a site, "Uploaded by you")
@@ -1935,69 +1895,6 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
               rest are kept, not lost.
             </p>
           )}
-          {styleAnalysisState && (
-            <div
-              role="status"
-              className={`flex items-center gap-2 rounded-md border px-3 py-2 font-sans text-xs ${
-                styleAnalysisState.status === 'failed'
-                  ? 'border-destructive/30 text-destructive'
-                  : 'border-border text-muted-foreground'
-              }`}
-            >
-              {styleAnalysisState.status === 'analysing' && <Loader2 className="h-3 w-3 animate-spin" />}
-              {styleAnalysisState.message}
-            </div>
-          )}
-          {/* ENG-706 — a reference slide with no words makes the matching output slide picture-only
-              (the writer stores "" for that slot). Said here, at the top of the references (under the
-              scan result when there is one — and on a reload, where the selected style's row sits
-              inside a collapsed group), and again on that row. The output itself is unchanged. */}
-          {textFreeNote && (
-            <p role="note" className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 font-sans text-xs text-foreground">
-              {textFreeNote}
-            </p>
-          )}
-          {/* ENG-786 — sets first: the thing a person shapes by hand sits above the raw sources. */}
-          {referenceSets.length > 0 && (
-            <details open className="group/source rounded-lg border border-border bg-card" data-testid="reference-sets">
-              <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open/source:rotate-90" aria-hidden="true" />
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-sans text-sm font-medium text-foreground">Sets</span>
-                  <span className="font-sans text-[11px] text-muted-foreground">
-                    {referenceSets.length} set{referenceSets.length === 1 ? '' : 's'} · one is the chosen style at a time; order is the slide order
-                  </span>
-                </span>
-              </summary>
-              <div className="space-y-3 border-t border-border px-4 py-3">
-                {referenceSets.map((set) => (
-                  <ReferenceSetCard
-                    key={set.id}
-                    set={set}
-                    tilesById={setTilesById}
-                    otherSets={referenceSets.filter((other) => other.id !== set.id).map((other) => ({ id: other.id, name: other.name }))}
-                    selected={isSelectedSet(set)}
-                    selecting={selectingStyleKey !== null}
-                    selectingThis={selectingStyleKey === `set:${set.id}`}
-                    busy={busySetIds.has(set.id)}
-                    note={isSelectedSet(set) ? textFreeNote : null}
-                    onUseStyle={() => void selectSetStyle(set)}
-                    onRename={(name) => void editSet(set.id, { action: 'rename', name }, () => toast.success(`Renamed to "${name}"`))}
-                    onReorder={(assetIds) => void editSet(set.id, { action: 'reorder', asset_ids: assetIds })}
-                    onSetRole={(assetId, role: ReferenceSetItemRole | null) => void editSet(set.id, { action: 'set_role', asset_id: assetId, role })}
-                    onSetEnabled={(assetId, enabled) => void editSet(set.id, { action: 'set_enabled', asset_id: assetId, enabled }, (data) => {
-                      const dropped = data.dropped_role as string | null | undefined
-                      if (!enabled) toast.success(dropped ? `Slide off — its ${dropped === 'cover' ? 'Cover' : 'Ending'} role was removed` : 'Slide off — it is left out of the style')
-                    })}
-                    onRemoveItem={(assetId) => void editSet(set.id, { action: 'remove_item', asset_id: assetId }, () => toast.success('Slide taken out of the set — the picture stays'))}
-                    onMoveItem={(assetId, toSetId) => void editSet(set.id, { action: 'move_item', asset_id: assetId, to_set_id: toSetId })}
-                    onDelete={() => void deleteSet(set)}
-                    canEdit={canEdit}
-                  />
-                ))}
-              </div>
-            </details>
-          )}
           {referenceGroups.length > 0 && canEdit && renderClearLoose()}
           {referenceGroups.map((group) => renderReferenceGroup(group))}
         </div>
@@ -2005,11 +1902,14 @@ export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: str
         // U6 empty state — the management surface reads as intended even with nothing to manage.
         <div className="rounded-lg border border-dashed border-border bg-muted/20 p-4 text-center">
           <p className="font-sans text-xs text-muted-foreground">
-            No references yet. Add a source above or upload your own — the agent uses these to
-            match the client&apos;s look.
+            No pictures yet. Add their Instagram or a post link above, or upload your own. Styles
+            are learned from these, and so are the brand&apos;s colours and look.
           </p>
         </div>
       )}
-    </section>
+          </div>
+        </SheetContent>
+      </Sheet>
+    </>
   )
 }

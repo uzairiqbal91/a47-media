@@ -92,6 +92,19 @@ export interface FeedItem {
   hasImages: boolean
   heroImage: Record<string, unknown> | null
   versionNumber: number
+  /** ENG-1256 — versions of this piece. The chat list turns each one into its own card. */
+  contentLog?: Array<{
+    version: number
+    changed?: string | null
+    variantId?: string
+    imageUrls?: string[]
+  }>
+  /** Set when this row is one version in the "From this chat" list. */
+  versionChip?: number
+  /** Saved render to open for this row. The current row leaves it empty. */
+  openVariantId?: string
+  /** False on an older version row: it can be opened, and it is not approved on its own. */
+  currentVersion?: boolean
   /** Feed content kind — `agent_video_storyboard` gets the multi-scene review affordance (U5). */
   kind?: string | null
   /** `content_outputs.video_status` — drives the storyboard review vs "open video" affordance. */
@@ -198,7 +211,7 @@ interface ContentFeedItemProps {
    * never asked the question must not start hiding Publish.
    */
   hasConnectedDestination?: boolean | null
-  onOpen: (id: string) => void
+  onOpen: (id: string, variantId?: string) => void
   isActioning?: boolean
   /** 'list' = horizontal row (default); 'grid' = vertical card with the thumbnail on top. */
   variant?: 'list' | 'grid'
@@ -331,6 +344,15 @@ function requirementsFlagTitle(status: string | null | undefined): string {
   return status === 'unchecked'
     ? "This piece's writing rules could not be checked — the article body could not be read. Have a look before publishing."
     : "This piece missed one of its confirmed writing rules and the automatic fix couldn't repair it without changing facts. Have a look before publishing."
+}
+
+function VersionChip({ version }: { version?: number }) {
+  if (version == null) return null
+  return (
+    <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-muted text-foreground">
+      v{version}
+    </span>
+  )
 }
 
 /** Timestamp + creator mark — shared by the list and grid footers (mirrors ItemActions). */
@@ -554,7 +576,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           borderStyle
         )}
       >
-        <button type="button" onClick={() => onOpen(item.id)} className="text-left group">
+        <button type="button" onClick={() => onOpen(item.id, item.openVariantId)} className="text-left group">
           {item.thumbnailUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={item.thumbnailUrl} alt="" loading="lazy" className="w-full aspect-[4/3] object-cover" />
@@ -589,6 +611,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                   From this chat
                 </span>
               )}
+              <VersionChip version={item.versionChip} />
               {item.fromAutomation && (
                 <span
                   className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
@@ -628,7 +651,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           buttons live outside this button so approving/rejecting never triggers the viewer. */}
       <button
         type="button"
-        onClick={() => onOpen(item.id)}
+        onClick={() => onOpen(item.id, item.openVariantId)}
         className="flex gap-4 items-start flex-1 min-w-0 text-left group"
       >
         {/* Thumbnail — the real produced image, or a neutral placeholder (never a random colour) */}
@@ -677,6 +700,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
               From this chat
             </span>
           )}
+          <VersionChip version={item.versionChip} />
           {item.fromAutomation && (
             <span
               className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"

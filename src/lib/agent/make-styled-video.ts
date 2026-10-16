@@ -18,6 +18,7 @@ import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRe
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
+import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
 import { chooseTurnLink, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
 
@@ -66,8 +67,51 @@ export function referenceLink(message: string, links: readonly string[], offered
   return introduced.length === 1 ? introduced[0] : null
 }
 
+/** Whether the text holds a YouTube video link that is not a Short (youtube.com/watch, /live, youtu.be). PURE. */
+export function youtubeLinkIn(text: string): boolean {
+  return /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?|live\/)|youtu\.be\/)/i.test(text)
+}
+
+/**
+ * ENG-1333 — the operator asked to FIND a particular existing video ("find that Garry Tan talk", "look
+ * for the keynote", "Karpathy's YC talk"), not a reel about a topic ("a video reel about opus 5.5"). PURE.
+ */
+export function asksToFindVideo(text: string): boolean {
+  const t = text.toLowerCase()
+  if (/\b(find|look(?:ing)? for|search(?:ing)? for|track down|dig up|pull up)\b/.test(t)) return true
+  const kinds = '(?:video|talk|interview|keynote|podcast|episode|speech|panel|lecture|clip)'
+  return new RegExp(`\\b(?:that|this|the|his|her|their)\\s+(?:[\\w.-]+\\s+){0,3}${kinds}\\b`).test(t)
+    || new RegExp(`['’]s\\s+(?:[\\w.-]+\\s+){0,3}${kinds}\\b`).test(t)
+}
+
+/**
+ * The operator asked for a reel ("a video reel about…", "make a reel from this clip"), not slides or a
+ * carousel. Links are left out: an Instagram link's `/reel/` names the source, never the ask. PURE.
+ */
+export function asksForReel(text: string): boolean {
+  const t = text.replace(/https?:\/\/\S+/g, ' ').toLowerCase()
+  return /\breels?\b/.test(t) && !/\b(?:carousels?|slides?)\b/.test(t)
+}
+
+/** The operator's own words ask for slides ("6 slides of it", "a slideshow-style carousel of slides"). PURE. */
+function mentionsSlides(text: string): boolean {
+  return /\bslides?\b/.test(text.replace(/https?:\/\/\S+/g, ' ').toLowerCase())
+}
+
+/** A talk, episode or keynote that runs long ("the 2-hour talk", "the full podcast", "a 45-minute keynote"). PURE. */
+export function isLongTalk(text: string): boolean {
+  const t = text.toLowerCase()
+  if (/\b\d+(\.\d+)?\s*-?\s*(hours?|hrs?)\b/.test(t) || /\b(an?|one|two|three)\s*-?\s*hours?\b/.test(t)) return true
+  const minutes = t.match(/\b(\d{1,3})\s*-?\s*(minutes?|mins?)\b/)
+  if (minutes && Number(minutes[1]) > 3) return true
+  return /\b(full|whole|entire)\s+(talk|episode|interview|keynote|podcast|lecture|speech|video)\b/.test(t)
+}
+
 /** Words that only say "make a video of this": with nothing else, the pasted link IS the subject. */
-const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news'])
+const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news',
+  // ENG-1317 — editing words name no topic either (staging, 15 Oct: "make a reel from this video, cut to the part that
+  // tells the story: <link>" sent the model's paraphrase "Cut the supplied a16z video…" to research, which found nothing).
+  'from', 'cut', 'clip', 'trim', 'to', 'part', 'bit', 'moment', 'section', 'segment', 'tells', 'tell', 'best', 'just', 'its', 'where'])
 
 /**
  * The operator asked for a video of the link itself ("a video carousel about this <link>"): their
@@ -79,9 +123,9 @@ export function linkIsTheSubject(message: string, links: readonly string[]): boo
   // TikTok post cannot be read for its words (it stays the clip of the story the model named).
   if (links.length !== 1 || !/^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(links[0])) return false
   // Only that link is set aside: any other link (an article) is a topic of its own. Any word in any
-  // script that is not an ask word ("make", "about this") is a topic too ("from this clip" is footage).
+  // script that is not an ask or editing word ("make", "about this", "cut to the part") is a topic too.
   const rest = message.split(links[0]).join(' ').toLowerCase()
-  const words = rest.split(/[^\p{L}\p{N}':\/.]+/u).filter(Boolean)
+  const words = rest.split(/[^\p{L}\p{N}':\/.]+/u).map((w) => w.replace(/[:.']+$/, '')).filter(Boolean)
   return words.length > 0 && words.every((w) => ASK_WORDS.has(w))
 }
 
@@ -94,8 +138,36 @@ export async function executeMakeStyledVideo(
   taskId?: string | null,
   deps: { dispatch?: typeof dispatchStyledVideo } = {},
 ): Promise<ToolResult> {
-  const format = args.format === 'carousel' ? 'carousel' : 'reel'
+  // One row per tool call: a replayed call finds its own request (and its one charge),
+  // before the links are read: its own row has taken them by then.
+  const reelId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
+  const { data: existing } = await service.from('editorial_reels').select('id, status').eq('id', reelId).maybeSingle()
+  if (existing) return { success: true, data: { reelId, status: (existing as { status: string }).status, note: STYLED_PLANNING_NOTE } }
+
+  // ENG-1236 — the operator's OWN message is read here: a video link in it is a clip to use, never searched for.
+  const turn = taskId ? await readTurnMessage(service, taskId, scope.workspaceId) : null
+  if (turn?.readFailed) {
+    return { success: false, error: 'The operator\'s message could not be read, so nothing was started or charged. Try make_reel again.' }
+  }
+  // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
+  // takes the one the model named or the next unused one; a carousel every unused one, a page each),
+  // an earlier link only once the operator answered our question about it, never a link nobody pasted.
+  // Andre, 15 Oct — with long videos on, any pasted YouTube video is footage: only its moment is cut.
+  const messageLinks = turn ? pastedVideoLinks(turn.message, { youtubeShorts: true, youtubeVideos: longVideosEnabled() }) : []
   const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+
+  const askedSlides = typeof args.slides_from_video === 'number' && Number.isFinite(args.slides_from_video)
+  // Slides from one video with no format named is a carousel (it is the only format that has them),
+  // but only when the operator did not ask for a reel and either there is a video to cut or their words
+  // ask for slides ("now make 6 slides of it": the carousel's refusal then asks for the link). ENG-1336
+  // (production, 16 Oct): "make a video reel about the latest Formula 1 race result" came with a
+  // slide count and no link; it was refused 14 times in a row and the operator got no reply.
+  const message = turn?.message ?? ''
+  const slidesHaveAVideo = Boolean(messageLinks.length || text(args.post_url) || text(args.find_video))
+  const format = args.format === 'carousel'
+    || (args.format == null && askedSlides && !asksForReel(message) && (slidesHaveAVideo || mentionsSlides(message)))
+    ? 'carousel'
+    : 'reel'
   const listed = Array.isArray(args.stories) ? (args.stories as unknown[]).map(text).filter(Boolean) : []
   const story = text(args.story)
   let stories = listed.length ? listed : story ? [story] : []
@@ -116,21 +188,12 @@ export async function executeMakeStyledVideo(
     return { success: false, error: `A video carousel fits at most ${STYLED_MAX_STORIES} stories (Instagram holds 10 pages with the cover and the end card). Pick the ${STYLED_MAX_STORIES} that matter most.` }
   }
 
-  // One row per tool call: a replayed call finds its own request (and its one charge),
-  // before the links are read: its own row has taken them by then.
-  const reelId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
-  const { data: existing } = await service.from('editorial_reels').select('id, status').eq('id', reelId).maybeSingle()
-  if (existing) return { success: true, data: { reelId, status: (existing as { status: string }).status, note: STYLED_PLANNING_NOTE } }
-
-  // ENG-1236 — the operator's OWN message is read here: a video link in it is a clip to use, never searched for.
-  const turn = taskId ? await readTurnMessage(service, taskId, scope.workspaceId) : null
-  if (turn?.readFailed) {
-    return { success: false, error: 'The operator\'s message could not be read, so nothing was started or charged. Try make_reel again.' }
+  // Staging, 15 Oct — a YouTube link the operator pasted was sent as a style reference and refused, and
+  // the answer confused them. With long videos off, a YouTube link is not footage (its length cannot be
+  // checked first, and long ones are not downloaded): said plainly, before anything is started or charged.
+  if (turn && !messageLinks.length && youtubeLinkIn(turn.message)) {
+    return { success: false, error: 'Nothing was started or charged: a YouTube video link cannot be used as footage yet (long YouTube videos cannot be downloaded, and a link\'s length cannot be checked first); only YouTube Shorts links can. Tell the operator that in one line; never treat the link as a style or reference. Ask them for a YouTube Shorts link, or the same clip on X, TikTok or Instagram, or, if they named a story, offer to search for a clip of it instead.' }
   }
-  // ENG-1236 — the same rules as a plain chat reel: each link of this message makes one video (a reel
-  // takes the one the model named or the next unused one; a carousel every unused one, a page each),
-  // an earlier link only once the operator answered our question about it, never a link nobody pasted.
-  const messageLinks = turn ? pastedVideoLinks(turn.message) : []
   // V11 — a link to copy the look of is a style for this video, never one of its clips or sources.
   const offered = text(args.reference_url) || null
   // A reference nobody pasted is ignored, never refused (staging, 13 Oct: "in the A47 News style" was
@@ -157,23 +220,65 @@ export async function executeMakeStyledVideo(
   }
   // ENG-1297 — slides cut from ONE video: the link is this message's, or (a follow-up such as "make
   // it longer") the one an earlier video of this conversation was made from — never one nobody pasted.
-  const slides = typeof args.slides_from_video === 'number' && Number.isFinite(args.slides_from_video) ? Math.floor(args.slides_from_video) : null
+  // A count of slides sent with a REEL is ignored, never refused (staging, 15 Oct: carried over from the
+  // carousel asked just before, the same call was refused 15 times in a row; the model never dropped it).
+  const slides = format === 'carousel' && askedSlides ? Math.floor(args.slides_from_video as number) : null
+  // ENG-1326 — the operator's words describe the slides only in the message that carries the video.
+  let slidesLinkInMessage = false
+  let slidesFind = ''
   if (slides !== null) {
-    if (format !== 'carousel') return { success: false, error: 'Slides from one video are a video carousel: call make_reel with format "carousel".' }
     if (slides < STYLED_MOMENT_SLIDES.min || slides > STYLED_MOMENT_SLIDES.max) return { success: false, error: `A carousel from one video has ${STYLED_MOMENT_SLIDES.min} to ${STYLED_MOMENT_SLIDES.max} slides.` }
     const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
     const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
-    if (!url) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (Instagram, TikTok or X), or pass in post_url the link an earlier video in this chat was made from.' }
-    pastedUrls = [url]
+    // ENG-1326 (Andre, 15 Oct) — "find Garry Tan's YC talk and make a carousel of it": no link, the video
+    // is searched for (YouTube and X) and shown in the plan to confirm.
+    slidesFind = url ? '' : text(args.find_video).slice(0, 300)
+    if (slidesFind && !longVideosEnabled() && isLongTalk(`${slidesFind} ${turn?.message ?? ''}`)) {
+      return { success: false, error: 'Nothing was started or charged: the video they want is a long talk, and long videos cannot be used yet. Tell them that in one line, and ask them to paste a link to a shorter cut of it (a clip on X, TikTok or Instagram, or a YouTube Short).' }
+    }
+    // The message that names the video (its link, or what to find) says what the slides are about.
+    slidesLinkInMessage = Boolean(fromMessage) || Boolean(slidesFind)
+    if (!url && !slidesFind) return { success: false, error: 'Nothing was started or charged: say which video to cut the slides from. Ask the operator to paste its link (YouTube, Instagram, TikTok or X), pass in post_url the link an earlier video in this chat was made from, or, when they named a particular video with no link, describe it in find_video.' }
+    // ENG-1326 (Andre, 15 Oct) — a long YouTube video's slides are cut from its transcript's moments (up
+    // to 3 hours); only while long videos are on (with them off, none can be downloaded).
+    if (url && youtubeLinkIn(url) && !longVideosEnabled()) return { success: false, error: 'Nothing was started or charged: long YouTube videos cannot be used yet. Tell the operator that in one line, and ask for a YouTube Shorts link or the same video on Instagram, TikTok or X.' }
+    pastedUrls = url ? [url] : []
+  }
+  // Andre, 15 Oct — a particular existing video to FIND (no link): searched for and shown in the plan,
+  // never researched as news (staging: "find that 2-hour Garry Tan video…" was researched and failed).
+  // Staging, 15 Oct — a pasted YouTube video (a talk) is its own source in the same way: its words name
+  // the moment to cut ("Garry Tan's best advice for founders"), never a story to research (it was
+  // researched, found no articles, and the reel failed before the video was read).
+  const pastedTalk = format === 'reel' && slides === null && pastedUrls.length === 1 && youtubeLinkIn(pastedUrls[0])
+  // ENG-1333 (Andre, 16 Oct) — "a reel about X" is always a news story: find_video only when the
+  // operator asked to find a particular video (staging: "create a video reel about opus 5.5" was sent as
+  // find_video "Opus 5.5 launch video" and found an unrelated demo, with no news research).
+  const askedToFind = Boolean(turn && asksToFindVideo(turn.message))
+  if (!askedToFind && text(args.find_video) && !stories.length && !brief && !pastedUrls.length) stories = [text(args.find_video).slice(0, 300)]
+  const findVideo = pastedTalk
+    ? (stories[0] || brief || text(args.find_video) || 'the best moment of this video').slice(0, 300)
+    : format === 'reel' && !pastedUrls.length && slides === null && askedToFind ? text(args.find_video).slice(0, 300) : ''
+  // Andre, 15 Oct — a long talk (hours) cannot be cut yet (long YouTube videos are off: the downloader
+  // offers no usable copy). Ask for a shorter cut's link instead of searching, before any charge.
+  if (findVideo && !longVideosEnabled() && isLongTalk(`${findVideo} ${turn?.message ?? ''}`)) {
+    return { success: false, error: 'Nothing was started or charged: the video they want is a long talk, and long videos cannot be used yet. Tell them that in one line, and ask them to paste a link to a shorter cut of it (a clip on X, TikTok or Instagram, or a YouTube Short); then make the reel from that link with post_url.' }
+  }
+  if (findVideo) {
+    stories = []
+    brief = ''
   }
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
-  const storyLink = slides === null && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  const storyLink = slides === null && !pastedTalk && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  // ENG-1326 — what the operator wants the slides to be about ("his best advice for founders"): the
+  // storyboard's focus, never a story to research.
+  // A follow-up ("make it longer") is not what the slides are about (review of #1750).
+  const momentsFocus = slides !== null ? (stories[0] || brief || (slidesLinkInMessage ? turn?.message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '') || '').slice(0, 300) : ''
   if (storyLink || slides !== null) {
     stories = []
     brief = ''
   }
-  if (!stories.length && !brief && !pastedUrls.length) {
+  if (!stories.length && !brief && !pastedUrls.length && !findVideo && !slidesFind) {
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }
   }
   // A reel tells one story, also when it is picked from a brief (no research is paid for stories it drops).
@@ -200,7 +305,8 @@ export async function executeMakeStyledVideo(
     ...(brief && !stories.length ? { brief, storyCount } : {}),
     pastedUrls,
     ...(storyLink ? { storyLink } : {}),
-    ...(slides !== null ? { moments: { url: pastedUrls[0], slides, subtitles: [] } } : {}),
+    ...(findVideo ? { findVideo } : {}),
+    ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),
@@ -214,11 +320,12 @@ export async function executeMakeStyledVideo(
       workspaceId: scope.workspaceId,
       requestedBy: scope.actorUserId,
       conversationId,
+      taskId: taskId ?? null,
       sourcePostUrl: pastedUrls[0] ?? '',
       platform: 'x',
       account: '',
       // The link it took is recorded, so another video of this turn takes the next one.
-      chatRequest: { story: stories[0] ?? brief ?? null, postUrl: pastedUrls[0] ?? null, style: request.styleName, ...(referenceUrl ? { reference: referenceUrl } : {}) },
+      chatRequest: { story: stories[0] ?? (brief || findVideo || null), postUrl: pastedUrls[0] ?? null, style: request.styleName, ...(referenceUrl ? { reference: referenceUrl } : {}) },
       chatCharge: metered.charge,
       chatStage: 'planning',
       styled: request as unknown as Record<string, unknown>,

@@ -11,18 +11,28 @@
  *    runtime in the actor), so 1080 is asked first and "best" after. One run in four hung: each is
  *    bounded and a hang is "no clip".
  *
+ * Measured 15 Oct: every set quality (1080, 720, 480, 360) now comes back with no file ("No supported
+ * JavaScript runtime… Requested format is not available"); "best" still works — a 30 s section of a
+ * 4K talk was a 6.5 MB 4K AV1 file, 43 s and 6¢. So "best" is asked first (1080 after, should it come
+ * back), and its copy is turned into ≤1080p H.264 once, here.
+ *
  * Every run and model call is recorded in the cost ledger under its own operation name.
  */
+import { execFile } from 'node:child_process'
+import { rename, rm, stat } from 'node:fs/promises'
+import { promisify } from 'node:util'
+
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { GEMINI_FLASH_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { GEMINI_VIDEO_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { recordApifyCost } from '@/lib/clip-reel/fetch-instagram-clip'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
-import { fetchDatasetItems, isApifyConfigured, runActorBounded } from './apify'
+import { fetchDatasetItems, fetchRunLog, isApifyConfigured, runActorBounded } from './apify'
 import { youtubeVideoId, type YouTubeDownload } from './youtube-clips'
 export { YOUTUBE_LONG_MAX_SECONDS } from './youtube-clips'
 
@@ -35,8 +45,12 @@ export const YOUTUBE_MOMENT_OPERATION = 'styled_youtube_moment'
 export const YOUTUBE_SECTION_OPERATION = 'styled_youtube_section'
 const MOMENT_MIN_SECONDS = 15
 const MOMENT_MAX_SECONDS = 45
-/** Asked either side of the moment: a stream cut lands on a keyframe; the watch step trims exactly. */
-const SECTION_MARGIN_SECONDS = 3
+/**
+ * Asked either side of the moment: a stream cut lands on a keyframe; the watch step trims exactly.
+ * ENG-1317 — room for the moment's first and last sentences to be whole (the transcript's line times
+ * are rounded to whole seconds, and a sentence may run on past them).
+ */
+const SECTION_MARGIN_SECONDS = 8
 const TRANSCRIPT_MAX_CHARS = 60_000
 const APIFY_FILE_HOSTS = ['api.apify.com'] as const
 
@@ -111,7 +125,8 @@ export function momentPrompt(lines: readonly TranscriptLine[], story: string): {
     system: [
       'You pick the moment of a long video (an interview, a keynote, a talk) that tells one news story, for a short news video.',
       `Pick ${MOMENT_MIN_SECONDS + 5}–${MOMENT_MAX_SECONDS - 5} seconds where the story itself is said or shown: the announcement, the claim, the answer — not an intro, a joke, a sponsor read or applause.`,
-      'Answer JSON only: {"start": seconds, "end": seconds, "quote": "words said inside that window, copied exactly from the transcript"}.',
+      'The transcript may be in any language (Malay, Arabic…): pick by what is said, whatever the language of the story.',
+      'Answer JSON only: {"start": seconds, "end": seconds, "quote": "words said inside that window, copied exactly from the transcript, in its own language"}.',
       'If the transcript never tells this story, answer {"start": null, "end": null, "quote": ""}.',
     ].join('\n'),
     user: `The story: "${story.slice(0, 300)}"\n\nThe transcript (each line starts with its time in seconds; "…" between parts left out):\n${transcript}`,
@@ -140,15 +155,29 @@ export function readMoment(raw: unknown, lines: readonly TranscriptLine[]): YouT
   return { startSeconds: Math.round(start), endSeconds: Math.round(end), quote: quote.slice(0, 300) }
 }
 
+/** Where a section asked for a window starts in the video (the margin before it, never below 0). PURE. */
+export function sectionStartSeconds(window: Pick<YouTubeMoment, 'startSeconds'>): number {
+  return Math.max(0, window.startSeconds - SECTION_MARGIN_SECONDS)
+}
+
 /** "HH:MM:SS-HH:MM:SS" for the downloader, with the margin either side. PURE. */
-export function sectionTimeframe(moment: YouTubeMoment): string {
+export function sectionTimeframe(moment: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>): string {
   const hms = (s: number) => [Math.floor(s / 3600), Math.floor((s % 3600) / 60), Math.floor(s % 60)].map((n) => String(n).padStart(2, '0')).join(':')
-  return `${hms(Math.max(0, moment.startSeconds - SECTION_MARGIN_SECONDS))}-${hms(moment.endSeconds + SECTION_MARGIN_SECONDS)}`
+  return `${hms(sectionStartSeconds(moment))}-${hms(moment.endSeconds + SECTION_MARGIN_SECONDS)}`
 }
 
 /** Time each step needs before it starts (measured: a 36 s section ran 42 s; its file lands in ~5 s). */
 const DOWNLOAD_NEEDS_MS = 10_000
-const SECTION_NEEDS_MS = 55_000 + DOWNLOAD_NEEDS_MS
+/**
+ * A "best" copy can be 4K AV1, decoded again at every later step: one pass to 1080p H.264 instead.
+ * Measured 15 Oct with the functions' own Linux build (dav1d) on ONE core: a 30 s 4K section takes
+ * 27 s just to decode, 55 s to convert at "ultrafast" (86 s at "veryfast"); on staging a 41 s section
+ * was cut off after ~80 s. The reel worker runs with 3009 MB (~1.7 cores, vercel.json) for it.
+ */
+const SHRINK_NEEDS_MS = 60_000
+const SECTION_NEEDS_MS = 55_000 + DOWNLOAD_NEEDS_MS + SHRINK_NEEDS_MS
+/** A copy whose short edge is under this is tried again while there is time (a 360p fallback looks blurred). */
+const GOOD_SHORT_EDGE = 720
 const PICK_NEEDS_MS = 15_000
 const TRANSCRIPT_MIN_WAIT_MS = 20_000
 /** The least a long video's moment needs, start to file (the caller's gate). */
@@ -166,7 +195,219 @@ async function escalate(sink: CostSink | undefined, run: { runId: string; status
   return { ok: false, code: 'vendor_error', reason: `The YouTube ${step} ended in an unknown state.`, runId: run.runId, costUsd: run.costUsd }
 }
 
-type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo }
+/** Whether a downloaded copy is turned into 1080p H.264 first: bigger than 1080p, or AV1. PURE. */
+export function needsShrink(probed: { videoCodec: string | null; width: number | null; height: number | null }): boolean {
+  if (probed.width == null || probed.height == null) return false
+  return probed.videoCodec === 'av1' || Math.max(probed.width, probed.height) > 1920 || Math.min(probed.width, probed.height) > 1080
+}
+
+/** ffmpeg's arguments for that pass: the long edge at most 1920, the short at most 1080, never upscaled. PURE. */
+export function shrinkArgs(input: string, output: string): string[] {
+  const fit = "scale=w='if(gte(iw,ih),min(1920,iw),min(1080,iw))':h='if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear"
+  // No pixel format is forced: a 10-bit HDR source stays 10-bit and tagged, for the later steps' tone mapping.
+  // The fastest settings: every later step encodes again, so this copy only needs to be clean, not small.
+  return ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-vf', fit, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', output]
+}
+
+const execFileAsync = promisify(execFile)
+
+export type Shrunk = { ok: true; bytes: number } | { ok: false; reason: string }
+
+export async function shrinkSection(path: string, timeoutMs: number): Promise<Shrunk> {
+  const probed = await probeMedia(path).catch(() => null)
+  if (!probed || !needsShrink(probed)) return { ok: true, bytes: (await stat(path)).size }
+  const binary = ffmpegBinaryPath()
+  if (!binary) return { ok: false, reason: 'ffmpeg is not available to convert it' }
+  const out = `${path}.1080.mp4`
+  try {
+    await execFileAsync(binary, shrinkArgs(path, out), { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 })
+    await rename(out, path)
+    return { ok: true, bytes: (await stat(path)).size }
+  } catch (error) {
+    await rm(out, { force: true }).catch(() => undefined)
+    const failed = error as { killed?: boolean; stderr?: string }
+    console.error('[youtube-moment] shrink failed', { probed, killed: failed.killed, stderr: failed.stderr?.slice(-300) })
+    return { ok: false, reason: failed.killed ? 'converting its 4K copy took too long' : 'its copy could not be converted' }
+  }
+}
+
+type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null; hasAudio?: boolean } | null> }
+
+/** The least the transcript step is given (and the most it waits). */
+export const YOUTUBE_TRANSCRIPT_WAIT_MS = { min: TRANSCRIPT_MIN_WAIT_MS, max: 60_000 } as const
+/** The least one section needs, run to file (download, shrink). */
+export const YOUTUBE_SECTION_NEEDS_MS = SECTION_NEEDS_MS
+
+type TranscriptRead = { ok: true; lines: TranscriptLine[] } | { ok: false; failed: YouTubeDownload & { ok: false } }
+
+/**
+ * ENG-1326 — a YouTube video's timed transcript, in its own language (staging, 15 Oct: a KiniTV talk
+ * has only Malay auto-captions; asking for English got "language_not_available"). Never throws.
+ */
+export async function readYouTubeTranscript(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor' | 'readDataset'> }): Promise<TranscriptRead> {
+  const id = youtubeVideoId(url)
+  if (!id) return { ok: false, failed: { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' } }
+  const runActor = options.deps?.runActor ?? runActorBounded
+  if (!isApifyConfigured() && !options.deps?.runActor) return { ok: false, failed: { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' } }
+  const readDataset = options.deps?.readDataset ?? fetchDatasetItems
+  const watchUrl = `https://www.youtube.com/watch?v=${id}`
+  const until = Date.now() + options.waitMs
+  const left = () => until - Date.now()
+  const run = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl }, { timeoutSecs: 70, waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, options.waitMs), maxChargeUsd: 0.02, memoryMbytes: 512 })
+    .catch((error: unknown) => {
+      console.error('[youtube-moment] transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
+      return null
+    })
+  if (run) await recordApifyCost(options.sink, run, YOUTUBE_TRANSCRIPT_OPERATION)
+  if (run?.indeterminate) return { ok: false, failed: await escalate(options.sink, run, 'transcript') as YouTubeDownload & { ok: false } }
+  if (!run?.datasetId || run.status !== 'SUCCEEDED') return { ok: false, failed: { ok: false, code: 'vendor_error', reason: 'Its transcript could not be read.' } }
+  let items = await readDataset(run.datasetId).catch(() => [] as unknown[])
+  // Staging, 16 Oct — a video YouTube dubs into many languages lists its tracks A–Z, and the actor
+  // takes the first: Karpathy's English keynote was read in Arabic. The track in the language of the
+  // video's own title is asked for instead, when it is there (one more run, ~0.5¢).
+  const wanted = spokenTrack(items[0])
+  if (wanted && left() > 25_000) {
+    const again = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl, language: wanted }, { timeoutSecs: 70, waitMs: Math.min(YOUTUBE_TRANSCRIPT_WAIT_MS.max, left() - 5_000), maxChargeUsd: 0.02, memoryMbytes: 512 })
+      .catch(() => null)
+    if (again) await recordApifyCost(options.sink, again, YOUTUBE_TRANSCRIPT_OPERATION)
+    if (again?.datasetId && again.status === 'SUCCEEDED' && !again.indeterminate) {
+      const read = await readDataset(again.datasetId).catch(() => [] as unknown[])
+      if (transcriptLines(read).length >= 3) items = read
+    }
+  }
+  const lines = transcriptLines(items)
+  if (lines.length < 3) return { ok: false, failed: { ok: false, code: 'unavailable', reason: 'It has no transcript to find the moment in.' } }
+  return { ok: true, lines }
+}
+
+/** Common words of the title languages told apart (Latin script). */
+const TITLE_WORDS: Record<string, readonly string[]> = {
+  en: ['the', 'and', 'of', 'to', 'in', 'is', 'how', 'with', 'for', 'a', 'on', 'your', 'what', 'why', 'again', 'building', 'company'],
+  ms: ['dan', 'yang', 'di', 'ke', 'dengan', 'untuk', 'ini', 'itu', 'hubungan', 'perjalanan', 'hidup', 'kes', 'kerajaan', 'rakyat', 'tidak', 'bersama'],
+  id: ['dan', 'yang', 'di', 'ke', 'dengan', 'untuk', 'ini', 'itu', 'tidak', 'bagaimana', 'kenapa', 'pemerintah', 'masyarakat'],
+}
+/** Scripts that name their language outright. */
+const TITLE_SCRIPTS: Array<[RegExp, string]> = [[/\p{Script=Arabic}/u, 'ar'], [/\p{Script=Han}/u, 'zh'], [/\p{Script=Hiragana}|\p{Script=Katakana}/u, 'ja'], [/\p{Script=Hangul}/u, 'ko'], [/\p{Script=Tamil}/u, 'ta'], [/\p{Script=Devanagari}/u, 'hi'], [/\p{Script=Thai}/u, 'th']]
+const LANGUAGE_NAMES: Record<string, string> = { en: 'English', ms: 'Malay', id: 'Indonesian', ar: 'Arabic', zh: 'Chinese', ja: 'Japanese', ko: 'Korean', ta: 'Tamil', hi: 'Hindi', th: 'Thai' }
+
+/** The language a title is written in (ISO 639-1), when it is clear; else null. PURE. */
+export function titleLanguage(title: string): string | null {
+  for (const [script, code] of TITLE_SCRIPTS) if (script.test(title)) return code
+  const words = title.toLowerCase().match(/[a-z]+/g) ?? []
+  const scores = Object.entries(TITLE_WORDS).map(([code, list]) => [code, words.filter((w) => list.includes(w)).length] as const).sort((a, b) => b[1] - a[1])
+  // Malay and Indonesian share most words: a tie between them is Malay (the brands' market).
+  const [best, second] = scores
+  if (!best || best[1] === 0) return null
+  if (second && second[1] === best[1] && !(best[0] === 'ms' && second[0] === 'id') && !(best[0] === 'id' && second[0] === 'ms')) return null
+  return best[0] === 'id' && second?.[0] === 'ms' && second[1] === best[1] ? 'ms' : best[0]
+}
+
+/**
+ * The track to ask for instead of the actor's pick: the title's language, when the actor read another
+ * and that language is among the video's tracks. Null: keep what was read. PURE.
+ */
+export function spokenTrack(row: unknown): string | null {
+  const r = (row ?? {}) as { title?: unknown; language?: unknown; available_languages?: unknown }
+  const wanted = typeof r.title === 'string' ? titleLanguage(r.title) : null
+  if (!wanted || r.language === wanted) return null
+  const name = LANGUAGE_NAMES[wanted]
+  const tracks = Array.isArray(r.available_languages) ? r.available_languages.filter((t): t is string => typeof t === 'string') : []
+  return name && tracks.some((t) => t.startsWith(name)) ? wanted : null
+}
+
+/**
+ * ENG-1326 — download one part of a YouTube video (the window and a margin either side), as "best",
+ * up to three times, its copy shrunk to ≤1080p H.264. Ends by `deadline`. Never throws.
+ */
+export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>, options: {
+  destPath: string
+  maxBytes: number
+  /** Epoch ms: nothing is started that cannot finish by then. */
+  deadline: number
+  sink?: CostSink
+  deps?: Deps
+}): Promise<YouTubeDownload> {
+  const id = youtubeVideoId(url)
+  if (!id) return { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' }
+  const runActor = options.deps?.runActor ?? runActorBounded
+  if (!isApifyConfigured() && !options.deps?.runActor) return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
+  const readDataset = options.deps?.readDataset ?? fetchDatasetItems
+  const left = () => options.deadline - Date.now()
+  const watchUrl = `https://www.youtube.com/watch?v=${id}`
+  // Only that part, as "best", up to three times (15 Oct: every set quality came back with no file;
+  // "best" still works). The actor bills platform usage, which `maxChargeUsd` does not cap: the run's
+  // time and the section's length bound it (a 4K 30 s section: 6¢).
+  // Staging, 15 Oct — "best" is not always the best: when YouTube blocks the actor's first client it
+  // falls back to one that offers only 360p (a KiniTV talk came back 640×360; a second run got its
+  // 720p), and a run can end with no file. So a copy under 720p, or none, is tried again while there is
+  // time, and the better copy kept.
+  // Why a section could not be had, said plainly (staging, 13 Oct: a start that failed was swallowed).
+  let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
+  const probe = options.deps?.probe ?? ((path: string) => probeMedia(path).catch(() => null))
+  let kept: { path: string; shortEdge: number; runId: string; costUsd: number | null } | null = null
+  // Never a set quality: on 15 Oct every one (1080 to 360) came back with no file, on every video tried.
+  for (const [attempt, quality] of (['best', 'best', 'best'] as const).entries()) {
+    if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
+    const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+      url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(window),
+      proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
+      why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
+      console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
+      return null
+    })
+    if (!run) continue
+    await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
+    // An unknown end is escalated, never retried blindly (critical invariants).
+    if (run.indeterminate) return escalate(options.sink, run, 'section')
+    const label = 'best-quality'
+    if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the ${label} download ${run.status.toLowerCase()}`; continue }
+    const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
+    const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
+    if (!fileUrl) { why = `YouTube had no ${label} copy of that part`; continue }
+    const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+    const tryPath = `${options.destPath}.try${attempt}.mp4`
+    const download = await (options.deps?.download ?? downloadBoundedVideo)(fileUrl, {
+      destPath: tryPath,
+      maxBytes: options.maxBytes,
+      allowHostSuffixes: APIFY_FILE_HOSTS,
+      connectTimeIpCheck: true,
+      timeoutMs: Math.max(10_000, Math.min(60_000, left() - SHRINK_NEEDS_MS)),
+      ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+    })
+    if (!download.ok) {
+      if (kept) break
+      return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
+    }
+    const probed = await probe(tryPath)
+    // Staging, 15 Oct — a run can end SUCCEEDED with a cut-off file (no moov atom: its ffmpeg died), and
+    // a copy with no sound is no clip either: both are no copy, tried again.
+    if (!probed?.width || !probed?.height || probed.hasAudio === false) {
+      await rm(tryPath, { force: true }).catch(() => undefined)
+      why = probed?.width ? `the ${label} copy came back with no sound` : `the ${label} copy came back broken`
+      console.warn('[youtube-moment] unusable copy, trying again', { url: watchUrl, attempt, probed })
+      continue
+    }
+    const shortEdge = Math.min(probed.width, probed.height)
+    if (!kept || shortEdge > kept.shortEdge) {
+      if (kept) await rm(kept.path, { force: true }).catch(() => undefined)
+      kept = { path: tryPath, shortEdge, runId: run.runId, costUsd: run.costUsd }
+    } else await rm(tryPath, { force: true }).catch(() => undefined)
+    if (kept.shortEdge >= GOOD_SHORT_EDGE) break
+    why = `only a ${kept.shortEdge}p copy came back`
+    console.warn('[youtube-moment] low copy, trying again', { url: watchUrl, attempt, shortEdge })
+  }
+  if (kept) {
+    await rename(kept.path, options.destPath)
+    // Bounded by the caller's slot: a 4K copy that cannot be converted in time is "no clip", said plainly.
+    const shrunk = await (options.deps?.shrink ?? shrinkSection)(options.destPath, Math.max(30_000, Math.min(150_000, left())))
+    if (!shrunk.ok) return { ok: false, code: 'vendor_error', reason: `Its moment could not be used: ${shrunk.reason}.`, runId: kept.runId, costUsd: kept.costUsd }
+    const seconds = window.endSeconds - sectionStartSeconds(window) + SECTION_MARGIN_SECONDS
+    return { ok: true, path: options.destPath, bytes: shrunk.bytes, durationSeconds: seconds, runId: kept.runId, costUsd: kept.costUsd }
+  }
+  console.error('[youtube-moment] no section', { url: watchUrl, window, why })
+  return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why || 'no copy came back'}.` }
+}
 
 /**
  * Download only the moment of a long YouTube video that tells `story`. Never throws: the transcript,
@@ -182,35 +423,26 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
 }): Promise<YouTubeDownload & { moment?: YouTubeMoment }> {
   const id = youtubeVideoId(url)
   if (!id) return { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' }
-  const runActor = options.deps?.runActor ?? runActorBounded
   if (!isApifyConfigured() && !options.deps?.runActor) return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
-  const readDataset = options.deps?.readDataset ?? fetchDatasetItems
-  const deadline = Date.now() + Math.max(60_000, Math.min(220_000, options.waitMs ?? 220_000))
+  // Up to 300 s: a long video's own slot (420 s) leaves about that before its watch, room for a second try.
+  const deadline = Date.now() + Math.max(60_000, Math.min(300_000, options.waitMs ?? 220_000))
   const left = () => deadline - Date.now()
-  const watchUrl = `https://www.youtube.com/watch?v=${id}`
 
   // Nothing paid is started without the time to finish it (review of #1654: a run started with no
   // wait left is aborted at once, billed and useless). The transcript keeps room for a pick and a cut.
   if (left() - SECTION_NEEDS_MS - PICK_NEEDS_MS < TRANSCRIPT_MIN_WAIT_MS) return { ok: false, code: 'vendor_error', reason: 'There was no time left to find its moment.' }
 
   // 1. The transcript, with its times.
-  const transcriptRun = await runActor(YOUTUBE_TRANSCRIPT_ACTOR, { youtube_url: watchUrl, language: 'en' }, { timeoutSecs: 70, waitMs: Math.min(60_000, left() - SECTION_NEEDS_MS - PICK_NEEDS_MS), maxChargeUsd: 0.02, memoryMbytes: 512 })
-    .catch((error: unknown) => {
-      console.error('[youtube-moment] transcript run did not start', { url: watchUrl, error: error instanceof Error ? error.message : String(error) })
-      return null
-    })
-  if (transcriptRun) await recordApifyCost(options.sink, transcriptRun, YOUTUBE_TRANSCRIPT_OPERATION)
-  if (transcriptRun?.indeterminate) return escalate(options.sink, transcriptRun, 'transcript')
-  if (!transcriptRun?.datasetId || transcriptRun.status !== 'SUCCEEDED') return { ok: false, code: 'vendor_error', reason: 'Its transcript could not be read.' }
-  const lines = transcriptLines(await readDataset(transcriptRun.datasetId).catch(() => [] as unknown[]))
-  if (lines.length < 3) return { ok: false, code: 'unavailable', reason: 'It has no transcript to find the moment in.' }
+  const transcript = await readYouTubeTranscript(url, { waitMs: left() - SECTION_NEEDS_MS - PICK_NEEDS_MS, sink: options.sink, deps: options.deps })
+  if (!transcript.ok) return transcript.failed
+  const { lines } = transcript
 
   // 2. The moment, from a small model; checked against the transcript.
   const ask = momentPrompt(lines, story)
   let moment: YouTubeMoment | null = null
   try {
     const completion = await (options.deps?.call ?? callOpenRouterWithFinishReason)(ask.system, ask.user, {
-      model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(30_000, left() - SECTION_NEEDS_MS)), maxRetries: 1, tag: 'styled.youtube-moment',
+      model: GEMINI_VIDEO_MODEL, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(45_000, left() - SECTION_NEEDS_MS)), maxRetries: 1, tag: 'styled.youtube-moment',
     })
     if (options.sink?.workspaceId) await recordOpenRouterCost(options.sink.service as SupabaseClient, { workspaceId: options.sink.workspaceId, actorUserId: options.sink.actorUserId, operation: YOUTUBE_MOMENT_OPERATION, completion }).catch(() => undefined)
     if (completion.finishReason === 'stop') moment = readMoment(parseAIResponse(completion.content), lines)
@@ -219,42 +451,98 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   }
   if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
 
-  // 3. Only that part: 1080, then 720 (a format can be missing). Never "best": a 4K section pulled
-  // through the residential proxy costs ~$1 and is too large to keep (review of #1654). The actor bills
-  // platform usage, which `maxChargeUsd` does not cap: the run's time and the quality bound it.
-  // Why a section could not be had, said plainly (staging, 13 Oct: a start that failed was swallowed).
-  let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
-  for (const quality of ['1080', '720'] as const) {
-    if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
+  // 3. Only that part.
+  const section = await downloadYouTubeSection(url, moment, { destPath: options.destPath, maxBytes: options.maxBytes, deadline, sink: options.sink, deps: options.deps })
+  return section.ok ? { ...section, moment } : section
+}
+
+export const YOUTUBE_PROBE_OPERATION = 'styled_youtube_cut_check'
+
+/**
+ * ENG-1330 (Andre, 16 Oct: "check, then refuse plainly") — whether a YouTube video can be cut into parts
+ * affordably: 3 seconds of it, waited for briefly. Staging, 16 Oct: Kalanick's a16z interview (1080p)
+ * could not deliver even 3 seconds in 65 s and cost 84¢ — the section downloader pulls far more than the
+ * part for some videos — while 4K talks cut for a few cents. `cuttable: false` only when the check did
+ * not finish in time; any other failure tells nothing (null). Never throws.
+ */
+/**
+ * How long a stopped run spent downloading, from its log: the "Downloading video" line to the stop. Null
+ * when it never started downloading (the video was still being found). PURE.
+ */
+export function downloadSeconds(log: string | null): number | null {
+  if (!log) return null
+  const at = (line: string | undefined) => (line ? Date.parse(line.slice(0, 24)) : NaN)
+  const lines = log.split('\n')
+  const started = at(lines.find((l) => /Downloading video/.test(l)))
+  const stopped = at([...lines].reverse().find((l) => /aborted|timed out|TIMED-OUT/i.test(l)) ?? lines.filter((l) => /^\d{4}-/.test(l)).at(-1))
+  return Number.isFinite(started) && Number.isFinite(stopped) && stopped >= started ? (stopped - started) / 1000 : null
+}
+
+/**
+ * Downloading 3 seconds for this long means the downloader pulls far more than the part (Kalanick: 66 s).
+ * Andre, 16 Oct: refuse only clear cases — the same Karpathy keynote took 3 s once and 40 s an hour later
+ * (under 1¢ both times), and was wrongly refused twice at 20 s.
+ */
+const SLOW_DOWNLOAD_SECONDS = 60
+
+export async function checkYouTubeCuttable(url: string, options: { waitMs: number; sink?: CostSink; deps?: Pick<Deps, 'runActor'> & { readLog?: typeof fetchRunLog } }): Promise<{ cuttable: boolean | null; runId?: string; costUsd?: number | null }> {
+  const id = youtubeVideoId(url)
+  if (!id) return { cuttable: null }
+  const runActor = options.deps?.runActor ?? runActorBounded
+  if (!isApifyConfigured() && !options.deps?.runActor) return { cuttable: null }
+  // Three seconds a minute in: a part this small is ready within seconds of the video being found.
+  const run = await runActor(YOUTUBE_SECTION_ACTOR, {
+    url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: '00:01:00-00:01:03',
+    proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
+  }, { timeoutSecs: Math.ceil(options.waitMs / 1000) + 10, waitMs: options.waitMs, maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+  if (!run) return { cuttable: null }
+  await recordApifyCost(options.sink, run, YOUTUBE_PROBE_OPERATION)
+  const paid = { runId: run.runId, costUsd: run.costUsd }
+  if (run.status === 'SUCCEEDED') return { cuttable: true, ...paid }
+  if (!(run.indeterminate || /ABORT|TIMED/i.test(run.status))) return { cuttable: null, ...paid }
+  // Stopped for time. Only a DOWNLOAD that ran long says the video cannot be cut affordably; YouTube can
+  // also be slow to find the video (staging, 16 Oct: Karpathy's keynote took 42 s to be found, its 3 s
+  // had just begun, and it was refused though it cuts in seconds). Not told: the usual cut goes ahead.
+  const downloading = downloadSeconds(await (options.deps?.readLog ?? fetchRunLog)(run.runId).catch(() => null))
+  return { cuttable: downloading !== null && downloading >= SLOW_DOWNLOAD_SECONDS ? false : null, ...paid }
+}
+
+/**
+ * ENG-1333 R4 — one part of a YouTube video, made by the section downloader but NOT fetched here: its
+ * file's address, for a Vercel Sandbox to fetch and shrink beside the others. Asked again once when a run
+ * ends with no file. Never throws.
+ */
+export async function runYouTubeSection(url: string, window: Pick<YouTubeMoment, 'startSeconds' | 'endSeconds'>, options: {
+  /** Epoch ms: no run is started that cannot be waited for by then. */
+  deadline: number
+  /** How long one run is waited for (90 s; parts made side by side each download slower). */
+  waitMs?: number
+  sink?: CostSink
+  deps?: Pick<Deps, 'runActor' | 'readDataset'>
+}): Promise<{ ok: true; fileUrl: string; runId: string; costUsd: number | null } | (YouTubeDownload & { ok: false })> {
+  const id = youtubeVideoId(url)
+  if (!id) return { ok: false, code: 'unavailable', reason: 'That is not a link to one YouTube video.' }
+  const runActor = options.deps?.runActor ?? runActorBounded
+  if (!isApifyConfigured() && !options.deps?.runActor) return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
+  const readDataset = options.deps?.readDataset ?? fetchDatasetItems
+  const left = () => options.deadline - Date.now()
+  let why = 'no copy came back'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (left() < 40_000) { why = 'there was no time left to download it'; break }
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
-      url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(moment),
+      url: `https://www.youtube.com/watch?v=${id}`, videoQuality: 'best', outputFormat: 'mp4', timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
-    }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
-      why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
-      console.error('[youtube-moment] section run did not start', { url: watchUrl, quality, error: error instanceof Error ? error.message : String(error) })
-      return null
-    })
-    if (!run) continue
+    }, { timeoutSecs: Math.ceil((options.waitMs ?? 90_000) / 1000) + 10, waitMs: Math.min(options.waitMs ?? 90_000, left()), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch(() => null)
+    if (!run) { why = 'the download could not start'; continue }
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).
-    if (run.indeterminate) return escalate(options.sink, run, 'section')
-    if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the ${quality}p download ${run.status.toLowerCase()}`; continue }
+    if (run.indeterminate) return escalate(options.sink, run, 'section') as Promise<YouTubeDownload & { ok: false }>
+    if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the download ${run.status.toLowerCase()}`; continue }
     const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
+    // Only the downloader's own file address is ever fetched with its token (review of #1764).
     const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
-    if (!fileUrl) { why = `YouTube had no ${quality}p copy of that part`; continue }
-    const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
-    const download = await (options.deps?.download ?? downloadBoundedVideo)(fileUrl, {
-      destPath: options.destPath,
-      maxBytes: options.maxBytes,
-      allowHostSuffixes: APIFY_FILE_HOSTS,
-      connectTimeIpCheck: true,
-      timeoutMs: Math.max(10_000, Math.min(60_000, left() - 5_000)),
-      ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
-    })
-    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
-    const seconds = moment.endSeconds - moment.startSeconds + 2 * SECTION_MARGIN_SECONDS
-    return { ok: true, path: options.destPath, bytes: download.bytes, durationSeconds: seconds, runId: run.runId, costUsd: run.costUsd, moment }
+    if (fileUrl && /^https:\/\/api\.apify\.com\//.test(fileUrl)) return { ok: true, fileUrl, runId: run.runId, costUsd: run.costUsd }
+    why = fileUrl ? 'its copy came from an unexpected address' : 'YouTube had no copy of that part'
   }
-  console.error('[youtube-moment] no section', { url: watchUrl, moment, why })
-  return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why || 'no copy came back'}.` }
+  return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why}.` }
 }

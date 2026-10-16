@@ -4,17 +4,18 @@ import { Loader2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/server'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 import { loadStaffShowcaseQueue } from '@/lib/dashboard/showcase-intake-store'
-import { showcaseCardResolution, showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
+import { showcaseCardResolution, showcaseCreateDuration, showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
 import { loadStaffCompletedGenerations } from '@/lib/dashboard/showcase-manual-promote'
 import { ShowcaseReviewTabsContainer } from '@/components/dashboard/ShowcaseReviewTabsContainer'
 import { ShowcaseDecisionButtons } from '@/components/dashboard/ShowcaseDecisionButtons'
 import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainDialog'
+import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
 import { openShowcaseCanvas } from './actions'
 
 function reviewLength(row: Awaited<ReturnType<typeof loadStaffShowcaseQueue>>[number]): string {
   const source = row.settings.duration
-  const create = row.settings.prefillDuration
-  if (row.runnable && typeof create === 'number') {
+  if (row.runnable && typeof row.settings.prefillDuration === 'number') {
+    const create = showcaseCreateDuration(row.settings, row.model_key)
     return source !== null && source !== create
       ? `Create uses ${create}s (source ${source}s)`
       : `Create uses ${create}s`
@@ -99,7 +100,7 @@ export default async function ShowcaseReviewPage() {
                         {row.review_video_url ? (
                           <div>
                             <p className="mb-1 text-xs text-muted-foreground">Original source video</p>
-                            <video className="w-full rounded-lg bg-black" controls src={row.review_video_url} />
+                            <ShowcaseStableVideo className="w-full rounded-lg bg-black" src={row.review_video_url} />
                           </div>
                         ) : null}
                         {sources.length > 0 ? (
@@ -132,7 +133,7 @@ export default async function ShowcaseReviewPage() {
                             <p className="mb-1 text-xs font-semibold text-muted-foreground">
                               {isHeld ? 'Original Draft' : 'Preview Draft'}
                             </p>
-                            <video className="w-full rounded-lg bg-black" controls src={row.preview_video_url} />
+                            <ShowcaseStableVideo className="w-full rounded-lg bg-black" src={row.preview_video_url} />
                           </div>
                         ) : null}
                         {isFinalizing ? (
@@ -148,7 +149,7 @@ export default async function ShowcaseReviewPage() {
                               <p className="text-xs font-medium text-foreground">1080p HD Video (Clean / Unburned)</p>
                               <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">1080p HD</span>
                             </div>
-                            <video className="w-full rounded-lg bg-black" controls src={row.final_video_url} />
+                            <ShowcaseStableVideo className="w-full rounded-lg bg-black" src={row.final_video_url} />
                           </div>
                         ) : null}
                       </div>
@@ -260,7 +261,7 @@ export default async function ShowcaseReviewPage() {
                             referenceImageUrl={row.reference_image_url || sources[0] || (sheetReady ? row.owned_poster_path : null)}
                             sourceVideoUrl={row.settings?.sourceVideoUrl || row.settings?.attachedVideoUrl || row.settings?.videoUrl || row.review_video_url}
                             currentResolution={(row.settings?.resolution as string) || (row.settings?.height ? `${row.settings.height}p` : null)}
-                            currentDuration={row.settings?.duration ?? row.settings?.prefillDuration ?? null}
+                            currentDuration={showcaseCreateDuration(row.settings, row.model_key)}
                             currentAspectRatio={row.settings?.aspectRatio ?? null}
                             buttonClassName={
                               row.status === 'rejected'

@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
 import { catalogByCategory, defaultOptionsForModel, findCatalogEntry, getPowerStudioCatalog } from './power-studio-catalog'
 import { CATALOG_CARD_COPY, CATALOG_FAMILIES } from './power-studio-catalog-copy'
 import { cardChipSets, catalogGroups } from './power-studio-catalog-card'
 
 describe('Power Studio catalog cards (ENG-1147)', () => {
+  // The catalog is built once, so switch on the flagged Upscale block (ENG-1250) before the first read.
+  beforeAll(() => {
+    vi.stubEnv('NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED', 'true')
+  })
+
+  it('lists Upscale under Tools when video upscale is switched on', () => {
+    expect(catalogByCategory('tools').find(entry => entry.id === 'tool-upscale')?.boxKind).toBe('upscale')
+  })
+
   // Ken's guard: no block ships without its card.
   it('gives every catalog tile a hint and a sentence', () => {
     const missing = getPowerStudioCatalog().filter(entry => !entry.card?.hint.trim() || !entry.card?.sentence.trim())

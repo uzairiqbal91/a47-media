@@ -73,7 +73,10 @@ describe('montageFilter', () => {
   it('crops a cluttered clip, fits each to the canvas, and joins pictures and sound', () => {
     const filter = montageFilter([portrait, { ...landscape, crop: { top: 0.1, bottom: 0 } }], { width: 1080, height: 1920 })
     expect(filter).toContain('[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920')
-    expect(filter).toContain('[1:v]crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2,scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920')
+    // ENG-1322 — a clip that does not fill the canvas sits whole on a blurred copy of itself (was black bars).
+    expect(filter).toContain('[1:v]crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2,null[mc1];[mc1]split[mg1f][mg1g]')
+    expect(filter).toContain('[mg1bg][mg1fg]overlay=(W-w)/2:(H-h)/2[mo1]')
+    expect(filter).not.toContain('pad=')
     expect(filter).toContain('[1:a]aresample=48000')
     expect(filter.endsWith('[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]')).toBe(true)
   })
@@ -95,5 +98,15 @@ describe('ENG-1200 — every clip\'s clutter on the montage (for the cover clean
     // Clip 2 runs 10–20: the logo was cropped off; the watermark shows after its cut; its caption at 12–14 s is 12–14 on the joined timeline.
     expect(items).toHaveLength(2)
     expect(items[1]).toMatchObject({ kind: 'captions', from_seconds: 12, to_seconds: 14 })
+  })
+})
+
+describe('ENG-1322 — a montage clip\'s marks are blurred on its cut\'s clock', () => {
+  it('blurs before the crop and fit; clips without patches are unchanged', () => {
+    const clip = { width: 1920, height: 1080, crop: null, patches: [{ left: 0.7, top: 0.85, right: 0.95, bottom: 0.95, from_seconds: 14, to_seconds: 20 }] }
+    const filter = montageFilter([clip, { width: 1920, height: 1080, crop: null }], { width: 1920, height: 1080 }, [{ start: 10, end: 25 }, { start: 0, end: 8 }])
+    expect(filter).toMatch(/^\[0:v\]split\[m0p0a\]\[m0p0b\]/)
+    expect(filter).toMatch(/enable='between\(t,3\.50,10\.50\)'\[m0p0\];\[m0p0\]scale=/)
+    expect(filter).toMatch(/;\[1:v\]scale=/)
   })
 })

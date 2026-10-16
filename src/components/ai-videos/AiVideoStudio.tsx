@@ -31,6 +31,7 @@ import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
+import { LIVE_STATUS_STOP_MS, liveStatusDelayMs } from '@/lib/studio/generation-estimate'
 
 export interface SubmitFormData {
   prompt: string
@@ -57,6 +58,23 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
       clearTimeout(id)
       reject(new DOMException('Aborted', 'AbortError'))
     }, { once: true })
+  })
+}
+
+function waitUntilVisible(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  if (document.visibilityState !== 'hidden') return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const finish = (abort: boolean) => {
+      document.removeEventListener('visibilitychange', onChange)
+      signal.removeEventListener('abort', onAbort)
+      if (abort) reject(new DOMException('Aborted', 'AbortError'))
+      else resolve()
+    }
+    const onChange = () => { if (document.visibilityState !== 'hidden') finish(false) }
+    const onAbort = () => finish(true)
+    document.addEventListener('visibilitychange', onChange)
+    signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -217,18 +235,39 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     const controller = new AbortController()
     abortMapRef.current.set(id, controller)
     const { signal } = controller
-    let attempts = 0
-    const maxAttempts = 30   // 30 × 60s = 30 min timeout (webhook handles fast path)
+    // ENG-1307: every 10 s (30 s once the row is 10 min old) so the card turns into its video soon
+    // after the job ends. A hidden tab waits instead of checking, and that wait does not count
+    // toward the 30 min timeout. The webhook handles the fast path.
+    const started = Date.now()
+    let activeMs = 0
+    let mark = started
+    let timedOut = true
+    const ageMs = () => {
+      const created = Date.parse(videosRef.current.find(video => video.id === id)?.created_at ?? '')
+      return Date.now() - (Number.isFinite(created) ? created : started)
+    }
 
     try {
-      while (attempts < maxAttempts) {
-        if (signal.aborted) break
+      while (activeMs < LIVE_STATUS_STOP_MS) {
+        if (signal.aborted) { timedOut = false; break }
+
+        if (document.visibilityState === 'hidden') {
+          try {
+            await waitUntilVisible(signal)
+          } catch {
+            timedOut = false
+            break
+          }
+          mark = Date.now()
+          continue
+        }
 
         try {
           const res = await fetch(`/api/v1/ai-videos/${id}`, { signal })
 
           if (res.status === 401) {
             toast.error('Session expired. Please log in again.')
+            timedOut = false
             break
           }
 
@@ -251,27 +290,29 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               } : v))
             }
 
-            if (['completed', 'failed', 'cancelled'].includes(video.status)) break
+            if (['completed', 'failed', 'cancelled'].includes(video.status)) { timedOut = false; break }
           }
         } catch (err) {
-          if ((err as Error).name === 'AbortError') break
+          if ((err as Error).name === 'AbortError') { timedOut = false; break }
           // Transient network error — continue polling
         }
 
-        attempts++
-        if (attempts < maxAttempts) {
-          try {
-            await cancellableSleep(60_000, signal)
-          } catch {
-            // Aborted — the only thing this rejects with. Unhandled, it escapes `pollJob`,
-            // which nothing awaits, and surfaces as an unhandled rejection on every unmount.
-            break
-          }
+        try {
+          await cancellableSleep(liveStatusDelayMs(ageMs()), signal)
+        } catch {
+          // Aborted — the only thing this rejects with. Unhandled, it escapes `pollJob`,
+          // which nothing awaits, and surfaces as an unhandled rejection on every unmount.
+          timedOut = false
+          break
         }
+
+        const now = Date.now()
+        activeMs += now - mark
+        mark = now
       }
 
       // Timeout — mark as failed in local state
-      if (attempts >= maxAttempts) {
+      if (timedOut) {
         setVideos(prev => prev.map(v =>
           v.id === id
             ? { ...v, status: 'failed' as const, error_message: 'Generation timed out after 30 minutes' }
@@ -482,9 +523,11 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
       if (controller) controller.abort()
 
       if (wasInProgress) {
-        // Soft-cancel: keep row visible with cancelled status
+        // Soft-cancel: keep the row visible. ENG-1308: the DELETE succeeds even when the refund fails, so
+        // re-read the row for its real status and refund before drawing the Cancelled tile.
+        const row = await fetch(`/api/v1/ai-videos/${id}`).then(r => r.ok ? r.json() as Promise<AiVideoGeneration> : null).catch(() => null)
         setVideos(prev => prev.map(v =>
-          v.id === id ? { ...v, status: 'cancelled', credits_refunded: true } : v
+          v.id === id ? { ...v, status: row?.status ?? 'cancelled', credits_refunded: row?.credits_refunded === true } : v
         ))
       } else {
         // Hard-delete: remove from list
@@ -727,7 +770,6 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               onLoadMore={handleLoadMore}
               onOpen={video => setPreviewId(video.id)}
               onPreviewTemplate={setTemplatePreview}
-              onRecreate={video => handleRecreate(video.id)}
               paused={Boolean(previewVideo || templatePreview)}
               onRecreateTemplate={applyTemplate}
             />,
@@ -752,6 +794,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               handlePreviewPrefill(previewVideo)
               setPreviewId(null)
             }}
+            onRecreate={() => handleRecreate(previewVideo.id)}
             onPromoted={async (videoId) => {
               const res = await fetch(`/api/v1/ai-videos/${videoId}`)
               if (!res.ok) return

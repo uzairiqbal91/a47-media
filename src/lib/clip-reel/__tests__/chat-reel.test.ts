@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   probe: vi.fn(async () => ({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })),
   keep: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ kept: { source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4' }, cut: null, path: '/tmp/x.mp4' })),
   refund: vi.fn(async () => undefined),
+  tell: vi.fn(async () => undefined),
   blocked: new Set<string>(),
 }))
 vi.mock('@/lib/ingest/social-post-media', () => ({
@@ -23,7 +24,7 @@ vi.mock('@/lib/ingest/social-post-media', () => ({
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: m.watch }))
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: m.probe }))
 vi.mock('../prepare-reel', () => ({ keepSource: m.keep, recordComposeCost: vi.fn(async () => ({ provider: 'ffmpeg', externalId: 'k', costUsd: 0.001, recorded: true })), apifyRef: () => ({ provider: 'apify', externalId: 'run', costUsd: 0.01, recorded: false }) }))
-vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund }))
+vi.mock('../chat-reel-store', () => ({ refundChatReel: m.refund, tellChatVideoFailed: m.tell }))
 vi.mock('@/lib/editorial/never-repost', async (orig) => ({ ...(await orig<typeof import('@/lib/editorial/never-repost')>()), loadNeverRepostKeys: async () => m.blocked }))
 vi.mock('@/lib/editorial/morning-pack-loader', () => ({ readGuidelineGuardrails: async () => ({ bannedBeats: [], redLines: [], thingsWeNeverDo: [] }) }))
 vi.mock('@/lib/agent/workspace-beat-loader', () => ({ loadWorkspaceBeat: async () => 'Dubai life' }))
@@ -117,6 +118,8 @@ describe('findChatReelClip', () => {
     expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/No clip fit the brand.*advert for a gym/) })
     expect(m.updates.at(-1)).toMatchObject({ status: 'failed' })
     expect(m.refund).toHaveBeenCalledTimes(1)
+    // Andre, 15 Oct — and the chat that asked is told, with the reason.
+    expect(m.tell).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'reel-1' }), expect.stringMatching(/No clip fit the brand/))
   })
 
   it('ENG-1229 — a clip whose watch was held for times past its end is not used, and the reason says why', async () => {
@@ -150,7 +153,9 @@ describe('findChatReelClip', () => {
 
   it('ENG-1294 — a pasted clip keeps its own graphics (never dropped or cropped for them); a searched one is still dropped (Andre, 14 Oct)', async () => {
     const banner = { kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }
-    const withBanner = () => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [banner] } } }
+    // ENG-1317 — its own words on screen too (staging, 15 Oct: an app demo's typed prompt read as "captions").
+    const caption = { kind: 'captions', top: 0.45, bottom: 0.55, from_seconds: null, to_seconds: null }
+    const withBanner = () => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [banner, caption] } } }
     m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
     m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
     m.watch.mockResolvedValueOnce(withBanner())
@@ -165,7 +170,20 @@ describe('findChatReelClip', () => {
     m.row = { ...m.row, chat_request: { story: 'Rain floods a Dubai Mall car park' } }
     m.watch.mockResolvedValue(withBanner())
     const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
-    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/graphics burned in/) })
+    // ENG-1322 — its own banner is not clutter any more; the caption bar across the middle still drops it.
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/captions burned in/) })
+  })
+
+  it('ENG-1317 — a pasted clip is never dropped: another outlet\'s logo that cannot be cropped stays, flagged', async () => {
+    const logo = { kind: 'outlet_logo', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }
+    m.row = { ...m.row, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+    m.acquire.mockResolvedValueOnce({ ok: true, platform: 'instagram', path: '/tmp/i.mp4', bytes: 1000, caption: 'cap', authorHandle: '@creator' })
+    m.watch.mockResolvedValueOnce((() => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [logo] } } })())
+    expect((await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })).status).toBe('found')
+    const analysis = (m.updates.find((u) => u.analysis) as { analysis: { clutter: unknown[]; graphics_kept?: boolean; clean_plan?: unknown } }).analysis
+    expect(analysis.clutter).toEqual([logo])
+    expect(analysis.graphics_kept).toBe(true)
+    expect(analysis.clean_plan).toBeUndefined()
   })
 
   it('review: a pasted link from an account on the never-repost list is not used', async () => {

@@ -17,6 +17,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { StoryboardSection } from './build-storyboard'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
+import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
 
 export interface TriggerStitchResult {
   triggered: boolean
@@ -187,13 +188,18 @@ export async function postStitchJob(params: {
   if (scenes.length === 0) return { triggered: false, reason: 'no completed scenes to stitch' }
 
   try {
+    // Clips and narration sit in the private ai_videos bucket: the worker needs signed links.
+    const fetchableScenes = await Promise.all(scenes.map(async (scene) => ({
+      clipUrl: await studioUrlForVendorFetch(scene.clipUrl),
+      narrationUrl: (await studioUrlForVendorFetchOptional(scene.narrationUrl ?? undefined)) ?? null,
+    })))
     const res = await fetch(`${rawUrl.replace(/\/+$/, '')}/stitch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
       body: JSON.stringify({
         contentOutputId: params.contentOutputId,
         aspectRatio: params.aspectRatio,
-        scenes,
+        scenes: fetchableScenes,
         stitchJobId: params.stitchJobId ?? null,
       }),
     })

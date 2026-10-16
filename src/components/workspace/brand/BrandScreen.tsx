@@ -6,22 +6,21 @@ import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCar
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import { WorkspaceBrandGuideline } from '@/components/workspace/WorkspaceBrandGuideline'
 import { BrandSources } from '@/components/workspace/BrandSources'
-import { ReelStyleSection } from './ReelStyleSection'
 import { VideoStylesSection } from './VideoStylesSection'
-import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
 import { BrandClaimsSection } from '@/components/workspace/brand/BrandClaimsSection'
 import { VoiceScreen } from '@/components/workspace/brand/VoiceScreen'
 import { UsedByChips } from '@/components/workspace/brand/BrandSetupOverview'
 import { brandSetupHref, type BrandScreen as BrandScreenId } from '@/lib/clients/brand-screen-param'
-import { BRAND_SECTION_META, SOUND_NOT_READ_BY_WRITER } from '@/lib/clients/brand-setup-copy'
+import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
 import type { BrandBookData } from '@/lib/clients/brand-book'
 import type { LensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import type { EditorialGuidelineVersion } from '@/types/database'
 
 /**
- * ENG-481 — one focused Brand Setup screen: Voice, Rules, Look or Sound.
+ * ENG-481 — one focused Brand Setup screen: Voice, Rules, Identity or Styles (ENG-1332: Look and
+ * Sound were split into the brand's ingredients and the looks its pieces are made in).
  *
  * ─── What replaced the Brand Book ───
  *
@@ -89,8 +88,14 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       {screen === 'rules' && (
         <RulesScreen data={data} canEdit={canEdit} currentUserDisplayName={currentUserDisplayName} />
       )}
-      {screen === 'look' && <LookScreen data={data} canEdit={canEdit} />}
-      {screen === 'sound' && <SoundScreen data={data} canEdit={canEdit} />}
+      {/* ENG-1332 — a client reads their brand as a card; staff keep it current. */}
+      {!canEdit && (screen === 'identity' || screen === 'styles') && (
+        <p className="mx-auto w-full max-w-[960px] font-sans text-sm text-muted-foreground" data-testid="client-brand-note">
+          This is how your content looks and sounds. Your account manager keeps it up to date.
+        </p>
+      )}
+      {screen === 'identity' && <IdentityScreen data={data} canEdit={canEdit} />}
+      {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} />}
     </div>
   )
 }
@@ -152,7 +157,7 @@ function RulesScreen({
             items={[
               { href: '#rulebook', label: 'Rulebook' },
               { href: '#writer-constraints', label: 'Writing limits' },
-              { href: '#brand-claims', label: 'What we can say' },
+              { href: '#brand-claims', label: 'Brand claims (advanced)' },
             ]}
           />
           <RulesReviewNotice state={data.rulesReview} className="text-xs" />
@@ -178,7 +183,15 @@ function RulesScreen({
         />
       </div>
 
-      <div id="writer-constraints" className="scroll-mt-24">
+      {/* ENG-1332 — summary first: open only while the limits still need agreeing. */}
+      <details id="writer-constraints" className="group scroll-mt-24 rounded-lg border border-border bg-card" open={data.rulesReview.writingRules.kind === 'unconfirmed'}>
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span className="font-display text-lg font-semibold text-foreground">Writing limits</span>
+          <span className="font-sans text-xs text-muted-foreground">
+            {data.rulesReview.writingRules.kind === 'unconfirmed' ? 'Not agreed yet' : data.rulesReview.writingRules.kind === 'unknown' ? 'Could not check' : 'Agreed'} · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span>
+          </span>
+        </summary>
+        <div className="border-t border-border p-2">
         <WriterConstraintsCard
           workspaceId={data.workspaceId}
           lensId={data.masterLens?.lensId ?? null}
@@ -188,45 +201,62 @@ function RulesScreen({
           applied={data.appliedConstraints}
           canEdit={canEdit}
         />
-      </div>
+        </div>
+      </details>
 
       {/* ENG-980 — the brand's approved claims: the only claims a scheduled post may make about it. */}
-      <div id="brand-claims" className="scroll-mt-24">
-        <BrandClaimsSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      </div>
+      {/* ENG-1332 — no brand has claims yet; folded away until a regulated client needs it. */}
+      <details id="brand-claims" className="group scroll-mt-24 rounded-lg border border-border bg-card">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <span className="flex flex-col">
+            <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Advanced</span>
+            <span className="font-display text-lg font-semibold text-foreground">What we can say about ourselves</span>
+          </span>
+          <span className="font-sans text-xs text-muted-foreground">For regulated clients · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span></span>
+        </summary>
+        <div className="border-t border-border p-4">
+          <BrandClaimsSection workspaceId={data.workspaceId} canEdit={canEdit} />
+        </div>
+      </details>
     </ScreenFrame>
   )
 }
 
 /**
- * Look, in the order Andre asked for: add a source first, because everything below is read from
- * the sources; typefaces, logo and colours; what we learned; the references, grouped by source;
- * the watermark last. `BrandSources` owns everything but the watermark.
- *
- * The Book used to render a second "what we learned" block above Brand Sources from the same
- * `visual_identity`; one is enough, and the one inside Brand Sources sits where the sources are.
+ * ENG-1332 — Identity: the brand's ingredients, which every style draws with: the logo, fonts,
+ * colours and their look in words (read from the sources, which live on Styles), then the narrator
+ * (formerly Sound) and the watermark switch.
  */
-function LookScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
+function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[960px] space-y-4">
-      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} />
-      {/* ENG-1036 — the morning videos' layout, separate from the carousel style sets above. */}
-      <ReelStyleSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      {/* ENG-1273 — the looks of style-matched reels and video carousels made in chat. */}
-      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      <BrandSources
+        workspaceId={data.workspaceId}
+        canEdit={canEdit}
+        view="identity"
+        colorOverrides={data.colorOverrides ?? null}
+        stylesHref={canEdit ? `${brandSetupHref(data.workspaceId, 'styles')}#sources` : undefined}
+      />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
+        <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      </div>
     </div>
   )
 }
 
-function SoundScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
+/**
+ * ENG-1332 — Styles: the looks content is made in, one in use per kind. The old Reel style (and its
+ * learned styles) left the page: every video now follows Video styles; a brand's saved reel look is
+ * still the fallback when a video style cannot be drawn.
+ */
+function StylesScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
-    <div className="mx-auto w-full max-w-[960px] space-y-8">
-      {/* KTD10 — stated, not implied. Saying so here is cheaper than an operator discovering it
-          from a piece that ignored these settings. */}
-      <p className="font-sans text-xs text-muted-foreground">{SOUND_NOT_READ_BY_WRITER}</p>
-      <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
-      <VideoConfigSection workspaceId={data.workspaceId} canEdit={canEdit} />
+    <div className="mx-auto w-full max-w-[960px] space-y-4">
+      {/* The carousel styles gallery; the sources and pictures they are learned from open from it. */}
+      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} view="styles" />
+      {/* ENG-1273 — the looks of every new video: morning and chat reels, video carousels, slideshows. */}
+      <VideoStylesSection workspaceId={data.workspaceId} canEdit={canEdit} />
     </div>
   )
 }

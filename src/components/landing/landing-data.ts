@@ -3,7 +3,7 @@
 // Most examples are the team's set from PR #1270 (ENG-664). They keep production's title,
 // prompt, model, length and ratio under new ids (the old ids had changed meaning), and where
 // those clips came from is still being traced, so the page never says they were made in A47.
-// Unboxing reveal, Serum review and Spice souk are Fish's own A47 outputs. Files live in
+// Sneaker reveal, Serum review and Spice souk are Fish's own A47 outputs. Files live in
 // public/landing/ (studio media in public/landing/studio/).
 //
 // The prototype's build notes aren't shipped, so every line they qualified has to be true on its
@@ -270,14 +270,14 @@ export const EXAMPLES: Example[] = [
     "prompt": "Tea Leaves tumble in ultra slow motion through the light shaft, rotating gently, some catching light and glinting. Camera drifts laterally, macro focus pulls softly between leaves."
   },
   {
-    "id": "unboxing",
-    "title": "Unboxing reveal",
+    "id": "sneakerreveal",
+    "title": "Sneaker reveal",
     "type": "Video",
     "tag": "Ad",
-    "len": "0:06",
+    "len": "0:05",
     "ratio": "9:16",
-    "model": "Kling 3.0",
-    "prompt": "Editorial photoreal vertical shot. A hand holding a plain kraft cardboard box toward camera over a kitchen counter, lid half open. Soft daylight, calm, no face, no logos, no text. Slow gentle camera motion suitable for a landing-page loop. Keep soft natural light, calm, no logos, no text."
+    "model": "Seedance 2.0 Mini",
+    "prompt": "Vertical drop-launch social ad, FOMO urgency. Hands rapidly unboxing a limited sneaker from tissue paper under harsh spotlight, quick cuts energy in one continuous shot feel, night drop aesthetic, streetwear hype, photoreal, no logos or text."
   },
   {
     "id": "serumreview",
@@ -388,6 +388,7 @@ export const EXAMPLE_MEDIA: Record<string, ExampleMedia> = {
     "dur": 5
   },
   "launch": {
+    "poster": "/landing/launch.jpg",
     "clip": "/landing/launch.mp3",
     "w": 1,
     "h": 1,
@@ -423,6 +424,7 @@ export const EXAMPLE_MEDIA: Record<string, ExampleMedia> = {
     "dur": 5
   },
   "podcast": {
+    "poster": "/landing/podcast.jpg",
     "clip": "/landing/podcast.mp3",
     "w": 1,
     "h": 1,
@@ -499,12 +501,12 @@ export const EXAMPLE_MEDIA: Record<string, ExampleMedia> = {
     "h": 960,
     "dur": 7
   },
-  "unboxing": {
-    "poster": "/landing/unboxing.jpg",
-    "clip": "/landing/unboxing.mp4",
+  "sneakerreveal": {
+    "poster": "/landing/sneakerreveal.jpg",
+    "clip": "/landing/sneakerreveal.mp4",
     "w": 540,
     "h": 960,
-    "dur": 6
+    "dur": 5
   },
   "serumreview": {
     "poster": "/landing/serumreview.jpg",

@@ -6,6 +6,7 @@ import {
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import { readRenderPrep, writeRenderPrep } from '@/lib/ai/render-prep-cache'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
  * Say what a STYLE reference looks like, so the model stops having to guess what to take from it.
@@ -198,6 +199,8 @@ function acceptDescription(parsed: Record<string, unknown>): StyleReferenceDescr
 export async function describeStyleReference(
   bytes: Buffer,
   mimeType: string,
+  /** ENG-1141 — the run and workspace the description is spent on (the first caller's, when cached). */
+  attribution?: CostAttribution,
 ): Promise<StyleReferenceDescription> {
   const key = createHash('sha256').update(bytes).digest('hex')
   const cached = descriptionCache.get(key)
@@ -228,6 +231,8 @@ export async function describeStyleReference(
         temperature: 0,
         maxTokens: DESCRIPTION_MAX_TOKENS,
         timeout: DESCRIPTION_TIMEOUT_MS,
+        tag: 'graphic.reference-style',
+        attribution,
       },
     )
     // ENG-250: refuse a length stop BEFORE parsing. jsonrepair would otherwise close a truncated

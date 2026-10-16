@@ -79,7 +79,7 @@ vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
 const kitRender = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ seconds: 24, warnings: [], drawn: {} })))
 vi.mock('../kit-video-page', () => ({ renderKitVideoPage: kitRender }))
-const subtitleMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hello', start: 0.4, end: 0.8 }], cost: { provider: 'fal', externalId: 'sub-1', costUsd: 0.002, recorded: true } })))
+const subtitleMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hello', start: 0.4, end: 0.8 }], costs: [{ provider: 'fal', externalId: 'sub-1', costUsd: 0.002, recorded: true }] })))
 vi.mock('../reel-subtitles', async (orig) => ({ ...(await orig<typeof import('../reel-subtitles')>()), transcribeReelWindow: subtitleMock }))
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
 vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
@@ -449,7 +449,7 @@ describe('prepareReel', () => {
     }
   })
 
-  it('ENG-1177 — the cover is taken at the main action, cleaned of the clip\'s logo, branded, and sent as the cover image', async () => {
+  it('ENG-1177 — the cover is taken at the main action, cleaned (ENG-1322: the poster\'s own logo kept), branded, and sent as the cover image', async () => {
     candidateRow.value = {
       id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'c',
       analysis: { ...okWatch.analysis, main_action_seconds: 10.5, ownLogoCorners: ['bottom_right'], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] },
@@ -459,7 +459,7 @@ describe('prepareReel', () => {
     mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
     mocks.cover.mockResolvedValueOnce({ seconds: 6.4, png: Buffer.from('plain'), sharpness: 900 })
     // Cleaned on the second try: each edit is its own cost row.
-    mocks.clean.mockResolvedValueOnce({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', attemptCosts: [0.016, 0.018], attempts: 2, cleared: { bands: [], corners: ['bottom_right'] } })
+    mocks.clean.mockResolvedValueOnce({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', attemptCosts: [0.016, 0.018], attempts: 2, cleared: { bands: [], corners: [] } })
     mocks.frame.mockResolvedValueOnce(Buffer.from('source-frame')).mockResolvedValueOnce(Buffer.from('branded-cover'))
     try {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
@@ -469,10 +469,12 @@ describe('prepareReel', () => {
       expect(typeof (mocks.cover.mock.calls.at(-1) as unknown[])[5]).toBe('function')
       // The SOURCE frame at that moment is what gets cleaned (not the branded reel).
       expect((mocks.frame.mock.calls[0] as unknown[])[2]).toBeCloseTo(4 + 6.4)
-      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ frame: Buffer.from('source-frame'), watchMask: { bands: [], corners: ['bottom_right'] }, faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
+      // ENG-1322 — the poster's own logo corner is kept, never in what may be cleaned.
+      expect(mocks.clean).toHaveBeenCalledWith(expect.objectContaining({ frame: Buffer.from('source-frame'), watchMask: null, ownCorners: ['bottom_right'], faces: [{ top: 0.35, bottom: 0.8, kind: 'face' }] }))
       // The brand layer is drawn on the cleaned frame by the same renderer, headline shown.
       expect(mocks.render).toHaveBeenCalledTimes(2)
-      expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 8, ownLogoCorners: [], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] })
+      // Our logo still keeps out of the poster's corner: their logo is still there.
+      expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ startSeconds: 0, durationSeconds: 8, ownLogoCorners: ['bottom_right'], keepClear: [{ top: 0.35, bottom: 0.8, kind: 'face' }] })
       expect(mocks.store).toHaveBeenCalledWith(expect.objectContaining({ stillBytes: Buffer.from('branded-cover') }))
       expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ coverCleaned: true, coverSeconds: 6.4 })
       const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
@@ -584,7 +586,7 @@ describe('prepareReel', () => {
     expect(mocks.render).not.toHaveBeenCalled()
   })
 
-  it('ENG-1176 review — a style switch never cuts a montage short (its last clips would go, still credited)', async () => {
+  it('ENG-1176 review / ENG-1317 — a style switch never cuts a montage short: the style\'s length no longer cuts a reel at all', async () => {
     const recipe = { layout: 'full', headline: { show: true, position: 'top', timing: 'whole', seconds: 4, box: { shape: 'rounded', fill: 'accent', opacity: 0.9, bar: 'none' }, text: { colour: 'auto', case: 'as_written' } }, logo: { show: true, corner: 'auto' }, endCard: { show: false, seconds: 2 }, pacing: { maxSeconds: 30 }, seenOnScreenSourceTag: false }
     styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Short' }))
     mocks.claim.mockResolvedValueOnce({
@@ -595,8 +597,7 @@ describe('prepareReel', () => {
     })
     try {
       const out = await prepareReel(service().svc, 'reel-1')
-      expect(out.status).toBe('failed')
-      expect(mocks.render).not.toHaveBeenCalled()
+      expect('reason' in out ? out.reason : '').not.toMatch(/longer than that style/)
     } finally {
       styleMock.resolve = null
     }
@@ -657,7 +658,7 @@ describe('prepareReel', () => {
     try {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
       // Only the window (4–28 s) with 3 s either side is encoded…
-      expect(cropMock).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/cropped\.mp4$/), { top: 0, bottom: 0.22 }, expect.any(Number), { startSeconds: 1, durationSeconds: 30 })
+      expect(cropMock).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/cropped\.mp4$/), { top: 0, bottom: 0.22 }, expect.any(Number), { startSeconds: 1, durationSeconds: 30 }, [])
       // …the window moves with it, and the cropped file is the reel's own kept source.
       expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ startSeconds: 3 })
       expect(mocks.keep).toHaveBeenCalledTimes(1)
@@ -684,10 +685,11 @@ describe('prepareReel', () => {
     try {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
       expect(resolve).toHaveBeenCalledWith(expect.anything(), 'ws-1', null, 'style-9')
-      // No download and no watch: the kept clip; the style's 20 s limit shortens the 38 s window.
+      // No download and no watch: the kept clip. ENG-1317 (Andre, 14 Oct): the style's 20 s never
+      // shortens a reel; the 38 s window is the story's length.
       expect(mocks.acquire).not.toHaveBeenCalled()
-      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, startSeconds: 2, durationSeconds: 20 })
-      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', window_end: 22 })
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, startSeconds: 2, durationSeconds: 38 })
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', window_end: 40 })
     } finally {
       styleMock.resolve = null
     }

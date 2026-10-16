@@ -22,6 +22,7 @@ import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
 /** A download that failed for good (4xx, not an image, too small): never retried. */
 class DeterministicFetchFailure extends Error {}
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 import { searchWikimediaCommonsPhotos, type CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
 import { searchOpenversePhotos } from '@/lib/content/openverse-photos'
@@ -140,6 +141,8 @@ export async function runPhotoDeskSearch(params: {
   largestWindow: { width: number; height: number }
   /** A product story may show the product's own logo, screenshots or images (styled video only). */
   ownMaterial?: boolean
+  /** ENG-1141 — the run and workspace the matcher's calls are spent on. */
+  attribution?: CostAttribution
   /** Every window size of the deck: each candidate's sharpness is measured at each. */
   windows?: Array<{ width: number; height: number }>
   /**
@@ -197,7 +200,7 @@ export async function runPhotoDeskSearch(params: {
   const [initialMatch, verifiedMeasured] = await Promise.all([
     // ENG-982 — the desk scores a representative photo (the airline's plane, the metro's train) as fit
     // for a slide that names no person, the cited photos included.
-    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes, representative: true, ...(params.ownMaterial ? { ownMaterial: true } : {}) }),
+    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes, representative: true, ...(params.ownMaterial ? { ownMaterial: true } : {}), attribution: params.attribution }),
     measurePhotoDeskCandidates({ candidates: params.verifiedCandidates, fetchBytes, ...measureWindows }),
   ])
   const covered = params.coveredSlides?.({ match: initialMatch, measured: verifiedMeasured })
@@ -299,6 +302,7 @@ export async function runPhotoDeskSearch(params: {
           batchSize: MATCHER_BATCH_SIZE,
           representative: true,
           ...(params.ownMaterial ? { ownMaterial: true } : {}),
+          attribution: params.attribution,
         })
       : Promise.resolve(initialMatch),
     measurePhotoDeskCandidates({ candidates: newCandidates, fetchBytes, ...measureWindows }),

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AudioLines, Music2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { CreationResultsToolbar, type CreationResultSort } from '@/components/creation/CreationResultsToolbar'
+import { CreationResultsToolbar, type CreationResultSort, type CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { formatUsageDollars, MUSIC_CENTS } from '@/lib/usage/prices'
@@ -18,12 +18,13 @@ import type { MusicStudioSlotProps } from './AudioStudio'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { Tabs } from '@/components/ui/tabs'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageHeader, StagePanel, SAVED_GRID_CLASS } from '@/components/creation/stage-header'
-import { StudioIntro } from '@/components/creation/studio-intro'
+import { StageHeader, StagePanel } from '@/components/creation/stage-header'
+import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
+import { MusicStarterCard } from '@/components/creation/audio-cards'
+import { MUSIC_STARTERS, type MusicStarter } from '@/lib/dashboard/music-starters'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { Segmented } from '@/components/creation/segmented'
-import { SavedAudioCard } from '@/components/creation/saved-audio-card'
-import { useBlobDownload } from '@/components/creation/use-blob-download'
+import { AudioCreations, audioDetail, type AudioCreation } from '@/components/creation/audio-creations'
 import { AudioModeSegmented } from './AudioModeSegmented'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
@@ -56,10 +57,11 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   const [error, setError] = useState('')
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
   const [openMusicId, setOpenMusicId] = useState<string | null>(null)
+  const [resultView, setResultView] = useState<CreationResultView>('grid')
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [musicMetadata, setMusicMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const submitLock = useRef(false)
-  const { download: downloadTrack, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
+  const briefRef = useRef<HTMLTextAreaElement>(null)
   const cost = musicCredits(length)
   const canGenerate = active && !submitting && !!brief.trim() && brief.trim().length <= 2000
     && (trackType === 'background' || lyricMode === 'generated' || (!!providedLyrics.trim() && providedLyrics.trim().length <= 5000))
@@ -77,6 +79,16 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     setLyricMode(prefill.lyricMode ?? 'generated')
     setProvidedLyrics(prefill.providedLyrics ?? '')
   }, [initialRecreation])
+
+  /** A starter fills the panel (type, length, brief) and puts the cursor in the brief. It never generates. */
+  const applyStarter = (starter: MusicStarter) => {
+    setTrackType(starter.trackType)
+    setLength(starter.length)
+    setBrief(starter.brief)
+    setLyricMode('generated')
+    setProvidedLyrics('')
+    requestAnimationFrame(() => briefRef.current?.focus())
+  }
 
   useEffect(() => {
     if (!active || !pendingIds) return
@@ -207,6 +219,8 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   )
 
   if (newDirection) {
+    // List view hides failed tracks; preview arrows follow that same set. Grid keeps them.
+    const previewItems = mediaItems.filter(item => resultView === 'grid' || item.status !== 'failed' || item.id === openMusicId)
     const creditsLabel = formatUsageDollars(cost)
     const fieldClass = 'type-body-md rounded-control border-0 bg-muted placeholder:text-placeholder'
     const panel = <>
@@ -223,7 +237,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       </div>
       <label className="flex flex-col gap-2">
         <span className="type-label-md text-foreground">Describe your music</span>
-        <Textarea value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5} placeholder="Mood, genre, instruments, and musical direction" className={fieldClass} />
+        <Textarea ref={briefRef} value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5} placeholder="Mood, genre, instruments, and musical direction" className={fieldClass} />
         <span className="type-caption flex justify-between gap-3 text-muted-foreground">
           <a href="https://ai.google.dev/gemini-api/docs/lyria-prompt-guide" target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">Google’s Lyria prompt guide ↗</a>
           <span>{brief.length.toLocaleString()} / 2,000 characters</span>
@@ -247,52 +261,35 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       </div>
     </>
     const stage = musicGallery(<Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
-      <StageHeader tab="creations" count={generations.length} noun="track" templatesLabel={null} />
+      <StageHeader tab="creations" count={generations.filter(generation => generation.status !== 'failed').length} noun="track" templatesLabel={null}
+        sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
       <StagePanel value="creations">
-        {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center py-6">
-          <StudioIntro as="h1" title="Audio Studio" subtitle="Make a song or a background track, then download its MP3." />
-        </div> : <ul role="list" aria-label="Music creations" className={SAVED_GRID_CLASS}>
-          {generations.map(generation => {
-            const working = pending(generation)
-            const deletable = generation.status === 'completed' || (generation.status === 'failed' && generation.creditsRefunded)
-            const title = musicMetadata[generation.id]?.title
-            const key = `voice:music:${generation.id}`
-            return <li key={generation.id}><SavedAudioCard
-              onRecreate={onRecreate ? () => onRecreate(generation.id) : undefined}
-              mediaKey={key}
-              title={title ?? generation.brief}
-              description={title ? generation.brief : null}
-              meta={`${generation.trackType === 'song' ? 'Song' : 'Background music'} · ${generation.outputDurationSeconds ? `${Math.round(generation.outputDurationSeconds)} s` : generation.length === 'clip' ? '30-second clip' : 'Longer track'} · MP3 · ${formatUsageDollars(generation.creditsCharged)} · ${new Date(generation.createdAt).toLocaleString()}`}
-              openLabel={`Open music: ${generation.brief}`}
-              onOpen={() => setOpenMusicId(generation.id)}
-              state={generation.status === 'completed' ? 'ready' : generation.status === 'failed' ? 'failed' : 'working'}
-              statusLabel={generation.status === 'queued' ? 'Queued' : generation.status === 'indeterminate' ? 'Checking generation' : 'Generating…'}
-              note={generation.status === 'indeterminate'
-                ? 'We’re checking whether this track finished. The request is saved; check back later.'
-                : generation.status === 'failed'
-                  ? `${generation.errorMessage ?? 'Music generation failed.'} ${generation.creditsRefunded ? `${formatUsageDollars(generation.creditsCharged)} returned.` : 'Your refund is being checked.'}`
-                  : generation.status === 'completed' && !generation.outputUrl ? 'Playback link unavailable. Refresh for a new link.' : null}
-              audioUrl={generation.status === 'completed' && active ? generation.outputUrl : null}
-              active={active}
-              durationHint={generation.outputDurationSeconds}
-              download={generation.status === 'completed' && generation.outputUrl ? {
-                label: 'Download MP3',
-                busy: downloadingKey === key,
-                error: downloadErrors[key] ?? null,
-                onDownload: () => void downloadTrack(key, generation.outputUrl!, `music-${generation.id.slice(0, 8)}.mp3`),
-              } : undefined}
-              onDelete={deletable && !working ? () => void deleteGeneration(generation.id).catch(() => {}) : undefined}
-              deleteLabel="Delete music"
-              deleting={deletingId === generation.id}
-              deleteDisabled={!!deletingId}
-            /></li>
-          })}
-        </ul>}
+        {generations.length === 0 ? <StudioEmptyState studio="audio" title="Audio Studio" subtitle="Make a song or a background track, then download its MP3.">
+          <StarterRow label="Starter tracks">
+            {MUSIC_STARTERS.map(starter => <MusicStarterCard key={starter.id} title={starter.title} coverSrc={starter.coverSrc}
+              tags={[starter.trackType === 'song' ? 'Song' : 'Background', starter.length === 'clip' ? '30 s' : 'Longer']} onUse={() => applyStarter(starter)} />)}
+          </StarterRow>
+        </StudioEmptyState> : <AudioCreations label="Music creations" view={resultView} sort={resultSort} selectedKey={openMusicId ? `voice:music:${openMusicId}` : null}
+          onOpen={item => setOpenMusicId(item.id)} onRetry={onRecreate ? item => onRecreate(item.id) : undefined}
+          items={generations.map((generation): AudioCreation => ({
+            id: generation.id,
+            key: `voice:music:${generation.id}`,
+            title: musicMetadata[generation.id]?.title ?? generation.brief,
+            detail: audioDetail(generation.model === 'lyria-3.5' ? 'Lyria 3.5' : 'Lyria 3 Clip', generation.outputDurationSeconds, 'MP3'),
+            createdAt: generation.createdAt,
+            state: generation.status === 'completed' ? 'ready' : generation.status === 'failed' ? 'failed' : 'generating',
+            lead: generation.status === 'indeterminate' ? 'Checking whether it finished' : generation.status === 'queued' ? 'Queued' : undefined,
+            failedMeta: generation.creditsRefunded ? `${formatUsageDollars(generation.creditsCharged)} returned` : 'Refund being checked',
+            url: generation.outputUrl,
+            filename: `music-${generation.id.slice(0, 8)}.mp3`,
+            format: 'MP3',
+          }))} />}
       </StagePanel>
     </Tabs>)
     return <>
       <StudioShell responsive panelLabel="Music creation controls" stageLabel="Music creations library" panel={panel} stage={stage} />
-      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems}
+      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems}
+        onRecreate={onRecreate ? item => onRecreate(item.id) : undefined}
         onOpenChange={open => { if (!open) setOpenMusicId(null) }} onOpenItem={item => setOpenMusicId(item.id)}
         onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }}
         onCreate={item => { const generation = generations.find(candidate => candidate.id === item.id); if (generation) makeAnother(generation) }} />

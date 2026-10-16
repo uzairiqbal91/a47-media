@@ -1,6 +1,7 @@
 import sharp from 'sharp'
 import { MAX_REFERENCE_IMAGE_SIZE } from '@/lib/ai/ai-image-models'
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 const REFERENCE_DOWNLOAD_TIMEOUT_MS = 5_000
 
@@ -64,7 +65,8 @@ export async function prepareAutoImageReferenceThumbnails(
   for (const url of urls) {
     let original: Buffer
     try {
-      original = await downloadBounded(url)
+      // The image bucket is private: a public-shaped link answers 400, so sign it first.
+      original = await downloadBounded(await studioUrlForVendorFetch(url))
     } catch {
       return { ok: false, reason: 'download_failed' }
     }

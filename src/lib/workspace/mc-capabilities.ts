@@ -19,7 +19,7 @@
  * `via === 'allowlist'` checks. The capability model checks `is_staff` directly to prevent this.
  */
 
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { SupabaseClient, User } from '@supabase/supabase-js'
 import { allowlistEmail } from './allowlist-email'
 import { lookupAllowlistedWorkspaceIds } from './allowlist-lookup'
 
@@ -53,6 +53,8 @@ const unknownCapabilities = (): McCapabilities => ({ kind: 'unknown', workspaceI
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
+ * @param verifiedUser - Optional identity from `auth.getUser()` in this request. Rendering may
+ * reuse it; mutation gates omit it so they still perform their own fresh identity lookup.
  * @returns Mission Control capabilities
  *
  * @example
@@ -66,7 +68,9 @@ const unknownCapabilities = (): McCapabilities => ({ kind: 'unknown', workspaceI
 export async function getMcCapabilities(
   client: SupabaseClient,
   userId: string,
+  verifiedUser?: Pick<User, 'id' | 'email' | 'email_confirmed_at'>,
 ): Promise<McCapabilities> {
+  if (verifiedUser && verifiedUser.id !== userId) return unknownCapabilities()
   // Allowlist RPCs are service_role-only, so callers must pass a service client.
   //
   // What fails CLOSED (`unknown`) is every way a real client reports a failed lookup: an RPC or
@@ -98,20 +102,24 @@ export async function getMcCapabilities(
   // Not staff - check for allowlist entries.
   // Call as a method so `this` stays bound. A detached getUserById throws before the allowlist RPC.
   // admin.getUserById returns { data: { user: User } } — unwrap data.user (same as lookupActorEmail).
-  const adminAuth = client.auth?.admin
-  if (!adminAuth || typeof adminAuth.getUserById !== 'function') {
-    console.error('[getMcCapabilities] service client required for allowlist lookup', { userId })
-    return { kind: 'none', workspaceIds: [] }
+  let user = verifiedUser
+  if (!user) {
+    const adminAuth = client.auth?.admin
+    if (!adminAuth || typeof adminAuth.getUserById !== 'function') {
+      console.error('[getMcCapabilities] service client required for allowlist lookup', { userId })
+      return { kind: 'none', workspaceIds: [] }
+    }
+    const { data: userData, error: userError } = await adminAuth.getUserById(userId)
+    if (userError) {
+      console.error('[getMcCapabilities] user lookup failed', { userId, error: userError })
+      return unknownCapabilities()
+    }
+    // No such auth user: nothing to match against the allowlist.
+    if (!userData?.user) return { kind: 'none', workspaceIds: [] }
+    user = userData.user
   }
-  const { data: userData, error: userError } = await adminAuth.getUserById(userId)
-  if (userError) {
-    console.error('[getMcCapabilities] user lookup failed', { userId, error: userError })
-    return unknownCapabilities()
-  }
-  // No such auth user: nothing to match against the allowlist.
-  if (!userData?.user) return { kind: 'none', workspaceIds: [] }
   // An unconfirmed email matches no allowlist entry (ENG-925): the account is a regular creator.
-  const email = allowlistEmail(userData.user)
+  const email = allowlistEmail(user)
   if (!email) return { kind: 'none', workspaceIds: [] }
 
   const allowlist = await lookupAllowlistedWorkspaceIds(client, email)

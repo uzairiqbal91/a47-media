@@ -26,7 +26,8 @@
 }
 .site-r5 main { flex: 1; }
 .site-r5 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.site-r5 .wrap { width: 100%; max-width: 1200px; margin-inline: auto; padding-inline: clamp(16px, 3.6vw, 48px); }
+/* 1200px of content plus the side padding, the same as the landing's content-box .wrap (1296px at 1440). */
+.site-r5 .wrap { width: 100%; max-width: calc(1200px + 2 * clamp(16px, 3.6vw, 48px)); margin-inline: auto; padding-inline: clamp(16px, 3.6vw, 48px); }
 .site-r5 h1 { font: 600 clamp(44px, 5vw, 72px)/1.02 var(--serif); letter-spacing: -0.02em; text-wrap: balance; }
 .site-r5 h2 { font: 500 clamp(30px, 3.2vw, 44px)/1.08 var(--serif); letter-spacing: -0.015em; text-wrap: balance; }
 .site-r5 h3 { font: 500 clamp(21px, 1.9vw, 24px)/1.2 var(--serif); letter-spacing: -0.01em; }

@@ -42,6 +42,7 @@ import type { ContentClass } from '@/lib/content/content-class'
 import { describeLessonCheck } from '@/lib/learning/lesson-check'
 import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/lessons'
 import { isPlanStampedApproval } from '@/lib/editorial/sweep/approve-from-plan'
+import { loadPieceContentLog } from '@/lib/content/content-log'
 
 export const maxDuration = 30
 
@@ -71,6 +72,8 @@ interface DetailRow {
   review_status: string | null
   rejection_reason: string | null
   created_at: string | null
+  version_number: number | null
+  regeneration_feedback: string | null
   carousel_structure: unknown
   carousel_copy: unknown
   generated_image_urls: unknown
@@ -101,7 +104,7 @@ interface DetailRow {
  */
 const detailSelect = (columns: { requirements: boolean; writingRule: boolean; lessonCheck: boolean }) =>
   [
-    'id, run_id, client_workspace_id, content, review_status, rejection_reason, created_at, reviewed_at',
+    'id, run_id, client_workspace_id, content, review_status, rejection_reason, created_at, reviewed_at, version_number, regeneration_feedback',
     'carousel_structure, carousel_copy, generated_image_urls',
     'audio_file, video_url, video_status, hero_image',
     // The sources-gate inputs. `created_at` above and `research_derived` here are load-bearing: the
@@ -459,6 +462,19 @@ export async function GET(
       })
     : { madeIn: null, latestIn: null }
 
+  const contentLog = await loadPieceContentLog(service, {
+    id: row.id,
+    runId: row.run_id,
+    workspaceId: row.client_workspace_id,
+    versionNumber: typeof row.version_number === 'number' ? row.version_number : 1,
+    generatedAt: row.created_at,
+    reviewStatus: row.review_status,
+    rejectionReason: row.rejection_reason,
+    regenerationFeedback: row.regeneration_feedback,
+    publisherId: run?.publisher_id ?? null,
+    agentTaskId: typeof agentTaskId === 'string' ? agentTaskId : null,
+  })
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
@@ -469,6 +485,7 @@ export async function GET(
     formatCategory: fmt?.format ?? '',
     reviewStatus: row.review_status ?? 'draft',
     rejectionReason: row.rejection_reason ?? null,
+    contentLog,
     content: playbackContent ?? null,
     carouselCopy: row.carousel_copy ?? null,
     carouselQa,

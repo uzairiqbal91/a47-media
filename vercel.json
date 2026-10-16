@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "src/app/api/cron/editorial-reels/route.ts": {
+      "memory": 3009
+    }
+  },
   "crons": [
     {
       "path": "/api/cron/reap-stranded-tasks",
@@ -35,6 +40,10 @@
     {
       "path": "/api/cron/poll-kling",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/video-upscales",
+      "schedule": "*/2 * * * *"
     },
     {
       "path": "/api/cron/image-layer-decompositions",

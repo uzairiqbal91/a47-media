@@ -14,7 +14,7 @@ import {
   heldShowcaseSettings,
   showcaseReferenceUrls,
   showcaseStillAspect,
-  showcaseVideoDuration,
+  showcaseCreateDuration,
   showcaseVideoPrompt,
   type ShowcaseDraft,
 } from '@/lib/dashboard/showcase-intake'
@@ -26,6 +26,7 @@ import { showcaseFfmpegPath, showcaseLogoChoice, showcaseLogoReady } from '@/lib
 import { isGenjutsuModel, genjutsuToolOf, type GenjutsuTool } from '@/lib/ai/genjutsu-rules'
 import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
+import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 
 const GENJUTSU_ENDPOINTS: Record<GenjutsuTool, string> = {
   'motion-transfer': 'higgsfield/genjutsu/motion-transfer/v1.0',
@@ -117,12 +118,35 @@ export async function hasShowcaseRecreationWork(service: SupabaseClient): Promis
     .some((row) => showcaseLogoReady(row) && row.final_video_url?.startsWith('https://') && !row.owned_video_url?.startsWith('https://'))
 }
 
-async function failRow(service: SupabaseClient, id: string, message: string, status: WorkStatus): Promise<void> {
-  await service
+async function refundShowcaseCharge(service: SupabaseClient, row: WorkRow): Promise<void> {
+  const settings = (row.settings || {}) as Record<string, unknown>
+  const creditCost = typeof settings.creditCost === 'number' ? settings.creditCost : 0
+  const usageRef = typeof settings.usageChargeRef === 'string' ? settings.usageChargeRef : null
+  if (creditCost <= 0 || !row.reviewed_by) return
+  try {
+    const { error } = await service.rpc('refund_credits', {
+      p_publisher_id: row.reviewed_by,
+      p_amount: creditCost,
+      p_description: `Showcase generation refund — ${row.id} (${creditCost} credits)`,
+      ...(usageRef ? { p_usage_ref: usageRef } : {}),
+    })
+    if (error) console.error('[showcase-recreation] Failed to refund credits:', error.message)
+  } catch (err) {
+    console.error('[showcase-recreation] Failed to refund credits:', err)
+  }
+}
+
+/** One worker wins the status change, and only that worker refunds. */
+async function failRow(service: SupabaseClient, row: WorkRow, message: string, status: WorkStatus): Promise<void> {
+  const { data } = await service
     .from('showcase_intake')
     .update({ status: 'failed', generation_error: message.slice(0, 200), generation_claimed_at: null })
-    .eq('id', id)
+    .eq('id', row.id)
     .eq('status', status)
+    .select('id')
+    .maybeSingle()
+  if (!data) return
+  await refundShowcaseCharge(service, row)
 }
 
 /** Header first. Some CDNs label a real PNG as binary/octet-stream. */
@@ -266,10 +290,11 @@ async function portraitAssetUrl(service: SupabaseClient, row: WorkRow, uploadUrl
 }
 
 async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: string | null): Promise<void> {
-  const prompt = showcaseVideoPrompt(row.prompt, posterUrl !== null)
+  const prompt = showcaseVideoPrompt(row.prompt, posterUrl !== null, row.settings.referenceElementNames)
+  const duration = showcaseCreateDuration(row.settings)
   const taskId = await submitSeedance2Job(SEEDANCE_MODEL_ID, prompt, {
     ratio: seedanceRatio(row),
-    duration: showcaseVideoDuration(row.settings.prefillDuration),
+    duration,
     resolution: '480p',
     draft: true,
     generate_audio: row.settings.generateAudio !== false,
@@ -277,12 +302,15 @@ async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: str
     references: posterUrl ? [{ type: 'image', role: 'reference_image', url: posterUrl }] : [],
     safetyIdentifier: row.reviewed_by ?? undefined,
   })
+  const settings = { ...row.settings, madeDuration: duration }
+  row.settings = settings
   const { data, error } = await service
     .from('showcase_intake')
     .update({
       byteplus_task_id: taskId,
       draft_task_id: taskId,
       owned_prompt: prompt,
+      settings,
       generation_claimed_at: null,
       generation_error: null,
     })
@@ -292,6 +320,13 @@ async function submitDraft(service: SupabaseClient, row: WorkRow, posterUrl: str
     .select('id')
     .maybeSingle()
   if (error || !data) throw new Error('Unable to save the showcase preview job')
+}
+
+/** A draft from a library video lives on the account that made it. Recreation drafts use the default key. */
+function draftApiKey(row: WorkRow): string | undefined {
+  const account = row.settings?.draftAccount
+  if (!account || !row.draft_task_id || account.taskId !== row.draft_task_id) return undefined
+  return getKeyForAccount(account.index)
 }
 
 async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void> {
@@ -335,7 +370,7 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
   if (!row.draft_task_id) throw new Error('This preview has no Seedance draft')
   const taskId = await submitSeedance25DraftFinal(SEEDANCE_MODEL_ID, row.draft_task_id, {
     safetyIdentifier: row.reviewed_by ?? undefined,
-  })
+  }, draftApiKey(row))
   const { data, error } = await service
     .from('showcase_intake')
     .update({ byteplus_task_id: taskId, generation_claimed_at: null, generation_error: null })
@@ -359,26 +394,13 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
       return 'waiting'
     }
     if (polled.status === 'failed' || polled.status === 'nsfw' || polled.status === 'canceled') {
-      const settings = (row.settings || {}) as Record<string, unknown>
-      const creditCost = typeof settings.creditCost === 'number' ? settings.creditCost : 0
-      if (creditCost > 0 && row.reviewed_by) {
-        try {
-          await service.rpc('refund_credits', {
-            p_publisher_id: row.reviewed_by,
-            p_amount: creditCost,
-            p_description: `Showcase generation refund — ${row.id} (${creditCost} credits)`,
-          })
-        } catch (err) {
-          console.error('[showcase-recreation] Failed to refund credits:', err)
-        }
-      }
-      await failRow(service, row.id, polled.error || 'Genjutsu 1080p generation failed', row.status)
+      await failRow(service, row, polled.error || 'Genjutsu 1080p generation failed', row.status)
       return 'failed'
     }
     const outputUrl = polled.outputUrls[0]
     if (polled.status !== 'completed' || !outputUrl || !isAllowedVideoUrl(outputUrl)) return 'waiting'
     if (!row.reviewed_by) {
-      await failRow(service, row.id, 'Showcase video has no staff owner', row.status)
+      await failRow(service, row, 'Showcase video has no staff owner', row.status)
       return 'failed'
     }
     const taskSuffix = row.byteplus_task_id ? `-${row.byteplus_task_id.slice(0, 8)}` : ''
@@ -417,30 +439,17 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
 
   let polled: Awaited<ReturnType<typeof pollSeedanceJob>>
   try {
-    polled = await pollSeedanceJob(row.byteplus_task_id)
+    polled = await pollSeedanceJob(row.byteplus_task_id, row.status === 'finalizing' ? draftApiKey(row) : undefined)
   } catch {
     return 'waiting'
   }
   if (polled.status === 'failed') {
-    const settings = (row.settings || {}) as Record<string, unknown>
-    const creditCost = typeof settings.creditCost === 'number' ? settings.creditCost : 0
-    if (creditCost > 0 && row.reviewed_by) {
-      try {
-        await service.rpc('refund_credits', {
-          p_publisher_id: row.reviewed_by,
-          p_amount: creditCost,
-          p_description: `Showcase generation refund — ${row.id} (${creditCost} credits)`,
-        })
-      } catch (err) {
-        console.error('[showcase-recreation] Failed to refund credits:', err)
-      }
-    }
-    await failRow(service, row.id, polled.errorMessage || 'Our video failed', row.status)
+    await failRow(service, row, polled.errorMessage || 'Our video failed', row.status)
     return 'failed'
   }
   if (polled.status !== 'succeeded' || !polled.videoUrl || !isAllowedVideoUrl(polled.videoUrl)) return 'waiting'
   if (!row.reviewed_by) {
-    await failRow(service, row.id, 'Showcase video has no staff owner', row.status)
+    await failRow(service, row, 'Showcase video has no staff owner', row.status)
     return 'failed'
   }
   const taskSuffix = row.byteplus_task_id ? `-${row.byteplus_task_id.slice(0, 8)}` : ''
@@ -458,6 +467,8 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
     await mirrorShowcaseToLibrary(service, row, stored)
   }
   const heldSettings = phase === 'finalizing' ? heldShowcaseSettings(row.settings) : null
+  const continueFinal = phase === 'generating' && row.settings.rerunFinal === true
+  const continuedSettings = continueFinal ? { ...row.settings, rerunFinal: false } : null
   const patch = phase === 'finalizing'
     ? {
         status: 'held',
@@ -467,7 +478,16 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
         settings: heldSettings,
         ...showcaseLogoChoice(heldSettings ?? row.settings),
       }
-    : { status: 'preview', preview_video_url: stored.videoUrl, generation_error: null, generation_claimed_at: null }
+    : continueFinal
+      ? {
+          status: 'finalizing' as const,
+          preview_video_url: stored.videoUrl,
+          byteplus_task_id: null,
+          generation_error: null,
+          generation_claimed_at: null,
+          settings: continuedSettings,
+        }
+      : { status: 'preview' as const, preview_video_url: stored.videoUrl, generation_error: null, generation_claimed_at: null }
   const { data, error } = await service
     .from('showcase_intake')
     .update(patch)
@@ -476,6 +496,7 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
     .select('id')
     .maybeSingle()
   if (error || !data) return 'waiting'
+  if (continueFinal) return 'waiting'
   return phase === 'finalizing' ? 'held' : 'preview'
 }
 
@@ -486,7 +507,7 @@ async function mirrorShowcaseToLibrary(
 ): Promise<void> {
   if (!row.reviewed_by || !stored.videoUrl) return
   const settings = (row.settings || {}) as Record<string, unknown>
-  const duration = (typeof settings.duration === 'number' ? settings.duration : typeof settings.prefillDuration === 'number' ? settings.prefillDuration : 10)
+  const duration = showcaseCreateDuration(settings, row.model_key)
   const genId = crypto.randomUUID()
   try {
     await service.from('ai_video_generations').insert({
@@ -622,11 +643,11 @@ export async function advanceShowcaseRecreations(service: SupabaseClient): Promi
         await submitDraft(service, row, assetUrl)
         return IDLE
       } catch (portraitError) {
-        await failRow(service, row.id, clip(portraitError), 'generating')
+        await failRow(service, row, clip(portraitError), 'generating')
         return tally('failed')
       }
     }
-    await failRow(service, row.id, clip(error), row.status === 'finalizing' ? 'finalizing' : 'generating')
+    await failRow(service, row, clip(error), row.status === 'finalizing' ? 'finalizing' : 'generating')
     return tally('failed')
   }
 }

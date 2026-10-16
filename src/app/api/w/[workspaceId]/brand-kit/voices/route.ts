@@ -6,6 +6,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveVideoConfig } from '@/lib/brand/video-config'
+import { cloneOwner } from '@/lib/brand/clone-owner'
 import {
   mapStudioClonedVoice,
   type StudioClonedVoiceServerRow,
@@ -31,7 +32,7 @@ import {
  *
  * There are two. `video_voices` is the four-row ElevenLabs list the video pipeline was built on,
  * and only ONE of its four rows has a sample anyone can play. `voice_samples` is the studio
- * catalogue: 53 usable voices, every one with a stored preview. A voice you cannot hear before
+ * catalogue: 39 usable voices (October 2026), every one with a stored preview. A voice you cannot hear before
  * choosing is not really a choice, so this serves `voice_samples`.
  *
  * ILMU rows are excluded. `getProvider` and `getProviderName` both throw for an ILMU config — on
@@ -108,17 +109,27 @@ export async function GET(_request: Request, { params }: Params) {
     ...((workspaceClones ?? []) as unknown as CloneRow[]),
     ...((ownClones ?? []) as unknown as CloneRow[]),
   ]
+  // ENG-1332 — the voice this brand uses is always listed, even when it is another staffer's own
+  // clone (neither query above returns that one), so the screen can name and play what is in use.
+  const linkedId = kit?.cloned_voice_id ?? null
+  if (linkedId && !rows.some((row) => row.id === linkedId)) {
+    const { data: linked } = await service.from('cloned_voices').select(CLONE_COLUMNS).eq('id', linkedId).maybeSingle()
+    if (linked) rows.push(linked as unknown as CloneRow)
+  }
 
   // One batched signing pass per bucket, as the consumer page does — never one round trip per row.
   const urlByCoordinate = await signSamples(service, rows)
-  const clones = rows.map((row) =>
-    mapStudioClonedVoice(
+  const clones = rows.map((row) => ({
+    ...mapStudioClonedVoice(
       row as unknown as StudioClonedVoiceServerRow,
       row.ref_audio_path && row.ref_audio_bucket
         ? urlByCoordinate.get(`${row.ref_audio_bucket}:${row.ref_audio_path}`) ?? null
         : null,
     ),
-  )
+    // ENG-1332 — whose voice this is. The screen used to list a staffer's personal clones under
+    // "This client's own voice"; now it says which are the client's and which are yours.
+    belongsTo: cloneOwner(row, workspaceId, user.id),
+  }))
 
   const videoConfig = resolveVideoConfig(kit?.video_config)
   const clonedVoiceId = kit?.cloned_voice_id ?? null

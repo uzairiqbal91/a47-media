@@ -149,6 +149,42 @@ describe('ENG-497 — marking the open chat’s pieces in a workspace-wide feed'
     ])
   })
 
+  it('lists each version from this chat as its own card, newest first', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/content-feed')) {
+        return new Response(JSON.stringify({
+          items: [feedItem({
+            id: 'co-mine',
+            title: 'Turning posts into a strategy',
+            conversationId: OPEN_CHAT,
+            thumbnailUrl: 'https://img/current.png',
+            contentLog: [
+              { version: 1, variantId: 'old', imageUrls: ['https://img/v1.png'] },
+              { version: 2, variantId: 'new', changed: 'Redid slide 1.', imageUrls: ['https://img/v2.png'] },
+            ],
+          })],
+          nextCursor: null,
+          hasMore: false,
+          regulated: false,
+        }), { status: 200 })
+      }
+      if (url.includes('/active-runs')) return new Response(JSON.stringify({ runs: [] }), { status: 200 })
+      throw new Error(`unexpected fetch: ${url}`)
+    }))
+
+    renderFeed(OPEN_CHAT)
+    await waitFor(() => expect(screen.getAllByText('Turning posts into a strategy')).toHaveLength(2))
+
+    expect(screen.getByRole('heading', { name: /from this chat/i })).toHaveTextContent('2')
+    const thumbs = document.querySelectorAll('img')
+    expect(thumbs[0]).toHaveAttribute('src', 'https://img/v2.png')
+    expect(thumbs[1]).toHaveAttribute('src', 'https://img/v1.png')
+    expect(screen.getAllByRole('button', { name: 'Approve' })).toHaveLength(1)
+    expect(screen.getByText('v2')).toBeInTheDocument()
+    expect(screen.getByText('v1')).toBeInTheDocument()
+  })
+
   it('groups the open chat’s pieces under a heading and leaves the rest visible under another', async () => {
     renderFeed(OPEN_CHAT)
     await waitFor(() => expect(screen.getByText('Made by the open chat')).toBeInTheDocument())

@@ -28,6 +28,16 @@ const fraction = z.number().min(0).max(1)
 const rectSchema = z.object({ x: fraction, y: fraction, width: fraction, height: fraction })
 
 /** A clip chosen for a page: where it is kept, the part used, the clean area to crop from, and who made it. */
+/** ENG-1326 — a moment of a long YouTube video, picked from its transcript (video seconds). */
+const talkMomentSchema = z.object({
+  startSeconds: z.number(),
+  endSeconds: z.number(),
+  quote: z.string(),
+  headline: z.string(),
+  body: z.string(),
+  shows: z.string(),
+})
+
 export const styledClipSchema = z.object({
   postUrl: z.string(),
   platform: z.string(),
@@ -48,6 +58,10 @@ export const styledClipSchema = z.object({
   focus: z.object({ x: fraction, y: fraction }),
   /** What was cropped around ("timing tower, left"), for the plan card. */
   croppedAround: z.array(z.string()).default([]),
+  /** ENG-1322 — everything that matters in the picture (fractions): never cut; absent on older plans. */
+  content: rectSchema.optional(),
+  /** ENG-1322 — clutter inside what matters, blurred where it is (fractions). */
+  patches: z.array(rectSchema).max(8).optional(),
   /** What the clip shows, in one line, for the plan card. */
   shows: z.string().default(''),
   fitScore: z.number().default(0),
@@ -60,8 +74,20 @@ export const styledClipSchema = z.object({
   promo: z.boolean().optional(),
   /** ENG-1294 — a pasted clip shows its own graphics, kept: a person checks it (Andre, 14 Oct). */
   graphics: z.boolean().optional(),
+  /** The brand's off-limits topic a pasted clip touches: made, a person checks it (Andre, 15 Oct). */
+  offLimits: z.string().max(120).optional(),
   /** Seconds since the clip was posted, when known — a "this week" story needs a recent clip. */
   postedAt: z.string().optional(),
+  /**
+   * ENG-1317 — the clean places inside the window the clip may end early (sentence ends, scene changes
+   * in a quiet stretch; the video's own seconds): where a reel sharing its time limit cuts it.
+   */
+  cleanEnds: z.array(z.number()).max(400).optional(),
+  /**
+   * The rows of the frame where the clip shows its own words (a name banner, a lower third, a ticker;
+   * fractions, from the watch's keep_clear): our subtitles stay off them (Andre, 15 Oct).
+   */
+  textBands: z.array(z.object({ top: fraction, bottom: fraction })).max(8).optional(),
 })
 export type StyledClip = z.infer<typeof styledClipSchema>
 
@@ -85,6 +111,11 @@ export const styledPageSchema = z.object({
   story: z.string().optional(),
   /** The `news` row its research made: its sources and excerpts are what the claim check reads (V6). */
   newsId: z.string().optional(),
+  /**
+   * ENG-1339 — what the page's clip is searched for and judged against: the story research found,
+   * fixed when the plan is written (the headline can be edited on the plan card; this cannot).
+   */
+  searchFor: z.string().optional(),
   sources: z.array(sourceSchema).default([]),
   headline: z.string().default(''),
   body: z.string().default(''),
@@ -175,6 +206,12 @@ export const styledRequestSchema = z.object({
    */
   storyLink: z.string().optional(),
   /**
+   * Andre, 15 Oct — "find that 2-hour Garry Tan talk at Y Combinator and make a highlight reel": a
+   * particular existing video, described. Searched on YouTube, X and TikTok at any date and shown in
+   * the plan to confirm; no news research (the video is the story and its source).
+   */
+  findVideo: z.string().max(300).optional(),
+  /**
    * ENG-1297 (Andre, 14 Oct) — a carousel of `slides` slides from ONE video: every slide a different
    * moment of it, in story order (the cover is the hook), no end card. The video is watched and kept
    * once (`base`, the whole file); one storyboard call then picks the moments and writes the slides.
@@ -190,6 +227,25 @@ export const styledRequestSchema = z.object({
     subtitles: z.array(z.object({ from_seconds: z.number().nullable(), to_seconds: z.number().nullable() })).default([]),
     /** The video's length in seconds. */
     seconds: z.number().optional(),
+    /** ENG-1326 — a particular video to FIND (no link): searched for in the plan step; `url` is empty until found. */
+    find: z.string().max(300).optional(),
+    /** ENG-1330 — the 3-second check found the YouTube video can be cut into parts: not checked again. */
+    cutChecked: z.boolean().optional(),
+    /** ENG-1326 — what the operator asked the slides to be about, in their words (the storyboard's focus). */
+    focus: z.string().max(300).optional(),
+    /**
+     * ENG-1326 (Andre, 15 Oct) — a LONG YouTube video (up to 3 hours): its transcript picked the
+     * moments; each slide is its own downloaded part of the video. Spares stand in for any that fail.
+     */
+    talk: z.object({
+      title: z.string().default(''),
+      account: z.string(),
+      seconds: z.number(),
+      slides: z.array(z.object({ moment: talkMomentSchema, clip: styledClipSchema.optional(), failed: z.string().optional(), attempts: z.number().int().optional(), at: z.object({ startSeconds: z.number(), endSeconds: z.number() }).optional() })),
+      spares: z.array(talkMomentSchema).default([]),
+      /** ENG-1333 R4 — the Sandbox could not start for this carousel: its later slots cut two at a time. */
+      noSandbox: z.boolean().optional(),
+    }).optional(),
   }).optional(),
   /**
    * ENG-1303 (Andre, 14 Oct) — the only source left is the company's own post the operator pasted,

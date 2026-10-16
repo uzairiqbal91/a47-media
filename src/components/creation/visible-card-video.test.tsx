@@ -13,8 +13,12 @@ function intersect(element: Element, visible: boolean) {
   act(() => observers.get(element)!([{ target: element, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 } as IntersectionObserverEntry], {} as IntersectionObserver))
 }
 function videoIn(container: HTMLElement) { return container.querySelector('video')! }
+function setFrame(video: HTMLVideoElement, width: number, height = width) {
+  Object.defineProperty(video, 'videoWidth', { value: width, configurable: true })
+  Object.defineProperty(video, 'videoHeight', { value: height, configurable: true })
+}
 function playable(video: HTMLVideoElement) {
-  Object.defineProperty(video, 'videoWidth', { value: 1280, configurable: true })
+  setFrame(video, 1280, 720)
   fireEvent.playing(video)
 }
 
@@ -93,9 +97,9 @@ describe('VisibleCardVideo lifecycle', () => {
     const { container } = render(<VisibleCardVideo src="/clip.mp4" />)
     const video = videoIn(container)
     intersect(video, true)
-    Object.defineProperty(video, 'videoWidth', { value: 1280, configurable: true })
+    setFrame(video, 1280, 720)
     fireEvent.loadedData(video)
-    expect(video).toHaveAttribute('src', '/clip.mp4')
+    expect(video).toHaveAttribute('src', '/clip.mp4#t=0.1')
     expect(video).toHaveAttribute('preload', 'metadata')
     expect(video).toHaveClass('opacity-100')
     expect(play).not.toHaveBeenCalled()
@@ -134,7 +138,7 @@ describe('VisibleCardVideo lifecycle', () => {
     expect(second).not.toBe(first)
     expect(second).toHaveClass('opacity-0')
     intersect(second, true)
-    expect(second).toHaveAttribute('src', '/second.mp4')
+    expect(second).toHaveAttribute('src', '/second.mp4#t=0.1')
   })
 
   it('loads a replacement source while the same video remains visible', () => {
@@ -142,7 +146,52 @@ describe('VisibleCardVideo lifecycle', () => {
     const video = videoIn(container)
     intersect(video, true)
     rerender(<VisibleCardVideo src="/second.mp4" />)
-    expect(video).toHaveAttribute('src', '/second.mp4')
+    expect(video).toHaveAttribute('src', '/second.mp4#t=0.1')
+  })
+
+  it('paints a posterless frame from metadata and drops a broken poster', () => {
+    const { container } = render(<MediaCard title="Paper boat" kind="video" posterSrc="/missing.jpg" videoSrc="/boat.mp4" />)
+    const video = videoIn(container)
+    fireEvent.error(container.querySelector('img')!)
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('[data-cover="placeholder"]')).toHaveClass('bg-muted')
+    intersect(video, true)
+    expect(video).toHaveAttribute('src', '/boat.mp4#t=0.1')
+    expect(video).toHaveAttribute('preload', 'metadata')
+    setFrame(video, 1280, 720)
+    fireEvent.loadedData(video)
+    expect(video).toHaveClass('opacity-100')
+  })
+
+  it('keeps a 16px frame hidden so a poster or the light tile can show', () => {
+    const { container } = render(<MediaCard title="A quiet street at dusk" kind="video" posterSrc="/street.jpg" videoSrc="/street.mp4" />)
+    const video = videoIn(container)
+    expect(video).toHaveClass('absolute', 'inset-0', 'h-full', 'w-full', 'object-cover')
+    intersect(video, true)
+    setFrame(video, 16, 16)
+    fireEvent.loadedData(video)
+    fireEvent.playing(video)
+    expect(video).toHaveClass('opacity-0')
+    expect(container.querySelector('img')).toHaveAttribute('src', '/street.jpg')
+    setFrame(video, 640, 640)
+    fireEvent.loadedData(video)
+    expect(video).toHaveClass('opacity-100')
+    fireEvent.error(video)
+    expect(video).toHaveClass('opacity-0')
+    expect(container.querySelector('img')).toHaveAttribute('src', '/street.jpg')
+  })
+
+  it('falls back to the light film tile when a posterless clip cannot draw', () => {
+    const { container } = render(<MediaCard title="A blue cube on a white table" kind="video" videoSrc="/cube.mp4" />)
+    const video = videoIn(container)
+    intersect(video, true)
+    setFrame(video, 16, 16)
+    fireEvent.loadedData(video)
+    expect(video).toHaveClass('opacity-0')
+    expect(container.querySelector('[data-cover="placeholder"]')).toHaveClass('bg-muted')
+    fireEvent.error(video)
+    expect(video).toHaveClass('opacity-0')
+    expect(container.querySelector('[data-cover="placeholder"]')).toBeTruthy()
   })
 
   it('respects an explicit paused prop and resumes afterward', () => {

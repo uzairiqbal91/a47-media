@@ -376,34 +376,6 @@ async function resolveStudioCatalogueVoice(
 }
 
 /**
- * The WORKSPACE's configured narration voice SLUG (`brand_kits.video_config.voiceSlug`), or null.
- * Used to validate per-request slugs (avatar tool calls) + build the agent's voice menu against the
- * workspace, not the triggerer (#343 R4/R6). Never throws.
- */
-export async function resolveWorkspaceVoiceSlug(
-  workspaceId: string,
-  client: SupabaseClient,
-): Promise<string | null> {
-  try {
-    const { data: ws } = await client
-      .from('client_workspaces')
-      .select('brand_kit_id')
-      .eq('id', workspaceId)
-      .maybeSingle()
-    const kitId = (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id
-    if (!kitId) return null
-    const { data: kit } = await client
-      .from('brand_kits')
-      .select('video_config')
-      .eq('id', kitId)
-      .maybeSingle()
-    return resolveVideoConfig((kit as { video_config?: unknown } | null)?.video_config).voiceSlug
-  } catch {
-    return null
-  }
-}
-
-/**
  * The lens version the agent prompt must read — deterministic, and the SAME version every other
  * reader resolves (#349b / R1, then U3 / R26).
  *

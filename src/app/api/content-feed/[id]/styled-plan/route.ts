@@ -128,7 +128,7 @@ export async function GET(_req: Request, { params }: RouteParams) {
       photoNote: p.photoNote ?? null,
       swapNote: p.swapNote ?? null,
       swapping: Boolean(p.swapTo),
-      flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics) },
+      flags: { sensitive: p.flags.sensitive || Boolean(p.clip?.sensitive), fanUpload: p.flags.fanUpload || p.clip?.sourceKind === 'fan', promo: [p.clip, ...p.moreClips].some((c) => c?.promo), graphics: [p.clip, ...p.moreClips].some((c) => c?.graphics), offLimits: [p.clip, ...p.moreClips].find((c) => c?.offLimits)?.offLimits ?? null },
     })),
   })
 }

@@ -18,7 +18,9 @@ import {
   Handle,
   Position,
   ReactFlow,
+  ViewportPortal,
   useNodesInitialized,
+  useViewport,
   useReactFlow,
   useUpdateNodeInternals,
   useEdges,
@@ -53,6 +55,8 @@ import {
   createDataFromCatalogEntry,
   defaultOptionsForModel,
   findCatalogEntry,
+  CYBER_CASTING_CATALOG_ID,
+  isCharacterLockData,
   isScaleChartData,
   type CatalogCategory,
   type CatalogEntry,
@@ -65,6 +69,7 @@ import {
   NODE_OUTPUT_KIND,
   POWER_NODE_KIND_LABEL,
   prependOutputRun,
+  referenceHandleId,
   selectOutputRunPatch,
   wiredVideoDurationSec,
   type PowerNodeData,
@@ -130,20 +135,25 @@ import { RevertPromptButton } from './RevertPromptButton'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
 import { ScaleChartFields } from './ScaleChartFields'
+import { CharacterLockFields } from './CharacterLockFields'
 import {
   findScaleChartHint,
   SCALE_CHART_HINT_DISMISSED,
   scaleChartProductOptions,
   wireScaleChart,
 } from './power-studio-scale-chart'
-import { SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
+import { CHARACTER_LOCK_CATALOG_ID, SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
+import { CHARACTER_LOCK_QUALITY, CHARACTER_LOCK_SIZE, isCharacterLockAnswered } from '@/lib/studio/character-lock'
 import {
   GRID_STEP,
   UNMEASURED_BLOCK,
   findOpenSpot,
+  findSpotNear,
   resolveBlockOverlaps,
   settleNewBlocks,
+  spotBeside,
 } from './power-studio-layout'
+import { alignToGuides, type Guide } from './power-studio-guides'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { readsAsSeedanceEdit } from '@/lib/power-studio/video-extend'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
@@ -158,6 +168,7 @@ import { GenjutsuStyleGrid } from '@/components/ai-videos/GenjutsuStyleGrid'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
+import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
@@ -183,6 +194,7 @@ const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
   uploadVideo: 256,
   imageGen: 288,
   videoGen: 288,
+  upscale: 256,
 }
 
 const NODE_WIDTH: Record<PowerNodeKind, string> = {
@@ -191,6 +203,7 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
   uploadVideo: 'w-64',
   imageGen: 'w-72',
   videoGen: 'w-72',
+  upscale: 'w-64',
 }
 
 const fieldClass =
@@ -876,6 +889,7 @@ function UploadVideoWell({
 }
 
 function providerForNode(data: PowerNodeData): string | null {
+  if (data.kind === 'upscale') return 'topaz'
   if (data.modelId && data.modelId in AI_IMAGE_MODELS) {
     return AI_IMAGE_MODELS[data.modelId as ImageModelId].provider
   }
@@ -907,6 +921,7 @@ const BLOCK_KIND_LABEL: Record<PowerNodeKind, string> = {
   uploadVideo: 'Clip block',
   imageGen: 'Image block',
   videoGen: 'Video block',
+  upscale: 'Topaz block',
 }
 
 const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
@@ -1034,7 +1049,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     : null
   const provider = providerForNode(data)
   const mediaKind =
-    data.kind === 'videoGen' || data.kind === 'uploadVideo'
+    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale'
       ? 'video'
       : data.kind === 'prompt'
         ? null
@@ -1097,6 +1112,8 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       cancel = true
     }
   }, [data.kind, data.runStartedAt, id, patchNode, pendingJobId, runBusy])
+  // ENG-1190 — a Character lock nobody has answered yet opens its questions instead of running.
+  const lockUnanswered = isCharacterLockData(data) && !isCharacterLockAnswered(data.options)
   const runLabel = runBusy
     ? 'Running…'
     : creditEstimate
@@ -1239,6 +1256,30 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             uploadError={data.uploadError}
             onFile={file => void applyLocalMediaFile(file)}
           />
+        ) : data.kind === 'upscale' ? (
+          <>
+            {/* Same square well as a video block: empty, then the wait screen, then the clip. */}
+            {runBusy ? (
+              <GenerationWait kind="video" startedAt={data.runStartedAt} />
+            ) : (
+              <MediaWell
+                kind="video"
+                url={data.previewUrl}
+                versions={data.outputVersions}
+                runs={data.outputRuns}
+                activeRunId={data.activeOutputRunId}
+                onSelectRun={runId => {
+                  const next = selectOutputRunPatch(data.outputRuns, runId)
+                  if (next) patchNode(id, next)
+                }}
+              />
+            )}
+            <UpscaleBlockControls
+              data={data}
+              source={upscaleSourceForNode(id, flowNodes, edges)}
+              onPatch={partial => patchNode(id, partial)}
+            />
+          </>
         ) : data.runProblem || showPromptPlaceholder ? (
           <div
             className="mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center"
@@ -1334,6 +1375,18 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                   Add another input
                 </button>
               ) : null}
+              {lockUnanswered ? (
+                <button
+                  type="button"
+                  className="nodrag nopan flex w-full items-center justify-center rounded-control border border-primary px-3 py-2 text-sm font-medium text-stage-foreground hover:bg-primary/20"
+                  onClick={event => {
+                    event.stopPropagation()
+                    selectNode(id)
+                  }}
+                >
+                  Answer the questions first
+                </button>
+              ) : (
               <button
                 type="button"
                 aria-label={runLabel}
@@ -1349,6 +1402,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 <span>{runBusy ? 'Running…' : runVerb}</span>
                 {!runBusy && creditEstimate ? <span className="opacity-90">{creditEstimate.label}</span> : null}
               </button>
+              )}
             </div>
             {weekPreview && !runBusy ? (
               <p data-testid="usage-cost-hint" className="mt-1 text-right text-xs text-stage-muted">
@@ -1375,6 +1429,7 @@ const nodeTypes = {
   uploadVideo: NodeFace,
   imageGen: NodeFace,
   videoGen: NodeFace,
+  upscale: NodeFace,
 }
 
 let nodeSeq = 0
@@ -2306,16 +2361,56 @@ function TidyOverlapsOnce({
   return null
 }
 
+/** Alignment guides while a block is dragged, drawn in canvas coordinates; 1px at any zoom. */
+function AlignmentGuides({ guides }: { guides: Guide[] }) {
+  const { zoom } = useViewport()
+  if (guides.length === 0) return null
+  const thin = 1 / zoom
+  return (
+    <ViewportPortal>
+      {guides.map(guide => (
+        <div key={guide.axis} className="pointer-events-none absolute left-0 top-0" aria-hidden>
+          <div
+            className="absolute bg-stage-accent"
+            style={
+              guide.axis === 'x'
+                ? { left: guide.at - thin / 2, top: guide.from, width: thin, height: guide.to - guide.from }
+                : { top: guide.at - thin / 2, left: guide.from, height: thin, width: guide.to - guide.from }
+            }
+          />
+          <span
+            className="absolute whitespace-nowrap rounded-sm bg-stage-accent px-1 text-stage-foreground"
+            style={{
+              fontSize: 11 / zoom,
+              left: guide.axis === 'x' ? guide.at + 4 / zoom : guide.from,
+              top: guide.axis === 'x' ? guide.from : guide.at - 18 / zoom,
+            }}
+          >
+            {guide.label}
+          </span>
+        </div>
+      ))}
+    </ViewportPortal>
+  )
+}
+
+type FlowApi = {
+  screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
+  centreOn: (p: { x: number; y: number }) => void
+}
+
 function FlowPositionCapture({
   flowApiRef,
 }: {
-  flowApiRef: MutableRefObject<{
-    screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
-  } | null>
+  flowApiRef: MutableRefObject<FlowApi | null>
 }) {
   const api = useReactFlow()
   useEffect(() => {
-    flowApiRef.current = { screenToFlowPosition: point => api.screenToFlowPosition(point) }
+    flowApiRef.current = {
+      screenToFlowPosition: point => api.screenToFlowPosition(point),
+      // Pan without changing the zoom the user picked.
+      centreOn: point => void api.setCenter?.(point.x, point.y, { zoom: api.getZoom?.() ?? 1, duration: 300 }),
+    }
   }, [api, flowApiRef])
   return null
 }
@@ -2368,6 +2463,13 @@ export function PowerStudioCanvas({
   }, [])
   /** Blocks added by hand whose real size is not known yet; once measured, they move clear of others. */
   const unsettledRef = useRef(new Set<string>())
+  // ENG-1190 — the Character lock whose questions are open; its panel Run button stays hidden meanwhile.
+  const [lockQuestionsOpenId, setLockQuestionsOpenId] = useState<string | null>(null)
+  const setLockQuestionsOpenFor = useCallback(
+    (id: string) => (open: boolean) =>
+      setLockQuestionsOpenId(current => (open ? id : current === id ? null : current)),
+    [],
+  )
   useEffect(() => {
     if (unsettledRef.current.size === 0) return
     const { moves, settled } = settleNewBlocks(nodes, unsettledRef.current)
@@ -2388,9 +2490,7 @@ export function PowerStudioCanvas({
   } | null>(null)
   const clipboardRef = useRef<PowerStudioClipboard | null>(null)
   const videoRunLockRef = useRef(new Set<string>())
-  const flowApiRef = useRef<{
-    screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
-  } | null>(null)
+  const flowApiRef = useRef<FlowApi | null>(null)
   const paneRef = useRef<HTMLDivElement>(null)
   /** React Flow fires a pane click after connect-end; keep the add menu open. */
   const ignoreNextPaneClickRef = useRef(false)
@@ -2429,9 +2529,32 @@ export function PowerStudioCanvas({
     return selectedId ? [selectedId] : []
   }, [nodes, selectedId])
 
+  const [guides, setGuides] = useState<Guide[]>([])
   const onNodesChange = useCallback((changes: NodeChange<PowerStudioNode>[]) => {
+    const moves = changes.filter(change => change.type === 'position')
+    const drag = moves.length === 1 && moves[0]?.type === 'position' && moves[0].dragging ? moves[0] : null
+    const node = drag?.position ? nodes.find(item => item.id === drag.id) : undefined
+    // One block at a time; a multi-block drag keeps the plain grid snap.
+    if (drag?.position && node?.measured?.width && node.measured.height) {
+      const others = nodes.flatMap(other =>
+        other.id !== node.id && other.measured?.width && other.measured.height
+          ? [{ x: other.position.x, y: other.position.y, w: other.measured.width, h: other.measured.height }]
+          : [],
+      )
+      const aligned = alignToGuides(
+        { ...drag.position, w: node.measured.width, h: node.measured.height },
+        others,
+      )
+      setGuides(aligned.guides)
+      const snapped = changes.map(change =>
+        change === drag ? { ...drag, position: { x: aligned.x, y: aligned.y } } : change,
+      )
+      setNodes(prev => applyNodeChanges(snapped, prev))
+      return
+    }
+    if (moves.length > 0) setGuides([])
     setNodes(prev => applyNodeChanges(changes, prev))
-  }, [])
+  }, [nodes])
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {
     setEdges(prev => applyEdgeChanges(changes, prev))
@@ -2566,10 +2689,12 @@ export function PowerStudioCanvas({
   ): PowerStudioNode {
     const id = nextNodeId(entry.boxKind, existingIds)
     const data = createDataFromCatalogEntry(entry)
-    if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
+    if (entry.id === CHARACTER_LOCK_CATALOG_ID) {
+      data.options = { quality: CHARACTER_LOCK_QUALITY, size: CHARACTER_LOCK_SIZE }
+    } else if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
       data.options = { quality: 'medium', size: '1:1' }
     }
-    const spot = findOpenSpot(nodes, position, { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] })
+    const spot = findSpotNear(nodes, position, { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] })
     return { id, type: entry.boxKind, position: spot, data, selected: true }
   }
 
@@ -2578,20 +2703,78 @@ export function PowerStudioCanvas({
     setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
   }
 
+  /** The part of the board on screen, in board coordinates; null before the canvas has a size. */
+  function visibleBoardRect(): { x: number; y: number; width: number; height: number } | null {
+    const bounds = paneRef.current?.getBoundingClientRect()
+    const api = flowApiRef.current
+    if (!bounds || !api || bounds.width === 0 || bounds.height === 0) return null
+    const topLeft = api.screenToFlowPosition({ x: bounds.left, y: bounds.top })
+    const bottomRight = api.screenToFlowPosition({ x: bounds.right, y: bounds.bottom })
+    return { x: topLeft.x, y: topLeft.y, width: bottomRight.x - topLeft.x, height: bottomRight.y - topLeft.y }
+  }
+
   function addCatalogEntry(entry: CatalogEntry, position?: { x: number; y: number }) {
+    const size = { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] }
+    const view = visibleBoardRect()
+    // Beside the block you're working on, so the wire is short; with nothing selected, in the middle
+    // of what you're looking at; with no canvas size yet, below the board.
+    const beside = nodes.find(node => node.id === selectedId)
     const slot = Math.max(0, nodes.length - INITIAL_NODES.length)
     const bottom = nodes.reduce((max, node) => Math.max(max, node.position.y), 0)
-    const pos = position ?? {
-      x: 40 + (slot % 4) * 240,
-      y: Math.max(360, bottom + 200),
-    }
+    const pos =
+      position ??
+      (beside
+        ? spotBeside(beside)
+        : view
+          ? { x: view.x + (view.width - size.width) / 2, y: view.y + (view.height - size.height) / 2 }
+          : { x: 40 + (slot % 4) * 240, y: Math.max(360, bottom + 200) })
     const node = createNodeFromEntry(
       entry,
       pos,
       nodes.map(n => n.id),
     )
+    if (entry.id === CHARACTER_LOCK_CATALOG_ID) {
+      addCharacterLockWithCasting(node)
+      return
+    }
     placeNewNode(node)
     setSelectedId(node.id)
+    // If open space was only found off screen, bring the new block into view.
+    const onScreen =
+      view != null &&
+      node.position.x >= view.x &&
+      node.position.y >= view.y &&
+      node.position.x + size.width <= view.x + view.width &&
+      node.position.y + size.height <= view.y + view.height
+    if (view && !onScreen) {
+      flowApiRef.current?.centreOn({ x: node.position.x + size.width / 2, y: node.position.y + size.height / 2 })
+    }
+  }
+
+  /**
+   * ENG-1190 — a Character lock comes with a Cyber casting block to its right, the sheet already
+   * wired into its first reference. Casting never runs on its own: the user checks the sheet first.
+   */
+  function addCharacterLockWithCasting(lock: PowerStudioNode) {
+    const castingEntry = findCatalogEntry(CYBER_CASTING_CATALOG_ID)
+    if (!castingEntry) {
+      placeNewNode(lock)
+      setSelectedId(lock.id)
+      return
+    }
+    const casting = {
+      ...createNodeFromEntry(castingEntry, { x: lock.position.x + 340, y: lock.position.y }, [...nodes.map(n => n.id), lock.id]),
+      selected: false,
+    }
+    const handle = referenceHandleId(1)
+    unsettledRef.current.add(lock.id)
+    unsettledRef.current.add(casting.id)
+    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), lock, casting])
+    setEdges(prev => [
+      ...prev,
+      { id: `e-${lock.id}-${casting.id}-${handle}`, source: lock.id, target: casting.id, sourceHandle: 'image', targetHandle: handle },
+    ])
+    setSelectedId(lock.id)
   }
 
   const catalogAddSeen = useRef(0)
@@ -3376,6 +3559,7 @@ export function PowerStudioCanvas({
                       style={STAGE_CONTROLS_STYLE}
                     />
                     <FlowPositionCapture flowApiRef={flowApiRef} />
+                    <AlignmentGuides guides={guides} />
                     <TidyOverlapsOnce onMove={moveBlocks} />
                   </ReactFlow>
                 </openPortMenuContext.Provider>
@@ -3444,7 +3628,7 @@ export function PowerStudioCanvas({
             {(() => {
               const takes = takesForNode(selected.data)
               if (takes.length === 0) return null
-              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' ? 'video' : 'image'
+              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' ? 'video' : 'image'
               return (
                 <div className="grid gap-2" aria-label="Takes">
                   <p className="text-sm text-muted-foreground">Takes</p>
@@ -3521,7 +3705,7 @@ export function PowerStudioCanvas({
               </div>
             ) : null}
             {(selected.data.kind === 'prompt' ||
-              (selected.data.kind === 'imageGen' && !isScaleChartData(selected.data)) ||
+              (selected.data.kind === 'imageGen' && !isScaleChartData(selected.data) && !isCharacterLockData(selected.data)) ||
               selected.data.kind === 'videoGen') && (
               <div className="grid gap-1 text-sm">
                 {(() => {
@@ -3641,6 +3825,13 @@ export function PowerStudioCanvas({
                   ))}
                 </select>
               </label>
+            ) : null}
+            {selected.data.kind === 'upscale' ? (
+              <UpscaleInspectorFields
+                data={selected.data}
+                fieldClassName={fieldClass}
+                onPatch={partial => patchNode(selected.id, partial)}
+              />
             ) : null}
             {selected.data.kind === 'videoGen' && videoBlockShowsCamera(selected.data.modelId) ? (
               <CameraMoveField
@@ -3786,6 +3977,16 @@ export function PowerStudioCanvas({
                 productOptions={scaleChartProductOptions(selected.id, nodes, edges)}
                 onChange={next => patchNode(selected.id, { options: next })}
               />
+            ) : isCharacterLockData(selected.data) ? (
+              <CharacterLockFields
+                key={selected.id}
+                options={selected.data.options}
+                onChange={next => patchNode(selected.id, { options: next })}
+                onRun={() => void runImageNode(selected.id)}
+                onEditingChange={setLockQuestionsOpenFor(selected.id)}
+                runLabel={estimateRunCredits(selected.data)?.label ?? ''}
+                running={selected.data.status === 'running'}
+              />
             ) : selected.data.kind === 'imageGen' && selected.data.modelId ? (
               <ImageOptionFields
                 modelId={selected.data.modelId}
@@ -3827,7 +4028,7 @@ export function PowerStudioCanvas({
                   <p className="text-xs text-muted-foreground" aria-label="Run credit cost">
                     {credits.detail}
                   </p>
-                  {lost ? (
+                  {isCharacterLockData(selected.data) && lockQuestionsOpenId === selected.id ? null : lost ? (
                     <a
                       href="/dashboard/library"
                       className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-4 text-base font-medium text-primary-foreground"

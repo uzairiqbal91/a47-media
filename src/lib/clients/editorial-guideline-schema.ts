@@ -32,19 +32,16 @@
  *
  * THE ADMISSION TEST IS A LIVE CALL PATH, NOT A READ SITE
  * -------------------------------------------------------
- * §16 (visual identity) was very nearly kept, because `resolveApprovedVisualSystem` reads it out
- * of `json_payload` and THROWS without it. It was cut once someone checked who calls that
- * function: nothing does. The whole ENG-194 "resolved visual system" cluster
- * (`resolved-visual-system.ts`, `load-resolved-visual-system.ts`) has no production caller, so a
- * read inside it is not evidence of wiring — it is unshipped code reading a field.
+ * §16 (visual identity) was cut after its only readers were confirmed to be unused prototypes.
+ * Those prototypes have since been removed. A read site without a live caller is not evidence
+ * that a field belongs in this spec.
  *
  * The live visual path never touched this document. `brand_kits.visual_identity` is written by
  * `store-visual-identity.ts` and read by `client-image-branding.ts` and `brand-brief.ts`; §16 was
  * a SECOND copy of the same vision-pass output, in a place nothing read. The brand kit owns
  * visual identity; the guideline owns business rules.
  *
- * Whoever finally wires ENG-194: point it at `brand_kits.visual_identity`, not at a §16 that no
- * longer exists.
+ * Future visual-system work must read `brand_kits.visual_identity`, not restore the deleted §16.
  *
  * WHAT WAS DELETED AND WHAT IT COST
  * ---------------------------------

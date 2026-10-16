@@ -188,7 +188,7 @@ describe('reference lines', () => {
 
   it('describes a Character lock sheet', () => {
     expect(characterLockReferenceLine(1)).toBe(
-      "@Image 1 is the character sheet: keep this person's face, hair and outfit the same.",
+      "@Image 1 is the character sheet: keep this character's face, body, colours and outfit the same.",
     )
   })
 })

@@ -85,6 +85,7 @@ function table(name = 'content_outputs') {
 
 /** The service client's RPC — the route calls none (no staff lookup for lesson text). */
 const serviceRpc = vi.hoisted(() => vi.fn())
+const actorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) } }),
@@ -104,8 +105,11 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
-  resolveWorkspaceActor: async () => ({ ok: true, client: { from: (name: string) => table(name) } }),
-  workspaceActorErrorResponse: () => new Response('{}', { status: 403 }),
+  resolveWorkspaceActor: (...args: unknown[]) => actorMock(...args),
+  workspaceActorErrorResponse: () => new Response(JSON.stringify({ error: 'Not authorized' }), {
+    status: 403,
+    headers: { 'content-type': 'application/json' },
+  }),
 }))
 vi.mock('@/lib/social/posting-registry', () => ({ getPostablePlatforms: () => [] }))
 vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
@@ -128,6 +132,8 @@ beforeEach(() => {
   selects = []
   vi.restoreAllMocks()
   vi.mocked(isRegulatedWorkspace).mockResolvedValue(false)
+  actorMock.mockReset()
+  actorMock.mockResolvedValue({ ok: true, via: 'owner', client: { from: (name: string) => table(name) } })
 })
 
 describe('the §15 record travels verbatim', () => {
@@ -279,10 +285,12 @@ describe('a diagnostic column pair that does not exist yet', () => {
     expect(body.writingRuleStatus).toBeNull()
     expect(body.writingRuleCheck).toBeNull()
     // …and the retry differed from the primary in the SELECT LIST alone.
-    expect(selects).toHaveLength(2)
-    expect(selects[0]).toContain('writing_rule_status')
-    expect(selects[1]).not.toContain('writing_rule_status')
-    expect(selects[1]).toContain('guideline_verdict')
+    // The version-log read is a later select and is not one of these attempts.
+    const detailSelects = selects.filter((sql) => sql.includes('guideline_verdict'))
+    expect(detailSelects).toHaveLength(2)
+    expect(detailSelects[0]).toContain('writing_rule_status')
+    expect(detailSelects[1]).not.toContain('writing_rule_status')
+    expect(detailSelects[1]).toContain('guideline_verdict')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('writing_rule_* columns are missing'))
   })
 
@@ -403,6 +411,22 @@ describe('the video link (ENG-691: ai_videos is private)', () => {
     expect((await payload()).videoUrl).toBe('https://cdn.example/v.mp4')
     row = baseRow({ video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/owner-1/missing.mp4' })
     expect((await payload()).videoUrl).toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/owner-1/missing.mp4')
+  })
+})
+
+describe('ENG-1256 — the version log rides the same authorized read as the piece', () => {
+  it('includes the log for someone who can open the piece', async () => {
+    const body = await payload()
+    expect(body.contentLog).toEqual([
+      expect.objectContaining({ version: 1, createdBy: 'The agent', createdByKind: 'agent', rejection: null }),
+    ])
+  })
+
+  it('does not return a log when the viewer is not allowed into the workspace', async () => {
+    actorMock.mockResolvedValue({ ok: false })
+    const res = await GET({} as never, { params })
+    expect(res.status).toBe(403)
+    expect(await res.json()).not.toHaveProperty('contentLog')
   })
 })
 

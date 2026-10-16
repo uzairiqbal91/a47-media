@@ -4,8 +4,8 @@
  * being spoken lit up.
  *
  * Only when the style shows subtitles and the clip has speech, and never over a clip that already
- * carries its creator's burned-in captions. Words and timings come from fal's Whisper (word-level
- * chunks) on the window's own audio. The cues sit in one band inside the safe zone, clear of the
+ * carries its creator's burned-in captions. Words and timings come from Whisper (word-level) on the
+ * window's own audio: fal's, then OpenRouter's, then ElevenLabs Scribe v2 (ENG-1317). The cues sit in one band inside the safe zone, clear of the
  * headline, the logo and any face or on-screen text; with no clear band there are none, and why is
  * said. The cue images form ONE overlay track (an ffmpeg concat list of band-sized PNGs), so a reel
  * with 80 words still has one extra input.
@@ -18,7 +18,10 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 
+import { GEMINI_FLASH_MODEL, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
+import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
 import { wrapTextToWidth } from '@/lib/content/text-metrics'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import type { KeepClearBand, ReelLayout } from './brand-reel-layout'
@@ -83,6 +86,20 @@ const WHITE = '#FFFFFF'
 const WHISPER_USD_PER_AUDIO_SECOND = 0.0001
 const WHISPER_TIMEOUT_MS = 90_000
 const AUDIO_BUCKET = 'ai_videos'
+/**
+ * ENG-1317 — OpenRouter's Whisper large-v3, asked for Together (measured 15 Oct on one 20 s clip: Together
+ * 72 words, like Scribe's 70; DeepInfra 56, a sentence dropped; Groq 4 garbled words). OpenRouter does
+ * not always keep to the provider asked for, so its answer is checked (`garbledWords`) and it is second.
+ */
+const OPENROUTER_WHISPER_MODEL = 'openai/whisper-large-v3'
+const OPENROUTER_WHISPER_PROVIDERS = ['together']
+const OPENROUTER_USD_PER_AUDIO_SECOND = 0.000025
+/** The audio is sent inline: 16 kHz mono WAV is ~1.9 MB a minute, so longer windows go to fal's signed link. */
+const OPENROUTER_MAX_AUDIO_SECONDS = 480
+const OPENROUTER_TIMEOUT_MS = 60_000
+/** ElevenLabs Scribe v2 list price, $0.22 an audio hour (the plan's credits; recorded for the cap). */
+const SCRIBE_USD_PER_AUDIO_SECOND = 0.22 / 3600
+const SCRIBE_TIMEOUT_MS = 120_000
 
 /** Does this clip have speech to subtitle, with nothing burned in already? PURE. */
 export function subtitleSkipReason(analysis: {
@@ -376,45 +393,222 @@ export interface TranscribeParams {
   durationSeconds: number
   workDir: string
   workspaceId: string
-  ownerUserId: string
+  ownerUserId: string | null
   planItemId: string | null
   /** The ledger row's id: one transcription per reel version and attempt. */
   externalId: string
   /** The watch's language (ISO 639-1), when it named one. */
   language?: string | null
+  /**
+   * The words are subtitles: shown in the brand's language (`client_workspaces.content_language`),
+   * translated when the speech is in another (Andre, 15 Oct); a brand with none set sees them as spoken.
+   * Never for a transcript whose words must match the audio (clean edges, moment picks).
+   */
+  forSubtitles?: boolean
   /** The most this may take, all in (the reel's render must still fit its slot). */
   budgetMs: number
 }
 
-export type TranscribeOutcome = { ok: true; words: SpokenWord[]; cost: ReelCostRef } | { ok: false; reason: string; cost?: ReelCostRef }
+export type TranscribeOutcome = { ok: true; words: SpokenWord[]; costs: ReelCostRef[] } | { ok: false; reason: string; costs: ReelCostRef[] }
+
+type Heard = { ok: true; chunks: unknown; costs: ReelCostRef[] } | { ok: false; reason: string; costs: ReelCostRef[] }
+type Ask = { service: SupabaseClient; params: TranscribeParams; audioPath: string; language: string | null; timeoutMs: number; fetchImpl: typeof fetch }
 
 /**
- * The window's spoken words with their times (fal Whisper, word chunks). The window's audio is cut
- * locally, put in our private bucket for a 10-minute signed link, and deleted after.
+ * The window's spoken words with their times. ENG-1317 (Andre, 15 Oct: fal locked us out for a top-up
+ * and every reel lost its subtitles) — fal's Whisper first, Whisper through OpenRouter second, then
+ * ElevenLabs Scribe v2. The window's audio is cut locally once; fal reads it from our private bucket
+ * through a 10-minute signed link, deleted after.
  */
 export async function transcribeReelWindow(service: SupabaseClient, params: TranscribeParams, deps: { fetchImpl?: typeof fetch } = {}): Promise<TranscribeOutcome> {
   const binary = ffmpegBinaryPath()
-  const key = process.env.FAL_KEY
-  if (!binary) return { ok: false, reason: 'ffmpeg unavailable' }
-  if (!key) return { ok: false, reason: 'FAL_KEY is not configured' }
-  assertLiveVendorCallsAllowed('fal')
+  if (!binary) return { ok: false, reason: 'ffmpeg unavailable', costs: [] }
   const deadline = Date.now() + params.budgetMs
   const left = () => deadline - Date.now()
+  if (left() < 5_000) return { ok: false, reason: 'no time left to transcribe', costs: [] }
   // 16 kHz mono WAV: what Whisper hears, and a type the private bucket accepts (it refuses audio/mp4).
   const audioPath = join(params.workDir, 'speech.wav')
   await execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', '-ss', params.startSeconds.toFixed(3), '-t', params.durationSeconds.toFixed(3), '-i', params.clipPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', audioPath], { timeout: Math.max(5_000, Math.min(30_000, left())) })
+  const language = params.language && /^[a-z]{2}$/.test(params.language) ? params.language : null
+  const vendors: Array<{ name: string; cap: number; ask: (ask: Ask) => Promise<Heard> }> = [
+    { name: 'fal', cap: WHISPER_TIMEOUT_MS, ask: askFal },
+    { name: 'openrouter', cap: OPENROUTER_TIMEOUT_MS, ask: askOpenRouter },
+    { name: 'elevenlabs', cap: SCRIBE_TIMEOUT_MS, ask: askScribe },
+  ]
+  const costs: ReelCostRef[] = []
+  const reasons: string[] = []
+  for (const [i, vendor] of vendors.entries()) {
+    // Each but the last keeps half of what is left for the ones after it.
+    // Whole milliseconds: AbortSignal.timeout refuses a fraction ("59999.5" broke the fallback in a test).
+    const timeoutMs = Math.floor(Math.min(vendor.cap, i === vendors.length - 1 ? left() : left() / 2))
+    if (timeoutMs < 5_000) { reasons.push(`${vendor.name}: no time left`); break }
+    let heard: Heard
+    try {
+      assertLiveVendorCallsAllowed(vendor.name)
+      heard = await vendor.ask({ service, params, audioPath, language, timeoutMs, fetchImpl: deps.fetchImpl ?? fetch })
+    } catch (error) {
+      heard = { ok: false, reason: (error as Error).message, costs: [] }
+    }
+    costs.push(...heard.costs)
+    if (heard.ok) {
+      if (reasons.length) console.warn('[reel-subtitles] transcribed by a fallback', { vendor: vendor.name, skipped: reasons })
+      const words = wordsFromWhisper(heard.chunks, 0, params.durationSeconds)
+      const brandLanguage = params.forSubtitles && words.length ? await contentLanguageOf(service, params.workspaceId) : null
+      if (!brandLanguage) return { ok: true, words, costs }
+      const shown = await wordsInLanguage(service, words, brandLanguage, { workspaceId: params.workspaceId, actorUserId: params.ownerUserId, planItemId: params.planItemId, timeoutMs: Math.floor(Math.min(25_000, left())) })
+      return { ok: true, words: shown.words, costs: [...costs, ...shown.costs] }
+    }
+    reasons.push(`${vendor.name}: ${heard.reason}`)
+  }
+  return { ok: false, reason: `transcription failed: ${reasons.join('; ')}`.slice(0, 900), costs }
+}
+
+/** The brand's main language (ISO 639-1), or null when none is set or it cannot be read. */
+export async function contentLanguageOf(service: SupabaseClient, workspaceId: string): Promise<string | null> {
+  const { data } = await service.from('client_workspaces').select('content_language').eq('id', workspaceId).maybeSingle()
+    .then((r) => r, () => ({ data: null }))
+  const language = (data as { content_language?: unknown } | null)?.content_language
+  return typeof language === 'string' && /^[a-z]{2}$/.test(language) ? language : null
+}
+
+/** A line of speech: a finished sentence, a pause, or twelve words ends it. PURE. */
+export function speechLines(words: readonly SpokenWord[]): Array<{ start: number; end: number; text: string }> {
+  const lines: Array<{ start: number; end: number; text: string }> = []
+  let current: SpokenWord[] = []
+  const close = () => {
+    if (current.length) lines.push({ start: current[0].start, end: current[current.length - 1].end, text: current.map((w) => w.text.trim()).join(' ') })
+    current = []
+  }
+  for (const [i, word] of words.entries()) {
+    if (current.length && word.start - words[i - 1].end > 0.7) close()
+    current.push(word)
+    if (/[.!?…。！？]["')\]]*$/.test(word.text.trim()) || current.length >= 12) close()
+  }
+  close()
+  return lines
+}
+
+/** A translated line's words, spread over the line's own time by their length. PURE. */
+export function spreadLine(text: string, start: number, end: number): SpokenWord[] {
+  const parts = text.split(/\s+/).filter(Boolean)
+  const total = parts.reduce((n, p) => n + p.length + 1, 0)
+  let at = start
+  return parts.map((part) => {
+    const span = ((end - start) * (part.length + 1)) / total
+    const word = { text: part, start: at, end: at + span }
+    at += span
+    return word
+  })
+}
+
+/**
+ * The words in the brand's language (Andre, 15 Oct: a Malay talk in an English brand's reel showed
+ * Malay subtitles). Lines already in it are kept as heard, times and all; others are translated line by
+ * line, each line's words spread over its own time. Never fails: the words as heard when it cannot.
+ */
+export async function wordsInLanguage(
+  service: SupabaseClient,
+  words: SpokenWord[],
+  language: string,
+  ctx: { workspaceId: string; actorUserId: string | null; planItemId?: string | null; timeoutMs: number; call?: typeof callOpenRouterWithFinishReason },
+): Promise<{ words: SpokenWord[]; costs: ReelCostRef[] }> {
+  const name = CONTENT_LANGUAGE_NAMES[language]
+  if (!name || ctx.timeoutMs < 5_000) return { words, costs: [] }
+  const lines = speechLines(words)
+  try {
+    const completion = await (ctx.call ?? callOpenRouterWithFinishReason)(
+      [
+        `You turn a video's spoken subtitles into ${name}.`,
+        `If the lines are already in ${name}, answer {"already": true}.`,
+        `Otherwise translate each line into short, natural spoken ${name}, keeping names as said, and answer {"already": false, "lines": ["…", …]} with exactly ${lines.length} lines, in order.`,
+        'Answer JSON only.',
+      ].join('\n'),
+      lines.map((l, i) => `${i + 1}. ${l.text}`).join('\n'),
+      { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 2_000, responseFormat: { type: 'json_object' }, timeout: ctx.timeoutMs, maxRetries: 0, tag: 'reel.subtitles-translate', workspaceId: ctx.workspaceId },
+    )
+    const recorded = await recordOpenRouterCost(service, { workspaceId: ctx.workspaceId, actorUserId: ctx.actorUserId, operation: 'reel_subtitles_translate', completion, planItemId: ctx.planItemId ?? null }).catch(() => ({ recorded: false as const }))
+    const costs: ReelCostRef[] = [{ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded }]
+    const reply = completion.finishReason === 'stop' ? parseAIResponse(completion.content) as { already?: unknown; lines?: unknown } | null : null
+    if (!reply || reply.already === true) return { words, costs }
+    const said = Array.isArray(reply.lines) ? reply.lines.filter((l): l is string => typeof l === 'string') : []
+    if (said.length !== lines.length) {
+      console.warn('[reel-subtitles] translation did not fit the lines; subtitles as heard', { language, lines: lines.length, got: said.length })
+      return { words, costs }
+    }
+    return { words: lines.flatMap((line, i) => spreadLine(said[i], line.start, line.end)), costs }
+  } catch (error) {
+    console.warn('[reel-subtitles] translation failed; subtitles as heard', { language, error: (error as Error).message })
+    return { words, costs: [] }
+  }
+}
+
+/**
+ * ENG-1317 — a garbled Whisper answer (staging check, 15 Oct: "The President President Trump", four
+ * words inside 0.08 s of a 20 s clip): most words a blink long, or one word said again and again. PURE.
+ */
+export function garbledWords(words: readonly SpokenWord[]): boolean {
+  if (words.length < 3) return false
+  const blinks = words.filter((w) => w.end - w.start < 0.04).length
+  const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  const repeats = words.filter((w, i) => i > 0 && norm(w.text) !== '' && norm(w.text) === norm(words[i - 1].text)).length
+  return blinks / words.length > 0.5 || repeats / words.length > 0.25
+}
+
+/** A vendor's reply, in its own words, for the reason a failure gives. */
+async function failure(res: Response): Promise<string> {
+  const body = await res.text().catch(() => '')
+  return `HTTP ${res.status}${body ? ` (${body.replace(/\s+/g, ' ').slice(0, 200)})` : ''}`
+}
+
+/** Whisper large-v3 through OpenRouter, the audio inline. Billed only when it answers (its reported cost). */
+async function askOpenRouter({ service, params, audioPath, language, timeoutMs, fetchImpl }: Ask): Promise<Heard> {
+  const key = process.env.OPENROUTER_API_KEY
+  if (!key) return { ok: false, reason: 'OPENROUTER_API_KEY is not configured', costs: [] }
+  if (params.durationSeconds > OPENROUTER_MAX_AUDIO_SECONDS) return { ok: false, reason: 'too long to send inline', costs: [] }
+  let res: Response
+  try {
+    res = await fetchImpl('https://openrouter.ai/api/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: OPENROUTER_WHISPER_MODEL,
+        input_audio: { data: (await readFile(audioPath)).toString('base64'), format: 'wav' },
+        response_format: 'verbose_json',
+        timestamp_granularities: ['word'],
+        ...(language ? { language } : {}),
+        provider: { order: OPENROUTER_WHISPER_PROVIDERS, allow_fallbacks: false },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (error) {
+    // It may have reached the provider and been billed: recorded at the rate.
+    return { ok: false, reason: (error as Error).message, costs: [await recordSubtitleCost(service, params, 'openrouter', params.durationSeconds * OPENROUTER_USD_PER_AUDIO_SECOND, 'rate_table')] }
+  }
+  if (!res.ok) return { ok: false, reason: await failure(res), costs: [] }
+  const payload = await res.json().catch(() => null) as { words?: unknown; usage?: { cost?: unknown } } | null
+  const reported = typeof payload?.usage?.cost === 'number' ? payload.usage.cost : null
+  const costs = [await recordSubtitleCost(service, params, 'openrouter', reported ?? params.durationSeconds * OPENROUTER_USD_PER_AUDIO_SECOND, reported == null ? 'rate_table' : 'reported')]
+  if (!payload || !Array.isArray(payload.words)) return { ok: false, reason: 'no word timings in the reply', costs }
+  const chunks = (payload.words as Array<{ word?: unknown; start?: unknown; end?: unknown }>).map((w) => ({ text: w.word, timestamp: [w.start, w.end] }))
+  // The raw times: wordsFromWhisper stretches every word to 0.05 s, which would hide the blinks.
+  const raw = (payload.words as Array<{ word?: unknown; start?: unknown; end?: unknown }>).map((w) => ({ text: String(w.word ?? ''), start: Number(w.start), end: Number(w.end) }))
+  if (garbledWords(raw)) return { ok: false, reason: 'garbled words', costs }
+  return { ok: true, chunks, costs }
+}
+
+/** fal's Whisper (word chunks), reading the audio from our private bucket. */
+async function askFal({ service, params, audioPath, language, timeoutMs, fetchImpl }: Ask): Promise<Heard> {
+  const key = process.env.FAL_KEY
+  if (!key) return { ok: false, reason: 'FAL_KEY is not configured', costs: [] }
   const objectPath = `subtitle-audio/${params.workspaceId}/${randomUUID()}.wav`
   const { error: uploadError } = await service.storage.from(AUDIO_BUCKET).upload(objectPath, await readFile(audioPath), { contentType: 'audio/wav', upsert: false })
-  if (uploadError) return { ok: false, reason: `audio upload failed: ${uploadError.message}` }
+  if (uploadError) return { ok: false, reason: `audio upload failed: ${uploadError.message}`, costs: [] }
   try {
     const { data: signed, error: signError } = await service.storage.from(AUDIO_BUCKET).createSignedUrl(objectPath, 600)
-    if (signError || !signed?.signedUrl) return { ok: false, reason: 'audio link could not be signed' }
-    const language = params.language && /^[a-z]{2}$/.test(params.language) ? params.language : null
-    const timeoutMs = Math.min(WHISPER_TIMEOUT_MS, left())
-    if (timeoutMs < 5_000) return { ok: false, reason: 'no time left to transcribe' }
+    if (signError || !signed?.signedUrl) return { ok: false, reason: 'audio link could not be signed', costs: [] }
     let res: Response
     try {
-      res = await (deps.fetchImpl ?? fetch)('https://fal.run/fal-ai/whisper', {
+      res = await fetchImpl('https://fal.run/fal-ai/whisper', {
         method: 'POST',
         headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ audio_url: signed.signedUrl, task: 'transcribe', chunk_level: 'word', ...(language ? { language } : {}) }),
@@ -422,33 +616,60 @@ export async function transcribeReelWindow(service: SupabaseClient, params: Tran
       })
     } catch (error) {
       // A call that may have reached fal is recorded whatever happened to it: it may have been billed.
-      return { ok: false, reason: `transcription failed: ${(error as Error).message}`, cost: await recordSubtitleCost(service, params) }
+      return { ok: false, reason: (error as Error).message, costs: [await recordSubtitleCost(service, params, 'fal', params.durationSeconds * WHISPER_USD_PER_AUDIO_SECOND, 'rate_table')] }
     }
-    const cost = await recordSubtitleCost(service, params)
-    const payload = (await res.json().catch(() => null)) as { chunks?: unknown } | null
-    if (!res.ok || !payload) return { ok: false, reason: `transcription failed: HTTP ${res.status}`, cost }
-    return { ok: true, words: wordsFromWhisper(payload.chunks, 0, params.durationSeconds), cost }
+    const costs = [await recordSubtitleCost(service, params, 'fal', params.durationSeconds * WHISPER_USD_PER_AUDIO_SECOND, 'rate_table')]
+    // ENG-1317 — the vendor's own words, so a failure says why (staging, 15 Oct: "User is locked. Reason: TOP_UP").
+    if (!res.ok) return { ok: false, reason: await failure(res), costs }
+    const payload = await res.json().catch(() => null) as { chunks?: unknown } | null
+    if (!payload) return { ok: false, reason: 'unreadable reply', costs }
+    return { ok: true, chunks: payload.chunks, costs }
   } finally {
     await service.storage.from(AUDIO_BUCKET).remove([objectPath]).then(() => undefined, () => undefined)
   }
 }
 
-async function recordSubtitleCost(service: SupabaseClient, params: TranscribeParams): Promise<ReelCostRef> {
-  const costUsd = Number((params.durationSeconds * WHISPER_USD_PER_AUDIO_SECOND).toFixed(6))
+/** ElevenLabs Scribe v2, the audio uploaded. The last resort: its own monthly plan, not a prepaid balance. */
+async function askScribe({ service, params, audioPath, language, timeoutMs, fetchImpl }: Ask): Promise<Heard> {
+  const key = process.env.ELEVENLABS_API_KEY
+  if (!key) return { ok: false, reason: 'ELEVENLABS_API_KEY is not configured', costs: [] }
+  const form = new FormData()
+  form.append('model_id', 'scribe_v2')
+  form.append('timestamps_granularity', 'word')
+  form.append('tag_audio_events', 'false')
+  if (language) form.append('language_code', language)
+  form.append('file', new Blob([new Uint8Array(await readFile(audioPath))], { type: 'audio/wav' }), 'speech.wav')
+  const rate = params.durationSeconds * SCRIBE_USD_PER_AUDIO_SECOND
+  let res: Response
+  try {
+    res = await fetchImpl('https://api.elevenlabs.io/v1/speech-to-text', { method: 'POST', headers: { 'xi-api-key': key }, body: form, signal: AbortSignal.timeout(timeoutMs) })
+  } catch (error) {
+    return { ok: false, reason: (error as Error).message, costs: [await recordSubtitleCost(service, params, 'elevenlabs', rate, 'rate_table')] }
+  }
+  if (!res.ok) return { ok: false, reason: await failure(res), costs: [] }
+  const costs = [await recordSubtitleCost(service, params, 'elevenlabs', rate, 'rate_table')]
+  const payload = await res.json().catch(() => null) as { words?: unknown } | null
+  if (!payload || !Array.isArray(payload.words)) return { ok: false, reason: 'no word timings in the reply', costs }
+  const words = (payload.words as Array<{ text?: unknown; start?: unknown; end?: unknown; type?: unknown }>).filter((w) => w.type == null || w.type === 'word')
+  return { ok: true, chunks: words.map((w) => ({ text: w.text, timestamp: [w.start, w.end] })), costs }
+}
+
+async function recordSubtitleCost(service: SupabaseClient, params: TranscribeParams, provider: ReelCostRef['provider'], usd: number, basis: 'rate_table' | 'reported'): Promise<ReelCostRef> {
+  const costUsd = Number(usd.toFixed(6))
   const { error } = await service.from('workspace_cost_ledger').insert({
     client_workspace_id: params.workspaceId,
     actor_user_id: params.ownerUserId,
-    provider: 'fal',
+    provider,
     operation: 'reel_subtitles',
     cost_usd: costUsd,
     external_id: params.externalId,
     plan_item_id: params.planItemId,
     units: { audio_seconds: Number(params.durationSeconds.toFixed(2)) },
-    basis: 'rate_table',
+    basis,
   })
   const recorded = !error || error.code === '23505'
   if (!recorded) console.warn('[reel-subtitles] cost ledger write failed:', error?.message)
-  return { provider: 'fal', externalId: params.externalId, costUsd, recorded }
+  return { provider, externalId: params.externalId, costUsd, recorded }
 }
 
 /** The track for a reel: the cues drawn one by one (the text renderer is not reentrant), then listed. */

@@ -1,10 +1,14 @@
 /**
- * ENG-705 — on the Look screen, a picture switched off for AI cannot be given a Cover / Content /
- * Ending role: its role controls are replaced by a hint, and switching a role-holding picture off
- * says which role it lost (the server dropped it; the screen stops showing it).
+ * ENG-705 — a picture switched off for AI leaves the style: switching a role-holding picture off
+ * says which role it lost (the server dropped it), switching off a slide of the chosen style says
+ * the style is now partial, and a style save that the scorer raced says what was left out.
+ *
+ * ENG-1332 — single pictures no longer carry role controls or "Use as style" (one way to pick a
+ * carousel style: a set's "Use this style"), so those hints and selects are gone; the eye and the
+ * toasts stay.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), warning: vi.fn() } }))
 vi.mock('@/lib/ai/image-compress', () => ({
@@ -15,10 +19,15 @@ import { BrandSources } from '../BrandSources'
 import { toast } from 'sonner'
 
 const WS = '11111111-1111-1111-1111-111111111111'
+const SET = '22222222-2222-2222-2222-222222222222'
 const ASSETS = [
   { id: 'a-on', url: 'https://signed/a-on.jpg', kind: 'image', sourceUrl: null, uploaded: true, usable: true, width: null, height: null },
   { id: 'a-off', url: 'https://signed/a-off.jpg', kind: 'image', sourceUrl: null, uploaded: true, usable: false, width: null, height: null },
 ]
+const A_SET = {
+  id: SET, name: 'Quote cards', origin: 'upload', sourcePostUrl: null, ingestRunId: null, createdAt: 't', updatedAt: 't',
+  items: [{ assetId: 'a-on', position: 0, role: 'cover', enabled: true, restoredFromGrader: false }],
+}
 
 /** A scraped carousel whose every slide the scorer switched off. */
 const ALL_OFF_CAROUSEL = {
@@ -36,7 +45,7 @@ const ALL_OFF_CAROUSEL = {
 
 function mockFetch(options: {
   carousels?: unknown[]
-  assignments?: Array<{ asset_id: string; slide_class: string }>
+  referenceSets?: unknown[]
   /** The toggled picture was a slide of the selection, not a role: the server returns the changed kit and no roles. */
   slideNotRole?: boolean
   /** The server left these out of a saved selection (switched off between the check and the write). */
@@ -52,18 +61,29 @@ function mockFetch(options: {
       return new Response(JSON.stringify({
         assets: ASSETS,
         carousels: options.carousels ?? [],
+        referenceSets: options.referenceSets ?? [],
         runs: [],
         visualIdentity: {
           style_reference_asset_ids: ['a-on'],
           style_reference_slide_count: 3,
           style_reference_complete: false,
           style_reference_kind: 'multi_seed_set',
-          style_reference_assignments: options.assignments ?? [{ asset_id: 'a-on', slide_class: 'cover' }],
+          style_reference_assignments: [{ asset_id: 'a-on', slide_class: 'cover' }],
         },
       }), { status: 200 })
     }
-    if (method === 'PATCH' && body && Array.isArray(body.style_reference_asset_ids)) {
-      return new Response(JSON.stringify({ success: true, ...body, ...(options.leftOutOfSave ? { switched_off_asset_ids: options.leftOutOfSave } : {}) }), { status: 200 })
+    if (method === 'PATCH' && body && typeof body.style_reference_set_id === 'string') {
+      return new Response(JSON.stringify({
+        success: true,
+        style_reference_asset_ids: [],
+        style_reference_slide_count: 0,
+        style_reference_complete: true,
+        style_reference_kind: 'reference_set',
+        style_reference_assignments: [],
+        style_reference_set_id: body.style_reference_set_id,
+        style_reference_set_name: 'Quote cards',
+        ...(options.leftOutOfSave ? { switched_off_asset_ids: options.leftOutOfSave } : {}),
+      }), { status: 200 })
     }
     if (method === 'POST' && u.endsWith('/brand-kit/style-analysis')) {
       return new Response(JSON.stringify({ status: 'ready', profile: { referenceAnalysis: { slides: [] } } }), { status: 200 })
@@ -82,30 +102,21 @@ function mockFetch(options: {
   return { calls }
 }
 
-beforeEach(() => vi.clearAllMocks())
-afterEach(() => vi.restoreAllMocks())
+const EXCLUDE = 'Exclude from AI image generation; HTML/CSS style analysis still uses it'
+
+// ENG-1332 — the pictures live in the Sources & pictures panel; #sources opens it.
+beforeEach(() => { vi.clearAllMocks(); window.location.hash = '#sources' })
+afterEach(() => { vi.restoreAllMocks(); window.location.hash = '' })
 
 describe('BrandSources — switched off for AI means no style role (ENG-705)', () => {
-  it('replaces the role controls of a switched-off picture with the hint, and keeps them on the other', async () => {
-    mockFetch()
-    render(<BrandSources workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByLabelText('Style role for a-on')).toBeInTheDocument())
-
-    expect(screen.queryByLabelText('Style role for a-off')).not.toBeInTheDocument()
-    expect(screen.getByTestId('style-controls-off-a-off')).toHaveTextContent(
-      'Switched off for AI — turn it on to use it as a style',
-    )
-    // The picture that is on still shows its Cover role.
-    expect((screen.getByLabelText('Style role for a-on') as HTMLSelectElement).value).toBe('cover')
-  })
-
-  it('switching a role-holding picture off removes its role from the screen and says so', async () => {
+  it('switching a role-holding picture off says which role it lost, and the style it held leaves the gallery', async () => {
     const { calls } = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByLabelText('Style role for a-on')).toBeInTheDocument())
+    // The picked picture is the style in use, before the gallery had sets.
+    await waitFor(() => expect(screen.getByTestId('style-thumb-loose')).toHaveTextContent('In use'))
 
     // The eye on the picture that is on (the other tile's eye says "Allow…").
-    const eyeOff = screen.getAllByTitle('Exclude from AI image generation; HTML/CSS style analysis still uses it')[0]
+    const eyeOff = screen.getAllByTitle(EXCLUDE)[0]
     await act(async () => { fireEvent.click(eyeOff) })
 
     await waitFor(() =>
@@ -114,59 +125,50 @@ describe('BrandSources — switched off for AI means no style role (ENG-705)', (
     await waitFor(() =>
       expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Reference off — its Cover style role was removed'),
     )
-    // The controls are gone and the hint is there; no role is shown for it any more.
-    await waitFor(() => expect(screen.getByTestId('style-controls-off-a-on')).toBeInTheDocument())
-    expect(screen.queryByLabelText('Style role for a-on')).not.toBeInTheDocument()
+    // The kit the server returned has no selection left, so nothing reads as In use any more.
+    await waitFor(() => expect(screen.queryByTestId('style-thumb-loose')).not.toBeInTheDocument())
   })
 
   it('switching off a slide of the selected style (no role) says the style is now partial', async () => {
     mockFetch({ slideNotRole: true })
     render(<BrandSources workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByLabelText('Style role for a-on')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByTitle(EXCLUDE)).toHaveLength(1))
 
-    const eyeOff = screen.getAllByTitle('Exclude from AI image generation; HTML/CSS style analysis still uses it')[0]
-    await act(async () => { fireEvent.click(eyeOff) })
+    await act(async () => { fireEvent.click(screen.getAllByTitle(EXCLUDE)[0]) })
 
     await waitFor(() =>
       expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Reference off — it was part of your selected style, which is now partial'),
     )
   })
 
-  it('a style save whose picture the scorer switched off meanwhile says it was left out', async () => {
-    mockFetch({ leftOutOfSave: ['a-on'] })
+  it('a set style save whose picture the scorer switched off meanwhile says it was left out', async () => {
+    window.location.hash = ''
+    const { calls } = mockFetch({ referenceSets: [A_SET], leftOutOfSave: ['a-on'] })
     render(<BrandSources workspaceId={WS} />)
-    const cover = await screen.findByRole('combobox', { name: 'Style role for a-on' })
+    fireEvent.click(await screen.findByTestId(`style-thumb-${SET}`))
+    const card = screen.getByTestId(`reference-set-${SET}`)
 
-    fireEvent.change(cover, { target: { value: 'closing' } })
+    fireEvent.click(within(card).getByRole('button', { name: 'Use this style' }))
 
+    await waitFor(() => expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ style_reference_set_id: SET }))
     await waitFor(() =>
       expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/1 picture was just switched off for AI and left out$/)),
     )
   })
 
-  it('a role still stored on a switched-off picture is left out of the next role save, and the toast says which', async () => {
-    const { calls } = mockFetch({ assignments: [{ asset_id: 'a-on', slide_class: 'cover' }, { asset_id: 'a-off', slide_class: 'content' }] })
-    render(<BrandSources workspaceId={WS} />)
-    const cover = await screen.findByRole('combobox', { name: 'Style role for a-on' })
-
-    fireEvent.change(cover, { target: { value: 'closing' } })
-
-    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH' && Array.isArray((c.body as { style_reference_asset_ids?: unknown }).style_reference_asset_ids))).toBe(true))
-    const save = calls.find((c) => c.method === 'PATCH' && Array.isArray((c.body as { style_reference_asset_ids?: unknown }).style_reference_asset_ids))
-    expect((save?.body as { style_reference_assignments: unknown }).style_reference_assignments).toEqual([{ asset_id: 'a-on', slide_class: 'closing' }])
-    await waitFor(() =>
-      expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/the Content role on a switched-off picture was removed/)),
-    )
-  })
-
-  it('a carousel with every slide switched off cannot be chosen as a style, and never reads as the selected one', async () => {
+  it('a carousel with every slide switched off is never shown as the style in use, and its row offers no way to pick it', async () => {
     mockFetch({ carousels: [ALL_OFF_CAROUSEL] })
     render(<BrandSources workspaceId={WS} />)
-    await waitFor(() => expect(screen.getByLabelText('Style role for a-on')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Instagram carousel · 2 of 2 slides')).toBeInTheDocument())
 
-    const button = screen.getByRole('button', { name: 'All slides off for AI' })
-    expect(button).toBeDisabled()
-    // The only "Selected style" on the screen is the single picture the kit actually selects (a-on).
-    expect(screen.getAllByRole('button', { name: 'Selected style' })).toHaveLength(1)
+    // The style in use is the picked picture (a-on) — one slide, not this carousel, so the
+    // gallery tile offers no "Save as a style" for it.
+    const loose = screen.getByTestId('style-thumb-loose')
+    expect(loose).toHaveTextContent('1 slide')
+    expect(within(loose).queryByRole('button', { name: 'Save as a style', hidden: true })).toBeNull()
+    // ENG-1332 — a source row no longer picks a style; it can only be saved as one.
+    const library = screen.getByTestId('reference-library')
+    expect(within(library).queryByRole('button', { name: /Use this style|Selected style|All slides off for AI/ })).toBeNull()
+    expect(within(library).getByRole('button', { name: 'Save as a style' })).toBeInTheDocument()
   })
 })

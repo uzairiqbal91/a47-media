@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   decomposeSeedreamImage: vi.fn(),
   parseSeedreamLayerResponse: vi.fn(),
+  studioUrlForVendorFetch: vi.fn(async (url: string) => url),
+}))
+
+vi.mock('@/lib/storage/studio-signed-playback', () => ({
+  studioUrlForVendorFetch: mocks.studioUrlForVendorFetch,
 }))
 
 vi.mock('./seedream-layer-decomposition', () => ({
@@ -27,7 +32,7 @@ function thenable(result: unknown) {
   return builder
 }
 
-function jobBuilder() {
+function jobBuilder(sourceImageUrl = 'https://example.com/source.png') {
   const builder = {
     select: vi.fn(),
     eq: vi.fn(),
@@ -35,7 +40,7 @@ function jobBuilder() {
       data: {
         id: 'job-1',
         publisher_id: 'publisher-1',
-        source_image_url: 'https://example.com/source.png',
+        source_image_url: sourceImageUrl,
         prompt: null,
         size: 'auto',
         claim_token: 'claim-1',
@@ -66,6 +71,45 @@ const input = {
 
 describe('Seedream layer paid-provider claim safety', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('sends Seedream a signed link for an AI image in the private bucket (ENG-1305)', async () => {
+    const stored = 'https://project.supabase.co/storage/v1/object/public/ai-generated-images/publisher-1/source.png'
+    const fresh = 'https://project.supabase.co/storage/v1/object/sign/ai-generated-images/publisher-1/source.png?token=fresh'
+    mocks.studioUrlForVendorFetch.mockResolvedValueOnce(fresh)
+    const rpc = vi.fn().mockResolvedValueOnce({
+      data: [{ decomposition_id: 'job-1', claim_token: 'claim-1', resume_persistence: false }],
+      error: null,
+    })
+    const from = vi.fn()
+      .mockReturnValueOnce(jobBuilder(stored))
+      .mockReturnValueOnce(updateBuilder({ id: 'job-1' }))
+      .mockReturnValue(thenable({ data: null, error: null }))
+    mocks.decomposeSeedreamImage.mockRejectedValueOnce(new Error('stop after the request'))
+
+    await processSeedreamLayerJob({ rpc, from } as unknown as SupabaseClient, input).catch(() => undefined)
+
+    expect(mocks.studioUrlForVendorFetch).toHaveBeenCalledWith(stored)
+    expect(mocks.decomposeSeedreamImage).toHaveBeenCalledWith(expect.objectContaining({ imageUrls: [fresh] }))
+  })
+
+  it('never marks the job sent, or calls Seedream, when the link cannot be signed (ENG-1305)', async () => {
+    mocks.studioUrlForVendorFetch.mockRejectedValueOnce(new Error('Failed to sign'))
+    const rpc = vi.fn().mockResolvedValue({
+      data: [{ decomposition_id: 'job-1', claim_token: 'claim-1', resume_persistence: false }],
+      error: null,
+    })
+    const submitMark = updateBuilder({ id: 'job-1' })
+    const from = vi.fn()
+      .mockReturnValueOnce(jobBuilder())
+      .mockReturnValueOnce(submitMark)
+      .mockReturnValue(thenable({ data: null, error: null }))
+
+    await processSeedreamLayerJob({ rpc, from } as unknown as SupabaseClient, input).catch(() => undefined)
+
+    expect(mocks.decomposeSeedreamImage).not.toHaveBeenCalled()
+    expect(submitMark.maybeSingle).not.toHaveBeenCalled()
+    expect(rpc).not.toHaveBeenCalledWith('mark_image_layer_provider_unknown', expect.anything())
+  })
 
   it('does not call BytePlus when the provider-submission compare-and-set loses its claim', async () => {
     const rpc = vi.fn().mockResolvedValueOnce({

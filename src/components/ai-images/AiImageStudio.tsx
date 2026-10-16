@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
+import dynamic from 'next/dynamic'
 import { toast } from 'sonner'
 import { savedRecreationUrl, type ImageRecreation } from '@/lib/dashboard/saved-recreation'
 import {
@@ -26,7 +27,6 @@ import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { AutoImagePlanPreview } from './AutoImagePlanPreview'
 import { ImageGrid } from './ImageGrid'
 import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
-import { ImageLightbox } from './ImageLightbox'
 import { NewDirectionImageStage } from './NewDirectionImageStage'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
@@ -37,6 +37,8 @@ import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationRefer
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { categorizeImageError } from '@/lib/ai/image-error-categories'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
+
+const ImageLightbox = dynamic(() => import('./ImageLightbox').then(module => module.ImageLightbox))
 
 interface Props {
   initialImages?: AiImageGeneration[]
@@ -176,8 +178,8 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
 
   // Memoize lightbox-eligible images (P2 #283: prevent -1 index)
   const lightboxImages = useMemo(
-    () => images.filter(img => img.status === 'completed'),
-    [images]
+    () => images.filter(img => newDirection ? img.status !== 'failed' : img.status === 'completed'),
+    [images, newDirection],
   )
 
   const invalidateAutoPlan = useCallback(() => {
@@ -607,6 +609,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       onClose={() => setLightboxIndex(null)}
       onDelete={handleDelete}
       onCreateVariation={handleCreateVariation}
+      onRecreate={image => handleRecreate(image.id)}
       onRegenerate={handleRetry}
       onAnimate={handleAnimate}
       onUpdate={handleUpdateMetadata}
@@ -642,11 +645,10 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
               onViewChange={setResultView}
               selectedId={selectedId}
               onOpen={(image) => {
-                if (image.status !== 'completed') return
+                if (image.status === 'failed' || (!newDirection && image.status !== 'completed')) return
                 setLightboxIndex(images.findIndex((candidate) => candidate.id === image.id))
               }}
               onRetry={handleRetry}
-              onRecreate={image => handleRecreate(image.id)}
               paused={selectedId !== null}
               onUseTemplate={(prompt) => promptBarRef.current?.setPrompt(prompt)}
             />,

@@ -15,20 +15,21 @@ import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { InspirationVariationSheet, type InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
+import { AudioTemplatePreview, soundSceneVariation } from '@/components/audio-studio/AudioTemplatePreview'
 import { inspirationCatalog, type AudioInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { StudioShell } from '@/components/shell/studio-shell'
-import { StageGrid, StageHeader, StagePanel, SAVED_GRID_CLASS, type StageTab } from '@/components/creation/stage-header'
-import { StudioIntro } from '@/components/creation/studio-intro'
+import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
+import { StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
 import { GenerateButton } from '@/components/creation/generate-button'
 import { SliderRow } from '@/components/creation/slider-row'
 import { Segmented } from '@/components/creation/segmented'
-import { SavedAudioCard } from '@/components/creation/saved-audio-card'
+import { AudioCreations, audioDetail, sortAudioCreations, type AudioCreation } from '@/components/creation/audio-creations'
+import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { SoundCard } from '@/components/creation/audio-cards'
 import { a47Button } from '@/components/creation/button-types'
-import { useBlobDownload } from '@/components/creation/use-blob-download'
 import { AudioModeSegmented } from './AudioModeSegmented'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
@@ -86,6 +87,8 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const libraryRef = useRef<HTMLElement>(null)
   const creationControlsRef = useRef<HTMLElement>(null)
   const [openSceneId, setOpenSceneId] = useState<string | null>(null)
+  const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
+  const [resultView, setResultView] = useState<CreationResultView>('grid')
   const [sceneMetadata, setSceneMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const generationRef = useRef(generations)
   generationRef.current = generations
@@ -96,8 +99,6 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [visible, setVisible] = useState(true)
-  const [expiredScenes, setExpiredScenes] = useState<Record<string, boolean>>({})
-  const { download: downloadScene, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
   const pollStarted = useRef(new Map<string, number>())
   const pollAttempts = useRef(new Map<string, number>())
   const pendingIds = generations.filter(isPending).map(scene => scene.id).join(',')
@@ -413,54 +414,37 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </>
+    // Preview arrows follow the gallery: same date order, and list view leaves failed scenes out.
+    const previewItems = sortAudioCreations(mediaItems, resultSort)
+      .filter(item => resultView === 'grid' || item.status !== 'failed' || item.id === openSceneId)
     const starterSounds = audioInspirations.slice(0, 3)
-    const soundCards = (items: AudioInspirationItem[]) => items.map(item => <SoundCard key={item.id} title={item.title} coverSrc={item.posterSrc} onOpen={() => setSelectedInspiration(item)} />)
+    const soundCards = (items: AudioInspirationItem[]) => items.map(item => <SoundCard key={item.id} templateId={item.id} title={item.title} coverSrc={item.posterSrc} onOpen={() => setSelectedInspiration(item)} />)
     const stage = sceneGallery(<Tabs value={stageTab} onValueChange={value => setLibraryTab(value === 'templates' ? 'inspirations' : 'creations')} className="flex min-h-0 flex-1 flex-col">
-      <StageHeader tab={stageTab} count={generations.length} noun="sound scene" templatesLabel="Inspirations" />
+      <StageHeader tab={stageTab} count={generations.filter(scene => scene.status !== 'failed').length} noun="sound scene" templatesLabel="Inspirations"
+        sort={resultSort} onSortChange={setResultSort} view={resultView} onViewChange={setResultView} />
       <StagePanel value="creations">
-        {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-10 py-6">
-          <StudioIntro as="h1" title="Audio Studio" subtitle="Start with a sound. Pick a scene, or describe your own." />
-          <StageGrid label="Starter sounds">{soundCards(starterSounds)}</StageGrid>
-          <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>
-        </div> : <ul role="list" aria-label="Sound scene library" className={SAVED_GRID_CLASS}>
-          {generations.map(scene => {
-            const working = ['queued', 'generating', 'indeterminate'].includes(scene.status)
-            const deletable = scene.status === 'completed' || (scene.status === 'failed' && scene.creditsRefunded)
-            const title = sceneMetadata[scene.id]?.title
-            const expired = scene.status === 'completed' && (!scene.outputUrl || expiredScenes[scene.id])
-            const key = `voice:sound-scene:${scene.id}`
-            return <li key={scene.id}><SavedAudioCard
-              onRecreate={onRecreate ? () => onRecreate(scene.id) : undefined}
-              mediaKey={key}
-              title={title ?? scene.prompt}
-              description={title ? scene.prompt : null}
-              meta={`${scene.outputDurationSeconds ? `${Math.round(scene.outputDurationSeconds)} s` : `${scene.requestedDurationSeconds} s requested`} · MP3 · ${formatUsageDollars(scene.creditsCharged)} · ${new Date(scene.createdAt).toLocaleString()}`}
-              openLabel={`Open sound scene: ${scene.prompt}`}
-              onOpen={() => setOpenSceneId(scene.id)}
-              state={scene.status === 'completed' ? 'ready' : scene.status === 'failed' ? 'failed' : 'working'}
-              statusLabel={scene.status === 'queued' ? 'Queued' : scene.status === 'indeterminate' ? 'Checking generation' : 'Generating…'}
-              note={scene.status === 'indeterminate'
-                ? 'We’re checking whether your audio finished. Your request is saved. Check back later; do not submit it again.'
-                : scene.status === 'failed'
-                  ? `${scene.errorMessage ?? 'Audio generation failed.'} ${scene.creditsRefunded ? `${formatUsageDollars(scene.creditsCharged)} returned.` : 'Your refund is being checked.'}`
-                  : expired ? 'This playback link has expired. Refresh the page to get a fresh one.' : null}
-              audioUrl={scene.status === 'completed' && active && !expiredScenes[scene.id] ? scene.outputUrl : null}
-              active={active}
-              durationHint={scene.outputDurationSeconds}
-              onAudioError={() => setExpiredScenes(value => ({ ...value, [scene.id]: true }))}
-              download={scene.status === 'completed' && scene.outputUrl ? {
-                label: 'Download MP3',
-                busy: downloadingKey === key,
-                error: downloadErrors[key] ?? null,
-                onDownload: () => void downloadScene(key, scene.outputUrl!, `sound-scene-${scene.id.slice(0, 8)}.mp3`),
-              } : undefined}
-              onDelete={deletable ? () => void deleteGeneration(scene.id) : undefined}
-              deleteLabel="Delete sound scene"
-              deleting={deletingId === scene.id}
-              deleteDisabled={!!deletingId}
-            /></li>
-          })}
-        </ul>}
+        {generations.length === 0 ? <StudioEmptyState
+          studio="audio"
+          title="Audio Studio"
+          subtitle="Start with a sound. Pick a scene, or describe your own."
+          action={<Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
+        >
+          <StarterRow label="Starter sounds">{soundCards(starterSounds)}</StarterRow>
+        </StudioEmptyState> : <AudioCreations label="Sound scene library" view={resultView} sort={resultSort} selectedKey={openSceneId ? `voice:sound-scene:${openSceneId}` : null}
+          onOpen={item => setOpenSceneId(item.id)} onRetry={onRecreate ? item => onRecreate(item.id) : undefined}
+          items={generations.map((scene): AudioCreation => ({
+            id: scene.id,
+            key: `voice:sound-scene:${scene.id}`,
+            title: sceneMetadata[scene.id]?.title ?? scene.prompt,
+            detail: audioDetail('Seed Audio 1.0', scene.outputDurationSeconds ?? scene.requestedDurationSeconds, 'MP3'),
+            createdAt: scene.createdAt,
+            state: scene.status === 'completed' ? 'ready' : scene.status === 'failed' ? 'failed' : 'generating',
+            lead: scene.status === 'indeterminate' ? 'Checking whether it finished' : scene.status === 'queued' ? 'Queued' : undefined,
+            failedMeta: scene.creditsRefunded ? `${formatUsageDollars(scene.creditsCharged)} returned` : 'Refund being checked',
+            url: scene.outputUrl,
+            filename: `sound-scene-${scene.id.slice(0, 8)}.mp3`,
+            format: 'MP3',
+          }))} />}
       </StagePanel>
       <StagePanel value="templates">
         <p className="type-body-sm mb-4 text-stage-muted">Listen to a scene and see the prompt behind it.</p>
@@ -469,8 +453,8 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     </Tabs>)
     return <>
       <StudioShell responsive panelLabel="Sound scene creation controls" stageLabel="Sound scene media panel" panel={panel} stage={stage} />
-      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
-      <InspirationVariationSheet item={selectedInspiration} open={selectedInspiration !== null} onOpenChange={open => { if (!open) setSelectedInspiration(null) }} onCreate={useInspiration} onStartFromScratch={startFromScratch} />
+      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={previewItems} onRecreate={onRecreate ? item => onRecreate(item.id) : undefined} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
+      <AudioTemplatePreview template={selectedInspiration} onClose={() => setSelectedInspiration(null)} onUse={item => useInspiration(soundSceneVariation(item))} />
     </>
   }
 

@@ -156,7 +156,7 @@ export function ChangeDirectionDialog({
         // The voice and rules may well have landed; what did not is the re-read. Saying so names
         // the part rather than colouring the whole change as failed.
         toast.warning(
-          `The new direction is live, but we could not start re-reading ${kickFailures.join(' or ')}. Try the brand sources again from the Look screen.`,
+          `The new direction is live, but we could not start re-reading ${kickFailures.join(' or ')}. Try reading the brand sources again from Brand Setup.`,
         )
       } else if (body.status === 'applied') {
         toast.success(`${clientName}'s new direction is live.`)

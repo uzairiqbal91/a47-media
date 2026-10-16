@@ -1,4 +1,4 @@
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient, getRequestUser } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
@@ -25,7 +25,7 @@ export default async function DashboardLayout({
   const supabase = await createClient()
   const {
     data: { user },
-  } = await supabase.auth.getUser()
+  } = await getRequestUser()
 
   if (!user) {
     redirect('/auth/login')
@@ -86,7 +86,7 @@ export default async function DashboardLayout({
   const isUnlocked = publisherResult.data.full_platform_access
   const isStaff = publisherResult.data.is_staff
   const serviceForMc = await createServiceClient()
-  const mcCapabilities = await getMcCapabilities(serviceForMc, user.id)
+  const mcCapabilities = await getMcCapabilities(serviceForMc, user.id, user)
   const isExternal = mcCapabilities.kind === 'external'
   const publisherName = formatPublisherDisplayName(publisherResult.data)
   const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at

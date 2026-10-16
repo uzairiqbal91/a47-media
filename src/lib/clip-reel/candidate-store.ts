@@ -20,6 +20,8 @@ export interface HuntBrief {
   slotTimes: string[]
   /** The routine owner: who the paid steps are recorded against. */
   ownerUserId: string
+  /** ENG-1141 — the morning run (`editorial_routine_runs.id`) the hunt's spend is written against. */
+  runId?: string | null
   max: number
   /** ENG-1172 — the brand's topics (its declared beats), for the X and wider top-ups. */
   topics?: string[]

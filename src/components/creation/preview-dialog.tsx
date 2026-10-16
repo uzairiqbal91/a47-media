@@ -92,6 +92,8 @@ export interface PreviewDialogProps {
   /** Leave out to hide Delete (a video that is still generating). */
   onDelete?: () => Promise<void>
   onEscapeKeyDown?: ComponentPropsWithoutRef<typeof DialogPrimitive.Content>['onEscapeKeyDown']
+  /** Focus this on open instead of the close button, e.g. the audio Play button. */
+  initialFocus?: string
   /** Overrides the data-media-key lookup for where focus goes on close. */
   returnFocus?: () => HTMLElement | null
   /** Radix's own close-focus handler, for callers that already have one (VideoPreviewDialog). */
@@ -135,6 +137,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
     error,
     onDelete,
     onEscapeKeyDown,
+    initialFocus,
     returnFocus,
     onCloseAutoFocus,
     previousLabel,
@@ -154,6 +157,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
       previousLabel={previousLabel}
       nextLabel={nextLabel}
       onEscapeKeyDown={onEscapeKeyDown}
+      initialFocus={initialFocus}
       onCloseAutoFocus={onCloseAutoFocus}
       returnFocus={returnFocus ?? (() => document.querySelector<HTMLElement>(`[data-media-key="${CSS.escape(itemKey)}"]`))}
       mediaFooter={showCount ? `${index + 1} of ${total}` : undefined}

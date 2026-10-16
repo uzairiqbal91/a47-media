@@ -15,7 +15,7 @@ const m = vi.hoisted(() => ({
   delStored: vi.fn(async (..._a: unknown[]) => ({ ok: true })),
   alert: vi.fn(async () => ({})),
 }))
-vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: m.claim, refundChatReel: m.refund, settleChatReelCharge: m.settle }))
+vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: m.claim, refundChatReel: m.refund, settleChatReelCharge: m.settle, tellChatVideoFailed: vi.fn(async () => undefined) }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), updateReel: m.update }))
 vi.mock('../prepare-reel', () => ({ fetchKeptSource: vi.fn(async (_s: unknown, _c: unknown, dest: string) => ({ path: dest, bytes: 10 })), recordComposeCost: vi.fn(async () => ({ provider: 'ffmpeg', externalId: 'x', costUsd: 0.001, recorded: true })) }))
 vi.mock('../store-reel', () => ({ storeClipReel: vi.fn(async () => ({ videoUrl: 'https://cdn/r.mp4', thumbnailUrl: 'https://cdn/r.png', storagePath: 'p', thumbnailPath: 't', storageProvider: 'supabase' })), deleteStoredReel: m.delStored }))
@@ -24,7 +24,7 @@ vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { gro
 const styleRecipe = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 vi.mock('../reel-style-store', () => ({ resolveReelStyle: async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: styleRecipe.value, styleId: null, name: 'H' }) }))
 const subs = vi.hoisted(() => ({
-  transcribe: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hi', start: 3, end: 3.4 }], cost: { provider: 'fal', externalId: 'reel-1:roundup-subtitles', costUsd: 0.003, recorded: true } })),
+  transcribe: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hi', start: 3, end: 3.4 }], costs: [{ provider: 'fal', externalId: 'reel-1:roundup-subtitles', costUsd: 0.003, recorded: true }] })),
   track: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ listPath: '/tmp/subs.ffconcat', y: 1000, cues: 1, spans: [{ from: 3, to: 3.6 }] })),
 }))
 vi.mock('../reel-subtitles', async (orig) => {
@@ -55,7 +55,9 @@ describe('the cards', () => {
     expect(graph).toContain('[c1][4:v]overlay=0:0:shortest=1')
     expect(graph).toContain('[c2][6:v]overlay=0:0:shortest=1')
     expect(graph).toContain('crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2')
-    expect(graph).toContain('pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x101820')
+    // ENG-1322 — a wide clip sits whole on a blurred copy of itself (was the brand's ground colour).
+    expect(graph).toContain('[rg1bg][rg1fg]overlay=(W-w)/2:(H-h)/2[ro1];[ro1]setsar=1')
+    expect(graph).not.toContain('pad=')
     expect(graph.endsWith('[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[v][a]')).toBe(true)
   })
 })

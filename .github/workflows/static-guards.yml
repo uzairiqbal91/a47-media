@@ -17,25 +17,8 @@ name: static-guards
 
 on:
   pull_request:
-    paths:
-      - "src/**"
-      - "**/*.md"
-      - "docs/catalog.json"
-      - "scripts/lint/**"
-      - "package.json"
-      - ".github/workflows/static-guards.yml"
   push:
     branches: [main]
-    paths:
-      - "src/**"
-      - "**/*.md"
-      - "docs/catalog.json"
-      - "scripts/lint/**"
-      - "package.json"
-      # Matches the pull_request filter above, and the convention the other three workflows
-      # already follow: editing this file must re-run it on main, or a change to the guard
-      # itself lands unverified on the branch the guard exists to protect.
-      - ".github/workflows/static-guards.yml"
 
 concurrency:
   # One in-flight run per workflow per ref. A new push to a PR supersedes the previous run's
@@ -54,6 +37,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: No tracked build output or oversized unreviewed media
+        run: npm run lint:bloat
       - name: Current documentation catalog and local links
         run: npm run docs:check
       - name: No Supabase .rpc() inside try/catch (new occurrences)

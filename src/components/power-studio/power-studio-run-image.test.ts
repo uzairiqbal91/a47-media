@@ -188,6 +188,104 @@ describe('Scale chart run (ENG-1191)', () => {
   })
 })
 
+describe('Character lock run (ENG-1190)', () => {
+  // A person who answered step 1 (Human) and nothing else: runs on the defaults.
+  const lock = (options = {}) =>
+    node('lock', {
+      kind: 'imageGen',
+      modelId: 'gpt-image-2.5-flare',
+      catalogId: 'image-character-lock',
+      referenceSlotCount: 0,
+      options: { characterType: 'human', ...options },
+    })
+
+  it('will not run before step 1 is answered, so nobody pays for a default person', () => {
+    const bare = node('lock', { kind: 'imageGen', modelId: 'gpt-image-2.5-flare', catalogId: 'image-character-lock', referenceSlotCount: 0 })
+    const resolved = resolveImageRunRequest('lock', [bare], [])
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error.code).toBe('character_lock_unanswered')
+    expect(imageRunErrorMessage(resolved.error)).toBe('Answer the Character lock questions first.')
+  })
+
+  it('writes its own prompt from the form and asks Flare for 2 wide takes, with no pictures in', () => {
+    const resolved = resolveImageRunRequest('lock', [lock({ characterGender: 'man', characterHair: 'red curls' })], [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request).toMatchObject({
+      model: 'gpt-image-2.5-flare',
+      quality: 'medium',
+      gpt_size: '16:9',
+      size: '16:9',
+      count: 2,
+      reference_image_urls: [],
+    })
+    expect(resolved.request.prompt).toContain('a man')
+    expect(resolved.request.prompt).toContain('hair: red curls')
+  })
+
+  it('will not run an animal until the user says which animal', () => {
+    const resolved = resolveImageRunRequest('lock', [lock({ characterType: 'animal' })], [])
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error.code).toBe('character_lock_incomplete')
+    expect(imageRunErrorMessage(resolved.error)).toMatch(/say what your character is/)
+  })
+
+  it('wraps a "Describe it yourself" text in the fixed sheet layout', () => {
+    const resolved = resolveImageRunRequest(
+      'lock',
+      [lock({ characterType: 'custom', characterStyle: 'cartoon', characterDescription: 'A tall robot chef with a red apron.' })],
+      [],
+    )
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.prompt).toContain('The character: A tall robot chef with a red apron.')
+    expect(resolved.request.prompt).toContain('front view, right side profile, and back view')
+    expect(resolved.request.prompt).toContain('not a real or famous person')
+    expect(resolved.request).toMatchObject({ model: 'gpt-image-2.5-flare', gpt_size: '16:9', count: 2 })
+  })
+
+  it('will not run "Describe it yourself" with an empty box', () => {
+    const resolved = resolveImageRunRequest('lock', [lock({ characterType: 'custom', characterDescription: '   ' })], [])
+    expect(resolved.ok).toBe(false)
+  })
+
+  it('draws an alien in 3D when the answers say so', () => {
+    const resolved = resolveImageRunRequest('lock', [lock({ characterType: 'creature', characterKind: 'alien', characterStyle: '3d' })], [])
+    expect(resolved.ok && resolved.request.prompt).toContain('The character: an alien')
+  })
+
+  it('ignores the block text box, so a stray prompt cannot replace the sheet', () => {
+    const resolved = resolveImageRunRequest('lock', [lock()].map(n => ({ ...n, data: { ...n.data, text: 'a cat' } })), [])
+    expect(resolved.ok && resolved.request.prompt).toContain('Character reference sheet')
+  })
+
+  it('sends its 2 takes as 2 GPT requests', async () => {
+    const resolved = resolveImageRunRequest('lock', [lock()], [])
+    if (!resolved.ok) throw new Error('expected ok')
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ images: [{ id: 'g', status: 'completed', image_url: 'https://cdn/sheet.png' }] }), { status: 200 }),
+    )
+    const result = await runImageGeneration(resolved.request, fetchImpl as unknown as typeof fetch)
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(result.ok && result.images).toHaveLength(2)
+    const body = JSON.parse((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)
+    expect(body).toMatchObject({ model: 'gpt-image-2.5-flare', gpt_size: '16:9', count: 1 })
+  })
+
+  it('stops with "not enough usage left" and keeps nothing when the user has no usage left', async () => {
+    const resolved = resolveImageRunRequest('lock', [lock()], [])
+    if (!resolved.ok) throw new Error('expected ok')
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ error: 'Not enough usage left. 1 image(s) need $0.14.' }), { status: 402 }),
+    )
+    const result = await runImageGeneration(resolved.request, fetchImpl as unknown as typeof fetch)
+    expect(result).toMatchObject({ ok: false, code: 'insufficient_credits' })
+    expect(!result.ok && result.message).toMatch(/Not enough usage left/)
+  })
+})
+
 describe('runImageGeneration', () => {
   it('keeps every finished take of a batch', async () => {
     const fetchImpl = vi.fn().mockResolvedValue({

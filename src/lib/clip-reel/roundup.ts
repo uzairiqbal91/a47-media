@@ -13,9 +13,11 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
+import { claimChatReelForMake, refundChatReel, settleChatReelCharge, tellChatVideoFailed } from './chat-reel-store'
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput } from './create-reel-output'
+import { blurGroundSteps } from './blur-ground'
+import { patchSteps, type ClutterPatch } from './clean-copy'
 import { MONTAGE_MAX_SECONDS, montageKeepClear, placeOnCanvas, planMontageCuts, type MontageCanvas } from './montage'
 import type { KeepClearBand } from './brand-reel-layout'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -63,6 +65,8 @@ export interface RoundupClip {
   window: { startSeconds: number; endSeconds: number }
   sentenceEnds: number[]
   crop: { top: number; bottom: number } | null
+  /** ENG-1322 — clutter blurred where it sits (fractions of the frame, seconds of the source). */
+  patches?: ClutterPatch[]
   /** Faces and burned-in text in the clip (its own frame), kept clear by its headline card. */
   keepClear?: KeepClearBand[]
   /** ENG-1294 — the clip shows its own subtitles: ours are left off over it. */
@@ -91,7 +95,7 @@ export function openingTitle(count: number): string {
 }
 
 /** The ffmpeg graph: the opening card, then each clip with its own headline card, joined with sound. PURE. */
-export function roundupFilter(clips: ReadonlyArray<Pick<RoundupClip, 'width' | 'height' | 'crop'>>, groundHex: string): string {
+export function roundupFilter(clips: ReadonlyArray<Pick<RoundupClip, 'width' | 'height' | 'crop' | 'patches'>>, groundHex: string, cutStarts: readonly number[] = []): string {
   const { width: W, height: H } = CANVAS
   // Inputs: 0 = ground colour, 1 = opening title, 2 = silence; then per clip: video, its headline layer.
   const parts = [
@@ -102,10 +106,15 @@ export function roundupFilter(clips: ReadonlyArray<Pick<RoundupClip, 'width' | '
     const video = 3 + k * 2
     const layer = video + 1
     const crop = clip.crop ? `crop=iw:trunc(ih*${(1 - clip.crop.top - clip.crop.bottom).toFixed(4)}/2)*2:0:trunc(ih*${clip.crop.top.toFixed(4)}/2)*2,` : ''
-    const fit = placeOnCanvas(clip, CANVAS).fill
-      ? `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`
-      : `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=${groundHex.replace('#', '0x')}`
-    parts.push(`[${video}:v]${crop}${fit},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[c${k + 1}]`)
+    // ENG-1322 — blurred pieces first, on the cut's own clock (each input starts at its cut).
+    const blurred = patchSteps(`[${video}:v]`, clip.patches ?? [], cutStarts[k] ?? 0, `r${k}p`)
+    parts.push(...blurred.steps)
+    if (placeOnCanvas(clip, CANVAS).fill) {
+      parts.push(`${blurred.out}${crop}scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[c${k + 1}]`)
+    } else {
+      // ENG-1322 — a clip that would not fill the frame sits whole on a blurred copy of itself (was the brand's ground).
+      parts.push(`${blurred.out}${crop}null[rc${k}]`, ...blurGroundSteps(`[rc${k}]`, W, H, `rg${k}`, `[ro${k}]`), `[ro${k}]setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[c${k + 1}]`)
+    }
     parts.push(`[c${k + 1}][${layer}:v]overlay=0:0:shortest=1,format=yuv420p[v${k + 1}]`)
     parts.push(`[${video}:a]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a${k + 1}]`)
   })
@@ -151,6 +160,7 @@ export async function makeChatRoundup(
     if (stored) await deleteStoredReel(service, stored).catch(() => undefined)
     await updateReel(service, reel.id, { status: 'failed', error: reason }).catch(() => undefined)
     await refundChatReel(service, reel as never, reason)
+    await tellChatVideoFailed(service, reel as never, reason)
     await freeRoundupClips(service, clips)
     return { status: 'failed', reason }
   }
@@ -204,7 +214,7 @@ export async function makeChatRoundup(
     if (timeLeft() < RENDER_NEEDS_MS) return fail('There was no time left to make the roundup.')
     const args = [
       '-hide_banner', '-nostdin', '-y', ...inputs,
-      '-filter_complex', roundupFilter(local, branding.colors.groundHex),
+      '-filter_complex', roundupFilter(local, branding.colors.groundHex, cuts.map((cut) => cut.start)),
       '-map', '[v]', '-map', '[a]',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', out,
     ]
@@ -333,9 +343,10 @@ async function subtitleRoundup(params: {
     planItemId: null,
     externalId: `${params.reel.id}:roundup-subtitles`,
     language: null,
+    forSubtitles: true,
     budgetMs: Math.min(90_000, params.timeLeft() - SUBTITLE_PASS_NEEDS_MS / 2 - AFTER_RENDER_MS),
   })
-  if (heard.cost) params.costs.push(heard.cost)
+  params.costs.push(...heard.costs)
   const words = heard.ok ? wordsOutside(heard.words, params.ownSpans) : []
   if (words.length === 0) return null
   const boxes = (await Promise.all(params.headlinePaths.map(async (path) => opaqueBounds(await readFile(path))))).filter((box): box is NonNullable<typeof box> => Boolean(box))

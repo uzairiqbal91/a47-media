@@ -5,6 +5,7 @@ import {
   GEMINI_FLASH_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import {
@@ -449,6 +450,8 @@ async function scoreCandidates(
   representativeFor?: RepresentativeRule,
   /** A product story may show the product's own logo, screenshots or images ({@link OWN_MATERIAL_RULE}). */
   ownMaterial = false,
+  /** ENG-1141 — the run and workspace the call is spent on. */
+  attribution?: CostAttribution,
 ): Promise<ScoreOutcome> {
   if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
@@ -500,6 +503,7 @@ Return:
         timeout: 45_000,
         responseFormat: { type: 'json_object' },
         tag: CAROUSEL_IMAGE_MATCHER_TAG,
+        attribution,
       },
     )
     if (completion.finishReason === 'length') {
@@ -679,9 +683,11 @@ export async function matchCarouselImages(
     representative?: boolean
     /** A product story may show the product's own logo, screenshots or images (styled video only). */
     ownMaterial?: boolean
+    /** ENG-1141 — the run and workspace the matcher's call is spent on. */
+    attribution?: CostAttribution
   } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial)
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution)
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -735,13 +741,15 @@ export async function extendCarouselImageMatch(params: {
   representative?: boolean
   /** A product story may show the product's own logo, screenshots or images (styled video only). */
   ownMaterial?: boolean
+  /** ENG-1141 — the run and workspace the matcher's calls are spent on. */
+  attribution?: CostAttribution
 }): Promise<CarouselImageMatchResult> {
   const previousIds = new Set(params.previousCandidates.map((candidate) => candidate.id))
   const newCandidates = params.newCandidates.filter((candidate) => !previousIds.has(candidate.id))
   if (params.previous.status !== 'matched') {
     const all = [...params.previousCandidates, ...newCandidates]
     if (!params.batchSize || params.batchSize <= 0 || all.length <= params.batchSize) {
-      return matchCarouselImages(params.slides, all, params.requirements, { fetchPhoto: params.fetchPhoto, representative: params.representative, ownMaterial: params.ownMaterial })
+      return matchCarouselImages(params.slides, all, params.requirements, { fetchPhoto: params.fetchPhoto, representative: params.representative, ownMaterial: params.ownMaterial, attribution: params.attribution })
     }
     // ENG-891 — call 1 failed: every photo is scored again, in batches too (one call of 16 photos
     // timed out; review, 1 Oct). All batches failing leaves call 1's failure standing.
@@ -760,7 +768,7 @@ export async function extendCarouselImageMatch(params: {
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
   const representativeFor = representativeSlidesFor(params.representative, params.requirements)
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial)))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution)))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

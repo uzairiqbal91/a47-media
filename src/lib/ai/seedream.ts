@@ -16,6 +16,7 @@ import { nowMs, recordAiUsage, type CostAttribution } from '@/lib/ai/usage-meter
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { priceImages } from '@/lib/costs/vendor-rates'
 import { classifyImageError, classifyImageErrorMessage, sanitizeErrorDetail } from '@/lib/ai/image-failure-class'
+import { uploadImageToStorage } from './image-storage'
 
 const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
 
@@ -188,20 +189,5 @@ export async function downloadAndReupload(
   const buffer = Buffer.from(await imageRes.arrayBuffer())
   const contentType = imageRes.headers.get('content-type') || 'image/png'
 
-  const { error: uploadError } = await serviceClient.storage
-    .from(bucket)
-    .upload(storagePath, buffer, {
-      contentType,
-      upsert: false,
-    })
-
-  if (uploadError) {
-    throw new Error(`Storage upload failed: ${uploadError.message}`)
-  }
-
-  const { data: publicUrlData } = serviceClient.storage
-    .from(bucket)
-    .getPublicUrl(storagePath)
-
-  return publicUrlData.publicUrl
+  return uploadImageToStorage(buffer, contentType, storagePath, serviceClient, bucket)
 }

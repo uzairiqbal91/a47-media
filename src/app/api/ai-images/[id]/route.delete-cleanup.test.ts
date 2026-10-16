@@ -154,7 +154,7 @@ describe('DELETE /api/ai-images/[id]', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(state.removed).toEqual([PATH])
+    expect(state.removed).toEqual([PATH, `${PATH}.thumb.webp`])
     expect(state.softDeletedId).toBe(SOURCE_ID)
     expect(state.scrubUpdates).toEqual([
       { id: CHILD_ID, reference_image_url: JSON.stringify([OTHER_REF]) },
@@ -203,7 +203,7 @@ describe('DELETE /api/ai-images/[id]', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(state.removed).toEqual([PATH])
+    expect(state.removed).toEqual([PATH, `${PATH}.thumb.webp`])
     expect(state.softDeletedId).toBe(SOURCE_ID)
   })
 

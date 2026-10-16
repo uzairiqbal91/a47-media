@@ -151,9 +151,11 @@ such a list will drift.
 **Keep the restore narrower than the snapshot.** `undoLook`
 (`src/lib/clients/reonboarding-undo.ts:368-427`) does not replay the captured row wholesale. It
 restores a fixed allowlist of *content* columns (`visual_identity`, `colors`, `color_overrides`,
-`templates`, `guidelines`, `avatar_url`, `watermark`, `video_config` —
-`src/lib/clients/reonboarding-undo.ts:387-396`), excluding identity and ownership columns so a
-restore cannot silently re-point who owns the row.
+`logo_placement`, `templates`, `guidelines`, `avatar_url`, `watermark` —
+`src/lib/clients/reonboarding-undo.ts`), excluding identity and ownership columns so a
+restore cannot silently re-point who owns the row. `video_config` was on the list until ENG-1332:
+a direction change never writes it, and it holds the stock narrator, so restoring it could only
+undo a narrator chosen afterwards.
 
 **And be honest that the gap is bounded, not closed.** The staleness check guarding every other
 part of that undo says so outright: "The brand kit has no version to compare against — it is

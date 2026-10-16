@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { loadSavedRecreation } from '@/lib/dashboard/saved-recreation-server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient, getRequestUser } from '@/lib/supabase/server'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -40,9 +40,9 @@ async function loadImageGallery(
   return mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[])
 }
 
-export default async function AiImagesPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> } = {}) {
+export default async function AiImagesPage({ searchParams }: { searchParams?: Promise<{ recreate?: string }> }) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { data: { user } } = await getRequestUser()
   if (!user) redirect('/auth')
 
   const { recreation, error: recreationError } = await loadSavedRecreation(supabase, user, 'image', (await searchParams)?.recreate)

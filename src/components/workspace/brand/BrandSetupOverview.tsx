@@ -23,7 +23,8 @@ import type { UndoableReonboarding } from '@/lib/clients/reonboarding-history'
  * ─── What this page is for, and who opens it ───
  *
  * The single place that shows everything saved about a client's brand — how they write (Voice),
- * what the writer is held to (Rules), how their work looks (Look) and how it sounds (Sound) — and
+ * what the writer is held to (Rules), its ingredients (Identity: logo, colours, fonts, narrator) and the
+ * looks its carousels and videos are made in (Styles, ENG-1332) — and
  * which outputs each part steers. Read first, edit second. Staff open it; every sentence is
  * written so a client could read it over a screen-share with nobody explaining it.
  *
@@ -68,7 +69,7 @@ export function BrandSetupOverview({
             key={section.id}
             section={section}
             href={brandSetupHref(data.workspaceId, section.id)}
-            palette={section.id === 'look' ? (data.visualIdentity?.palette ?? []) : []}
+            palette={section.id === 'identity' ? (data.visualIdentity?.palette ?? []) : []}
           />
         ))}
       </div>

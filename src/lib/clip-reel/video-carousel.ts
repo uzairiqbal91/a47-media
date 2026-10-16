@@ -27,7 +27,7 @@ import { creditLine, type ReelPlatform } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
 import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
 import { getCandidate } from './candidate-store'
-import { cropClip, shiftBands } from './clean-copy'
+import { cropClip, planPatches, shiftBands, withoutPatched, type ClutterPatch } from './clean-copy'
 import { CAN_TAKE_VIDEO } from './video-carousel-source'
 import { loadReelBranding } from './reel-brand'
 import { plannerTemplateFor } from './reel-style-recipe'
@@ -50,6 +50,8 @@ const execFileAsync = promisify(execFile)
 
 /** Instagram takes at most 10 items: the video and up to 9 slides. */
 export const VIDEO_CAROUSEL_MAX_SLIDES = 9
+/** Instagram's limit for one video slide of a carousel. */
+const CAROUSEL_SLIDE_MAX_SECONDS = 60
 const CROP_TIMEOUT_MS = 120_000
 /** ENG-1198 — the morning maker's slot (the cron route runs for 300 s). */
 const SLOT_MS = 270_000
@@ -357,26 +359,28 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
   try {
     const kept = await fetchKeptSource(service, candidate as never, join(workDir, 'source.mp4'))
     if (!kept) return { ok: false, reason: 'The kept video could not be read back.' }
-    const analysis = (candidate.analysis ?? {}) as { keepClear?: KeepClearBand[]; ownLogoCorners?: OwnLogoCorner[]; clean_plan?: { kind?: string; top?: number; bottom?: number }; credit?: { account?: string; platform?: 'instagram' | 'tiktok' | 'x'; post_url?: string } }
+    const analysis = (candidate.analysis ?? {}) as { keepClear?: KeepClearBand[]; ownLogoCorners?: OwnLogoCorner[]; clean_plan?: { kind?: string; top?: number; bottom?: number; patches?: ClutterPatch[] }; credit?: { account?: string; platform?: 'instagram' | 'tiktok' | 'x'; post_url?: string } }
     let clipPath = kept.path
     let start = Number(candidate.window_start)
     const end = Number(candidate.window_end)
     let keepClear = analysis.keepClear ?? []
     /** ENG-1290 — the watch's clutter bands, in the frame and timeline of the file drawn from. */
     let clutter = ((analysis as { clutter?: ClutterItem[] }).clutter ?? [])
-    // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel.
-    if (analysis.clean_plan?.kind === 'crop') {
-      const crop = { top: analysis.clean_plan.top ?? 0, bottom: analysis.clean_plan.bottom ?? 0 }
+    // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel; and
+    // (ENG-1322) clutter it planned to blur is blurred where it sits.
+    const patches = planPatches(analysis.clean_plan)
+    if (analysis.clean_plan?.kind === 'crop' || patches.length) {
+      const crop = analysis.clean_plan?.kind === 'crop' ? { top: analysis.clean_plan.top ?? 0, bottom: analysis.clean_plan.bottom ?? 0 } : { top: 0, bottom: 0 }
       const cropped = join(workDir, 'cropped.mp4')
       const cropMs = Math.min(90_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)
       if (cropMs < 10_000) return { ok: false, reason: 'There was no time left to make the video carousel.' }
-      await cropClip(clipPath, cropped, crop, cropMs, { startSeconds: start, durationSeconds: end - start })
+      await cropClip(clipPath, cropped, crop, cropMs, { startSeconds: start, durationSeconds: end - start }, patches)
       clipPath = cropped
       start = 0
       keepClear = shiftBands(keepClear, crop)
       // What the crop left is still cropped around, moved into the cropped file's frame and time.
       const from = Number(candidate.window_start)
-      clutter = shiftBands(clutter, crop).map((c) => ({ ...c, from_seconds: c.from_seconds == null ? null : c.from_seconds - from, to_seconds: c.to_seconds == null ? null : c.to_seconds - from }))
+      clutter = shiftBands(withoutPatched(clutter, patches), crop).map((c) => ({ ...c, from_seconds: c.from_seconds == null ? null : c.from_seconds - from, to_seconds: c.to_seconds == null ? null : c.to_seconds - from }))
     }
     const probed = await probeMedia(clipPath)
     if (!probed.width || !probed.height || probed.durationSeconds == null) return { ok: false, reason: 'The kept video could not be read.' }
@@ -403,7 +407,9 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       const kit = await resolveVideoKit(service, params.workspaceId, 'carousel', null)
       // The video opens the carousel: drawn on the style's cover page (its inside page when the cover has no video box).
       const page = kitPageFor(kit.kit, kit.kit.pages.cover?.media ? 'cover' : 'inside')
-      const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, kit.kit.pacing.maxSeconds, 60)
+      // ENG-1317 (Andre, 14 Oct) — the story sets a slide's length, not the style: the watched window
+      // (its edges on clean breaks), up to Instagram's 60 s per slide.
+      const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)
       const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: TimedBand[] }
       let words: SpokenWord[] | null = null
       // ENG-1294 — a clip with its own subtitles keeps them; ours only come on for clips with none.
@@ -420,6 +426,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
           planItemId: params.planItemId,
           externalId: `${params.carouselId}:video-carousel-subtitles:${params.candidateId}`,
           language: watched.language ?? null,
+          forSubtitles: true,
           budgetMs: Math.min(45_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS),
         }).catch(() => null)
         // Subtitles are an extra: none heard in time, the page simply has none.
@@ -456,9 +463,9 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       })
     } else {
       const style = await resolveReelStyle(service, params.workspaceId, (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, null)
-      const maxSeconds = style.recipe?.pacing.maxSeconds ?? 60
-      // The chosen part's length (a cropped file starts at that part), within the file and the style's limit.
-      const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, maxSeconds)
+      // The chosen part's length (a cropped file starts at that part), within the file and Instagram's
+      // 60 s per slide: the story sets it, not the style (ENG-1317).
+      const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)
       rendered = await withRenderSlot(Math.max(0, Math.min(60_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)), async () => {
         const renderMs = Math.min(120_000, timeLeft() - CUT_AND_STORE_NEEDS_MS)
         if (renderMs < 20_000) return false

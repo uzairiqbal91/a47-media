@@ -21,9 +21,16 @@ import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { fetchOwnedAudioPreview } from '@/lib/mcp/audio-preview'
+import {
+  getGenerationLink,
+  LINK_NOT_FOUND,
+  LINK_NOT_READY,
+  withCheckLink,
+  type MediaLinkResult,
+} from '@/lib/mcp/b2c-media-links'
 import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
 import { createServiceClient } from '@/lib/supabase/server'
-import { getGenerationLink, LINK_NOT_FOUND, LINK_NOT_READY, withCheckLink } from '@/lib/mcp/b2c-media-links'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 
@@ -186,27 +193,39 @@ function imageRequest(input: ImageStart): { error: string } | { body: Record<str
   return { body }
 }
 
-export async function startImage(publisherId: string, promptOrInput: string | ImageStart): Promise<string> {
+function startText(text: string): MediaLinkResult {
+  return { text }
+}
+
+export async function startImage(
+  publisherId: string,
+  promptOrInput: string | ImageStart,
+): Promise<MediaLinkResult> {
   const input = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
   const request = imageRequest(input)
-  if ('error' in request) return request.error
+  if ('error' in request) return startText(request.error)
   const started = await runPublisherImagePost(requestFor(request.body), publisherId)
   const { status, body } = await readResponse(started)
-  if (status >= 400) return errorText(body) ?? 'The image did not start.'
+  if (status >= 400) return startText(errorText(body) ?? 'The image did not start.')
   const images = Array.isArray(body?.images) ? body.images : []
   const row = images[0]
-  if (!row || typeof row !== 'object') return 'The image did not start.'
+  if (!row || typeof row !== 'object') return startText('The image did not start.')
   const id = (row as { id?: unknown }).id
   const imageStatus = (row as { status?: unknown }).status
-  if (typeof id !== 'string') return 'The image did not start.'
+  if (typeof id !== 'string') return startText('The image did not start.')
   const model = typeof request.body.model === 'string' ? request.body.model : IMAGE_MODEL
   const spent = imageUsagePhrase(model, imageCreditsPerImage(model, typeof request.body.quality === 'string' ? request.body.quality : null))
-  if (imageStatus === 'failed') return `The image failed.\n${LINK_NOT_READY}\nid: ${id}`
+  if (imageStatus === 'failed') return startText(`The image failed.\n${LINK_NOT_READY}\nid: ${id}`)
   if (imageStatus === 'completed') {
     const link = await getGenerationLink(publisherId, { kind: 'image', id })
-    return `Started. This used ${spent}.\n${link}`
+    const preview: MediaLinkResult = {
+      text: `Started. This used ${spent}.\n${link.text}`,
+    }
+    if (link.image) preview.image = link.image
+    if (link.audio) preview.audio = link.audio
+    return preview
   }
-  return `Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`
+  return startText(`Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`)
 }
 
 export async function startVideo(publisherId: string, prompt: string): Promise<string> {
@@ -251,17 +270,25 @@ export async function startSoundScene(publisherId: string, prompt: string): Prom
   return withCheckLink(`Sound scene started. This used ${usagePhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
 }
 
-export async function getSoundSceneLink(publisherId: string, id: string): Promise<string> {
+export async function getSoundSceneLink(publisherId: string, id: string): Promise<MediaLinkResult> {
   const supabase = await createServiceClient()
   const { data, error } = await supabase
     .from('audio_scene_generations')
     .select('*')
     .eq('id', id)
     .maybeSingle()
-  if (error) return LINK_NOT_FOUND
-  if (!data || data.publisher_id !== publisherId) return LINK_NOT_FOUND
+  if (error) return startText(LINK_NOT_FOUND)
+  if (!data || data.publisher_id !== publisherId) return startText(LINK_NOT_FOUND)
   const scene = await publicAudioScene(supabase, publisherId, data as AudioSceneRow)
-  if (scene.outputUrl) return withCheckLink(`Sound scene ready\n${scene.outputUrl}\nid: ${id}`, id)
-  if (scene.status === 'failed') return withCheckLink(scene.errorMessage ?? LINK_NOT_READY, id)
-  return withCheckLink(`${LINK_NOT_READY}\nid: ${id}`, id)
+  if (scene.outputUrl) {
+    const text = await withCheckLink(`Sound scene ready\n${scene.outputUrl}\nid: ${id}`, id)
+    const preview = await fetchOwnedAudioPreview(scene.outputUrl)
+    const body = preview.note ? `${text}\n${preview.note}` : text
+    if (!preview.audio) return startText(body)
+    return { text: body, audio: preview.audio }
+  }
+  if (scene.status === 'failed') {
+    return startText(await withCheckLink(scene.errorMessage ?? LINK_NOT_READY, id))
+  }
+  return startText(await withCheckLink(`${LINK_NOT_READY}\nid: ${id}`, id))
 }

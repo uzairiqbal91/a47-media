@@ -58,6 +58,29 @@ export interface YouTubeClip {
   long?: boolean
 }
 
+/** A YouTube Short's link (youtube.com/shorts/<id>): short by definition, so it can be fetched whole. PURE. */
+export function isYouTubeShortUrl(url: string): boolean {
+  return /^https?:\/\/(?:www\.|m\.)?youtube\.com\/shorts\/[\w-]{6,}/i.test(url.trim())
+}
+
+/**
+ * What YouTube's public oEmbed (free, no key) says of a video: the @handle of its channel — what a
+ * pasted video is credited to (Andre, 15 Oct), null when it names none — and its title.
+ */
+export async function youtubeOEmbed(url: string, fetchImpl: typeof fetch = fetch): Promise<{ handle: string | null; title: string } | null> {
+  const res = await fetchImpl(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(8_000) })
+  if (!res.ok) return null
+  const body = await res.json().catch(() => null) as { author_url?: unknown; title?: unknown } | null
+  if (!body) return null
+  const handle = typeof body.author_url === 'string' ? body.author_url.match(/youtube\.com\/@([\w.-]+)/i)?.[1] : null
+  return { handle: handle ? `@${handle}` : null, title: typeof body.title === 'string' ? body.title.trim().slice(0, 300) : '' }
+}
+
+/** The @handle of the channel that posted a YouTube video; null when YouTube names none. */
+export async function youtubeChannelHandle(url: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  return (await youtubeOEmbed(url, fetchImpl))?.handle ?? null
+}
+
 /** "1:02:03" / "01:36" / "58" → seconds; null when unreadable. PURE. */
 export function parseYouTubeDuration(value: unknown): number | null {
   if (typeof value !== 'string' || !/^\d{1,2}(:\d{1,2}){0,2}$/.test(value.trim())) return null
@@ -87,8 +110,12 @@ export function parseYouTubeSearchItem(raw: unknown): YouTubeClip | null {
   }
 }
 
-/** The search's date filter for a story's window (YouTube offers today / this week / this month). PURE. */
-export function youtubeDateFilter(sinceHours: number): 'today' | 'week' | 'month' {
+/**
+ * The search's date filter for a story's window (YouTube offers today / this week / this month).
+ * No window (a particular video to find, any date): no filter. PURE.
+ */
+export function youtubeDateFilter(sinceHours: number | null): 'today' | 'week' | 'month' | undefined {
+  if (sinceHours == null) return undefined
   return sinceHours <= 24 ? 'today' : sinceHours <= 24 * 7 ? 'week' : 'month'
 }
 
@@ -98,7 +125,8 @@ export function youtubeDateFilter(sinceHours: number): 'today' | 'week' | 'month
  */
 export async function searchYouTubeClips(params: {
   topic: string
-  sinceHours: number
+  /** Null: any date (Andre, 15 Oct — a particular video to find). */
+  sinceHours: number | null
   sink: CostSink
   now?: Date
   runActor?: typeof runActorBounded
@@ -113,7 +141,7 @@ export async function searchYouTubeClips(params: {
       maxResults: SEARCH_RESULTS,
       maxResultsShorts: SEARCH_RESULTS,
       maxResultStreams: 0,
-      dateFilter: youtubeDateFilter(params.sinceHours),
+      ...(youtubeDateFilter(params.sinceHours) ? { dateFilter: youtubeDateFilter(params.sinceHours) } : {}),
       sortingOrder: 'relevance',
       downloadSubtitles: false,
     }, { timeoutSecs: 90, waitMs: 80_000, maxChargeUsd: SEARCH_MAX_CHARGE_USD, memoryMbytes: RUN_MEMORY_MB })
@@ -124,7 +152,7 @@ export async function searchYouTubeClips(params: {
   await recordApifyCost(params.sink, run, YOUTUBE_SEARCH_OPERATION)
   if (!run.datasetId || !['SUCCEEDED', 'ABORTED', 'TIMED-OUT'].includes(run.status)) return []
   const items = await (params.readDataset ?? fetchDatasetItems)(run.datasetId).catch(() => [] as unknown[])
-  const since = (params.now ?? new Date()).getTime() - params.sinceHours * 3_600_000
+  const since = params.sinceHours == null ? -Infinity : (params.now ?? new Date()).getTime() - params.sinceHours * 3_600_000
   const seen = new Set<string>()
   const found = items
     .map(parseYouTubeSearchItem)

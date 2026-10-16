@@ -83,7 +83,7 @@ export interface ScanTrendingForWorkspaceInput {
   /** ENG-1144 — the agent turn, so a turn staff chose to run on A47 is not charged to the client. */
   taskId?: string | null
   /**
-   * ENG-1144 — the morning run's two scans are part of its own price (149 cents), so they are not
+   * ENG-1144 — the morning run's two scans are part of its own price (198 cents), so they are not
    * charged again. Only the morning plan passes this.
    */
   includedInMorningRun?: boolean

@@ -12,6 +12,7 @@ import {
   scrubReferenceImageUrlColumn,
 } from '@/lib/ai/ai-image-delete-cleanup'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { imageThumbnailPath } from '@/lib/storage/image-thumbnail-path'
 
 export async function DELETE(
   _request: NextRequest,
@@ -52,7 +53,7 @@ export async function DELETE(
         const serviceClient = await createServiceClient()
         await serviceClient.storage
           .from(STORAGE_BUCKET)
-          .remove([storagePath])
+          .remove([storagePath, imageThumbnailPath(storagePath)].filter((path): path is string => Boolean(path)))
       } catch (storageErr) {
         console.error('[AI Images] Storage delete failed (continuing):', storageErr)
       }

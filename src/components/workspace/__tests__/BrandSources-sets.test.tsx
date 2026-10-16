@@ -2,6 +2,9 @@
  * ENG-786 — reference SETS on the Look screen: set cards (rename, order, Cover / Ending, per-slide
  * eye, remove, move, Use this style), several files uploaded at once become a set, "Make a set
  * from selected", and a scraped carousel becomes a set on its first edit.
+ *
+ * ENG-1332 — sets are the Carousel styles gallery: a thumbnail per set opens its card below the
+ * gallery, one at a time; sources and loose pictures live in the "Sources & pictures" panel.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
@@ -110,44 +113,123 @@ function mockFetch(initial: { assets?: unknown[]; referenceSets?: unknown[]; car
   return calls
 }
 
-beforeEach(() => { vi.clearAllMocks() })
-afterEach(() => { vi.restoreAllMocks() })
+// ENG-1332 — the pictures live in the Sources & pictures panel; #sources opens it.
+beforeEach(() => { vi.clearAllMocks(); window.location.hash = '#sources' })
+afterEach(() => { vi.restoreAllMocks(); window.location.hash = '' })
 
 const setCard = () => screen.getByTestId(`reference-set-${SET}`)
+/** ENG-1332 — a set's card opens from its thumbnail in the Carousel styles gallery. */
+async function openStyle(id: string) {
+  fireEvent.click(await screen.findByTestId(`style-thumb-${id}`))
+  return screen.getByTestId(`reference-set-${id}`)
+}
+
+describe('carousel styles gallery', () => {
+  // The set cards are on the page itself; the library panel stays shut so the page is not
+  // hidden behind it.
+  beforeEach(() => { window.location.hash = '' })
+
+  it('shows one thumbnail per set with its live slide count, and opens one card at a time', async () => {
+    mockFetch()
+    render(<BrandSources workspaceId={WS} />)
+    const gallery = await screen.findByTestId('carousel-styles-gallery')
+    await waitFor(() => expect(within(gallery).getByTestId(`style-thumb-${SET}`)).toHaveTextContent('Upload 22 Sep'))
+    // A and B are on, C is off.
+    expect(within(gallery).getByTestId(`style-thumb-${SET}`)).toHaveTextContent('2 slides')
+    expect(within(gallery).getByTestId(`style-thumb-${OTHER}`)).toHaveTextContent('Other set')
+    // Nothing is chosen yet: no In use, and no "Picked pictures" tile.
+    expect(within(gallery).queryByText('In use')).toBeNull()
+    expect(screen.queryByTestId('style-thumb-loose')).toBeNull()
+    expect(screen.queryByTestId('open-style')).toBeNull()
+
+    await openStyle(SET)
+    expect(screen.getByTestId(`style-thumb-${SET}`)).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByTestId(`style-thumb-${OTHER}`))
+    expect(screen.getByTestId(`reference-set-${OTHER}`)).toBeInTheDocument()
+    expect(screen.queryByTestId(`reference-set-${SET}`)).toBeNull()
+    expect(screen.getAllByTestId('open-style')).toHaveLength(1)
+    // A second click on the open thumbnail closes it.
+    fireEvent.click(screen.getByTestId(`style-thumb-${OTHER}`))
+    expect(screen.queryByTestId('open-style')).toBeNull()
+  })
+
+  it('a chosen style that is not a set shows as "Picked pictures", In use, first in the gallery', async () => {
+    mockFetch({ visualIdentity: { style_reference_kind: 'multi_seed_set', style_reference_asset_ids: [L1, L2] } })
+    render(<BrandSources workspaceId={WS} />)
+    const loose = await screen.findByTestId('style-thumb-loose')
+    expect(loose).toHaveTextContent('In use')
+    expect(loose).toHaveTextContent('Picked pictures')
+    expect(loose).toHaveTextContent('2 slides')
+    expect(screen.getByTestId('carousel-styles-gallery').firstElementChild).toBe(loose)
+    expect(within(screen.getByTestId(`style-thumb-${SET}`)).queryByText('In use')).toBeNull()
+  })
+
+  it('"Sources & pictures" opens the library when the page was not linked to #sources', async () => {
+    mockFetch()
+    render(<BrandSources workspaceId={WS} />)
+    await screen.findByTestId(`style-thumb-${SET}`)
+    expect(screen.queryByTestId('reference-library')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Sources & pictures' }))
+    const library = await screen.findByTestId('reference-library')
+    expect(screen.getByRole('dialog', { name: 'Sources & pictures' })).toBeInTheDocument()
+    expect(within(library).getByText('Add a source')).toBeInTheDocument()
+    // Not in select mode: that is what "+ New style from pictures" is for.
+    expect(within(library).queryByRole('toolbar')).toBeNull()
+  })
+
+  it('"+ New style from pictures" opens the library ready to tick pictures', async () => {
+    const calls = mockFetch()
+    render(<BrandSources workspaceId={WS} />)
+    await screen.findByTestId(`style-thumb-${SET}`)
+    fireEvent.click(screen.getByRole('button', { name: '+ New style from pictures' }))
+    const toolbar = await screen.findByRole('toolbar', { name: 'Make a set from selected' })
+    expect(within(toolbar).getByText('0 selected')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText(`Select picture ${L1}`))
+    fireEvent.click(within(toolbar).getByRole('button', { name: /Make a set from selected/ }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.url.endsWith('/reference-sets'))?.body).toEqual({ asset_ids: [L1], name: expect.stringMatching(/^Upload \d{1,2} [A-Z][a-z]{2}$/) }))
+    await waitFor(() => expect(screen.getByTestId('style-thumb-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toBeInTheDocument())
+  })
+})
 
 describe('set cards', () => {
+  beforeEach(() => { window.location.hash = '' })
+
   it('lists every set with its slides in order, the Cover badge, the off slide, and the missing-Ending note', async () => {
     mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    const card = await screen.findByTestId(`reference-set-${SET}`)
+    const card = await openStyle(SET)
     expect(within(card).getByText('Upload 22 Sep')).toBeInTheDocument()
     const slides = within(card).getAllByRole('listitem')
     expect(slides).toHaveLength(3)
     expect(within(slides[0]).getByText('1 · Cover')).toBeInTheDocument()
     expect(within(slides[2]).getByText('Off')).toBeInTheDocument()
     expect(within(card).getByTestId(`missing-roles-${SET}`).textContent).toMatch(/No Ending set/)
-    // A set member is not shown again as a loose single.
-    expect(screen.getAllByTitle('Uploaded')).toHaveLength(3) // L1, L2, L3 only
     // 1 middle slide: B (A is the Cover, C is off).
     expect(within(card).getByText(/1 middle slide/)).toBeInTheDocument()
+    // A set member is not shown again as a loose single in the library.
+    fireEvent.click(screen.getByRole('button', { name: 'Sources & pictures' }))
+    await screen.findByTestId('reference-library')
+    expect(screen.getAllByTitle('Uploaded')).toHaveLength(3) // L1, L2, L3 only
   })
 
   it('renames through the inline field and sends the rename action', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
+    await openStyle(SET)
     fireEvent.click(within(setCard()).getByTitle('Rename this set'))
     const field = within(setCard()).getByLabelText('Set name')
     fireEvent.change(field, { target: { value: '  Launch deck ' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/reference-sets'))?.body).toEqual({ set_id: SET, action: 'rename', name: 'Launch deck' }))
     await waitFor(() => expect(within(setCard()).getByText('Launch deck')).toBeInTheDocument())
+    // The gallery thumbnail follows the rename.
+    expect(screen.getByTestId(`style-thumb-${SET}`)).toHaveTextContent('Launch deck')
   })
 
   it('the arrows reorder, and the new order is the whole set', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
+    await openStyle(SET)
     fireEvent.click(within(setCard()).getByLabelText('Move slide 2 earlier'))
     await waitFor(() => expect(calls.find((c) => c.body?.action === 'reorder')?.body).toEqual({ set_id: SET, action: 'reorder', asset_ids: [B, A, C] }))
   })
@@ -155,7 +237,7 @@ describe('set cards', () => {
   it('the role select sets Cover / Ending / Middle; a switched-off slide has no select and says why (ENG-705)', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
+    await openStyle(SET)
     fireEvent.change(within(setCard()).getByLabelText('Role for slide 2'), { target: { value: 'closing' } })
     await waitFor(() => expect(calls.find((c) => c.body?.action === 'set_role')?.body).toEqual({ set_id: SET, action: 'set_role', asset_id: B, role: 'closing' }))
     expect(within(setCard()).queryByLabelText('Role for slide 3')).toBeNull()
@@ -165,7 +247,7 @@ describe('set cards', () => {
   it('the per-slide eye switches a slide off and names the role it lost', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
+    await openStyle(SET)
     fireEvent.click(within(setCard()).getByLabelText('Switch off slide 1'))
     await waitFor(() => expect(calls.find((c) => c.body?.action === 'set_enabled')?.body).toEqual({ set_id: SET, action: 'set_enabled', asset_id: A, enabled: false }))
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Cover role was removed')))
@@ -174,7 +256,7 @@ describe('set cards', () => {
   it('remove and move send their actions', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
+    await openStyle(SET)
     fireEvent.click(within(setCard()).getByLabelText('Remove slide 2 from the set'))
     await waitFor(() => expect(calls.find((c) => c.body?.action === 'remove_item')?.body).toEqual({ set_id: SET, action: 'remove_item', asset_id: B }))
     fireEvent.change(within(setCard()).getByLabelText('Move slide 1 to another set'), { target: { value: OTHER } })
@@ -184,40 +266,51 @@ describe('set cards', () => {
   it('"Use this style" selects the set by id; the server derives the rest; the toast names the roles and the missing Ending', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
+    await openStyle(SET)
     fireEvent.click(within(setCard()).getByRole('button', { name: 'Use this style' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/brand-kit/assets'))?.body).toEqual({ style_reference_set_id: SET }))
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/style-analysis'))).toBe(true))
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/"Upload 22 Sep", 2 slides: a Cover, 1 middle slide\. No Ending — a brand-safe fallback/)))
     await waitFor(() => expect(within(setCard()).getByRole('button', { name: 'Selected style' })).toBeInTheDocument())
+    // The gallery marks it In use, and only it.
+    expect(screen.getByTestId(`style-thumb-${SET}`)).toHaveTextContent('In use')
+    expect(screen.getByTestId(`style-thumb-${OTHER}`)).not.toHaveTextContent('In use')
   })
 
   it('a set that is the stored style shows as selected after a reload', async () => {
     mockFetch({ visualIdentity: { style_reference_kind: 'reference_set', style_reference_set_id: SET, style_reference_asset_ids: [A, B] } })
     render(<BrandSources workspaceId={WS} />)
-    const card = await screen.findByTestId(`reference-set-${SET}`)
+    await waitFor(() => expect(screen.getByTestId(`style-thumb-${SET}`)).toHaveTextContent('In use'))
+    expect(screen.getByTestId(`style-thumb-${OTHER}`)).not.toHaveTextContent('In use')
+    // A set selection is not "Picked pictures".
+    expect(screen.queryByTestId('style-thumb-loose')).toBeNull()
+    const card = await openStyle(SET)
     expect(within(card).getByRole('button', { name: 'Selected style' })).toBeInTheDocument()
-    expect(within(screen.getByTestId(`reference-set-${OTHER}`)).queryByRole('button', { name: 'Selected style' })).toBeNull()
+    const other = await openStyle(OTHER)
+    expect(within(other).queryByRole('button', { name: 'Selected style' })).toBeNull()
   })
 
   it('deleting a set needs the inline confirm and says the pictures stay', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
+    await openStyle(SET)
     fireEvent.click(within(setCard()).getByText('Delete set'))
     expect(within(setCard()).getByText('Delete the set? Its pictures stay.')).toBeInTheDocument()
     fireEvent.click(within(setCard()).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'DELETE' && c.url.endsWith('/reference-sets'))?.body).toEqual({ set_id: SET }))
     await waitFor(() => expect(screen.queryByTestId(`reference-set-${SET}`)).toBeNull())
+    await waitFor(() => expect(screen.queryByTestId(`style-thumb-${SET}`)).toBeNull())
+    expect(screen.getByTestId(`style-thumb-${OTHER}`)).toBeInTheDocument()
   })
 })
 
 describe('making sets', () => {
   it('several files at once make one set first, then each file is sent with its id; one file stays loose', async () => {
     const calls = mockFetch()
-    const { container } = render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
-    const input = container.querySelector('input[type="file"][multiple]') as HTMLInputElement
+    render(<BrandSources workspaceId={WS} />)
+    await screen.findByTestId(`style-thumb-${SET}`)
+    // The library is a portal on document.body, not inside the render container.
+    const input = document.querySelector('[data-testid="reference-library"] input[type="file"][multiple]') as HTMLInputElement
     const files = [new File(['1'], 'a.png', { type: 'image/png' }), new File(['2'], 'b.png', { type: 'image/png' })]
     fireEvent.change(input, { target: { files } })
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/brand-kit/assets'))).toHaveLength(2))
@@ -239,8 +332,8 @@ describe('making sets', () => {
   it('tick three loose pictures → Make a set from selected → one POST with those ids in tick order', async () => {
     const calls = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await screen.findByTestId(`reference-set-${SET}`)
-    fireEvent.click(screen.getByText('Select pictures to make a set'))
+    await screen.findByTestId(`style-thumb-${SET}`)
+    fireEvent.click(await screen.findByText('Select pictures to make a set'))
     const toolbar = screen.getByRole('toolbar', { name: 'Make a set from selected' })
     expect(within(toolbar).getByRole('button', { name: /Make a set from selected/ })).toBeDisabled()
     fireEvent.click(screen.getByLabelText(`Select picture ${L2}`))
@@ -249,11 +342,12 @@ describe('making sets', () => {
     expect(within(toolbar).getByText('3 selected')).toBeInTheDocument()
     fireEvent.click(within(toolbar).getByRole('button', { name: /Make a set from selected/ }))
     await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.url.endsWith('/reference-sets'))?.body).toEqual({ asset_ids: [L2, L1, L3], name: expect.stringMatching(/^Upload \d{1,2} [A-Z][a-z]{2}$/) }))
-    await waitFor(() => expect(screen.getByTestId('reference-set-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toBeInTheDocument())
+    // The new set lands in the Carousel styles gallery.
+    await waitFor(() => expect(screen.getByTestId('style-thumb-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toBeInTheDocument())
     expect(screen.queryByRole('toolbar')).toBeNull()
   })
 
-  it('a scraped carousel gets "Edit as a set": the first edit turns it into a set card, and the toast names the grader-off slides that came back on', async () => {
+  it('a scraped carousel gets "Save as a style": it becomes a set in the gallery, and the toast names the grader-off slides that came back on', async () => {
     const calls = mockFetch({
       assets: [carouselSlide(S1, 0), carouselSlide(S2, 1)],
       referenceSets: [],
@@ -261,26 +355,31 @@ describe('making sets', () => {
       sources: [{ key: 'instagram:restofworld', sourceType: 'instagram', sourceRef: 'restofworld', runIds: [RUN], assetIds: [S1, S2], latestRunAt: '2026-09-20T10:00:00Z', latestStatus: 'completed' }],
     })
     render(<BrandSources workspaceId={WS} />)
-    const edit = await screen.findByRole('button', { name: 'Edit as a set' })
-    fireEvent.click(edit)
+    const save = await screen.findByRole('button', { name: 'Save as a style' })
+    fireEvent.click(save)
     await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.url.endsWith('/reference-sets'))?.body).toEqual({ from_carousel: { ingestRunId: RUN, postKey: 'X1' } }))
-    await waitFor(() => expect(screen.getByTestId('reference-set-ffffffff-ffff-4fff-8fff-ffffffffffff')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('style-thumb-ffffffff-ffff-4fff-8fff-ffffffffffff')).toBeInTheDocument())
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('1 slide the grader had switched off is back on')))
     // The carousel is shown as its set now, not twice.
-    expect(screen.queryByRole('button', { name: 'Edit as a set' })).toBeNull()
-    expect(screen.getByText(/1 slide the grader had switched off is back on/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save as a style' })).toBeNull()
+    fireEvent.click(screen.getByTestId('style-thumb-ffffffff-ffff-4fff-8fff-ffffffffffff'))
+    expect(within(screen.getByTestId('reference-set-ffffffff-ffff-4fff-8fff-ffffffffffff')).getByText(/1 slide the grader had switched off is back on/)).toBeInTheDocument()
   })
 })
 
 describe('ENG-885 view-only Look', () => {
-  it('hides set edits when canEdit is false', async () => {
-    mockFetch()
+  it('ENG-1332 — a client sees only the style in use, with no edits and no library', async () => {
+    window.location.hash = '#sources'
+    mockFetch({ visualIdentity: { style_reference_kind: 'reference_set', style_reference_set_id: SET, style_reference_asset_ids: [A] } })
     render(<BrandSources workspaceId={WS} canEdit={false} />)
-    const card = await screen.findByTestId(`reference-set-${SET}`)
+    const card = await openStyle(SET)
     expect(within(card).queryByRole('button', { name: 'Use this style' })).toBeNull()
     expect(within(card).queryByText('Delete set')).toBeNull()
     expect(within(card).queryByLabelText('Role for slide 1')).toBeNull()
-    expect(screen.queryByText('Add a source')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Upload TTF/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: '+ New style from pictures' })).toBeNull()
+    expect(screen.queryByTestId(`style-thumb-${OTHER}`)).toBeNull()
+    // No raw pictures for a client: no library button, and a #sources link does not open it.
+    expect(screen.queryByRole('button', { name: 'Sources & pictures' })).toBeNull()
+    expect(screen.queryByTestId('reference-library')).toBeNull()
   })
 })

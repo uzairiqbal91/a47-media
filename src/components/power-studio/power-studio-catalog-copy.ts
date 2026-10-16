@@ -57,6 +57,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
       'A short casting clip of your character turning to the camera, made on Seedance 2.5. Wire in the character picture, check the clip, then wire it into your final video as a reference.',
     limits: 'Use it when the same person appears in more than one shot or video. Priced like any Seedance 2.5 clip.',
   },
+  'tool-upscale': {
+    hint: 'Upscale with Proteus, Starlight or Astra',
+    sentence: 'Wire in a video and get a sharper 1080p or 4K copy from Topaz. Proteus sharpens, Starlight rebuilds detail, Astra adds new detail. It also lands in your library.',
+    limits: 'Videos up to 60 seconds. You see the price before it starts.',
+  },
 
   'image-seedream': {
     hint: 'Quick, many references',
@@ -67,6 +72,12 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     hint: 'Person and product at their real sizes',
     sentence: 'Draws the person and the product at their real sizes, 2 takes to pick from, so the video keeps the product the right size.',
     limits: 'Needs a person, a product photo and the product’s size in cm. Square image.',
+  },
+  'image-character-lock': {
+    hint: 'Make up a person, seen from every side',
+    sentence:
+      'Describe a made-up person and get one picture of them from the front, side and back, plus face close-ups. 2 takes to pick from. Comes wired to Cyber casting.',
+    limits: 'No photo needed. Wide image. Priced like 2 GPT Image 2.5 Flare images.',
   },
   'image-seedream-pro': {
     hint: 'Edits close to your references',

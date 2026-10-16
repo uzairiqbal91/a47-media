@@ -14,6 +14,7 @@ import { promisify } from 'node:util'
 
 import sharp from 'sharp'
 
+import { blurGroundSteps } from './blur-ground'
 import { BITRATE_CEILING, LONG_WINDOW_SECONDS } from './compose-brand-reel'
 import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath } from './compose-seventy-thirty'
 import type { ReelBrandColors } from './render-brand-reel-overlay'
@@ -59,6 +60,81 @@ export interface KitClipSegment {
   endSeconds: number
   crop: SourceRect
   hasAudio: boolean
+  /**
+   * ENG-1322 — 'fill' (the default): the crop fills the box. 'blur': the crop is shown whole, fitted
+   * inside the box, over a blurred, zoomed copy of itself (Andre, 15 Oct: never cut what matters).
+   */
+  fit?: 'fill' | 'blur'
+  /** ENG-1322 — clutter blurred where it is, in source pixels. */
+  patches?: SourceRect[]
+  /** Rows (source pixels) where the clip shows its own words: our subtitles stay off them (Andre, 15 Oct). */
+  textBands?: Array<{ top: number; bottom: number }>
+}
+
+/** How much of what matters a crop may lose at an edge before the whole picture is shown instead. */
+const CONTENT_SLACK = 0.03
+
+/** Does the crop hold the content, give or take a sliver at its edges? PURE. */
+export function holdsContent(crop: SourceRect, content: SourceRect): boolean {
+  const sx = content.width * CONTENT_SLACK
+  const sy = content.height * CONTENT_SLACK
+  return crop.x <= content.x + sx && crop.y <= content.y + sy
+    && crop.x + crop.width >= content.x + content.width - sx && crop.y + crop.height >= content.y + content.height - sy
+}
+
+/** An even-sided rectangle on even pixels inside it (what the encoder needs). PURE. */
+function evenRect(r: SourceRect): SourceRect {
+  const x = Math.ceil(r.x / 2) * 2
+  const y = Math.ceil(r.y / 2) * 2
+  return { x, y, width: Math.max(2, Math.floor((r.x + r.width - x) / 2) * 2), height: Math.max(2, Math.floor((r.y + r.height - y) / 2) * 2) }
+}
+
+/**
+ * ENG-1322 (Andre, 15 Oct) — how a clip goes into its box: the box-shaped crop when it holds
+ * everything that matters; otherwise the whole clean area, fitted, over a blurred copy of itself.
+ * Clutter inside what matters is blurred where it is. A clip with no content known fills, as before. PURE.
+ */
+export function framingForBox(
+  clip: { clean: SourceRect; focus: { x: number; y: number }; content?: SourceRect; patches?: readonly SourceRect[] },
+  box: { width: number; height: number },
+): Pick<KitClipSegment, 'crop' | 'fit' | 'patches'> {
+  const patches = (clip.patches ?? []).map(evenRect).filter((r) => r.width >= 2 && r.height >= 2)
+  const withPatches = patches.length ? { patches } : {}
+  const crop = cropForBox(clip.clean, clip.focus, box)
+  if (!clip.content || holdsContent(crop, clip.content)) return { crop, fit: 'fill', ...withPatches }
+  // Centred on what matters rather than on the subject, the crop may still hold all of it.
+  const c = clip.content
+  const centred = cropForBox(clip.clean, { x: c.x + c.width / 2, y: c.y + c.height / 2 }, box)
+  if (holdsContent(centred, c)) return { crop: centred, fit: 'fill', ...withPatches }
+  return { crop: evenRect(clip.clean), fit: 'blur', ...withPatches }
+}
+
+/**
+ * One clip's picture filter, from its input to `[v<i>]`: blurred patches, then the crop, then either
+ * filling the box or fitted over a blurred copy of itself. PURE.
+ */
+export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches'>, i: number, box: { width: number; height: number }): string[] {
+  const steps: string[] = []
+  let from = `[${i}:v]`
+  for (const [k, p] of (s.patches ?? []).entries()) {
+    // A soft patch: that rectangle blurred and laid back where it was.
+    const blur = Math.max(4, Math.round(Math.min(p.width, p.height) / 4))
+    steps.push(`${from}split[s${i}p${k}a][s${i}p${k}b]`)
+    steps.push(`[s${i}p${k}b]crop=${p.width}:${p.height}:${p.x}:${p.y},gblur=sigma=${blur}[s${i}p${k}c]`)
+    steps.push(`[s${i}p${k}a][s${i}p${k}c]overlay=${p.x}:${p.y}[s${i}p${k}]`)
+    from = `[s${i}p${k}]`
+  }
+  const c = s.crop
+  const tail = `setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
+  if (s.fit !== 'blur') {
+    steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
+    return steps
+  }
+  // The ground: the same picture filling the box, blurred and dimmed a little, then the picture whole on top.
+  steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},setsar=1[s${i}c]`)
+  steps.push(...blurGroundSteps(`[s${i}c]`, box.width, box.height, `s${i}`, `[s${i}o]`))
+  steps.push(`[s${i}o]${tail}`)
+  return steps
 }
 
 export interface KitVideoArgsParams {
@@ -87,8 +163,7 @@ export function buildKitVideoArgs(params: KitVideoArgsParams): string[] {
   const steps: string[] = []
   segments.forEach((s, i) => {
     inputs.push('-ss', s.startSeconds.toFixed(3), '-t', (s.endSeconds - s.startSeconds).toFixed(3), '-i', s.path)
-    const c = s.crop
-    steps.push(`[${i}:v]crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`)
+    steps.push(...segmentVideoFilter(s, i, box))
   })
   let next = segments.length
   segments.forEach((s, i) => {
@@ -149,12 +224,25 @@ export function kitSubtitleRecipe(subs: VideoKit['subtitles']): ReelStyleRecipe[
 }
 
 /**
+ * Where a clip's own words (a name banner, a lower third) land on the canvas: through its crop, filling
+ * the box or fitted in its middle on the blurred copy. PURE.
+ */
+export function textBandsOnCanvas(s: Pick<KitClipSegment, 'crop' | 'fit' | 'textBands'>, mediaBox: PixelBox): Array<{ top: number; bottom: number }> {
+  const c = s.crop
+  const scale = s.fit === 'blur' ? Math.min(mediaBox.width / c.width, mediaBox.height / c.height) : mediaBox.height / c.height
+  const top = mediaBox.y + (s.fit === 'blur' ? (mediaBox.height - c.height * scale) / 2 : 0)
+  return (s.textBands ?? [])
+    .map((b) => ({ top: Math.max(mediaBox.y, top + (b.top - c.y) * scale), bottom: Math.min(mediaBox.y + mediaBox.height, top + (b.bottom - c.y) * scale) }))
+    .filter((b) => b.bottom > b.top)
+}
+
+/**
  * What subtitles must stay clear of: everything above and below the media box (so they sit on the
- * footage), and the page's own words. The reel subtitle band search also keeps them inside the safe
+ * footage), the page's own words, and the clip's own (a name banner: Andre, 15 Oct). The reel subtitle band search also keeps them inside the safe
  * zone (clear of Instagram's caption and buttons). PURE.
  */
-export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textBoxes: readonly PixelBox[]): { boxes: PixelBox[]; bands: Array<{ top: number; bottom: number }> } {
-  const bands: Array<{ top: number; bottom: number }> = []
+export function kitSubtitleAvoid(mediaBox: PixelBox, canvasHeight: number, textBoxes: readonly PixelBox[], clipBands: ReadonlyArray<{ top: number; bottom: number }> = []): { boxes: PixelBox[]; bands: Array<{ top: number; bottom: number }> } {
+  const bands: Array<{ top: number; bottom: number }> = [...clipBands]
   if (mediaBox.y > 0) bands.push({ top: 0, bottom: mediaBox.y })
   if (mediaBox.y + mediaBox.height < canvasHeight) bands.push({ top: mediaBox.y + mediaBox.height, bottom: canvasHeight })
   return { boxes: [...textBoxes], bands }
@@ -174,6 +262,8 @@ export async function kitSubtitleTrack(params: {
   mediaBox: PixelBox
   canvasHeight: number
   textBoxes: readonly PixelBox[]
+  /** The clips' own words on the canvas (`textBandsOnCanvas`). */
+  clipBands?: ReadonlyArray<{ top: number; bottom: number }>
   durationSeconds: number
   workDir: string
 }): Promise<{ listPath: string; y: number } | null> {
@@ -183,7 +273,7 @@ export async function kitSubtitleTrack(params: {
     sentenceEnds: params.sentenceEnds,
     recipe: kitSubtitleRecipe(params.subtitles),
     colors: params.colours,
-    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes),
+    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, params.clipBands),
     durationSeconds: params.durationSeconds,
     workDir: params.workDir,
     // ENG-1280 — the style's own size and words per cue (canvas px; every canvas is 1080 wide like the reel frame).
@@ -231,7 +321,7 @@ export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ 
   }
   const seconds = segmentsSeconds(params.segments)
   const subtitles = params.subtitles
-    ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], durationSeconds: seconds, workDir: params.workDir })
+    ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], clipBands: params.segments.flatMap((s) => textBandsOnCanvas(s, params.mediaBox)), durationSeconds: seconds, workDir: params.workDir })
     : null
   const args = buildKitVideoArgs({ canvas: params.canvas, mediaBox: params.mediaBox, segments: params.segments, pagePath, still, subtitles, outPath: params.outPath })
   try {

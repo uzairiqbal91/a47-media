@@ -18,6 +18,7 @@ import {
   SHOWCASE_POSTER_BUCKET,
   SHOWCASE_STORAGE_OWNER,
   SHOWCASE_VIDEO_BUCKET,
+  customerShowcasePoster,
   ownedShowcasePosterUrl,
   ownedShowcaseVideoCandidates,
   preferredShowcaseVideoUrl,
@@ -210,6 +211,7 @@ export async function loadPublishedShowcaseCards(): Promise<PublishedShowcaseCar
       ?? (row.owned_video_url?.startsWith('https://') ? row.owned_video_url : null)
     if (!videoUrl) continue
     const posterUrl = await signedShowcaseUrl(service, ownedShowcasePosterUrl(row.owned_poster_path), IMAGE_SIGNED_TTL_SECONDS)
+    const ownedPoster = customerShowcasePoster(row.owned_poster_path, posterUrl)
     const referenceUrl = row.reference_image_url
       ? await signedShowcaseUrl(service, row.reference_image_url, IMAGE_SIGNED_TTL_SECONDS) ?? row.reference_image_url
       : null
@@ -220,7 +222,7 @@ export async function loadPublishedShowcaseCards(): Promise<PublishedShowcaseCar
     const card = publishedShowcaseCard({
       ...row,
       owned_video_url: videoUrl,
-      owned_poster_path: posterUrl ?? row.owned_poster_path,
+      owned_poster_path: ownedPoster,
       reference_image_url: referenceUrl,
       settings: {
         ...row.settings,

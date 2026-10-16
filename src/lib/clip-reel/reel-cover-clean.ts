@@ -81,6 +81,16 @@ const BAR_LEVEL = 14
  * "to be continued……"): everything added ON TOP of the video, and the venue's advertising boards.
  * What people wear stays (crests, shirt sponsors), so people look unchanged; faces never change.
  */
+/**
+ * ENG-1322 (Andre, 15 Oct) — the poster's own logo or handle in its corner stays on the cover, as it
+ * does on the video; everything else on top still goes (his 10 Oct cover rule). PURE.
+ */
+export function cleanPrompt(ownCorners: readonly OwnLogoCorner[] = []): string {
+  if (!ownCorners.length) return CLEAN_PROMPT
+  const where = ownCorners.map((c) => c.replace('_', '-')).join(' and ')
+  return `${CLEAN_PROMPT} KEEP the logo or handle in the ${where} corner${ownCorners.length > 1 ? 's' : ''} exactly as it is: it is the poster's own.`
+}
+
 export const CLEAN_PROMPT = [
   'Edit this video frame. Remove exactly two kinds of thing and nothing else.',
   '(1) Everything added ON TOP of the video: captions, subtitles, text, titles, watermarks, account handles,',
@@ -104,6 +114,25 @@ export interface CoverMask {
   boxes?: CoverBox[]
   /** Boxes that must never change (faces), whatever else covers them. */
   keep?: CoverBox[]
+  /**
+   * ENG-1322 (Andre, 15 Oct) — the corners where the poster's own logo sits: never changed, and a
+   * mark found there is theirs, not something left to clean.
+   */
+  ownCorners?: OwnLogoCorner[]
+}
+
+/** The box of a creator-logo corner of the whole frame. PURE. */
+export function cornerBox(corner: OwnLogoCorner): CoverBox {
+  const left = corner.endsWith('left')
+  const top = corner.startsWith('top')
+  return { left: left ? 0 : 1 - CORNER_WIDTH, right: left ? CORNER_WIDTH : 1, top: top ? 0 : 1 - CORNER_HEIGHT, bottom: top ? CORNER_HEIGHT : 1 }
+}
+
+/** A mark sitting in one of the poster's own logo corners (its centre inside the corner). PURE. */
+export function inOwnCorner(ownCorners: readonly OwnLogoCorner[] | undefined, mark: CoverBox): boolean {
+  const x = (mark.left + mark.right) / 2
+  const y = (mark.top + mark.bottom) / 2
+  return (ownCorners ?? []).some((corner) => inBox(cornerBox(corner), x, y, 0))
 }
 
 /** At least this share of the frame must stay outside what may change, or nothing can be compared. */
@@ -124,8 +153,9 @@ export function inMarkBox(mask: CoverMask, x: number, y: number): boolean {
   return (mask.boxes ?? []).some((box) => inBox(box, x, y, BOX_MARGIN))
 }
 
-/** On a face the look found (grown a little): never changed. PURE. */
+/** On a face the look found (grown a little), or in the poster's own logo corner: never changed. PURE. */
 export function inKeep(mask: CoverMask, x: number, y: number): boolean {
+  if ((mask.ownCorners ?? []).some((corner) => inBox(cornerBox(corner), x, y, 0))) return true
   return (mask.keep ?? []).some((box) => {
     const gx = (box.right - box.left) * KEEP_GROW + 0.01
     const gy = (box.bottom - box.top) * KEEP_GROW + 0.01
@@ -134,8 +164,9 @@ export function inKeep(mask: CoverMask, x: number, y: number): boolean {
 }
 
 /**
- * What may change on the frame at `sourceSeconds`: the clutter showing then, the clip's own text
- * bands and its logo corners. Null when the frame has nothing to clean (no model call). PURE.
+ * What may change on the frame at `sourceSeconds`: the clutter showing then and the clip's own text
+ * bands. ENG-1322 (Andre, 15 Oct) — never the poster's own logo corners: they are kept (`ownCorners`),
+ * passed to the clean-up separately. Null when the frame has nothing to clean (no model call). PURE.
  */
 export function coverCleanMask(
   analysis: { clutter?: readonly ClutterItem[]; keepClear?: readonly KeepClearBand[]; ownLogoCorners?: readonly OwnLogoCorner[] } | null,
@@ -148,8 +179,7 @@ export function coverCleanMask(
     ...showing.map((item) => ({ top: item.top, bottom: item.bottom })),
     ...(analysis.keepClear ?? []).filter((band) => band.kind === 'text').map((band) => ({ top: band.top, bottom: band.bottom })),
   ].filter((band) => band.bottom > band.top)
-  const corners = [...(analysis.ownLogoCorners ?? [])]
-  return bands.length > 0 || corners.length > 0 ? { bands, corners } : null
+  return bands.length > 0 ? { bands, corners: [] } : null
 }
 
 /** The picture inside any letterbox bars (fractions of the frame); the whole frame when there are none. */
@@ -474,7 +504,7 @@ export async function cleanCoverFrame(params: {
       .toBuffer()
 
     called = true
-    const generated = await (params.imageGen ?? callOpenRouterImageGen)(CLEAN_PROMPT, {
+    const generated = await (params.imageGen ?? callOpenRouterImageGen)(cleanPrompt(params.mask.ownCorners), {
       model: GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
       aspectRatio: ratio.name,
       quality: 'medium',
@@ -511,7 +541,8 @@ const COVER_LOOK_MAX_MS = 30_000
 
 /** The watch's mask with the boxes a look found (and the faces it must keep). Null: nothing to clean. PURE. */
 export function withLook(mask: CoverMask | null, look: CoverLook | null): CoverMask | null {
-  const marks = look?.marks ?? []
+  // A mark in the poster's own logo corner is theirs: never something to clean (ENG-1322).
+  const marks = (look?.marks ?? []).filter((mark) => !inOwnCorner(mask?.ownCorners, mark))
   const merged: CoverMask = {
     bands: [...(mask?.bands ?? [])],
     corners: [...(mask?.corners ?? [])],
@@ -522,6 +553,7 @@ export function withLook(mask: CoverMask | null, look: CoverLook | null): CoverM
         .map(({ left, top, right, bottom }) => ({ left, top, right, bottom })),
     ],
     keep: [...(mask?.keep ?? []), ...(look?.faces ?? [])],
+    ...(mask?.ownCorners?.length ? { ownCorners: mask.ownCorners } : {}),
   }
   return merged.bands.length > 0 || merged.corners.length > 0 || (merged.boxes ?? []).length > 0 ? merged : null
 }
@@ -557,6 +589,8 @@ export interface CheckedCoverResult {
 export async function cleanCheckedCover(params: {
   frame: Buffer
   watchMask: CoverMask | null
+  /** ENG-1322 — the poster's own logo corners: kept on the cover, never cleaned or counted as left. */
+  ownCorners?: readonly OwnLogoCorner[]
   faces: readonly KeepClearBand[]
   look: (png: Buffer, timeoutMs: number) => Promise<CoverLook | null>
   editMsLeft: () => number
@@ -576,10 +610,14 @@ export async function cleanCheckedCover(params: {
   const uncheckedNote = 'Cover not cleaned: the cleaned cover could not be checked, so the plain frame is used.'
 
   const before = lookMs() >= COVER_LOOK_MIN_MS ? await params.look(params.frame, lookMs()) : null
-  let mask = withLook(params.watchMask, before)
+  const ownCorners = [...new Set(params.ownCorners ?? [])]
+  const own = (look: CoverLook | null): CoverLook | null => look && { ...look, marks: look.marks.filter((mark) => !inOwnCorner(ownCorners, mark)) }
+  const watched: CoverMask | null = ownCorners.length ? { bands: [], corners: [], ...params.watchMask, ownCorners } : params.watchMask
+  let mask = withLook(watched, before)
   if (!mask) {
     // Nothing to clean — unless nobody could tell (a failed look, or a reply naming marks unreadably).
-    if (before && before.marks.length > 0) return result({ note: `Cover not cleaned: ${describeMarks(before.marks)} covered too much of the frame to remove safely.` })
+    const seen = own(before)
+    if (seen && seen.marks.length > 0) return result({ note: `Cover not cleaned: ${describeMarks(seen.marks)} covered too much of the frame to remove safely.` })
     return result({ note: before && before.unreadable === 0 ? null : 'The cover could not be checked for text or advertising, so it was not cleaned.' })
   }
 
@@ -607,7 +645,7 @@ export async function cleanCheckedCover(params: {
     }
     current = cleaned.png
     cleared = joinCleared(cleared, cleaned.cleared)
-    const after = lookMs() >= COVER_LOOK_MIN_MS ? await params.look(current, lookMs()) : null
+    const after = own(lookMs() >= COVER_LOOK_MIN_MS ? await params.look(current, lookMs()) : null)
     if (!after) return result({ note: uncheckedNote })
     // Clean ONLY when the look named nothing at all: a mark it named unreadably is not "nothing".
     if (after.marks.length === 0) return after.unreadable === 0 ? result({ png: current, note: COVER_CLEANED_NOTE, cleared }) : result({ note: uncheckedNote })

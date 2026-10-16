@@ -20,6 +20,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import { FFMPEG_TIMEOUT_MS, ffmpegBinaryPath } from './compose-seventy-thirty'
+import { storedBreaksOf } from './clip-edges'
 import type { ClutterItem, SubtitleBand } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
@@ -141,12 +142,30 @@ export function rebaseOntoCut<W extends { startSeconds: number; endSeconds: numb
     if ((to !== null && to < 0) || (from !== null && from > cut.seconds)) return []
     return [{ ...item, from_seconds: from === null ? null : Math.max(0, from), to_seconds: to === null ? null : Math.min(cut.seconds, to) }]
   }
+  // ENG-1317 — the sentences and scene changes around the window, clipped to the copy.
+  const breaks = storedBreaksOf(source)
+  if (breaks) {
+    const from = Math.max(0, shift(breaks.from))
+    const to = Math.min(cut.seconds, shift(breaks.to))
+    if (to > from) {
+      moved.breaks = {
+        from,
+        to,
+        // A sentence the cut runs through is kept as far as the copy holds it: not a silent stretch.
+        sentences: breaks.sentences.map((s) => ({ start: Math.max(0, shift(s.start)), end: Math.min(cut.seconds, shift(s.end)) })).filter((s) => s.end > s.start),
+        cuts: breaks.cuts.map(shift).filter(inside),
+      }
+    } else delete moved.breaks
+  }
   if (Array.isArray(source.clutter)) moved.clutter = (source.clutter as ClutterItem[]).flatMap(moveBand)
   if (Array.isArray(source.subtitles)) moved.subtitles = (source.subtitles as SubtitleBand[]).flatMap(moveBand)
   const plan = source.clean_plan as { kind?: unknown; startSeconds?: unknown } | undefined
   if (plan?.kind === 'trim' && typeof plan.startSeconds === 'number') {
     moved.clean_plan = { ...plan, startSeconds: Math.max(0, shift(plan.startSeconds)) }
   }
+  // ENG-1322 — blurred pieces move with the copy's clock too.
+  const patches = (plan as { patches?: unknown } | undefined)?.patches
+  if (Array.isArray(patches)) moved.clean_plan = { ...plan, patches: (patches as Array<{ from_seconds: number | null; to_seconds: number | null }>).flatMap(moveBand) }
   moved.kept_cut = { from_seconds: cut.fromSeconds, seconds: cut.seconds, original_seconds: cut.originalSeconds }
   return { window: movedWindow, analysis: moved as A }
 }

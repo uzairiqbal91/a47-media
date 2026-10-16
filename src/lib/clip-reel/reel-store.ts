@@ -4,6 +4,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import type { LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import type { ReelCostRef } from './reel-watch'
 
 export type ReelStatus = 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
@@ -24,6 +25,18 @@ export interface MontageClipRecord {
   /** Seconds inside that clip. */
   start: number
   end: number
+}
+
+/**
+ * ENG-1141 — what a reel's spend is written against: a morning reel's plan item, a chat reel's agent
+ * task (kept in `chat_request.taskId` at insert; the row has no task column).
+ */
+export function reelLedgerLink(reel: { plan_item_id?: string | null; chat_request?: object | null }): LedgerLink {
+  const taskId = (reel.chat_request as { taskId?: unknown } | null | undefined)?.taskId
+  return {
+    planItemId: reel.plan_item_id ?? null,
+    taskId: typeof taskId === 'string' && taskId ? taskId : null,
+  }
 }
 
 /** ENG-1181 — a morning reel belongs to a plan item; a chat reel to a conversation (no plan). */

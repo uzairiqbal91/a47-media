@@ -58,7 +58,7 @@ function signedStorage() {
   return {
     from: vi.fn(() => ({
       createSignedUrls: vi.fn(async (paths: string[]) => ({
-        data: paths.map((path) => ({ path, signedUrl: `https://signed.example/${path}`, error: null })),
+        data: paths.map((path) => ({ path, signedUrl: `https://proj.supabase.co/storage/v1/object/sign/ai-voice/${path}`, error: null })),
         error: null,
       })),
     })),
@@ -96,11 +96,13 @@ function keyRow(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
   delete process.env.MASTER_LENS_EXPORT_TOKEN
   process.env.STUDIO_SIGNED_PLAYBACK = '0'
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   delete process.env.MASTER_LENS_EXPORT_TOKEN
   delete process.env.STUDIO_SIGNED_PLAYBACK
   delete process.env.MCP_OAUTH_SIGNING_SECRET
@@ -235,43 +237,64 @@ describe('b2c media links', () => {
       ],
     }))
 
-    const text = await listLibraryLinks(PUBLISHER_ID, {})
-    expect(text).toBe(
-      [
+    const result = await listLibraryLinks(PUBLISHER_ID, {})
+    expect(result).toEqual({
+      text: [
         'Ready files: 3',
-        `Voice\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${VOICE_ID}`,
+        `Voice\nhttps://proj.supabase.co/storage/v1/object/sign/ai-voice/${PUBLISHER_ID}/voice.mp3\nid: ${VOICE_ID}`,
         `Video\nhttps://example.com/video.mp4\nid: ${VIDEO_ID}`,
         `Image\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
       ].join('\n\n'),
-    )
-    expect(text).not.toContain(EMPTY_IMAGE_ID)
+    })
+    expect(result.text).not.toContain(EMPTY_IMAGE_ID)
+    expect(result.image).toBeUndefined()
+    expect(result.audio).toBeUndefined()
   })
 
   it('returns none when every url is empty', async () => {
     installClient(libraryTables())
-    await expect(listLibraryLinks(PUBLISHER_ID, { limit: 10 })).resolves.toBe(LINK_NONE)
+    await expect(listLibraryLinks(PUBLISHER_ID, { limit: 10 })).resolves.toEqual({ text: LINK_NONE })
   })
 
   it('returns a generation link for the key owner', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const fetchImpl = vi.fn(async () => new Response(png, {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
     installClient({
       ai_image_generations: makeChain({
         data: {
           id: JOB_ID,
           status: 'completed',
           publisher_id: PUBLISHER_ID,
-          image_url: 'https://cdn.example/image.png',
+          image_url: 'https://proj.supabase.co/owned/image.png',
           created_at: '2026-09-23T05:00:00.000Z',
           error_message: null,
         },
         error: null,
       }),
     })
-    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(
-      `Image ready\nhttps://cdn.example/image.png\nid: ${JOB_ID}`,
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
+      text: `Image ready\nhttps://proj.supabase.co/owned/image.png\nid: ${JOB_ID}`,
+      image: {
+        data: png.toString('base64'),
+        mimeType: 'image/png',
+      },
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/image.png',
+      expect.objectContaining({ redirect: 'manual' }),
     )
   })
 
-  it('returns not found for another publisher generation', async () => {
+  it('returns not found for another publisher generation without fetching bytes', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
     installClient({
       ai_image_generations: makeChain({
         data: {
@@ -285,17 +308,86 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(LINK_NOT_FOUND)
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
+      text: LINK_NOT_FOUND,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('returns not found for a missing generation', async () => {
     installClient({
       ai_image_generations: makeChain({ data: null, error: null }),
     })
-    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(LINK_NOT_FOUND)
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
+      text: LINK_NOT_FOUND,
+    })
+  })
+
+  it('returns an MCP audio block for a ready owned voice file', async () => {
+    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+    const fetchImpl = vi.fn(async () => new Response(mp3, {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: 'https://proj.supabase.co/owned/voice.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toEqual({
+      text: `Voice ready\nhttps://proj.supabase.co/owned/voice.mp3\nid: ${JOB_ID}`,
+      audio: {
+        data: mp3.toString('base64'),
+        mimeType: 'audio/mpeg',
+      },
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/voice.mp3',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+  })
+
+  it('returns not found for another publisher voice without fetching bytes', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: OTHER_PUBLISHER,
+          audio_url: 'https://cdn.example/secret.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toEqual({
+      text: LINK_NOT_FOUND,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('signs a voice file when the row stores a path and no audio url', async () => {
+    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(mp3, {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    })))
     installClient({
       ai_voice_generations: makeChain({
         data: {
@@ -311,12 +403,51 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toBe(
-      `Voice ready\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${JOB_ID}`,
-    )
+    const voiceUrl = `https://proj.supabase.co/storage/v1/object/sign/ai-voice/${PUBLISHER_ID}/voice.mp3`
+    const result = await getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })
+    expect(result.text).toBe(`Voice ready\n${voiceUrl}\nid: ${JOB_ID}`)
+    expect(result.audio).toEqual({
+      data: mp3.toString('base64'),
+      mimeType: 'audio/mpeg',
+    })
+  })
+
+  it('keeps text only when the voice body is over the preview budget', async () => {
+    const { MCP_AUDIO_PREVIEW_MAX_BYTES, MCP_AUDIO_PREVIEW_TOO_LARGE } = await import('@/lib/mcp/audio-preview')
+    const huge = Buffer.alloc(64, 0)
+    huge[0] = 0xff
+    huge[1] = 0xfb
+    const fetchImpl = vi.fn(async () => new Response(huge, {
+      status: 200,
+      headers: {
+        'content-type': 'audio/mpeg',
+        'content-length': String(MCP_AUDIO_PREVIEW_MAX_BYTES + 1),
+      },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: 'https://proj.supabase.co/owned/huge.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toEqual({
+      text: `Voice ready\nhttps://proj.supabase.co/owned/huge.mp3\nid: ${JOB_ID}\n${MCP_AUDIO_PREVIEW_TOO_LARGE}`,
+    })
   })
 
   it('returns not ready when the generation has no url', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
     installClient({
       ai_image_generations: makeChain({
         data: {
@@ -330,10 +461,45 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(LINK_NOT_READY)
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
+      text: LINK_NOT_READY,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
-  it('returns a video job link for the key owner', async () => {
+  it('keeps text only when the image body is over the preview budget', async () => {
+    const huge = Buffer.alloc(1_200_000, 0xff)
+    // JPEG SOI so sniffing accepts it; sharp cannot decode this junk → text fallback.
+    huge[0] = 0xff
+    huge[1] = 0xd8
+    huge[2] = 0xff
+    const fetchImpl = vi.fn(async () => new Response(huge, {
+      status: 200,
+      headers: { 'content-type': 'image/jpeg', 'content-length': String(huge.byteLength) },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_image_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          image_url: 'https://proj.supabase.co/owned/huge.jpg',
+          created_at: '2026-09-23T05:00:00.000Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    const { MCP_IMAGE_PREVIEW_TOO_LARGE } = await import('@/lib/mcp/image-preview')
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
+      text: `Image ready\nhttps://proj.supabase.co/owned/huge.jpg\nid: ${JOB_ID}\n${MCP_IMAGE_PREVIEW_TOO_LARGE}`,
+    })
+  })
+
+  it('returns a video job link for the key owner without an audio or video content block', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
     installClient({
       ai_video_generations: makeChain({
         data: {
@@ -341,6 +507,7 @@ describe('b2c media links', () => {
           status: 'completed',
           publisher_id: PUBLISHER_ID,
           video_url: 'https://cdn.example/video.mp4',
+          options: { duration: 3, ratio: '16:9' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
           error_message: null,
@@ -350,12 +517,50 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe(
-      `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
-    )
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
+      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
-  it('returns not found when the video job belongs to someone else', async () => {
+  it('returns a poster image block for an owned video with a first-frame url', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(poster, { status: 200, headers: { 'content-type': 'image/png' } }),
+    )
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png', duration: 3 },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
+      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      image: { data: poster.toString('base64'), mimeType: 'image/png' },
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/frame.png',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+    fetchMock.mockRestore()
+  })
+
+  it('does not fetch a poster when the video job belongs to someone else', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
     installClient({
       ai_video_generations: makeChain({
         data: {
@@ -363,6 +568,7 @@ describe('b2c media links', () => {
           status: 'completed',
           publisher_id: OTHER_PUBLISHER,
           video_url: 'https://cdn.example/secret.mp4',
+          options: { firstFrameUrl: 'https://cdn.example/secret-frame.png' },
           created_at: '2026-09-20T12:00:00Z',
           completed_at: '2026-09-20T12:05:00Z',
           error_message: null,
@@ -372,7 +578,105 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe(LINK_NOT_FOUND)
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({ text: LINK_NOT_FOUND })
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockRestore()
+  })
+
+  it('keeps text only when the poster host is not our storage', async () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://cdn.example/frame.png' },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
+      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('returns a poster image block for an owned video generation', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const fetchImpl = vi.fn(async () => new Response(poster, {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }))
+    vi.stubGlobal('fetch', fetchImpl)
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })).resolves.toEqual({
+      text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      image: { data: poster.toString('base64'), mimeType: 'image/png' },
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/frame.png',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+  })
+
+  it('attaches a poster when listing one owned video', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(poster, {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    })))
+    installClient(libraryTables({
+      videos: [{
+        id: VIDEO_ID,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'A quiet street',
+        negative_prompt: null,
+        options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
+        created_at: '2026-08-02T00:00:00Z',
+        status: 'completed',
+        video_url: 'https://example.com/video.mp4',
+        storage_path: null,
+        storage_provider: null,
+        duration_sec: 5,
+        credits_refunded: false,
+        model: 'seedance-2-0',
+        source: null,
+      }],
+    }))
+    await expect(listLibraryLinks(PUBLISHER_ID, { type: 'video', limit: 1 })).resolves.toEqual({
+      text: `Ready files: 1\n\nVideo\nhttps://example.com/video.mp4\nid: ${VIDEO_ID}`,
+      image: { data: poster.toString('base64'), mimeType: 'image/png' },
+    })
   })
 
   it('returns not ready when the video job has no url', async () => {
@@ -392,7 +696,7 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe(LINK_NOT_READY)
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({ text: LINK_NOT_READY })
   })
 
   it('throws when the generation lookup fails', async () => {
@@ -437,8 +741,9 @@ describe('POST /api/mcp', () => {
     const jsonLine = dataLines.at(-1) ?? raw
     return JSON.parse(jsonLine) as {
       result?: {
-        content?: { text?: string }[]
+        content?: { type?: string; text?: string; data?: string; mimeType?: string }[]
         isError?: boolean
+        structuredContent?: unknown
         tools?: { name: string; description?: string }[]
       }
       error?: { message?: string }
@@ -447,7 +752,11 @@ describe('POST /api/mcp', () => {
 
   async function toolText(res: Response) {
     const payload = await rpcPayload(res)
-    return payload.result?.content?.map((part) => part.text).join('\n') ?? ''
+    return payload.result?.content?.map((part) => part.text).filter(Boolean).join('\n') ?? ''
+  }
+
+  async function toolContent(res: Response) {
+    return (await rpcPayload(res)).result
   }
 
   it('returns 401 for a missing bearer', async () => {
@@ -524,6 +833,51 @@ describe('POST /api/mcp', () => {
     )
     expect(res.status).toBe(200)
     await expect(toolText(res)).resolves.toBe(`Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`)
+  })
+
+  it('includes an MCP image poster block on get_video_job_link when a first frame exists', async () => {
+    const poster = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(poster, { status: 200, headers: { 'content-type': 'image/png' } }),
+    )
+    installClient({
+      api_keys: keyRow(),
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          options: { firstFrameUrl: 'https://proj.supabase.co/owned/frame.png' },
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('get_video_job_link', { id: JOB_ID }),
+    )
+    expect(res.status).toBe(200)
+    const result = await toolContent(res)
+    expect(result?.structuredContent).toBeUndefined()
+    expect(result?.content).toEqual([
+      { type: 'text', text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}` },
+      { type: 'image', data: poster.toString('base64'), mimeType: 'image/png' },
+    ])
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://proj.supabase.co/owned/frame.png',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+    fetchMock.mockRestore()
   })
 
   it('accepts an OAuth token whose client id is not the publisher', async () => {
@@ -617,6 +971,93 @@ describe('POST /api/mcp', () => {
     await expect(toolText(res)).resolves.toBe(
       `Ready files: 1\n\nImage\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
     )
+  })
+
+  it('returns an MCP image content block for a ready owned image', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(png, {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    })))
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          image_url: 'https://proj.supabase.co/owned/image.png',
+          created_at: '2026-09-23T05:00:00.000Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('get_generation_link', { kind: 'image', id: JOB_ID }),
+    )
+    expect(res.status).toBe(200)
+    const result = await toolContent(res)
+    expect(result?.structuredContent).toBeUndefined()
+    expect(result?.content).toEqual([
+      {
+        type: 'text',
+        text: `Image ready\nhttps://proj.supabase.co/owned/image.png\nid: ${JOB_ID}`,
+      },
+      {
+        type: 'image',
+        data: png.toString('base64'),
+        mimeType: 'image/png',
+      },
+    ])
+  })
+
+  it('returns an MCP audio content block for a ready owned voice', async () => {
+    const mp3 = Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00])
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(mp3, {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    })))
+    installClient({
+      api_keys: keyRow(),
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: 'https://proj.supabase.co/owned/voice.mp3',
+          storage_path: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('get_generation_link', { kind: 'voice', id: JOB_ID }),
+    )
+    expect(res.status).toBe(200)
+    const result = await toolContent(res)
+    expect(result?.structuredContent).toBeUndefined()
+    expect(result?.content).toEqual([
+      {
+        type: 'text',
+        text: `Voice ready\nhttps://proj.supabase.co/owned/voice.mp3\nid: ${JOB_ID}`,
+      },
+      {
+        type: 'audio',
+        data: mp3.toString('base64'),
+        mimeType: 'audio/mpeg',
+      },
+    ])
   })
 })
 

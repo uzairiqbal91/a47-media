@@ -548,7 +548,7 @@ export async function queueGenerationForShowcaseReview(
   const service = await createServiceClient()
   const { data: gen, error: genError } = await service
     .from('ai_video_generations')
-    .select('id, publisher_id, model, prompt, status, video_url, duration_sec, options')
+    .select('id, publisher_id, model, prompt, status, video_url, duration_sec, options, external_task_id, seedance_draft_role, account_index')
     .eq('id', input.generationId)
     .maybeSingle()
 
@@ -562,7 +562,14 @@ export async function queueGenerationForShowcaseReview(
   const aspectRatio = typeof opts.ratio === 'string' ? opts.ratio : typeof opts.aspect_ratio === 'string' ? opts.aspect_ratio : '16:9'
   const rawResolution = typeof opts.resolution === 'string' ? opts.resolution : '720p'
   const isAlready1080p = rawResolution.toLowerCase() === '1080p'
-  const resolution = isAlready1080p ? '1080p' : '720p'
+  const resolution = isAlready1080p ? '1080p' : rawResolution.toLowerCase()
+  // A Seedance 2.5 preview is a BytePlus draft. Its 1080p must finish that draft on the same account.
+  const draftTaskId = !isAlready1080p && gen.model === 'seedance-2-5' && gen.seedance_draft_role === 'preview' && typeof gen.external_task_id === 'string' && gen.external_task_id
+    ? gen.external_task_id
+    : null
+  const draftAccount = draftTaskId
+    ? { taskId: draftTaskId, index: typeof gen.account_index === 'number' ? gen.account_index : 0 }
+    : null
   const pixels = showcasePixelSize(aspectRatio, resolution)
   const generateAudio = Boolean(opts.generate_audio ?? opts.generateAudio ?? true)
   const refs = extractGenerationReferences(opts)
@@ -597,7 +604,9 @@ export async function queueGenerationForShowcaseReview(
         ...(opts.presetId ? { presetId: opts.presetId } : {}),
         videoUrl: refs.sourceVideoUrl || gen.video_url,
         imageUrls: refs.referenceImageUrls,
+        ...(draftAccount ? { draftAccount } : {}),
       },
+      draft_task_id: draftTaskId,
       review_video_url: refs.sourceVideoUrl || gen.video_url,
       preview_video_url: gen.video_url,
       final_video_url: isAlready1080p ? gen.video_url : null,

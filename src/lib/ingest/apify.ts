@@ -269,6 +269,11 @@ export async function fetchDatasetItems(datasetId: string): Promise<unknown[]> {
   return items
 }
 
+/** A run's log (a free read; null when it cannot be had). */
+export async function fetchRunLog(runId: string): Promise<string | null> {
+  return (await apifyClient().log(runId).get().catch(() => null)) ?? null
+}
+
 /**
  * Cost cap for ONE single-item actor run (resolve a post's media, fetch one reel).
  *

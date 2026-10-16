@@ -1,6 +1,6 @@
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds } from '@/lib/ai/genjutsu-rules'
-import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
 /**
@@ -17,7 +17,8 @@ export const SHOWCASE_INTAKE_START_MS = Date.parse('2026-09-25T02:00:00.000Z')
 export const OWNED_SHOWCASE_POSTER = '/inspiration/posters/showcase-recipe.webp'
 const SEEDANCE_JOB = 'seedance_2_5'
 const SEEDANCE_MODEL = 'seedance-2-5'
-const SEEDANCE_DURATION = { min: 4, max: 15 }
+/** ENG-1296: Create's own Seedance 2.5 range (4–30s), so a 30s source is remade at 30s. */
+const SEEDANCE_DURATION = AI_VIDEO_MODELS[SEEDANCE_MODEL].options.duration
 const SEEDANCE_PROMPT_MAX = 5000
 export const SEEDANCE_RATIOS = new Set(['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'])
 /** Seedance 2.5 accepts at most nine pictures. */
@@ -39,6 +40,7 @@ export type CommunityPost = {
     resolution?: unknown
     generate_audio?: unknown
     medias?: { role?: unknown; data?: { url?: unknown } | null }[] | null
+    reference_elements?: { id?: unknown; name?: unknown }[] | null
   } | null
   results?: { raw?: { type?: unknown; url?: unknown } | null } | null
 }
@@ -60,9 +62,17 @@ export type ShowcaseDraft = {
     resolution: string | null
     generateAudio: boolean | null
     referenceImageUrls?: string[]
+    /** Higgsfield named elements (`<<<uuid>>>` in the prompt), id → name. */
+    referenceElementNames?: Record<string, string>
     sourceVideoUrl?: string | null
     videoUrl?: string | null
     attachedVideoUrl?: string | null
+    /** BytePlus keeps a Seedance draft on the account that made it. Set when the draft came from a library video. */
+    draftAccount?: { taskId: string; index: number }
+    /** Seconds actually sent for the Seedance draft. Absent on rows made before ENG-1296. */
+    madeDuration?: number
+    /** Run Again paid for a new draft and the 1080p finish of that draft. */
+    rerunFinal?: boolean
   }
   reviewVideoUrl: string | null
   referenceImageUrl: string | null
@@ -104,8 +114,10 @@ function defaultModelShowcaseTitle(modelKey?: string | null, fallback?: string |
 }
 
 function extractTitleWords(input: string, modelKey?: string | null): string | null {
+  // "30-second", "35mm", "8K": a word with a digit is a setting, not a title word.
   const sanitized = input
     .replace(/\([^)]*\)/g, '')
+    .replace(/\S*\d\S*/g, ' ')
     .replace(/[^a-zA-Z\s-]/g, ' ')
     .trim()
 
@@ -123,7 +135,7 @@ function extractTitleWords(input: string, modelKey?: string | null): string | nu
 
   const words = sanitized
     .split(/\s+/)
-    .map((w) => w.trim())
+    .map((w) => w.trim().replace(/^-+|-+$/g, ''))
     .filter((w) => w.length > 1 && !stopWords.has(w.toLowerCase()))
 
   if (words.length === 0) return null
@@ -146,13 +158,13 @@ export function suggestShowcaseTitle(prompt: string, fallback?: string | null, m
     return defaultModelShowcaseTitle(modelKey, 'New Scene')
   }
 
-  const locationMatch = trimmed.match(/\bLOCATION:\s*(?:a|an|the)?\s*([^,\n—–\.\(\)]+)/i)
+  const locationMatch = trimmed.match(/\bLOCATION:\s*(?:(?:a|an|the)\s+)?([^,\n—–\.\(\)]+)/i)
   if (locationMatch?.[1]) {
     const title = extractTitleWords(locationMatch[1], modelKey)
     if (title) return title
   }
 
-  const contextMatch = trimmed.match(/\bSCENE CONTEXT\s*(?:a|an|the)?\s*([^,\n—–\.\(\):]+)/i)
+  const contextMatch = trimmed.match(/\bSCENE CONTEXT\s*(?:(?:a|an|the)\s+)?([^,\n—–\.\(\):]+)/i)
   if (contextMatch?.[1]) {
     const title = extractTitleWords(contextMatch[1], modelKey)
     if (title) return title
@@ -186,6 +198,12 @@ export function toShowcaseDraft(post: CommunityPost): ShowcaseDraft | null {
     .map((media) => text(media.data?.url))
     .filter((url): url is string => Boolean(url?.startsWith('https://')))
     .slice(0, SHOWCASE_IMAGE_CAP)
+  const referenceElementNames: Record<string, string> = {}
+  for (const element of post.params?.reference_elements ?? []) {
+    const id = text(element?.id)
+    const name = text(element?.name)
+    if (id && name) referenceElementNames[id] = name
+  }
   const seconds = publishedSeconds(post)
   return {
     sourceId,
@@ -206,6 +224,7 @@ export function toShowcaseDraft(post: CommunityPost): ShowcaseDraft | null {
       resolution: text(post.params?.resolution),
       generateAudio: typeof post.params?.generate_audio === 'boolean' ? post.params.generate_audio : null,
       referenceImageUrls,
+      ...(Object.keys(referenceElementNames).length > 0 ? { referenceElementNames } : {}),
     },
     reviewVideoUrl: text(post.results?.raw?.url),
     referenceImageUrl: referenceImageUrls[0] ?? null,
@@ -253,14 +272,109 @@ export function showcaseStillAspect(ratio: string | null): '1:1' | '9:16' | '16:
   return '16:9'
 }
 
+const IMAGE_TOKEN = /<<<\s*image[_ ]?\d+\s*>>>|@image[_ ]?\d+\b/gi
+const MEDIA_TOKEN = /<<<\s*(?:video|audio)[_ ]?\d+\s*>>>|@(?:video|audio)[_ ]?\d+\b/gi
+const ELEMENT_TOKEN = /<<<\s*([0-9a-f-]{36})\s*>>>/gi
+
+/**
+ * ENG-1299: Higgsfield reference tokens only point at something when we send that asset.
+ * We send one picture at most (our character sheet), so every image token becomes `@Image1`
+ * (BytePlus syntax) when it is sent and is dropped when it is not. Videos and audio are never
+ * sent. A named element becomes its name.
+ */
+export function rewriteShowcaseReferences(
+  prompt: string,
+  hasSheet: boolean,
+  elementNames: Record<string, string> = {},
+): string {
+  return prompt
+    .replace(ELEMENT_TOKEN, (_, id: string) => elementNames[id.toLowerCase()] ?? elementNames[id] ?? '')
+    .replace(IMAGE_TOKEN, hasSheet ? '@Image1' : '')
+    .replace(MEDIA_TOKEN, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ +([,.;:])/g, '$1')
+    .trim()
+}
+
+/**
+ * Fit a long prompt by cutting the middle, so the opening scene and the closing constraints
+ * ("no subtitles, no logo") both survive. BytePlus recommends at most 1,000 English words.
+ */
+export function fitShowcasePrompt(prompt: string, max: number): string {
+  if (prompt.length <= max) return prompt
+  const gap = '\n…\n'
+  const room = max - gap.length
+  const headLimit = Math.ceil(room * 0.6)
+  const tailLimit = room - headLimit
+  let head = prompt.slice(0, headLimit)
+  const headCut = Math.max(head.lastIndexOf('. '), head.lastIndexOf('\n'))
+  if (headCut > headLimit * 0.8) head = head.slice(0, headCut + 1)
+  let tail = prompt.slice(prompt.length - tailLimit)
+  const tailCut = tail.search(/(?<=[.!?]\s)|\n/)
+  if (tailCut > 0 && tailCut < tailLimit * 0.2) tail = tail.slice(tailCut)
+  return `${head.trimEnd()}${gap}${tail.trimStart()}`
+}
+
 /** Text-only posts have no character sheet, so the sheet lead is left off. */
-export function showcaseVideoPrompt(sourcePrompt: string, hasSheet = true): string {
-  return ((hasSheet ? SHOWCASE_VIDEO_LEAD : '') + sourcePrompt).slice(0, SEEDANCE_PROMPT_MAX)
+export function showcaseVideoPrompt(
+  sourcePrompt: string,
+  hasSheet = true,
+  elementNames: Record<string, string> = {},
+): string {
+  const lead = hasSheet ? SHOWCASE_VIDEO_LEAD : ''
+  const scene = rewriteShowcaseReferences(sourcePrompt, hasSheet, elementNames)
+  return lead + fitShowcasePrompt(scene, SEEDANCE_PROMPT_MAX - lead.length)
 }
 
 export function showcaseVideoDuration(duration: number | null): number {
   if (duration === null || !Number.isFinite(duration)) return 5
   return Math.min(SEEDANCE_DURATION.max, Math.max(SEEDANCE_DURATION.min, Math.round(duration)))
+}
+
+/**
+ * The length a showcase row is made at. Source length wins over the stored prefill, so rows
+ * imported under the old 15s cap still get their full length. Genjutsu follows its clip
+ * (whole seconds, at most 30), not the Seedance range.
+ */
+export function showcaseCreateDuration(
+  settings: { duration?: unknown; prefillDuration?: unknown } | null | undefined,
+  modelKey?: string | null,
+): number {
+  const source = number(settings?.duration) ?? number(settings?.prefillDuration)
+  if (modelKey && isGenjutsuModel(modelKey)) {
+    if (source === null) return 10
+    const billed = genjutsuBillableSeconds(source)
+    if (billed !== null) return billed
+    return Math.min(30, Math.max(1, Math.ceil(source)))
+  }
+  return showcaseVideoDuration(source)
+}
+
+/**
+ * What Run Again charges and which job it starts.
+ * Seedance promotes an existing draft only when that draft was made at this length.
+ * A shorter draft (the old 15s cap) is started over, because promoting it would
+ * charge the new length and deliver the old file. Seedance's finish is always 1080p.
+ * Genjutsu sends the source clip again, so 720p is a real choice.
+ */
+export function showcaseRerunPlan(input: {
+  modelKey: string | null | undefined
+  settings: { duration?: unknown; prefillDuration?: unknown; madeDuration?: unknown } | null | undefined
+  draftTaskId: string | null | undefined
+  requestedResolution: string | null | undefined
+}): { duration: number; resolution: '720p' | '1080p'; restartDraft: boolean } {
+  const duration = showcaseCreateDuration(input.settings, input.modelKey)
+  const genjutsu = Boolean(input.modelKey && isGenjutsuModel(input.modelKey))
+  if (genjutsu) {
+    return {
+      duration,
+      resolution: input.requestedResolution === '720p' ? '720p' : '1080p',
+      restartDraft: false,
+    }
+  }
+  const made = number(input.settings?.madeDuration) ?? number(input.settings?.prefillDuration)
+  const canPromote = Boolean(input.draftTaskId) && made === duration
+  return { duration, resolution: '1080p', restartDraft: !canPromote }
 }
 
 /** Source stills for the character sheet. Older rows only stored the first url. */
@@ -400,9 +514,11 @@ export function showcaseStorageObjectPath(url: string | null | undefined, bucket
 /** Home card for a finished recreation. Their source video is not a field on this object. */
 export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number): VideoInspirationItem | null {
   if (!row.owned_video_url?.startsWith('https://')) return null
-  const poster = row.owned_poster_path.startsWith('https://') || row.owned_poster_path.startsWith('/')
-    ? row.owned_poster_path
-    : OWNED_SHOWCASE_POSTER
+  const poster = !row.owned_poster_path
+    ? ''
+    : row.owned_poster_path.startsWith('https://') || row.owned_poster_path.startsWith('/')
+      ? row.owned_poster_path
+      : OWNED_SHOWCASE_POSTER
   const refImage = (row.reference_image_url?.startsWith('https://') ? row.reference_image_url : null)
     || (Array.isArray(row.settings.referenceImageUrls) && typeof row.settings.referenceImageUrls[0] === 'string' && row.settings.referenceImageUrls[0].startsWith('https://') ? row.settings.referenceImageUrls[0] : null)
   const sourceVideo = (row.settings.sourceVideoUrl?.startsWith('https://') ? row.settings.sourceVideoUrl : null)
@@ -417,7 +533,7 @@ export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number
   }
 
   const prefillOptions: Record<string, unknown> = {
-    duration: showcaseVideoDuration(row.settings.prefillDuration ?? row.settings.duration),
+    duration: showcaseCreateDuration(row.settings, row.model_key),
     ratio: row.settings.aspectRatio,
     generateAudio: row.settings.generateAudio,
   }
@@ -435,7 +551,10 @@ export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number
     id: `showcase-${row.id}`,
     title: row.title,
     alt: row.title,
-    prompt: row.prompt.slice(0, SEEDANCE_PROMPT_MAX),
+    prompt: fitShowcasePrompt(
+      rewriteShowcaseReferences(row.prompt, Boolean(refImage), row.settings.referenceElementNames),
+      SEEDANCE_PROMPT_MAX,
+    ),
     type: 'video',
     previewSrc: row.owned_video_url,
     posterSrc: poster,
@@ -447,7 +566,7 @@ export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number
     assets: assets.length > 0 ? assets : undefined,
     videoPrefill: {
       model: row.model_key || 'seedance-2-5',
-      duration: showcaseVideoDuration(row.settings.prefillDuration ?? row.settings.duration),
+      duration: showcaseCreateDuration(row.settings, row.model_key),
       ratio: row.settings.aspectRatio,
       generateAudio: row.settings.generateAudio,
       options: prefillOptions,

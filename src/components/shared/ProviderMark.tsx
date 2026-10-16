@@ -11,6 +11,8 @@ const PROVIDER_MARKS = {
   minimax: { label: 'MiniMax', src: '/provider-marks/minimax.svg' },
   ilmu: { label: 'ILMU', src: '/provider-marks/ilmu.svg' },
   higgsfield: { label: 'Higgsfield', src: '/provider-marks/higgsfield.svg' },
+  // LobeHub icons-static-svg 1.95.1 `topazlabs.svg`, same monochrome set as the marks above.
+  topaz: { label: 'Topaz Labs', src: '/provider-marks/topaz.svg' },
 } as const
 
 export type ProviderMarkId = keyof typeof PROVIDER_MARKS
@@ -29,6 +31,7 @@ const PROVIDER_ALIASES: Record<string, ProviderMarkId> = {
   ilmu: 'ilmu',
   higgsfield: 'higgsfield',
   genjutsu: 'higgsfield',
+  topaz: 'topaz',
 }
 
 interface ProviderMarkProps {

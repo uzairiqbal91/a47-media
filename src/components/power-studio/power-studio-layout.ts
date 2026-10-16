@@ -97,6 +97,46 @@ export function findOpenSpot(
   return { x, y }
 }
 
+/** Space between a block and a new block added beside it: room for the wire to read. */
+export const BESIDE_GAP = 80
+
+/**
+ * Where a block added from the sidebar should start: to the right of the selected block, level with
+ * its top. `findOpenSpot` then moves it down if something is already there.
+ */
+export function spotBeside(node: LayoutBox, gap = BESIDE_GAP): { x: number; y: number } {
+  const width = node.measured?.width ?? UNMEASURED_BLOCK.width
+  return { x: ceilToGrid(node.position.x + width + gap), y: roundToGrid(node.position.y) }
+}
+
+/** Columns tried to the right before a new block is allowed to slide far down. */
+const NEAR_COLUMNS = 4
+
+/**
+ * The open spot nearest to `wanted`: tries `wanted`'s column and a few columns to the right, and
+ * keeps whichever needs the least move down. A busy column no longer sends the block to the bottom.
+ */
+export function findSpotNear(
+  others: LayoutBox[],
+  wanted: { x: number; y: number },
+  size: { width: number; height: number } = UNMEASURED_BLOCK,
+  columnStep = size.width + BESIDE_GAP,
+): { x: number; y: number } {
+  const top = roundToGrid(wanted.y)
+  let best = findOpenSpot(others, wanted, size)
+  // Moving one column right counts as half a column of moving down, so a near column wins a far drop.
+  let bestCost = best.y - top
+  for (let column = 1; column < NEAR_COLUMNS && bestCost > 0; column++) {
+    const spot = findOpenSpot(others, { x: wanted.x + column * columnStep, y: wanted.y }, size)
+    const cost = spot.y - top + column * columnStep * 0.5
+    if (cost < bestCost) {
+      best = spot
+      bestCost = cost
+    }
+  }
+  return best
+}
+
 /**
  * Once React Flow has measured newly added blocks, move any that turned out taller than guessed
  * and now cover another block. Returns the moves and the ids that are now settled.

@@ -31,13 +31,14 @@ import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
 import type { BrandFitBrief } from './brand-fit'
-import { planAroundClutter } from './clean-copy'
+import { planAroundClutter, planPatches, type ClutterPatch } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut } from './keep-source'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
-import { costRefRows, type ReelSourcePlatform } from './reel-store'
-import { refundChatReel } from './chat-reel-store'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
+import { cleanByStored } from './clip-edges'
+import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
+import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
 import { handleFromPostUrl } from './reel-limits'
 import { checkOverlayText, mergeClutter } from './overlay-text-check'
@@ -117,6 +118,8 @@ export interface Watched {
   promo?: boolean
   /** ENG-1294 — a pasted clip shows its own graphics, kept (never cropped or dropped for): a person checks it. */
   graphicsKept?: boolean
+  /** Andre, 15 Oct — the brand's off-limits topic a pasted clip touches: made, flagged for a person. */
+  offLimits?: string
 }
 
 /** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
@@ -137,7 +140,8 @@ export interface WatchContext {
   reelId: string
   workspaceId: string
   requestedBy: string
-  sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }
+  /** ENG-1141 — `taskId`: the agent task that asked, written on every ledger row the hunt records. */
+  sink: { service: SupabaseClient; workspaceId: string; actorUserId: string; taskId?: string | null }
   blocked: ReadonlySet<string>
   brief: BrandFitBrief
   costRefs: ReelCostRef[]
@@ -171,6 +175,7 @@ export function watchNeedsMs(candidate: Pick<ChatCandidate, 'postUrl' | 'long'>)
 export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> {
   const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
   const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
+  const link = { taskId: sink.taskId ?? null }
   const target = classifyReelSourceUrl(candidate.postUrl)
   if (!target.ok || !(isReelPlatform(target.platform) || (ctx.allowYouTube && target.platform === 'youtube'))) return null
   // A clip is only started with room to download, watch and keep it inside the slot. A YouTube run
@@ -209,6 +214,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     service,
     workspaceId: reel.client_workspace_id,
     actorUserId: reel.requested_by,
+    link,
     videoPath: acquired.path,
     durationSeconds: probed.durationSeconds,
     bytes: acquired.bytes,
@@ -221,6 +227,10 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     brandFit: operatorChose ? { ...brief, operatorChose: true } : story ? { ...brief, story } : brief,
     mayRetry: () => timeLeft() > 100_000,
     attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
+    // ENG-1317 — the edges on clean breaks; the keep and the reply still fit after it. A video kept
+    // whole for a storyboard is cut by the storyboard, not this window.
+    // The overlay-text check after it needs 90 s left (review of #1704).
+    cleanEdgesBudgetMs: () => (ctx.keepWhole ? 0 : Math.min(45_000, timeLeft() - 110_000)),
   })
   costRefs.push(...watched.costRefs)
   // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
@@ -232,17 +242,25 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
   // the watch missed); what it finds joins the clutter cropped off or dropped for.
   const found = timeLeft() > 90_000
-    ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, videoPath: acquired.path, window, workDir, costRefs, account }))
+    ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, link, videoPath: acquired.path, window, workDir, costRefs, account }))
     : watched.analysis.clutter ?? []
   // ENG-1294 (Andre, 14 Oct) — a clip the operator pasted keeps its own graphics (name banners, on-screen
   // boxes): they are not clutter for it, so nothing crops or drops it for them. Searched clips are unchanged.
-  const clutter = operatorChose ? found.filter((item) => item.kind !== 'graphic') : found
-  const graphicsKept = clutter.length < found.length
+  // ENG-1317 — its own words on screen too, as the clean-area crop already does: only another outlet's
+  // logo or a watermark counts (staging, 15 Oct: the 7-slide Videoclaw carousel was dropped whole when
+  // the overlay check called the app demo's on-screen prompt "captions"; the day before it passed).
+  const clutter = operatorChose ? found.filter((item) => item.kind === 'outlet_logo' || item.kind === 'watermark') : found
+  let graphicsKept = clutter.length < found.length
   analysis.clutter = clutter
+  let plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
+  // ENG-1317 — nor is it ever dropped: a logo that cannot be cropped or cut off stays, flagged for a
+  // person to check (staging, 15 Oct: the next run dropped the same Videoclaw video for "another outlet's
+  // logo", its only clip; the page crop still crops around another outlet's logo where it can).
+  if (plan.kind === 'drop' && operatorChose) { plan = { kind: 'clean' }; graphicsKept = true }
   if (graphicsKept) analysis.graphics_kept = true
-  const plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
   if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
-  if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
+  // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
+  if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, watched.analysis.breaks ?? null, { duration: probed.durationSeconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, plan.note] }
   if (plan.kind !== 'clean') analysis.clean_plan = plan
   // ENG-1230 — a clip over the video bucket's limit is kept as a smaller copy cut to its window; its
   // times move onto the copy, so the make step and every later change read one timeline.
@@ -252,7 +270,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     window: ctx.keepWhole ? { ...window, startSeconds: 0, endSeconds: probed.durationSeconds } : window,
     budgetMs: () => timeLeft() - 15_000,
     onCompute: async (seconds) => {
-      costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null }))
+      costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null, taskId: link.taskId }))
     },
   })
   if (!keeping.kept) {
@@ -276,6 +294,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     local,
     ...(watched.fit.promo ? { promo: true } : {}),
     ...(graphicsKept ? { graphicsKept: true } : {}),
+    ...(operatorChose && watched.fit.offLimits ? { offLimits: watched.fit.offLimits } : {}),
   }
 }
 
@@ -307,11 +326,13 @@ export async function findChatReelClip(
   const fail = async (reason: string): Promise<FindOutcome> => {
     await service.from('editorial_reels').update({ status: 'failed', error: reason, cost_refs: costRefRows(costRefs), updated_at: new Date().toISOString() }).eq('id', reelId)
     await refundChatReel(service, reel, reason)
+    // Nothing was shown yet: the chat says it stopped (Andre, 15 Oct).
+    await tellChatVideoFailed(service, reel, reason)
     return { status: 'failed', reelId, reason }
   }
   const request = reel.chat_request
   if (!request?.story && !request?.postUrl && !(request?.stories?.length)) return fail('The request did not say what the reel is about.')
-  const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by }
+  const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, ...reelLedgerLink(reel) }
 
   const workDirs: string[] = []
   try {
@@ -359,7 +380,7 @@ export async function findChatReelClip(
         return fail(`Fewer than two of the stories have a usable video, so there is no roundup. ${leftOut.map((l) => `"${l.story}": ${l.reason}.`).join(' ')} Make separate reels, or a slideshow for a story with no video.`)
       }
       const clips: RoundupClip[] = found.map(({ story, watched }) => {
-        const plan = watched.analysis.clean_plan as { kind?: string; top?: number; bottom?: number } | undefined
+        const plan = watched.analysis.clean_plan as { kind?: string; top?: number; bottom?: number; patches?: ClutterPatch[] } | undefined
         return {
           story,
           postUrl: watched.video.postUrl,
@@ -372,6 +393,7 @@ export async function findChatReelClip(
           window: { startSeconds: watched.window.startSeconds, endSeconds: watched.window.endSeconds },
           sentenceEnds: (watched.analysis.sentence_end_seconds as number[] | undefined) ?? [],
           crop: plan?.kind === 'crop' ? { top: plan.top ?? 0, bottom: plan.bottom ?? 0 } : null,
+          ...(planPatches(plan).length ? { patches: planPatches(plan) } : {}),
           keepClear: (watched.analysis.keepClear as RoundupClip['keepClear']) ?? [],
           ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
         }

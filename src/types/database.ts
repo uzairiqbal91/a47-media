@@ -425,6 +425,8 @@ export interface ContentOutput {
   format: 'video' | 'audio' | 'text' | 'graphic'
   spec_name: string
   content: any
+  /** ENG-1256 — append-only version log. Server-managed. */
+  content_log?: unknown
   regeneration_feedback?: string
   version_number: number
   is_current: boolean
@@ -3914,6 +3916,7 @@ export type Database = {
           client_workspace_id: string | null
           confidence_score: number | null
           content: Json
+          content_log: Json
           created_at: string | null
           generated_image_urls: Json | null
           hero_image: Json | null
@@ -3944,6 +3947,7 @@ export type Database = {
           client_workspace_id?: string | null
           confidence_score?: number | null
           content: Json
+          content_log?: Json
           created_at?: string | null
           generated_image_urls?: Json | null
           hero_image?: Json | null
@@ -3974,6 +3978,7 @@ export type Database = {
           client_workspace_id?: string | null
           confidence_score?: number | null
           content?: Json
+          content_log?: Json
           created_at?: string | null
           generated_image_urls?: Json | null
           hero_image?: Json | null

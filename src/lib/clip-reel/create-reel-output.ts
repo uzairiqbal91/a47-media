@@ -32,6 +32,8 @@
  * (ENG-1039), which approves this row; approving the story from the plan never does.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { appendPieceVersion, creatorLabel, readPieceLogSnapshot } from '@/lib/content/content-log'
 import { resolveRunAnchors } from '@/lib/agent/media-bridge'
 import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND, SLIDESHOW_REEL_KIND, type MadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
@@ -338,6 +340,9 @@ export async function updateClipReelContentOutput(
     coverCleaned: params.coverCleaned,
     platform: params.platform,
   })
+  // The row is updated in place. Read the version log first so a reject on the previous
+  // video stays on that version when this one replaces it.
+  const logBefore = await readPieceLogSnapshot(service, contentOutputId).catch(() => null)
   const { error } = await service
     .from('content_outputs')
     .update({
@@ -349,5 +354,13 @@ export async function updateClipReelContentOutput(
       reviewed_at: null,
     })
     .eq('id', contentOutputId)
-  return error ? { ok: false, reason: error.message } : { ok: true }
+  if (error) return { ok: false, reason: error.message }
+  const maker = creatorLabel({ unattended: true })
+  await appendPieceVersion(service, logBefore, {
+    createdBy: maker.createdBy,
+    createdByKind: maker.createdByKind,
+    changed: 'The video was made again.',
+    key: `reel:${params.videoUrl}`,
+  })
+  return { ok: true }
 }

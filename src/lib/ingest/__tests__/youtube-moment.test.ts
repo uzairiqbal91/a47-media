@@ -3,12 +3,16 @@
  * ENG-1282 (Q5) — a long YouTube video's moment: found in its timed transcript, checked against it,
  * and only that part downloaded (measured 13 Oct: an exact 36 s cut of a 1h43m keynote for 2.3¢).
  */
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'created' })) }))
 
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { downloadYouTubeMoment, linesToRead, momentPrompt, readMoment, sectionTimeframe, transcriptLines } from '../youtube-moment'
+import { checkYouTubeCuttable, downloadSeconds, downloadYouTubeMoment, downloadYouTubeSection, spokenTrack, titleLanguage, linesToRead, momentPrompt, needsShrink, readMoment, readYouTubeTranscript, sectionStartSeconds, sectionTimeframe, shrinkArgs, transcriptLines } from '../youtube-moment'
 
 // The transcript actor's real shape (WWDC 2024, 13 Oct).
 const rows = [{ transcript: [
@@ -45,23 +49,88 @@ describe('the moment', () => {
     expect(readMoment({ start: null, end: null, quote: '' }, lines)).toBeNull()
   })
   it('asks the downloader for the moment with 3 s either side', () => {
-    expect(sectionTimeframe({ startSeconds: 1799, endSeconds: 1826, quote: 'q' })).toBe('00:29:56-00:30:29')
+    expect(sectionTimeframe({ startSeconds: 1799, endSeconds: 1826 })).toBe('00:29:51-00:30:34')
   })
 })
 
 describe('downloading only the moment', () => {
+  // The fake download writes the file it was asked for, as the real one does.
+  const dir = mkdtempSync(join(tmpdir(), 'yt-moment-'))
+  const dest = () => join(dir, `${Math.random().toString(36).slice(2)}.mp4`)
+  const writes = (bytes = 1000) => vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes, path: o.destPath } })
   const run = (id: string) => ({ status: 'SUCCEEDED', datasetId: id, costUsd: 0.02, runId: `run-${id}`, indeterminate: false })
-  it('transcript → pick → the section at 1080, then 720 when 1080 is not there (never "best": a 4K section costs ~$1)', async () => {
-    const runActor = vi.fn(async (actor: string, input: Record<string, unknown>) => (actor.includes('transcript') ? run('t') : input.videoQuality === '1080' ? { ...run('s1'), status: 'FAILED' } : run('s2')))
+  it('transcript → pick → the section as "best", asked again when a run brings no file; its copy shrunk to 1080p', async () => {
+    // The first two runs succeed with no downloadUrl (staging, 15 Oct: a run can end with no file).
+    let sectionRuns = 0
+    const runActor = vi.fn(async (actor: string) => (actor.includes('transcript') ? run('t') : ++sectionRuns < 3 ? run('empty') : run('s2')))
+    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : id === 'empty' ? [{}] : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/clip.mp4' }]))
+    const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
+    const download = writes()
+    const shrink = vi.fn(async () => ({ ok: true as const, bytes: 800 }))
+    const out = dest()
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: out, maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: download as never, shrink, probe: async () => ({ width: 1920, height: 1080 }) } })
+    expect(got).toMatchObject({ ok: true, bytes: 800, durationSeconds: 43, moment: { startSeconds: 1799, endSeconds: 1826 } })
+    expect(shrink).toHaveBeenCalledWith(out, expect.any(Number))
+    expect(existsSync(out)).toBe(true)
+    const sections = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')
+    // "best" came back empty twice, then a copy: never a set quality (all came back empty on 15 Oct).
+    expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['best', 'best', 'best'])
+    expect(sections[0][1]).toMatchObject({ timeframe: '00:29:51-00:30:34', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
+    expect((sections[0] as unknown[])[2]).toMatchObject({ build: '0.0.14' })
+    // Staging, 15 Oct — the video's own caption language, never English only (a KiniTV talk has only Malay).
+    const transcript = runActor.mock.calls.find(([actor]) => actor === 'starvibe/youtube-video-transcript')
+    expect(transcript?.[1]).toEqual({ youtube_url: 'https://www.youtube.com/watch?v=RXeOiIDNNek' })
+  })
+
+  it('staging, 15 Oct — a 360p fallback copy is tried again and the better copy kept; a good first copy is not', async () => {
+    const runActor = vi.fn(async (actor: string) => (actor.includes('transcript') ? run('t') : run(`s${runActor.mock.calls.length}`)))
+    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : [{ downloadUrl: `https://api.apify.com/v2/key-value-stores/k/records/${id}.mp4` }]))
+    const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
+    const sizes = [{ width: 640, height: 360 }, { width: 1280, height: 720 }]
+    const probe = vi.fn(async () => sizes.shift() ?? null)
+    const out = dest()
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: out, maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe } })
+    expect(got).toMatchObject({ ok: true, runId: 'run-s3' })
+    expect(runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')).toHaveLength(2)
+    expect(existsSync(out)).toBe(true)
+    // A 720p first copy is kept at once.
+    runActor.mockClear()
+    const once = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe: async () => ({ width: 1280, height: 720 }) } })
+    expect(once).toMatchObject({ ok: true })
+    expect(runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')).toHaveLength(1)
+  })
+
+  it('staging, 15 Oct — a cut-off copy (unreadable) or one with no sound is tried again, never kept', async () => {
+    const runActor = vi.fn(async (actor: string) => (actor.includes('transcript') ? run('t') : run(`s${runActor.mock.calls.length}`)))
+    const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : [{ downloadUrl: `https://api.apify.com/v2/key-value-stores/k/records/${id}.mp4` }]))
+    const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
+    const probes = [null, { width: 1280, height: 720, hasAudio: false }, { width: 1280, height: 720, hasAudio: true }]
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe: async () => probes.shift() ?? null } })
+    expect(got).toMatchObject({ ok: true, runId: 'run-s4' })
+    // All broken: no clip, and the reason says so.
+    const broken = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink: async () => ({ ok: true, bytes: 5 }), probe: async () => null } })
+    expect(broken).toMatchObject({ ok: false, reason: expect.stringMatching(/came back broken/) })
+  })
+
+  it('a copy that cannot be shrunk is no clip, said plainly', async () => {
+    const runActor = vi.fn(async (actor: string) => (actor.includes('transcript') ? run('t') : run('s')))
     const readDataset = vi.fn(async (id: string) => (id === 't' ? rows : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/clip.mp4' }]))
     const call = vi.fn(async () => ({ content: JSON.stringify({ start: 1799, end: 1826, quote: 'Today we are introducing Apple Intelligence' }), finishReason: 'stop', costUsd: 0.001, requestId: 'gen-1' }))
-    const download = vi.fn(async () => ({ ok: true as const, bytes: 1000, path: '/tmp/x.mp4' }))
-    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: '/tmp/x.mp4', maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: download as never } })
-    expect(got).toMatchObject({ ok: true, durationSeconds: 33, moment: { startSeconds: 1799, endSeconds: 1826 } })
-    const sections = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader')
-    expect(sections.map(([, input]) => (input as { videoQuality: string }).videoQuality)).toEqual(['1080', '720'])
-    expect(sections[0][1]).toMatchObject({ timeframe: '00:29:56-00:30:29', proxyConfiguration: { apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' } })
-    expect((sections[0] as unknown[])[2]).toMatchObject({ build: '0.0.14' })
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes(1) as never, shrink: async () => ({ ok: false, reason: 'converting its 4K copy took too long' }), probe: async () => ({ width: 3840, height: 2160 }) } })
+    expect(got).toMatchObject({ ok: false, reason: 'Its moment could not be used: converting its 4K copy took too long.', runId: 'run-s' })
+  })
+
+  it('only a copy bigger than 1080p, or AV1, is shrunk; never upscaled; HDR left to the later steps (PURE)', () => {
+    expect(needsShrink({ videoCodec: 'av1', width: 3840, height: 2160 })).toBe(true)
+    expect(needsShrink({ videoCodec: 'av1', width: 1920, height: 1080 })).toBe(true)
+    expect(needsShrink({ videoCodec: 'vp9', width: 2560, height: 1440 })).toBe(true)
+    expect(needsShrink({ videoCodec: 'h264', width: 1080, height: 1920 })).toBe(false)
+    expect(needsShrink({ videoCodec: 'vp9', width: 1920, height: 1080 })).toBe(false)
+    expect(needsShrink({ videoCodec: 'h264', width: null, height: null })).toBe(false)
+    const args = shrinkArgs('in.mp4', 'out.mp4')
+    expect(args.join(' ')).toMatch(/min\(1920,iw\).*force_divisible_by=2:flags=fast_bilinear -c:v libx264 -preset ultrafast/)
+    expect(args).not.toContain('-pix_fmt')
+    expect(args.at(-1)).toBe('out.mp4')
   })
 
   it('a transcript that never tells the story downloads nothing', async () => {
@@ -103,5 +172,95 @@ describe('review of #1654', () => {
     const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple Intelligence', { destPath: '/tmp/x.mp4', maxBytes: 1e8, waitMs: 60_000, deps: { runActor: runActor as never } })
     expect(got).toMatchObject({ ok: false, reason: 'There was no time left to find its moment.' })
     expect(runActor).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1326 — the transcript and any part of the video, on their own', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yt-section-'))
+  const run = (id: string) => ({ status: 'SUCCEEDED', datasetId: id, costUsd: 0.02, runId: `run-${id}`, indeterminate: false })
+  it('reads the timed transcript; none, or too few lines, is said plainly', async () => {
+    const runActor = vi.fn(async () => run('t'))
+    const got = await readYouTubeTranscript('https://youtu.be/RXeOiIDNNek', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: (async () => rows) as never } })
+    expect(got.ok && got.lines.length).toBe(5)
+    const none = await readYouTubeTranscript('https://youtu.be/RXeOiIDNNek', { waitMs: 60_000, deps: { runActor: runActor as never, readDataset: (async () => [{ transcript: [] }]) as never } })
+    expect(none).toMatchObject({ ok: false, failed: { code: 'unavailable', reason: 'It has no transcript to find the moment in.' } })
+    expect(await readYouTubeTranscript('https://www.youtube.com/@channel', { waitMs: 60_000 })).toMatchObject({ ok: false, failed: { code: 'unavailable' } })
+  })
+  it('downloads the window asked for with its margin; the file starts at the margin, never before 0', async () => {
+    expect(sectionStartSeconds({ startSeconds: 3600 })).toBe(3592)
+    expect(sectionStartSeconds({ startSeconds: 3 })).toBe(0)
+    const runActor = vi.fn(async () => run('s'))
+    const readDataset = vi.fn(async () => [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/s.mp4' }])
+    const download = vi.fn(async (_url: string, o: { destPath: string }) => { writeFileSync(o.destPath, 'x'); return { ok: true as const, bytes: 10, path: o.destPath } })
+    const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=RXeOiIDNNek', { startSeconds: 3600, endSeconds: 3625 }, {
+      destPath: join(dir, 'a.mp4'), maxBytes: 1e8, deadline: Date.now() + 300_000,
+      deps: { runActor: runActor as never, readDataset: readDataset as never, download: download as never, shrink: async () => ({ ok: true, bytes: 9 }), probe: async () => ({ width: 1920, height: 1080 }) },
+    })
+    expect(got).toMatchObject({ ok: true, bytes: 9, durationSeconds: 41 })
+    expect((runActor.mock.calls[0] as unknown[])[1]).toMatchObject({ timeframe: '00:59:52-01:00:33', videoQuality: 'best' })
+  })
+  it('nothing is started that cannot finish by the deadline', async () => {
+    const runActor = vi.fn(async () => run('s'))
+    const got = await downloadYouTubeSection('https://www.youtube.com/watch?v=RXeOiIDNNek', { startSeconds: 60, endSeconds: 90 }, { destPath: join(dir, 'b.mp4'), maxBytes: 1e8, deadline: Date.now() + 30_000, deps: { runActor: runActor as never } })
+    expect(got).toMatchObject({ ok: false, reason: 'Its moment could not be downloaded: there was no time left to download it.' })
+    expect(runActor).not.toHaveBeenCalled()
+  })
+})
+
+describe('staging, 16 Oct — the transcript in the language the video is spoken in', () => {
+  it('reads the title\'s language', () => {
+    expect(titleLanguage('Andrej Karpathy: Software Is Changing (Again)')).toBe('en')
+    expect(titleLanguage('Building a Company in Stealth | Travis Kalanick with a16z')).toBe('en')
+    expect(titleLanguage('EP177 | Tun Daim: Perjalanan Hidup & Legasi, Penyelesai Masalah Tun M, Hubungan Anwar, Kes Mahkamah | Keluar Sekejap')).toBe('ms')
+    expect(titleLanguage('مقابلة خاصة')).toBe('ar')
+    expect(titleLanguage('Elon')).toBeNull()
+  })
+  it('asks again for the title\'s language only when another was read and that one is there', () => {
+    const dubbed = { title: 'Andrej Karpathy: Software Is Changing (Again)', language: 'ar', available_languages: ['Arabic (auto-generated)', 'English (auto-generated)', 'French (France) (auto-generated)'] }
+    expect(spokenTrack(dubbed)).toBe('en')
+    expect(spokenTrack({ ...dubbed, language: 'en' })).toBeNull()
+    expect(spokenTrack({ ...dubbed, available_languages: ['Arabic (auto-generated)'] })).toBeNull()
+    expect(spokenTrack({ title: 'EP177 | Tun Daim: Perjalanan Hidup & Legasi, Hubungan Anwar', language: 'en', available_languages: ['English', 'Malay', 'English (auto-generated)'] })).toBe('ms')
+  })
+  it('a dubbed video is read again in its own language', async () => {
+    const runActor = vi.fn(async (_a: string, input: { language?: string }) => ({ status: 'SUCCEEDED', datasetId: input.language ? 'en' : 'ar', costUsd: 0.005, runId: 'r', indeterminate: false }))
+    const lines = (word: string) => Array.from({ length: 5 }, (_, i) => ({ start: i, end: i + 1, text: `${word} ${i}` }))
+    const readDataset = vi.fn(async (id: string) => [{ title: 'Andrej Karpathy: Software Is Changing (Again)', language: id, available_languages: ['Arabic (auto-generated)', 'English (auto-generated)'], transcript: lines(id === 'en' ? 'hello' : 'مرحبا') }])
+    const got = await readYouTubeTranscript('https://youtu.be/LCEmiRjPEtQ', { waitMs: 120_000, deps: { runActor: runActor as never, readDataset: readDataset as never } })
+    expect(got.ok && got.lines[0].text).toBe('hello 0')
+    expect((runActor.mock.calls[1] as unknown[])[1]).toEqual({ youtube_url: 'https://www.youtube.com/watch?v=LCEmiRjPEtQ', language: 'en' })
+  })
+})
+
+// The section downloader's real logs (staging, 16 Oct).
+const kalanickLog = ['2026-10-15T18:12:16.769Z [apify] INFO  Trying client=None +proxy', '2026-10-15T18:12:36.950Z [apify] INFO  Extraction succeeded: Building a Company in Stealth', '2026-10-15T18:12:36.951Z [apify] INFO  Downloading video (best, mp4)...', '2026-10-15T18:13:42.945Z ACTOR: The Actor run was aborted by the user.'].join('\n')
+const karpathyLog = ['2026-10-15T18:53:33.164Z [apify] INFO  Trying client=None +proxy', '2026-10-15T18:54:15.708Z [apify] INFO  Extraction succeeded: Andrej Karpathy: Software Is Changing (Again)', '2026-10-15T18:54:15.709Z [apify] INFO  Downloading video (best, mp4)...', '2026-10-15T18:54:18.727Z ACTOR: The Actor run was aborted by the user.'].join('\n')
+
+describe('ENG-1330 — how long a stopped check spent downloading', () => {
+  it('reads it from the log; never started downloading is null', () => {
+    expect(downloadSeconds(kalanickLog)).toBeCloseTo(66, 0)
+    expect(downloadSeconds(karpathyLog)).toBeCloseTo(3, 0)
+    expect(downloadSeconds('2026-10-15T18:53:33.164Z [apify] INFO  Trying client=None +proxy\n2026-10-15T18:54:18.727Z ACTOR: The Actor run was aborted by the user.')).toBeNull()
+    expect(downloadSeconds(null)).toBeNull()
+  })
+})
+
+describe('ENG-1330 — can this YouTube video be cut into parts?', () => {
+  const run = { status: 'SUCCEEDED', datasetId: 'p', costUsd: 0.02, runId: 'check', indeterminate: false }
+  it('3 seconds that arrive: yes; that do not arrive in time: no (its cost still returned); anything else tells nothing', async () => {
+    const ok = vi.fn(async () => run)
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 50_000, deps: { runActor: ok as never } })).toEqual({ cuttable: true, runId: 'check', costUsd: 0.02 })
+    expect((ok.mock.calls[0] as unknown[])[1]).toMatchObject({ timeframe: '00:01:00-00:01:03', videoQuality: 'best' })
+    const slow = async () => ({ ...run, status: 'ABORTED', indeterminate: false, costUsd: 0.31 })
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => kalanickLog } })).toEqual({ cuttable: false, runId: 'check', costUsd: 0.31 })
+    // Staging, 16 Oct — slow to FIND (42 s), its 3 s had just begun: not refused, the cut goes ahead.
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => karpathyLog } })).toMatchObject({ cuttable: null })
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 75_000, deps: { runActor: slow as never, readLog: async () => null } })).toMatchObject({ cuttable: null })
+    // Andre, 16 Oct: only clear cases — the same keynote's 3 s took 40 s an hour later (<1¢): not refused.
+    const karpathySlowLog = ['2026-10-15T19:17:15.837Z [apify] INFO  Extraction succeeded: Andrej Karpathy', '2026-10-15T19:17:15.838Z [apify] INFO  Downloading video (best, mp4)...', '2026-10-15T19:17:56.179Z ACTOR: The Actor run was aborted by the user.'].join('\n')
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=LCEmiRjPEtQ', { waitMs: 120_000, deps: { runActor: slow as never, readLog: async () => karpathySlowLog } })).toMatchObject({ cuttable: null })
+    const failed = async () => ({ ...run, status: 'FAILED' })
+    expect(await checkYouTubeCuttable('https://www.youtube.com/watch?v=z6gH_v0buUc', { waitMs: 50_000, deps: { runActor: failed as never } })).toMatchObject({ cuttable: null })
+    expect(await checkYouTubeCuttable('https://www.youtube.com/@channel', { waitMs: 50_000 })).toEqual({ cuttable: null })
   })
 })

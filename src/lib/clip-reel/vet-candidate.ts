@@ -29,7 +29,8 @@ import { findCleanCopy, planAroundClutter, type CleanPlan } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut, type KeptSource } from './keep-source'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
+import { cleanByStored, storedBreaksOf } from './clip-edges'
 
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { checkOverlayText, mergeClutter } from './overlay-text-check'
@@ -94,7 +95,9 @@ export async function vetCandidate(
     const target = classifyReelSourceUrl(candidate.post_url)
     if (!target.ok || target.platform === 'youtube') return finish('failed', 'That post link could not be read as a video.')
     workDir = await mkdtemp(join(tmpdir(), `vet-${candidate.id.slice(0, 8)}-`))
-    const sink = { service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId }
+    // ENG-1141 — the hunt's spend is written against the morning run that started it.
+    const link = { runId: hunt.brief.runId ?? null }
+    const sink = { service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, ...link }
 
     // 1 — the clip. A plain vendor failure is retried once, as a reel's is.
     const download = async () => {
@@ -129,7 +132,7 @@ export async function vetCandidate(
     // Too large for the bucket whole: kept once the watch has chosen its window, cut to it.
     else if (!keeping.kept && keeping.why === 'too_large') keepLater = { path: acquired.path, seconds: probed.durationSeconds }
     const recordKeep = (name: string) => async (seconds: number) => {
-      costRefs.push(await recordComposeCost(service, { workspaceId: candidate.client_workspace_id, ownerUserId: hunt.brief.ownerUserId, externalId: name, seconds, planItemId: null }))
+      costRefs.push(await recordComposeCost(service, { workspaceId: candidate.client_workspace_id, ownerUserId: hunt.brief.ownerUserId, externalId: name, seconds, planItemId: null, runId: link.runId }))
       await saveCosts()
     }
 
@@ -139,6 +142,7 @@ export async function vetCandidate(
       service,
       workspaceId: candidate.client_workspace_id,
       actorUserId: hunt.brief.ownerUserId,
+      link,
       videoPath: acquired.path,
       durationSeconds: probed.durationSeconds,
       bytes: acquired.bytes,
@@ -149,6 +153,8 @@ export async function vetCandidate(
       brandFit: hunt.brief.brandFit,
       mayRetry: () => timeLeft() > WATCH_RETRY_MIN_MS + 20_000,
       attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 20_000),
+      // ENG-1317 — the edges on clean breaks, leaving room for the overlay check and the keep.
+      cleanEdgesBudgetMs: () => Math.min(45_000, timeLeft() - OVERLAY_CHECK_NEEDS_MS - 10_000),
     })
     costRefs.push(...watched.costRefs)
     await saveCosts()
@@ -170,7 +176,7 @@ export async function vetCandidate(
     // ENG-1201 — a stricter second look at three frames for text an editor added (the watch can miss
     // a creator's caption); what it finds joins the clutter the plan below crops off or drops for.
     const clutter = timeLeft() > OVERLAY_CHECK_NEEDS_MS
-      ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, videoPath: acquired.path, window, workDir: workDir!, costRefs, account: candidate.account }))
+      ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, link, videoPath: acquired.path, window, workDir: workDir!, costRefs, account: candidate.account }))
       : watched.analysis.clutter ?? []
     analysis.clutter = clutter
     let plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
@@ -181,6 +187,7 @@ export async function vetCandidate(
         service,
         workspaceId: candidate.client_workspace_id,
         actorUserId: hunt.brief.ownerUserId,
+        link,
         original: {
           postUrl: candidate.post_url,
           account: candidate.account,
@@ -205,6 +212,7 @@ export async function vetCandidate(
           service,
           workspaceId: candidate.client_workspace_id,
           actorUserId: hunt.brief.ownerUserId,
+          link,
           videoPath: copy.path,
           durationSeconds: copyProbe.durationSeconds,
           bytes: copy.bytes,
@@ -213,6 +221,7 @@ export async function vetCandidate(
           caption: copy.caption,
           attemptTimeoutMs: () => Math.min(90_000, timeLeft() - 20_000),
           mayRetry: () => false,
+          cleanEdgesBudgetMs: () => Math.min(30_000, timeLeft() - 40_000),
         })
         : null
       if (rewatched) {
@@ -252,8 +261,11 @@ export async function vetCandidate(
           let copySeconds = copyProbe.durationSeconds
           if (copyKeeping.cut) {
             const cut = copyKeeping.cut
-            ;({ window: copyWindow, analysis: copyAnalysis } = rebaseOntoCut(copyWindow, copyAnalysis, cut))
-            if (adopted.kind === 'trim') adopted = { ...adopted, startSeconds: Math.max(0, adopted.startSeconds - cut.fromSeconds) }
+            // The plan moves with the copy too: a trim's start, and (ENG-1322) its blurred marks' times
+            // (review of #1726: a cut copy kept patch times on the full copy's clock, never blurring).
+            ;({ window: copyWindow, analysis: copyAnalysis } = rebaseOntoCut(copyWindow, { ...copyAnalysis, clean_plan: adopted }, cut))
+            adopted = (copyAnalysis.clean_plan as CleanPlan | undefined) ?? adopted
+            delete copyAnalysis.clean_plan
             copySeconds = cut.seconds
           }
           window = copyWindow
@@ -267,8 +279,9 @@ export async function vetCandidate(
     }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
     if (plan.kind === 'drop') return finish('unfit', plan.reason)
-    if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, 'started after the clutter'] }
-    if (plan.kind === 'crop') analysis = { ...analysis, clean_plan: plan }
+    // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
+    if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, storedBreaksOf(analysis), { duration: facts.seconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, 'started after the clutter'] }
+    if (plan.kind === 'crop' || plan.kind === 'blur') analysis = { ...analysis, clean_plan: plan }
 
     // ENG-1230 — a file too large to keep whole, kept now as a smaller copy cut to the final window;
     // every time on the row moves onto the copy.

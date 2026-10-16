@@ -10,7 +10,7 @@
  */
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { SpokenWord } from './reel-subtitles'
-import { composeKitVideo, cropForBox, type KitClipSegment } from './compose-kit-page'
+import { composeKitVideo, cropForBox, framingForBox, type KitClipSegment } from './compose-kit-page'
 import { renderKitPage, type KitPageText, type RenderKitPageResult } from './render-kit-page'
 import { VIDEO_CANVAS, fullFrameKitPage, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
 
@@ -23,9 +23,18 @@ export interface KitVideoClip {
   clean: { x: number; y: number; width: number; height: number }
   /** What the crop keeps in view, in source pixels. */
   focus: { x: number; y: number }
+  /**
+   * ENG-1322 — everything that matters in the picture, in source pixels. A box whose crop would cut
+   * into it shows the whole clean area on a blurred copy instead. Absent: the crop fills the box.
+   */
+  content?: { x: number; y: number; width: number; height: number }
+  /** ENG-1322 — clutter inside what matters, blurred where it is (source pixels). */
+  patches?: Array<{ x: number; y: number; width: number; height: number }>
   hasAudio: boolean
   /** ENG-1294 — the clip shows its own subtitles: ours are never drawn over it. */
   ownSubtitles?: boolean
+  /** Rows (source pixels) where the clip shows its own words — a name banner, a lower third: our subtitles stay off them. */
+  textBands?: Array<{ top: number; bottom: number }>
 }
 
 export interface KitVideoPageParams {
@@ -71,7 +80,7 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
   const words: SpokenWord[] = []
   let offset = 0
   for (const [i, clip] of params.clips.entries()) {
-    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, crop: cropForBox(clip.clean, clip.focus, drawn.mediaBox), hasAudio: clip.hasAudio })
+    segments.push({ path: clip.path, startSeconds: clip.startSeconds, endSeconds: clip.endSeconds, ...framingForBox(clip, drawn.mediaBox), hasAudio: clip.hasAudio, ...(clip.textBands?.length ? { textBands: clip.textBands } : {}) })
     const heard = params.subtitles && !clip.ownSubtitles ? await params.subtitles.wordsFor(clip, i) : null
     // No speech, or none heard in time: this clip simply has no subtitles.
     if (heard) words.push(...heard.map((w) => ({ ...w, start: w.start + offset, end: w.end + offset })))

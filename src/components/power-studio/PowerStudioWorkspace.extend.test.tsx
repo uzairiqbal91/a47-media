@@ -11,6 +11,8 @@ vi.mock('@xyflow/react', () => ({
   Position: { Left: 'left', Right: 'right', Top: 'top', Bottom: 'bottom' },
   // Measuring never finishes in jsdom, so the overlap tidy-up stays out of the way.
   useNodesInitialized: () => false,
+  useViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+  ViewportPortal: ({ children }: { children?: unknown }) => <div>{children as never}</div>,
   useReactFlow: () => ({ screenToFlowPosition: (point: { x: number; y: number }) => point }),
   useUpdateNodeInternals: () => () => {},
   useEdges: () => [],

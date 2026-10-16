@@ -56,10 +56,15 @@ const STEP_BUDGET_MS = 270_000
  */
 const VIDEO_PAGE_NEEDS_MS = 150_000
 const IMAGE_PAGE_NEEDS_MS = 20_000
-/** The cover shows a story page's clip: a few seconds of it, not the whole clip again. */
-const COVER_SECONDS = 6
+/**
+ * The cover shows a story page's clip: a few seconds of it, not the whole clip again, ending on a
+ * clean break when one is within reach (ENG-1317).
+ */
+const BORROWED_COVER_SECONDS = { aim: 6, most: 10 } as const
 /** Instagram plays at most this much of a carousel video (STYLED_CAROUSEL_VIDEO_MAX_SECONDS). */
 const CAROUSEL_PAGE_MAX_SECONDS = 60
+/** A reel's longest (the watch's 15–60 s): the story sets its length, never the style (ENG-1317). */
+const REEL_MAX_SECONDS = 60
 const STILL_BUCKET = 'ai_videos'
 
 const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at'
@@ -85,6 +90,9 @@ type Deps = {
   makePage?: typeof makePage
   now?: Date
 }
+
+/** A rectangle given as fractions of the frame, in its pixels. PURE. */
+const pixels = (r: { x: number; y: number; width: number; height: number }, width: number, height: number) => ({ x: r.x * width, y: r.y * height, width: r.width * width, height: r.height * height })
 
 export type PlanDecision = { ok: true; message: string } | { ok: false; status: number; error: string }
 
@@ -163,19 +171,36 @@ export function clipsOfPage(pages: readonly StyledPage[], index: number): Styled
   return page.role === 'reel' ? [owner.clip, ...owner.moreClips] : [owner.clip]
 }
 
-/** The part of each clip used, with its clip, inside the kit's pacing and Instagram's carousel limit. PURE. */
-export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role'], kit: VideoKit): Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> {
-  const most = role === 'cover'
-    ? Math.min(COVER_SECONDS, kit.pacing.maxSeconds)
-    : role === 'reel' ? kit.pacing.maxSeconds : Math.min(kit.pacing.maxSeconds, CAROUSEL_PAGE_MAX_SECONDS)
+/**
+ * The part of each clip used, with its clip. ENG-1317 (Andre, 14 Oct): a carousel page (the cover too)
+ * is as long as its clip's moment, up to Instagram's 60 s; the style's length no longer cuts it, nor a
+ * reel's (60 s). A cover showing another page's clip (`borrowed`) plays a few seconds of it, to a clean
+ * break. A reel's clips share its 60 s: a clip that does not fit ends at its last clean break inside the
+ * time left (a sentence end or a scene change), or is left out; only a reel's first clip is ever cut blind. PURE.
+ */
+export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role'], kit: VideoKit, borrowed = false): Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> {
+  if (role === 'cover' && borrowed && clips[0]) {
+    const clip = clips[0]
+    const { startSeconds, endSeconds } = clip.window
+    const ends = (clip.cleanEnds ?? []).filter((t) => t > startSeconds + 2 && t <= Math.min(endSeconds, startSeconds + BORROWED_COVER_SECONDS.most))
+    const end = ends.filter((t) => t <= startSeconds + BORROWED_COVER_SECONDS.aim).at(-1) ?? ends[0] ?? Math.min(endSeconds, startSeconds + BORROWED_COVER_SECONDS.aim)
+    return [{ clip, startSeconds, endSeconds: end }]
+  }
+  const most = role === 'reel' ? REEL_MAX_SECONDS : CAROUSEL_PAGE_MAX_SECONDS
   let left = most
   const windows: Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> = []
   for (const clip of clips) {
     if (left < 1) break
-    const length = Math.min(clip.window.endSeconds - clip.window.startSeconds, left)
-    if (length < 1) continue
-    windows.push({ clip, startSeconds: clip.window.startSeconds, endSeconds: clip.window.startSeconds + length })
-    left -= length
+    const { startSeconds, endSeconds } = clip.window
+    let end = Math.min(endSeconds, startSeconds + left)
+    if (end < endSeconds - 0.05) {
+      const clean = (clip.cleanEnds ?? []).filter((t) => t > startSeconds + 1 && t <= end + 0.001).at(-1)
+      if (clean != null) end = clean
+      else if (windows.length > 0) break
+    }
+    if (end - startSeconds < 1) continue
+    windows.push({ clip, startSeconds, endSeconds: end })
+    left -= end - startSeconds
   }
   return windows
 }
@@ -466,7 +491,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: drawn.warnings }
   }
 
-  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit)
+  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage))
   if (!windows.length) throw new Error(`page ${index + 1} has no clip to show`)
   const clips: KitVideoClip[] = []
   for (const [i, { clip, ...window }] of windows.entries()) {
@@ -477,6 +502,9 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       ...window,
       clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
       focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
+      ...(clip.content ? { content: pixels(clip.content, clip.width, clip.height) } : {}),
+      ...(clip.textBands?.length ? { textBands: clip.textBands.map((b) => ({ top: b.top * clip.height, bottom: b.bottom * clip.height })) } : {}),
+      ...(clip.patches?.length ? { patches: clip.patches.map((r) => pixels(r, clip.width, clip.height)) } : {}),
       hasAudio: clip.hasAudio,
       ...(clip.ownSubtitles ? { ownSubtitles: true } : {}),
     })
@@ -506,9 +534,10 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
           ownerUserId: row.requested_by,
           planItemId: null,
           externalId: `${row.id}:styled-subtitles:${index}:${i}`,
+          forSubtitles: true,
           budgetMs: Math.min(45_000, ctx.timeLeft() - 90_000),
         })
-        if (heard.cost) ctx.costRefs.push(heard.cost)
+        ctx.costRefs.push(...heard.costs)
         return heard.ok ? heard.words : null
       },
     } : null,
@@ -603,7 +632,7 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
         ...(m.seconds ? { seconds: m.seconds } : {}),
         headline: page.headline,
         credits: clips.map((c) => ({ name: c.account, platform: c.platform, url: c.postUrl })),
-        flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan'), promo: clips.some((c) => c.promo), graphics: clips.some((c) => c.graphics) },
+        flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan'), promo: clips.some((c) => c.promo), graphics: clips.some((c) => c.graphics), off_limits: clips.find((c) => c.offLimits)?.offLimits ?? null },
       }
     }),
     credits,

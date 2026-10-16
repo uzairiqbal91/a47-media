@@ -21,7 +21,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { callOpenRouterWithFinishReason, parseAIResponse, type OpenRouterCompletion } from '@/lib/ai/openrouter'
-import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 
 import { REEL_HEADLINE_MAX_CHARS } from './reel-limits'
@@ -240,6 +240,8 @@ export interface WriteReelCopyParams {
   service: SupabaseClient
   workspaceId: string
   actorUserId: string | null
+  /** ENG-1141 — the run / plan item / task this spend served, written on its ledger rows. */
+  link?: LedgerLink
   brand: ReelBrandVoice
   facts: ReelClipFacts
   /** ENG-1032 — asked before the second attempt: false when the slot has no room for it. */
@@ -319,6 +321,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
       actorUserId: params.actorUserId,
       operation: REEL_COPY_LEDGER_OPERATION,
       completion,
+      ...params.link,
     })
     costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
 
@@ -426,6 +429,7 @@ async function shortenHeadline(
     actorUserId: params.actorUserId,
     operation: REEL_SHORTEN_LEDGER_OPERATION,
     completion,
+    ...params.link,
   })
   costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
   if (completion.finishReason !== 'stop') return null

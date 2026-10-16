@@ -67,14 +67,18 @@ describe('CreatorNewDirectionHome UGC rail', () => {
   })
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-  it('shows the four real UGC clips instead of the image starters', () => {
+  it('shows the three UGC clips Fish picked (ENG-1316) instead of the image starters', () => {
     render(<CreatorNewDirectionHome />)
     const ugc = screen.getByRole('region', { name: 'UGC' })
 
-    expect(within(ugc).getByText('Plated dish')).toBeInTheDocument()
-    expect(within(ugc).getByText('Terrace door')).toBeInTheDocument()
-    expect(within(ugc).getByText('Gallery walk')).toBeInTheDocument()
-    expect(within(ugc).getByText('Café rush')).toBeInTheDocument()
+    expect(within(ugc).getByText('UGC ad')).toBeInTheDocument()
+    expect(within(ugc).getByText('Froggy Prince')).toBeInTheDocument()
+    expect(within(ugc).getByText('Serum review')).toBeInTheDocument()
+    expect(ugc.querySelectorAll('video')).toHaveLength(3)
+    expect(ugc.querySelector('video[src="/home/ugc/froggy-prince.mp4"]')).toBeInTheDocument()
+    for (const title of ['Plated dish', 'Terrace door', 'Gallery walk', 'Café rush']) {
+      expect(within(ugc).queryByText(title)).not.toBeInTheDocument()
+    }
     expect(within(ugc).queryByText('Soft horizon')).not.toBeInTheDocument()
     expect(within(ugc).queryByText('Kickflip')).not.toBeInTheDocument()
     expect(within(ugc).queryByText('Poolside modern')).not.toBeInTheDocument()
@@ -91,7 +95,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(within(starters).queryByText('jennifer_lopez')).not.toBeInTheDocument()
     expect(within(ugc).queryByText('jennifer_lopez')).not.toBeInTheDocument()
     expect(within(seedance).getByText('jennifer_lopez')).toBeInTheDocument()
-    expect(seedance.querySelector('video')).toHaveAttribute('src', showcaseClip.previewSrc)
+    expect(seedance.querySelector('video')).toHaveAttribute('src', `${showcaseClip.previewSrc}#t=0.1`)
     expect(ugc.compareDocumentPosition(seedance) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
@@ -185,7 +189,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(within(starterRegion).queryByText('yernaz')).not.toBeInTheDocument()
 
     // UGC has the UGC clips
-    expect(within(ugcRegion).getByText('Plated dish')).toBeInTheDocument()
+    expect(within(ugcRegion).getByText('Froggy Prince')).toBeInTheDocument()
 
     // "Seedance 2.5" rail has the showcase cards
     expect(within(seedanceRegion).getByText('jighit')).toBeInTheDocument()

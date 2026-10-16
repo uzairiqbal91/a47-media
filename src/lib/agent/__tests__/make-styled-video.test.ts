@@ -225,7 +225,10 @@ describe('linkIsTheSubject (PURE)', () => {
     expect(linkIsTheSubject(`make a carousel about the F1 title race using ${x}`, [x])).toBe(false)
     expect(linkIsTheSubject(`اصنع فيديو عن انتخابات الكويت ${x}`, [x])).toBe(false)
     expect(linkIsTheSubject(`make a carousel about this https://www.thenationalnews.com/a/b with ${x}`, [x])).toBe(false)
-    expect(linkIsTheSubject(`make a reel from this clip ${x}`, [x])).toBe(false)
+    // Editing words name no topic: the post is the story (staging, 15 Oct).
+    expect(linkIsTheSubject(`make a reel from this clip ${x}`, [x])).toBe(true)
+    expect(linkIsTheSubject(`Make a reel from this video, cut to the part that tells the story: ${x}`, [x])).toBe(true)
+    expect(linkIsTheSubject(`make a reel from this clip about the F1 title race ${x}`, [x])).toBe(false)
     // Several links, or an Instagram/TikTok post (its words cannot be read): the old way.
     expect(linkIsTheSubject(`a carousel about these ${x} ${x.replace('2100', '2101')}`, [x, x.replace('2100', '2101')])).toBe(false)
     expect(linkIsTheSubject(`a video about this ${ig}`, [ig])).toBe(false)
@@ -284,9 +287,202 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
     expect(m.charge).not.toHaveBeenCalled()
   })
 
-  it('refused before charging: a reel, or a slide count out of range', async () => {
-    expect(await executeMakeStyledVideo({ slides_from_video: 7, post_url: x }, SCOPE, chat(x), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })).toMatchObject({ success: false, error: expect.stringMatching(/format "carousel"/) })
+  it('refused before charging: a slide count out of range', async () => {
     expect(await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 9, post_url: x }, SCOPE, chat(x), 'key-3', 'conv-1', 'task-1', { dispatch: dispatch() })).toMatchObject({ success: false, error: expect.stringMatching(/2 to 8 slides/) })
     expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1326 — a carousel of a video to FIND (no link): the slides wait for the search; never a story to research', async () => {
+    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
+    try {
+      const out = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, find_video: 'Garry Tan talk at Y Combinator, about 2 hours' }, SCOPE, chat("find Garry Tan's 2-hour YC talk and make a carousel of it"), 'key-find-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: true })
+      const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
+      expect(styled).toMatchObject({ format: 'carousel', stories: [], pastedUrls: [], moments: { url: '', slides: 7, find: 'Garry Tan talk at Y Combinator, about 2 hours' }, hold: { videoPages: 7 } })
+      expect(styled.findVideo).toBeUndefined()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    // Long videos off: a long talk is asked for as a shorter cut's link, before any charge.
+    m.charge.mockClear()
+    const off = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 7, find_video: 'Garry Tan talk at Y Combinator, about 2 hours' }, SCOPE, chat("find Garry Tan's 2-hour YC talk and make a carousel of it"), 'key-find-slides-off', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(off).toMatchObject({ success: false, error: expect.stringMatching(/long talk/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('Andre, 15 Oct — a video to FIND (no link): searched for, never researched as news', async () => {
+    const found = await executeMakeStyledVideo({ find_video: 'Garry Tan explaining how to beat Google like Amazon' }, SCOPE, chat('find that Garry Tan clip about beating Google like Amazon and make a reel'), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(found).toMatchObject({ success: true })
+    const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
+    expect(styled).toMatchObject({ format: 'reel', stories: [], pastedUrls: [], findVideo: 'Garry Tan explaining how to beat Google like Amazon', hold: { videoPages: 1 } })
+    expect(styled.brief).toBeUndefined()
+    expect((m.inserted.at(-1) as { chat_request?: { story?: string } }).chat_request?.story).toBe('Garry Tan explaining how to beat Google like Amazon')
+    // A pasted link wins: the link is the video, nothing is searched for.
+    vi.clearAllMocks()
+    m.inserted = []
+    await executeMakeStyledVideo({ find_video: 'Garry Tan talk', post_url: x }, SCOPE, chat(`make a reel from ${x}`), 'key-find-2', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled.findVideo).toBeUndefined()
+  })
+
+  it('Andre, 15 Oct — a LONG talk to find: ask for a shorter cut\'s link, never searched or charged (long videos are off)', async () => {
+    const ask = 'And find that almost 2-hour-long video of garry tan at Y Combinator and make a highlight reel.'
+    const long = await executeMakeStyledVideo({ find_video: 'Garry Tan at Y Combinator, almost 2-hour-long talk' }, SCOPE, chat(ask), 'key-long', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(long).toMatchObject({ success: false, error: expect.stringMatching(/long talk.*paste a link to a shorter cut of it \(a clip on X, TikTok or Instagram, or a YouTube Short\)/) })
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+  })
+
+  it('staging, 15 Oct — a pasted YouTube link: said plainly before any charge, never taken as a style', async () => {
+    const yt = 'https://youtu.be/eRrc1pUY5oU'
+    for (const args of [{ reference_url: yt }, { post_url: yt }, { story: 'Garry Tan highlights' }]) {
+      const out = await executeMakeStyledVideo(args, SCOPE, chat(`Make a highlight reel from this Garry Tan video: ${yt}`), `key-yt-${Object.keys(args)[0]}`, 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: false, error: expect.stringMatching(/YouTube video link cannot be used as footage yet.*only YouTube Shorts links can.*never treat the link as a style/) })
+    }
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+    // An X link beside it is footage as before.
+    const both = await executeMakeStyledVideo({ post_url: x }, SCOPE, chat(`make a reel from ${x} (also on ${yt})`), 'key-yt-both', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(both).toMatchObject({ success: true })
+  })
+
+  it('Andre, 15 Oct — a pasted YouTube SHORT is footage, like an X, Instagram or TikTok link', async () => {
+    const short = 'https://www.youtube.com/shorts/yD4hVSRanuY'
+    const out = await executeMakeStyledVideo({ post_url: short }, SCOPE, chat(`make a reel from this short ${short}`), 'key-short', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+    expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [short] })
+    for (const [i, link] of ['https://www.instagram.com/reel/DeeYd64MWi2/', 'https://x.com/a16z/status/2108287764303372392', 'https://www.tiktok.com/@user/video/7300000000000000000'].entries()) {
+      const pasted = await executeMakeStyledVideo({ post_url: link }, SCOPE, chat(`make a reel from ${link}`), `key-pasted-${i}`, 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(pasted).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [link] })
+    }
+  })
+
+  it('Andre, 15 Oct — with long videos on, a pasted YouTube video is footage (its moment is cut); ENG-1326: its slides come from its transcript', async () => {
+    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
+    try {
+      const yt = 'https://youtu.be/eRrc1pUY5oU'
+      const out = await executeMakeStyledVideo({ post_url: yt }, SCOPE, chat(`Make a highlight reel from this Garry Tan video: ${yt}`), 'key-yt-on', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: true })
+      // Its own source: the words name the moment to cut, never a story to research (staging, 15 Oct).
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], findVideo: expect.any(String) })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled.storyLink).toBeUndefined()
+      const asked = await executeMakeStyledVideo({ post_url: yt, story: "Garry Tan's best advice for founders" }, SCOPE, chat(`Make a highlight reel of Garry Tan's best advice for founders from this video: ${yt}`), 'key-yt-on-2', 'conv-2', 'task-2', { dispatch: dispatch() })
+      expect(asked).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], findVideo: "Garry Tan's best advice for founders" })
+      const slides = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt }, SCOPE, chat(`make a 6 slide carousel from ${yt}`), 'key-yt-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(slides).toMatchObject({ success: true })
+      expect((m.inserted.at(-1) as { styled: Record<string, unknown> }).styled).toMatchObject({ pastedUrls: [yt], stories: [], moments: { url: yt, slides: 6, focus: 'make a 6 slide carousel from' } })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('ENG-1326 — with long videos off, slides from a YouTube video are refused plainly, before any charge', async () => {
+    const yt = 'https://youtu.be/eRrc1pUY5oU'
+    const out = await executeMakeStyledVideo({ format: 'carousel', slides_from_video: 6, post_url: yt }, SCOPE, chat(`make a 6 slide carousel from ${yt}`), 'key-yt-off-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, error: expect.stringMatching(/Nothing was started or charged/) })
+  })
+
+  it('ENG-1333 — "a reel about X" is a news story; only an ask to find a particular video searches for one', async () => {
+    const { asksToFindVideo } = await import('@/lib/agent/make-styled-video')
+    expect(asksToFindVideo('create a video reel about opus 5.5')).toBe(false)
+    expect(asksToFindVideo('make a reel about the Dubai Metro blue line')).toBe(false)
+    expect(asksToFindVideo('find that 2-hour Garry Tan talk at Y Combinator and make a highlight reel')).toBe(true)
+    expect(asksToFindVideo("make a carousel of Karpathy's YC keynote")).toBe(true)
+    expect(asksToFindVideo('a reel from the interview Anwar gave Al Jazeera')).toBe(true)
+    // The model's find_video for a topic ask is researched as the story.
+    const out = await executeMakeStyledVideo({ find_video: 'Opus 5.5 launch video' }, SCOPE, chat('create a video reel about opus 5.5'), 'key-opus', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+    const styled = (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
+    expect(styled.findVideo).toBeUndefined()
+    expect(styled.stories).toEqual(['Opus 5.5 launch video'])
+  })
+
+  it('ENG-1330 — two YouTube videos are never the same post; one video\'s link forms are', async () => {
+    const { postKey } = await import('@/lib/agent/make-reel-tool')
+    expect(postKey('https://www.youtube.com/watch?v=z6gH_v0buUc')).not.toBe(postKey('https://www.youtube.com/watch?v=LCEmiRjPEtQ'))
+    expect(postKey('https://youtu.be/LCEmiRjPEtQ')).toBe(postKey('https://www.youtube.com/watch?v=LCEmiRjPEtQ&t=30'))
+    expect(postKey('https://x.com/a/status/1')).toBe('x.com/a/status/1')
+  })
+
+  it('youtubeLinkIn (PURE)', async () => {
+    const { youtubeLinkIn } = await import('@/lib/agent/make-styled-video')
+    expect(youtubeLinkIn('see https://youtu.be/eRrc1pUY5oU')).toBe(true)
+    expect(youtubeLinkIn('https://www.youtube.com/watch?v=abc')).toBe(true)
+    // A Short is footage (Andre, 15 Oct): not the link refused.
+    expect(youtubeLinkIn('https://youtube.com/shorts/abc')).toBe(false)
+    expect(youtubeLinkIn('https://x.com/a/status/1 and youtube is great')).toBe(false)
+  })
+
+  it('isLongTalk: hours, minutes over three, "the full talk" (PURE)', async () => {
+    const { isLongTalk } = await import('@/lib/agent/make-styled-video')
+    expect(isLongTalk('that almost 2-hour-long video of garry tan')).toBe(true)
+    expect(isLongTalk('the one-hour keynote')).toBe(true)
+    expect(isLongTalk('a 45 minute interview')).toBe(true)
+    expect(isLongTalk('the full podcast episode')).toBe(true)
+    expect(isLongTalk('his 2 min clip about Amazon')).toBe(false)
+    expect(isLongTalk('Garry Tan clip about beating Google')).toBe(false)
+  })
+
+  it('a slide count sent with a REEL is ignored, never refused (staging, 15 Oct: carried over, refused 15 times)', async () => {
+    const reel = await executeMakeStyledVideo({ format: 'reel', slides_from_video: 7, post_url: x }, SCOPE, chat(`make a reel from ${x}`), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(reel).toMatchObject({ success: true })
+    const row = m.inserted.at(-1) as { styled?: { format?: string; moments?: unknown } }
+    expect(row.styled?.format).toBe('reel')
+    expect(row.styled?.moments).toBeUndefined()
+  })
+
+  // ENG-1336 (production, 16 Oct, task e65cb226): "make a video reel about <story>" came with a slide
+  // count and no format. It was refused 14 times in a row and the turn ended with no reply.
+  it.each([
+    ['no format', {}],
+    ['format reel', { format: 'reel' }],
+  ])('a plain "video reel about <story>" with a stray slide count starts a reel on the first call (%s)', async (_label, extra) => {
+    const ask = 'make a video reel about the latest Formula 1 race result this month'
+    const out = await executeMakeStyledVideo({ story: 'Verstappen wins the United States Grand Prix', slides_from_video: 2, subtitles: true, ...extra }, SCOPE, chat(ask), `key-f1-${_label}`, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel' } })
+    const row = m.inserted.at(-1) as { styled?: { format?: string; stories?: string[]; moments?: unknown } }
+    expect(row.styled).toMatchObject({ format: 'reel', stories: ['Verstappen wins the United States Grand Prix'] })
+    expect(row.styled?.moments).toBeUndefined()
+  })
+
+  it('a slide count with no format and no video to cut from is a stray count, not a carousel', async () => {
+    const out = await executeMakeStyledVideo({ story: 'Apple ships the M6 MacBook', slides_from_video: 3 }, SCOPE, chat('make a video about the new M6 MacBook'), 'key-stray', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel' } })
+  })
+
+  it('an Instagram reel link with a slide count and no format is the one-video carousel (review of #1778)', async () => {
+    const ig = 'https://www.instagram.com/reel/DVBOpRPgc9Q/'
+    const out = await executeMakeStyledVideo({ slides_from_video: 5, post_url: ig }, SCOPE, chat(`5 slides from ${ig}`), 'key-ig-slides', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'carousel' } })
+    expect(m.inserted.at(-1)).toMatchObject({ styled: { format: 'carousel', moments: { slides: 5 } } })
+  })
+
+  it('"now make 6 slides of it" with no link stays a carousel and asks for the video, never charging a reel (review of #1778)', async () => {
+    const out = await executeMakeStyledVideo({ slides_from_video: 6, story: 'Karpathy on agents' }, SCOPE, chat('now make 6 slides of it'), 'key-follow-up', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, error: expect.stringMatching(/say which video to cut the slides from/) })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('a slide count with no format still makes the one-video carousel when the operator gives the video', async () => {
+    const out = await executeMakeStyledVideo({ slides_from_video: 5, post_url: x }, SCOPE, chat(`5 slides from ${x}`), 'key-implicit', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'carousel' } })
+    expect(m.inserted.at(-1)).toMatchObject({ styled: { format: 'carousel', moments: { url: x, slides: 5 } } })
+  })
+})
+
+describe('asksForReel (PURE)', () => {
+  it('reads a reel ask, never a carousel or slides one, and never a link', async () => {
+    const { asksForReel } = await import('@/lib/agent/make-styled-video')
+    expect(asksForReel('make a video reel about the latest Formula 1 race result this month')).toBe(true)
+    expect(asksForReel('Make a reel from this clip: https://x.com/a/status/1')).toBe(true)
+    expect(asksForReel('turn this into reels')).toBe(true)
+    expect(asksForReel('make a 6 slide carousel from this video')).toBe(false)
+    expect(asksForReel('a reel or a carousel, whichever fits')).toBe(false)
+    expect(asksForReel('make a video about the M6 MacBook')).toBe(false)
+    // Review of #1778: an Instagram link's /reel/ is the source, and "reel" can name the source video.
+    expect(asksForReel('5 slides from https://www.instagram.com/reel/DVBOpRPgc9Q/')).toBe(false)
+    expect(asksForReel('make 6 slides from that reel')).toBe(false)
+    expect(asksForReel('not a reel, cut 5 slides from it')).toBe(false)
   })
 })

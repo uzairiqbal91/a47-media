@@ -13,6 +13,7 @@ import {
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
 import { approveCarouselWithVideo, carouselApprovedWithVideo, type CarouselWithVideo } from '@/lib/clip-reel/video-carousel-approval'
+import { recordVersionRejection } from '@/lib/content/content-log'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -216,6 +217,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   // made now (once, within the day's video cap). Best-effort after the response, like the learning.
   if (action === 'approve') startAcceptedSlideshowAfterResponse(serviceClient, id)
   if (withVideo.kind === 'with_carousel') startAcceptedSlideshowAfterResponse(serviceClient, withVideo.carouselId)
+
+  if (action === 'reject') {
+    await recordVersionRejection(serviceClient, id, String(rejection_reason))
+  }
 
   if (contentOutput.client_workspace_id && action === 'reject') {
     const workspaceId = contentOutput.client_workspace_id as string

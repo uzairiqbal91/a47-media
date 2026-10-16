@@ -1,7 +1,14 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { cookies } from 'next/headers'
+import { cache } from 'react'
 
 export { createServiceClient } from './service'
+
+/** Share the verified identity within a Server Component request, never across requests. */
+export const getRequestUser = cache(async () => {
+  const supabase = await createClient()
+  return supabase.auth.getUser()
+})
 
 export async function createClient() {
   const cookieStore = await cookies()

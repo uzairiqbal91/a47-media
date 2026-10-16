@@ -88,7 +88,8 @@ describe('compact saved cards', () => {
 
   it('keeps completed saved cards square and generating/failed states actionable', () => {
     const onRetry = vi.fn()
-    render(<><CreationCard id="image:ready" state="selected" title="Ready" meta="Image" src="/ready.jpg" onOpen={vi.fn()} onRecreate={vi.fn()} />
+    const onDownload = vi.fn()
+    render(<><CreationCard id="image:ready" state="selected" title="Ready" meta="Image" src="/ready.jpg" onOpen={vi.fn()} download={{ onDownload }} />
       <CreationCard id="image:pending" state="generating" title="Pending" meta="Generating" progress={0.4} />
       <CreationCard id="image:failed" state="failed" title="Failed" meta="Refunded" onRetry={onRetry} /></>)
     const card = screen.getByRole('button', { name: 'Preview Ready' }).closest('article')!
@@ -97,5 +98,8 @@ describe('compact saved cards', () => {
     expect(screen.getByRole('progressbar', { name: 'Generating Pending' })).toHaveAttribute('aria-valuenow', '40')
     screen.getByRole('button', { name: 'Try again: Failed' }).click()
     expect(onRetry).toHaveBeenCalledOnce()
+    screen.getByRole('button', { name: 'Download Ready' }).click()
+    expect(onDownload).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: /Recreate/ })).not.toBeInTheDocument()
   })
 })

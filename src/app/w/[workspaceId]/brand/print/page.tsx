@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
+import { brandStylesSummary, loadBrandSoundSummary, loadVideoStyleNames } from '@/lib/clients/brand-setup-summary'
 import { PrintableBrandBook } from '@/components/workspace/brand/PrintableBrandBook'
 
 /**
@@ -52,15 +53,24 @@ export default async function BrandBookPrintPage({ params, searchParams }: Props
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) notFound()
 
-  const data = await loadBrandBook(actor.client, {
-    workspaceId,
-    workspaceName: actor.workspace.name,
-    live: isWorkspaceUnlocked(actor.workspace.onboarding_status),
-  })
+  // ENG-1332 — the Identity and Styles chapters name the narrator and the styles in use.
+  const [data, sound, videoStyles] = await Promise.all([
+    loadBrandBook(actor.client, {
+      workspaceId,
+      workspaceName: actor.workspace.name,
+      live: isWorkspaceUnlocked(actor.workspace.onboarding_status),
+    }),
+    loadBrandSoundSummary(actor.client, workspaceId),
+    loadVideoStyleNames(actor.client, workspaceId),
+  ])
 
   return (
     <PrintableBrandBook
       data={data}
+      narrator={!sound ? undefined : sound.clonedVoice
+        ? sound.clonedVoice.status === 'ready' ? sound.clonedVoice.name : `${sound.clonedVoice.name} (not ready yet, so the default narrator reads until it is)`
+        : sound.narrationVoice?.name ?? null}
+      styles={brandStylesSummary(videoStyles, data.visualIdentity)}
       autoPrint={print === '1'}
       generatedAt={new Date().toISOString()}
     />

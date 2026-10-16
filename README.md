@@ -4,7 +4,7 @@
 
 The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, and Audio Studio**.
 
-> **Product retirement — August 20, 2026:** Story Studio, Reels (including Paper Explainer), and AI Avatars are retired and unsupported. Their routes, jobs, tables, provider integrations, and documentation remain temporarily as legacy implementation detail pending code and data removal. Do not onboard users, route new product work to them, fix or extend them as features, or describe them as part of the current product. Only incident containment, data preservation, security work, and removal work are in scope.
+> **Product retirement — August 20, 2026:** Story Studio, Reels (including Paper Explainer), and AI Avatars are retired and unsupported. Their dashboard routes redirect to `/dashboard`, and their product components and dedicated APIs have been removed. Historical media/data contracts and shared helpers used by active agent video remain. Do not onboard users, route new product work to them, fix or extend them as features, or describe them as part of the current product. Only incident containment, data preservation, security work, and removal work are in scope.
 
 **Stack**: Next.js 16 (App Router) + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
@@ -19,7 +19,7 @@ npm install
 
 # Set up .env.local (see Environment Variables below)
 
-npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap
+npm run dev      # Dev server on :3000 — Turbopack + 8GB heap, with the local Workflow UI
 npm run build    # next build
 ```
 
@@ -51,7 +51,7 @@ A47 is **two products sharing one editorial design language**:
 
 Workspace access follows **one predicate** — `created_by = actor OR is_staff(actor)` — for both reads and writes (see [critical invariants](docs/engineering/critical-invariants.md)).
 
-> **Retired and unsupported, with legacy code still present:** `/dashboard/ai-avatars`, `/dashboard/story-studio`, and `/dashboard/reels`. They are not supported product surfaces even if a route remains reachable. Existing redirect stubs remain: `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), Brand RAG (`src/lib/rag`, `/api/rag/*`), and the template handbook / video-templates surface (`/dashboard/handbook`, `/dashboard/templates`, `/dashboard/video-templates`, `/api/video-voices`, `scripts/fetch-manifest.ts`). **The standalone podcast surface is NOT removed**: the ENG-243 retirement (#524) was reverted by team direction — `/dashboard/podcasts` and `/api/podcasts/*` are live, and the podcast generate route reads the lens through the shared lens assembly (R27 · #533). The pipeline's **audio formats** — Audio Short, Audio Essay and Podcast (2-person) — are live content-pipeline formats separate from that page.
+> **Retired redirect stubs:** `/dashboard/ai-avatars`, `/dashboard/story-studio`, and `/dashboard/reels` redirect to `/dashboard`. Historical media remains readable through the library; shared helpers are retained where live video features import them. Existing redirect stubs remain: `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), Brand RAG (`src/lib/rag`, `/api/rag/*`), and the template handbook / video-templates surface (`/dashboard/handbook`, `/dashboard/templates`, `/dashboard/video-templates`, `/api/video-voices`, `scripts/fetch-manifest.ts`). **The standalone podcast surface is NOT removed**: the ENG-243 retirement (#524) was reverted by team direction — `/dashboard/podcasts` and `/api/podcasts/*` are live, and the podcast generate route reads the lens through the shared lens assembly (R27 · #533). The pipeline's **audio formats** — Audio Short, Audio Essay and Podcast (2-person) — are live content-pipeline formats separate from that page.
 
 ---
 
@@ -65,7 +65,7 @@ src/
 │   ├── dashboard/          # Creator studio tools + staff client-detail routes
 │   │   ├── ai-videos/ ai-images/ ai-audio/   # supported studio tools
 │   │   ├── ai-voice/                       # redirects to Audio Studio Voiceover
-│   │   ├── ai-avatars/ story-studio/ reels/  # retired legacy surfaces pending removal
+│   │   ├── ai-avatars/ story-studio/ reels/  # retired redirects to /dashboard
 │   │   ├── clients/[workspaceId]/   # staff: master/sample/qa lens, approvals, compliance
 │   │   ├── help/ settings/ notifications/ articles/
 │   │   └── (redirect stubs: create, brand-rag, history, automations)
@@ -80,7 +80,6 @@ src/
 │   ├── workspace/          # WorkspaceTabs, persistent ChatPanel, content feed
 │   ├── automations/        # workspace-scoped automation cards + create dialog
 │   ├── ai-videos/ ai-images/ ai-voice/ audio-studio/
-│   ├── ai-avatars/ story-studio/ reels/ # retired legacy components
 │   ├── marketing/editorial/  # editorial component library (marketing surface)
 │   ├── articles/ help/ handbook/
 │   └── ui/                 # shadcn/ui (new-york) primitives
@@ -89,7 +88,7 @@ src/
 │   ├── agent/              # agentic tool executors, tool-policy, agent video pipeline
 │   ├── automation/         # agent-driven automation engine (orchestrator, scheduler, selectors, notify)
 │   ├── lens/               # lens data model (parser, QA templates, types)
-│   ├── story-studio/ reel/ # retired legacy domain logic pending removal
+│   ├── story-studio/ clip-reel/ # shared media helpers used by active video/content paths
 │   ├── credits/            # deduct/refund RPCs + constants
 │   ├── workspace/          # resolveWorkspaceActor (the single access predicate)
 │   ├── net/                # safe-fetch SSRF guard
@@ -125,7 +124,6 @@ README.md     # this file
 | `automations` | Automation CRUD, run, toggle, run history |
 | `ai-videos` / `ai-images` / `ai-voice` | Supported studio generation CRUD, uploads, enhance/refine |
 | `audio-scenes` | Flagged Sound Scene generation, owned references, private assets, status, and deletion |
-| `ai-avatars` / `story-studio` / `reels` | **Retired legacy APIs** pending safe removal; unsupported except for incident containment, data preservation, security, and removal work |
 | `clients` | Client-workspace mgmt — brand research, editorial guidelines, master/sample/QA lens versioning, compliance config |
 | `compliance` | Compliance queue + per-piece submit/approve/reject/retract |
 | `content-feed` / `feed` | Workspace content feed — detail, publish, review, regenerate |
@@ -159,7 +157,7 @@ README.md     # this file
 - **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2.5 Flare and Sunburst via OpenRouter, Nano Banana) with reference uploads and aspect-ratio config.
 - **Audio Studio** — Voiceover retains character billing at `/dashboard/ai-audio?mode=voiceover`; `/dashboard/ai-voice` redirects there. Sound Scene is the default for enabled users and bills requested duration through its own generation records and durable workflow. Music is an allowlisted mode for standalone songs or instrumental background tracks. It bills one credit for a 30-second clip or two for a longer track and provides MP3 downloads. Image and timing capabilities are independently feature-gated; timing uses 100-millisecond start/end dialogue windows.
 
-**Retired legacy media:** AI Avatars, Story Studio, and Reels/Paper Explainer are unsupported and excluded from the product. Their code and data structures remain only until safe removal.
+**Retired legacy media:** AI Avatars, Story Studio, and Reels/Paper Explainer are unsupported and excluded from the product. Their historical data and media-library contracts remain; legacy-named helpers with live agent-video consumers are shared runtime code.
 
 **Platform**:
 - **Credit system** — atomic upfront deduction (Postgres RPC), idempotent refunds, cap-and-reconcile billing, Realtime balance sync.
@@ -252,15 +250,21 @@ See [critical invariants](docs/engineering/critical-invariants.md) for provider 
 ## 💻 Development
 
 ```bash
-npm run dev              # localhost:3000 (--webpack + 8GB heap)
-npm run build            # next build
+npm run dev              # localhost:3000 (Turbopack + 8GB heap) + local Workflow UI
+npm run dev:webpack      # Same setup with Webpack for bundler troubleshooting
+npm run build            # next build + OCR/FFmpeg packaging and trace guard
 npm test                 # Vitest (watch)
 npm run test:run         # Vitest (single pass) — run one file: npx vitest run path/to/file.test.ts
 npm run test:integration # Vitest against a real Postgres (schema baseline)
 npm run lint:rpc-guard   # custom guard: RPC try/catch usage
+npm run lint:bloat       # tracked Git files: generated output and media size
 ```
 
-There is **no `npm run lint`** — ESLint runs through the build; the only bespoke check is `lint:rpc-guard`. Tests: **~518 Vitest files** across `__tests__/` and colocated in `src/`. CI gates: `vitest`, `vitest (real Postgres)`, `migrations-fresh-replay`, `rpc-trycatch-guard`, and the Vercel `next build`.
+Development uses Turbopack on the pinned Next.js version. For app-only development use `npm run dev:app`; `npm run dev:app:webpack` keeps the Webpack fallback available. If you need to reset the compiler cache, stop the server and remove only `.next/dev/cache`. Local Workflow records live in `.next/workflow-data` and should be retained.
+
+There is **no `npm run lint`**. Static checks are `lint:rpc-guard`, `lint:bloat`, and `docs:check`; production builds also run `lint:server-traces` to keep repo docs/mockups out of server packages and preserve OCR/FFmpeg runtime files. Tests live in `__tests__/`, `scripts/`, and `src/`. CI gates include unit tests, real Postgres tests, migrations replay, static guards, and the Vercel build.
+
+The bloat guard reads tracked Git blobs, so local caches do not fail it. Generated output must stay untracked. Media over 5 MiB needs an owner, reason, and maximum byte count in `scripts/lint/repo-bloat-exceptions.json`; remove an exception when its asset is deleted or falls below the limit. Static guards run on every PR so output accidentally committed outside normal source folders is still checked.
 
 > The **Trigger.dev deployment** GitHub check is environmental (this repo has no Trigger.dev config) — non-blocking, ignore it for merge-safety.
 

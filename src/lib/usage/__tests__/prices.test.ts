@@ -17,6 +17,8 @@ import {
   seedanceTokenCents,
   seedreamLayerCents,
   soundSceneCents,
+  topazCostUsd,
+  topazUpscaleCents,
   usageCents,
   videoUsageCents,
   voiceoverCents,
@@ -150,5 +152,19 @@ describe('images and audio', () => {
     expect(voiceoverCents(1000)).toBe(5)
     expect(voiceoverCents(10)).toBe(1)
     expect(voiceoverCents(0)).toBe(1)
+  })
+})
+
+describe('Topaz upscale (ENG-1250) — credits × $0.10 × 1.08 tax × 2.25', () => {
+  it('prices the quotes measured on 13 Oct', () => {
+    expect(topazUpscaleCents(3)).toBe(73) // 10s 720p → 1080p
+    expect(topazUpscaleCents(9)).toBe(219) // 10s 720p → 4K
+    expect(topazUpscaleCents(52)).toBe(1264) // 60s 720p → 4K
+  })
+
+  it('records the vendor cost with tax, and nothing for no credits', () => {
+    expect(topazCostUsd(10)).toBeCloseTo(1.08)
+    expect(topazCostUsd(0)).toBe(0)
+    expect(topazUpscaleCents(0)).toBe(0)
   })
 })

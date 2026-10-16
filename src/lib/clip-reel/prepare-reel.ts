@@ -36,7 +36,7 @@ import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-p
 import type { KeepClearBand, ReelTemplateId } from './brand-reel-layout'
 import { ComposeError, FFMPEG_TIMEOUT_MS, extractClipFrame, probeMedia } from './compose-seventy-thirty'
 import { getCandidate, updateCandidate } from './candidate-store'
-import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
+import { cropClip, planPatches, shiftBands, withoutPatched, type CleanPlan, type ClutterPatch } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding } from './reel-brand'
 import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
@@ -47,8 +47,9 @@ import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
-import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { cleanByStored, storedBreaksOf } from './clip-edges'
+import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
@@ -95,6 +96,10 @@ export const PREPARE_BUDGET_MS = 280_000
 const DOWNLOAD_RETRY_NEEDS_MS = 200_000
 /** What has to fit AFTER the watch: one copy attempt (60 s), the compose (~60 s), cover + store (~30 s). */
 const AFTER_WATCH_MS = 150_000
+/** ENG-1317 — the most the clean-edges step after a watch may take (a transcript and a scene look). */
+const CLEAN_EDGES_MAX_MS = 45_000
+/** What the clean-edges step leaves for the late keep of a too-large file (review of #1704). */
+const LATE_KEEP_RESERVE_MS = 60_000
 /** A watch retry starts only with at least this long for itself on top of what follows it. */
 const WATCH_RETRY_MIN_MS = 60_000
 /** A copy retry starts only with room for itself (60 s) and the compose, cover and store after it. */
@@ -390,8 +395,10 @@ export async function prepareReel(
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
-    // ENG-1141 — the reel's paid reads are charged to its plan item.
-    const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, planItemId: reel.plan_item_id }
+    // ENG-1141 — the reel's paid reads and its watch and words are charged to its plan item (a chat
+    // reel: the agent task that asked).
+    const link = reelLedgerLink(reel)
+    const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, ...link }
 
     // ── The source, the window and the words ──
     let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelSourcePlatform; postUrl: string }
@@ -460,7 +467,7 @@ export async function prepareReel(
       // cropped as its own clean-copy check said) into one file, drawn on below like one clip.
       // Clips that cannot be read back are left out; with none left it is a one-clip reel.
       // A lead with clutter to crop keeps room for that crop if the join falls back to it.
-      const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
+      const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop || prewatched.patches.length ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
       if ((reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
         montage = await buildMontage(service, reel, prewatched, context, workDir, timeLeft, afterJoin, async (seconds) => {
           costRefs.push(await recordComposeCost(service, {
@@ -478,10 +485,13 @@ export async function prepareReel(
         coverTimeline = { start: montage.clips[0].start, end: montage.clips[0].end, crop: prewatched.crop }
         source = { ...source, path: montage.path, bytes: montage.bytes }
         window = { startSeconds: 0, endSeconds: montage.seconds, reason: `Cut from ${montage.clips.length} clips of the same story.`, trimChecked: true, adjustments: [] }
-        if (analysis) analysis = { ...analysis, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners, sentence_end_seconds: [] }
+        // The lead's breaks are in its own time, not the joined file's (ENG-1317).
+        if (analysis) analysis = { ...analysis, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners, sentence_end_seconds: [], breaks: undefined }
         keepOwnSource = true
-      } else if (prewatched.crop) {
-        const crop = prewatched.crop
+      } else if (prewatched.crop || prewatched.patches.length) {
+        // ENG-1322 — a plan with only blurred pieces crops nothing.
+        const crop = prewatched.crop ?? { top: 0, bottom: 0 }
+        const patches = prewatched.patches
         const spanStart = Math.max(0, window.startSeconds - CROP_PAD_SECONDS)
         const spanSeconds = window.endSeconds + CROP_PAD_SECONDS - spanStart
         const cropped = join(workDir, 'cropped.mp4')
@@ -490,7 +500,7 @@ export async function prepareReel(
           // The wait leaves room for the crop itself, the copy writing and the render after it.
           await withRenderSlot(timeLeft() - RENDER_NEEDS_MS - CROP_AND_COPY_NEEDS_MS, () => {
             startedAt = Date.now()
-            return cropClip(source.path, cropped, crop, Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS)), { startSeconds: spanStart, durationSeconds: spanSeconds })
+            return cropClip(source.path, cropped, crop, Math.min(60_000, Math.max(10_000, timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS)), { startSeconds: spanStart, durationSeconds: spanSeconds }, patches)
           })
         } finally {
           costRefs.push(await recordComposeCost(service, {
@@ -512,10 +522,12 @@ export async function prepareReel(
             ...analysis,
             keepClear: shiftBands(analysis.keepClear, crop),
             sentence_end_seconds: (analysis.sentence_end_seconds ?? []).map((t) => t - spanStart).filter((t) => t > 0),
+            // ENG-1317 — the breaks stay in the source's time: dropped on the cropped file's timeline.
+            breaks: undefined,
             // ENG-1294 — the clip's own subtitles move into the cropped file's time with the window.
             ...(analysis.subtitles ? { subtitles: analysis.subtitles.map((band) => ({ ...band, from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
           }
-          captionsLeft = shiftBands(analysis.clutter ?? [], crop).map((item) => ({
+          captionsLeft = shiftBands(withoutPatched(analysis.clutter ?? [], patches), crop).map((item) => ({
             ...item,
             from_seconds: item.from_seconds == null ? null : item.from_seconds - spanStart,
             to_seconds: item.to_seconds == null ? null : item.to_seconds - spanStart,
@@ -634,6 +646,7 @@ export async function prepareReel(
           service,
           workspaceId: reel.client_workspace_id,
           actorUserId: context.ownerUserId,
+          link,
           videoPath: source.path,
           durationSeconds: probed.durationSeconds,
           bytes: source.bytes,
@@ -643,6 +656,8 @@ export async function prepareReel(
           seedTranscript: source.seedTranscript,
           mayRetry: () => timeLeft() > AFTER_WATCH_MS + WATCH_RETRY_MIN_MS,
           attemptTimeoutMs: () => Math.min(120_000, timeLeft() - AFTER_WATCH_MS),
+          // A file too large to keep whole is kept after the watch: its copy's time comes first.
+          cleanEdgesBudgetMs: () => Math.min(CLEAN_EDGES_MAX_MS, timeLeft() - AFTER_WATCH_MS - (keepAfterWatch ? LATE_KEEP_RESERVE_MS : 0)),
         })
         costRefs.push(...watched.costRefs)
         await saveCosts()
@@ -678,6 +693,7 @@ export async function prepareReel(
         service,
         workspaceId: reel.client_workspace_id,
         actorUserId: context.ownerUserId,
+        link,
         brand: {
           brandName: context.brandName,
           voiceBrief: identity?.lensVoiceBrief ?? null,
@@ -710,24 +726,18 @@ export async function prepareReel(
       return finish('failed', 'That trim cuts out a whole clip whose creator is credited. Trim less, or use a different video. The previous video is kept.')
     }
 
-    // ENG-1175 — a learned style's own length limit: the window is shortened (never stretched), and
-    // the stored trim says so.
-    // A reviewer's own trim is never cut (they chose it).
-    // ENG-1288 — a video style's length never drops a montage clip: a montage is made whole.
-    // A swapped-in clip is one clip, whatever the row still says about the montage it replaces.
+    // ENG-1317 (Andre, 14 Oct) — a style's length never cuts a reel: its length is the story's (the
+    // watched window, 15–60 s, its edges on clean breaks). Only a window past 60 s (an old row) is held
+    // to it, at its last clean break. A reviewer's own trim and a montage are made as they are.
     const montaged = Boolean(montage) || (!swap && (reel.montage_clips ?? []).length > 1)
-    const maxSeconds = context.kit ? (montaged ? undefined : context.kit.kit.pacing.maxSeconds) : context.style.recipe?.pacing.maxSeconds
-    // ENG-1176 — a montage is never cut short by a later style switch: its last clips would go while
-    // their creators stayed credited.
-    if (maxSeconds && edit?.kind === 'style' && (reel.montage_clips ?? []).length > 1 && window.endSeconds - window.startSeconds > maxSeconds + 0.5) {
-      return finish('failed', `This video is cut from several clips and runs longer than that style's ${maxSeconds} seconds. The previous video is kept.`)
-    }
-    if (maxSeconds && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > maxSeconds) {
-      const limit = window.startSeconds + maxSeconds
-      // End on the last complete sentence inside the limit when the watch reported any.
-      const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + 8 && t <= limit)
-      const end = sentenceEnds.length > 0 ? Math.max(...sentenceEnds) : limit
-      window = { ...window, endSeconds: end, adjustments: [...window.adjustments, `cut to the style's ${maxSeconds} s`] }
+    if (!montaged && edit?.kind !== 'trim' && window.endSeconds - window.startSeconds > REEL_MAX_WINDOW_SECONDS) {
+      const limit = window.startSeconds + REEL_MAX_WINDOW_SECONDS
+      const sentenceEnds = (analysis?.sentence_end_seconds ?? []).filter((t) => t > window.startSeconds + REEL_MIN_SECONDS && t <= limit)
+      const breaks = storedBreaksOf(analysis)
+      const end = breaks && window.startSeconds >= breaks.from && limit <= breaks.to
+        ? cleanByStored({ startSeconds: window.startSeconds, endSeconds: limit }, breaks, { duration: probed.durationSeconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: window.startSeconds }).endSeconds
+        : sentenceEnds.length > 0 ? Math.max(...sentenceEnds) : limit
+      window = { ...window, endSeconds: end, adjustments: [...window.adjustments, 'cut to 60 s'] }
     }
 
     // 5 — the branded reel.
@@ -745,7 +755,8 @@ export async function prepareReel(
       const montageEdit = !montage && (reel.montage_clips ?? []).length > 1
       const skip = montage && prewatched
         // Each clip judged over the part the montage used (review, 9 Oct), not its whole watched window.
-        ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
+        // ENG-1322 — a blurred reposter caption no longer counts as the clip's own captions.
+        ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis && { ...clip.analysis, clutter: withoutPatched(clip.analysis.clutter ?? [], clip.patches) }, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
         : montageEdit ? null : subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
       // ENG-1202 — the words kept from an earlier make of this same clip, when they cover the window.
       const keptPath = !edit || edit.kind === 'swap' ? kept?.source_storage_path ?? null : reel.source_storage_path ?? null
@@ -770,11 +781,12 @@ export async function prepareReel(
             planItemId: reel.plan_item_id,
             externalId: `${costKey}:reel-subtitles:${reel.version}:${reel.attempts}`,
             language: analysis?.language ?? null,
+            forSubtitles: true,
             // The render must still fit: whatever the transcription does not use is the render's.
             budgetMs: timeLeft() - RENDER_NEEDS_MS - 5_000,
           })
-          if (heard.cost) {
-            costRefs.push(heard.cost)
+          if (heard.costs.length) {
+            costRefs.push(...heard.costs)
             await saveCosts()
           }
           // Subtitles are an extra: a failed transcription makes the reel without them, never fails it.
@@ -953,6 +965,8 @@ export async function prepareReel(
         const cleaned = await cleanCheckedCover({
           frame,
           watchMask: mask,
+          // ENG-1322 (Andre, 15 Oct) — the poster's own logo stays on the cover.
+          ownCorners: cropAware?.ownLogoCorners ?? [],
           faces: analysis?.keepClear ?? [],
           look: async (png, timeoutMs) => {
             const looked = await lookAtCover(png, { timeoutMs })
@@ -1313,13 +1327,13 @@ async function buildMontage(
     height: probed.height,
     window: { startSeconds: clip.window.startSeconds, endSeconds: probed.end },
     crop: clip.crop,
+    ...(clip.patches.length ? { patches: clip.patches } : {}),
     sentenceEnds: clip.analysis?.sentence_end_seconds ?? [],
     keepClear: clip.analysis?.keepClear ?? [],
     ownLogoCorners: clip.analysis?.ownLogoCorners ?? [],
   }))
-  // At most 60 s, or the style's own shorter limit.
-  const total = context.kit ? MONTAGE_MAX_SECONDS : Math.min(MONTAGE_MAX_SECONDS, context.style.recipe?.pacing.maxSeconds ?? MONTAGE_MAX_SECONDS)
-  const cuts = planMontageCuts(clips, total)
+  // At most 60 s: the style's length never cuts a reel (ENG-1317).
+  const cuts = planMontageCuts(clips, MONTAGE_MAX_SECONDS)
   // Never shorter than a one-clip reel may be (the lead alone would have made one).
   if (cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0) < REEL_MIN_SOURCE_SECONDS + 0.5) return null
   const canvas = montageCanvas(clips)
@@ -1378,6 +1392,7 @@ async function chatPrewatched(service: SupabaseClient, reel: EditorialReelRow, d
   return {
     source: { path: file.path, bytes: file.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url },
     crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
+    patches: planPatches(plan),
     window: {
       startSeconds: Number(reel.window_start),
       endSeconds: Number(reel.window_end),
@@ -1394,6 +1409,8 @@ interface Prewatched {
   source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: ReelSourcePlatform; postUrl: string }
   /** ENG-1173 — clutter bands to crop off before drawing. */
   crop: { top: number; bottom: number } | null
+  /** ENG-1322 — clutter blurred where it sits, before drawing. */
+  patches: ClutterPatch[]
   window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
   analysis: ReelWatchResult['analysis']
   kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
@@ -1418,6 +1435,7 @@ async function loadPrewatched(service: SupabaseClient, candidateId: string, dest
   return {
     source: { path: file.path, bytes: file.bytes, caption: candidate.source_caption ?? candidate.caption, seedTranscript: null, account: creditAccount, platform: creditPlatform, postUrl: creditUrl },
     crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
+    patches: planPatches(plan),
     window: {
       startSeconds: Number(candidate.window_start),
       endSeconds: Number(candidate.window_end),
@@ -1613,7 +1631,7 @@ function headlineNote(leftOut: 'no_clear_spot' | 'no_room' | 'too_long'): string
 
 export async function recordComposeCost(
   service: SupabaseClient,
-  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string | null; runId?: string | null; operation?: string },
+  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string | null; runId?: string | null; taskId?: string | null; operation?: string },
 ): Promise<ReelCostRef> {
   const costUsd = Number((row.seconds * COMPOSE_USD_PER_SECOND).toFixed(6))
   const { error } = await service.from('workspace_cost_ledger').insert({
@@ -1625,6 +1643,7 @@ export async function recordComposeCost(
     external_id: row.externalId,
     plan_item_id: row.planItemId,
     ...(row.runId ? { run_id: row.runId } : {}),
+    ...(row.taskId ? { task_id: row.taskId } : {}),
     basis: 'rate_table',
   })
   const recorded = !error || error.code === '23505'

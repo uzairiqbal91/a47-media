@@ -221,6 +221,30 @@ describe('a clean undo', () => {
   })
 })
 
+describe('undoing a Look change (ENG-1332)', () => {
+  it('puts the look back but never the video settings, which hold the narrator', async () => {
+    const { client, writes } = makeClient({
+      record: {
+        ...RECORD,
+        parts: ['look'],
+        before_state: {
+          look: {
+            id: 'kit-1',
+            visual_identity: { palette: ['#112233'] },
+            watermark: { enabled: false },
+            video_config: { voiceSlug: 'old-voice', voiceSource: 'voice_samples' },
+          },
+        },
+        after_state: { look: { previous_kit_snapshot_taken: true, brand_kit_id: 'kit-1' } },
+      },
+    })
+    await run(client)
+    const kitWrite = writes.find((w) => w.table === 'brand_kits')
+    expect(kitWrite?.payload).toMatchObject({ visual_identity: { palette: ['#112233'] }, watermark: { enabled: false } })
+    expect(kitWrite?.payload).not.toHaveProperty('video_config')
+  })
+})
+
 describe('the edges', () => {
   it('reports an already-undone change as such rather than undoing twice', async () => {
     const { client, writes } = makeClient({

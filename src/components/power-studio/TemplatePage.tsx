@@ -102,6 +102,60 @@ function TemplateTile({ template, current, onOpen, onRecreate, paused }: {
   )
 }
 
+/** Title band shared by every Power Studio template page: breadcrumb, title, Start blank, Use this template. */
+export function TemplateTitleBand({
+  title, line, backdropSrc, atmosphere = 'side', onBack, onUse, onStartBlank, busy = false,
+}: {
+  title: string
+  line: string
+  /** Blurred behind the title. */
+  backdropSrc: string
+  /** `side` glows behind the actions (UGC, Product hero). `full` is a faint wash across the band (Extend). */
+  atmosphere?: 'side' | 'full'
+  onBack: () => void
+  onUse: () => void
+  onStartBlank: () => void
+  busy?: boolean
+}) {
+  return (
+    <header className="relative isolate overflow-hidden rounded-2xl bg-stage-deep">
+      <div
+        aria-hidden="true"
+        className={atmosphere === 'full'
+          ? 'absolute inset-0 -z-10 bg-cover bg-center opacity-[0.22] blur-[32px]'
+          : 'absolute -inset-y-[40%] left-[30%] -right-[10%] -z-10 bg-cover opacity-40 blur-[64px] saturate-[1.15] [background-position:center_30%] [mask-image:linear-gradient(90deg,transparent_0%,#000_45%,#000_80%,transparent_100%)]'}
+        style={{ backgroundImage: `url("${backdropSrc}")` }}
+      />
+      <div className="grid items-end gap-x-4 gap-y-4 px-5 py-6 sm:grid-cols-[40px_minmax(0,1fr)_auto] sm:py-7 sm:pl-6 sm:pr-8">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back to Power Studio"
+          className="a47-press-icon -mt-1.5 grid size-10 place-items-center self-start rounded-control text-stage-foreground hover-fine:bg-stage-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
+        >
+          <ArrowLeft strokeWidth={1.75} className="size-5" aria-hidden="true" />
+        </button>
+        <div className="flex min-w-0 flex-col gap-2.5">
+          <p className="type-label-sm text-stage-accent">
+            <button type="button" onClick={onBack} className="text-stage-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent">Power Studio</button>
+            <span aria-hidden="true"> &nbsp;/&nbsp; </span>Templates
+          </p>
+          <h1 className="type-display-lg text-stage-foreground max-sm:!text-[40px] max-sm:!leading-[44px]">{title}</h1>
+          <p className="type-body-lg text-stage-muted">{line}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          <Button type="button" onClick={onStartBlank} disabled={busy} className={cn(a47Button({ type: 'outline' }), 'h-11 border-transparent')}>
+            Start blank
+          </Button>
+          <Button type="button" onClick={onUse} disabled={busy} className={a47Button({ type: 'primary' })}>
+            Use this template
+          </Button>
+        </div>
+      </div>
+    </header>
+  )
+}
+
 export function TemplatePage({
   templateId, onBack, onUse, onStartBlank, busy = false, error = null,
 }: {
@@ -120,39 +174,15 @@ export function TemplatePage({
 
   return (
     <div className="flex w-full max-w-6xl flex-col">
-      <header className="relative isolate overflow-hidden rounded-2xl bg-stage-deep">
-        <div
-          aria-hidden="true"
-          className="absolute -inset-y-[40%] left-[30%] -right-[10%] -z-10 bg-cover opacity-40 blur-[64px] saturate-[1.15] [background-position:center_30%] [mask-image:linear-gradient(90deg,transparent_0%,#000_45%,#000_80%,transparent_100%)]"
-          style={{ backgroundImage: `url("${page.poster}")` }}
-        />
-        <div className="grid items-end gap-x-4 gap-y-4 px-5 py-6 sm:grid-cols-[40px_minmax(0,1fr)_auto] sm:py-7 sm:pl-6 sm:pr-8">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back to Power Studio"
-            className="a47-press-icon -mt-1.5 grid size-10 place-items-center self-start rounded-control text-stage-foreground hover-fine:bg-stage-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
-          >
-            <ArrowLeft strokeWidth={1.75} className="size-5" aria-hidden="true" />
-          </button>
-          <div className="flex min-w-0 flex-col gap-2.5">
-            <p className="type-label-sm text-stage-muted">
-              <button type="button" onClick={onBack} className="text-stage-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent">Power Studio</button>
-              <span aria-hidden="true"> &nbsp;/&nbsp; </span>Templates
-            </p>
-            <h1 className="type-display-lg text-stage-foreground max-sm:!text-[40px] max-sm:!leading-[44px]">{page.title}</h1>
-            <p className="type-body-lg text-stage-muted">{page.line}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-            <Button type="button" onClick={onStartBlank} disabled={busy} className={cn(a47Button({ type: 'outline' }), 'h-11 border-transparent')}>
-              Start blank
-            </Button>
-            <Button type="button" onClick={() => onUse(page.id)} disabled={busy} className={a47Button({ type: 'primary' })}>
-              Use this template
-            </Button>
-          </div>
-        </div>
-      </header>
+      <TemplateTitleBand
+        title={page.title}
+        line={page.line}
+        backdropSrc={page.poster}
+        onBack={onBack}
+        onUse={() => onUse(page.id)}
+        onStartBlank={onStartBlank}
+        busy={busy}
+      />
       {error && <p role="alert" className="type-body-sm mt-3 text-destructive">{error}</p>}
 
       <h2 className="type-label-md mt-6 font-semibold text-stage-foreground">Templates</h2>

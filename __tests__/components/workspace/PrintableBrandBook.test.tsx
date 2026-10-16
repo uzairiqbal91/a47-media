@@ -71,6 +71,29 @@ beforeEach(() => {
   renderGuidelineMarkdown.mockReturnValue('## Rules\n\nNo side-picking.')
 })
 
+describe('ENG-1332 — Identity names the narrator, Styles names the looks in use', () => {
+  it('prints the narrator and the three styles', () => {
+    render(
+      <PrintableBrandBook
+        data={makeData()}
+        narrator="Amna"
+        styles={{ carousel: 'Aurum Story', reel: 'Evolving AI reel', videoCarousel: 'Cream editorial' }}
+        autoPrint={false}
+        generatedAt="2026-10-16T00:00:00.000Z"
+      />,
+    )
+    expect(document.body.textContent).toContain('Narrator: Amna.')
+    expect(document.body.textContent).toContain('Carousels: Aurum Story')
+    expect(document.body.textContent).toContain('Reels: Evolving AI reel')
+    expect(document.body.textContent).toContain('Video carousels: Cream editorial')
+  })
+
+  it('says the styles could not be read rather than printing nothing', () => {
+    render(<PrintableBrandBook data={makeData()} autoPrint={false} generatedAt="2026-10-16T00:00:00.000Z" />)
+    expect(document.body.textContent).toContain('The styles in use could not be read just now.')
+  })
+})
+
 describe('every chapter appears, including the empty ones', () => {
   it('prints all four chapters, numbered', () => {
     const { container } = renderBook()
@@ -78,7 +101,7 @@ describe('every chapter appears, including the empty ones', () => {
     const chapters = Array.from(container.querySelectorAll('.brand-book-chapter h2')).map(
       (h) => h.textContent,
     )
-    expect(chapters).toEqual(['1. Voice', '2. Rules', '3. Look', '4. Sound & Video'])
+    expect(chapters).toEqual(['1. Voice', '2. Rules', '3. Identity', '4. Styles'])
   })
 
   it('a chapter with no data prints its EMPTY-STATE LINE, not a blank page', () => {

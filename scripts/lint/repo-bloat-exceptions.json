@@ -1,0 +1,7 @@
+{
+  "public/marketing/investor-explainer.mp4": {
+    "owner": "Marketing",
+    "reason": "Existing 82-second investor explainer; 1080p H.264 already averages 479 kbps. Keep audio, captions and presentation quality.",
+    "maxBytes": 6934892
+  }
+}

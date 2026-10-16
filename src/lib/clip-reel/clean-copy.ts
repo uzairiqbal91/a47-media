@@ -28,14 +28,14 @@ import sharp from 'sharp'
 import { z } from 'zod'
 
 import { GEMINI_FLASH_MODEL, callOpenRouterVisionWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
-import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
 
 import type { KeepClearBand } from './brand-reel-layout'
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
-import type { ClutterItem, ReelCostRef } from './reel-watch'
+import { COUNTED_CLUTTER, type ClutterItem, type ReelCostRef } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -51,11 +51,33 @@ const COPY_SEARCH_HOURS = 72
 export const COPY_LEDGER_OPERATION = 'reel_search'
 export const COPY_COMPARE_TAG = 'reel.clean_copy'
 
+/** A band at least this wide is a bar across the picture (cropped off at an edge); narrower is a mark. */
+const WIDE_SHARE = 0.6
+/** ENG-1322 (Andre, 15 Oct: "blur just the logo") — the most of the frame one blurred piece may cover. */
+export const MAX_BLUR_SHARE = 0.12
+/** A blur starts this much before the watch says a mark appears, and ends this much after. */
+const PATCH_PAD_SECONDS = 0.5
+
+/** ENG-1322 — a piece of clutter blurred where it is: fractions of the frame, seconds of the source. */
+export interface ClutterPatch { left: number; top: number; right: number; bottom: number; from_seconds: number | null; to_seconds: number | null }
+
 export type CleanPlan =
   | { kind: 'clean' }
-  | { kind: 'crop'; top: number; bottom: number; note: string }
+  | { kind: 'crop'; top: number; bottom: number; note: string; patches?: ClutterPatch[] }
   | { kind: 'trim'; startSeconds: number; note: string }
+  | { kind: 'blur'; patches: ClutterPatch[]; note: string }
   | { kind: 'drop'; reason: string }
+
+/** The clutter left once the blurred pieces are blurred (a blurred piece is no longer cropped around). PURE. */
+export function withoutPatched<T extends Pick<ClutterItem, 'top' | 'bottom' | 'left' | 'right'>>(clutter: readonly T[], patches: readonly ClutterPatch[]): T[] {
+  const same = (c: T, p: ClutterPatch) => c.top === p.top && c.bottom === p.bottom && (c.left ?? 0) === p.left && (c.right ?? 1) === p.right
+  return clutter.filter((c) => !patches.some((p) => same(c, p)))
+}
+
+/** The blurred pieces a plan carries (a crop may carry some too). PURE. */
+export function planPatches(plan: { kind?: string; patches?: ClutterPatch[] } | null | undefined): ClutterPatch[] {
+  return plan && (plan.kind === 'crop' || plan.kind === 'blur') && Array.isArray(plan.patches) ? plan.patches : []
+}
 
 const KIND_WORDS: Record<ClutterItem['kind'], string> = {
   captions: 'captions burned in',
@@ -66,7 +88,10 @@ const KIND_WORDS: Record<ClutterItem['kind'], string> = {
 
 /**
  * What to do with a clip whose clutter could not be avoided by a clean copy. PURE.
- * Only clutter that shows inside the chosen window counts.
+ * Only clutter that shows inside the chosen window counts, and only what someone other than the
+ * creator put on top (ENG-1322: a reposter's captions, another outlet's logo, a platform watermark).
+ * A bar across the picture is cropped off at the top or bottom edge (anywhere else, the clip is not
+ * used); a mark (a logo, a watermark) is blurred where it sits, the frame kept whole.
  */
 export function planAroundClutter(
   clutter: readonly ClutterItem[],
@@ -75,6 +100,7 @@ export function planAroundClutter(
   sourceSeconds: number,
 ): CleanPlan {
   const inWindow = clutter
+    .filter((c) => COUNTED_CLUTTER.has(c.kind))
     .filter((c) => c.from_seconds == null || c.to_seconds == null || c.to_seconds > c.from_seconds)
     .filter((c) => (c.to_seconds ?? Infinity) > window.startSeconds + 0.2 && (c.from_seconds ?? 0) < window.endSeconds - 0.2)
   if (inWindow.length === 0) return { kind: 'clean' }
@@ -88,25 +114,43 @@ export function planAroundClutter(
     if (window.endSeconds - start >= minLength) return { kind: 'trim', startSeconds: Math.round(start * 100) / 100, note: 'Starts after the clutter in the opening seconds.' }
   }
 
-  // Bands at the very top or bottom: crop them off, if no face is lost and most of the picture stays.
-  // A band croppable WITH its 0.02 margin: one reaching the edge limit itself would be cut flush.
-  const top = inWindow.filter((c) => c.bottom + 0.02 <= CROP_EDGE_LIMIT)
-  const bottom = inWindow.filter((c) => c.top - 0.02 >= 1 - CROP_EDGE_LIMIT)
-  const middle = inWindow.filter((c) => !top.includes(c) && !bottom.includes(c))
+  const across = (c: ClutterItem) => (c.right ?? 1) - (c.left ?? 0)
   const drop = (blocking: ClutterItem): CleanPlan => ({ kind: 'drop', reason: `Dropped: ${KIND_WORDS[blocking.kind]}, and no clean copy was found.` })
+  // Bars across the picture (a reposter's caption bar): cropped off at the top or bottom edge, if no
+  // face is lost and most of the picture stays; anywhere else, the clip is not used.
+  // A band croppable WITH its 0.02 margin: one reaching the edge limit itself would be cut flush.
+  // A mark too big to blur (a reposter's caption block) is cropped like a bar when it sits at an edge.
+  const big = (c: ClutterItem) => across(c) * (c.bottom - c.top) > MAX_BLUR_SHARE
+  const atTop = (c: ClutterItem) => c.bottom + 0.02 <= CROP_EDGE_LIMIT
+  const atBottom = (c: ClutterItem) => c.top - 0.02 >= 1 - CROP_EDGE_LIMIT
+  const wide = inWindow.filter((c) => across(c) >= WIDE_SHARE || (big(c) && (atTop(c) || atBottom(c))))
+  const top = wide.filter(atTop)
+  const bottom = wide.filter(atBottom)
+  const middle = wide.filter((c) => !top.includes(c) && !bottom.includes(c))
   if (middle.length > 0) return drop(middle[0])
   const cropTop = top.length > 0 ? Math.max(...top.map((c) => c.bottom)) + 0.02 : 0
   const cropBottom = bottom.length > 0 ? 1 - Math.min(...bottom.map((c) => c.top)) + 0.02 : 0
-  if (1 - cropTop - cropBottom < CROP_MIN_KEPT) return drop(inWindow[0])
-  const keptFrom = cropTop
-  const keptTo = 1 - cropBottom
-  if (keepClear.some((band) => band.kind === 'face' && (band.top < keptFrom || band.bottom > keptTo))) return drop(inWindow[0])
-  return {
-    kind: 'crop',
-    top: Math.round(cropTop * 1000) / 1000,
-    bottom: Math.round(cropBottom * 1000) / 1000,
-    note: `Cropped to remove ${[...new Set(inWindow.map((c) => KIND_WORDS[c.kind]))].join(' and ')}.`,
+  if (1 - cropTop - cropBottom < CROP_MIN_KEPT) return drop(wide[0])
+  if (keepClear.some((band) => band.kind === 'face' && (band.top < cropTop || band.bottom > 1 - cropBottom))) return drop(wide[0])
+  // ENG-1322 (Andre, 15 Oct: "blur just the logo") — a mark (a logo, a watermark, a reposter's tag)
+  // is blurred where it sits and the frame kept whole; one too big to be a mark is not blurred.
+  const marks = inWindow.filter((c) => !wide.includes(c))
+    // A mark wholly inside a cropped-off band is gone already.
+    .filter((c) => !(c.bottom <= cropTop || c.top >= 1 - cropBottom))
+  const tooBig = marks.find(big)
+  if (tooBig) return drop(tooBig)
+  const patches: ClutterPatch[] = marks.map((c) => ({ left: c.left ?? 0, top: c.top, right: c.right ?? 1, bottom: c.bottom, from_seconds: c.from_seconds ?? null, to_seconds: c.to_seconds ?? null }))
+  const words = (items: readonly ClutterItem[]) => [...new Set(items.map((c) => KIND_WORDS[c.kind]))].join(' and ')
+  if (cropTop || cropBottom) {
+    return {
+      kind: 'crop',
+      top: Math.round(cropTop * 1000) / 1000,
+      bottom: Math.round(cropBottom * 1000) / 1000,
+      note: `Cropped to remove ${words([...top, ...bottom])}.${patches.length ? ` Blurred ${words(marks)}.` : ''}`,
+      ...(patches.length ? { patches } : {}),
+    }
   }
+  return { kind: 'blur', patches, note: `Blurred ${words(marks)} where it sits.` }
 }
 
 /** Bands of the full frame, re-expressed in a frame with `top`/`bottom` cropped off. PURE. */
@@ -120,20 +164,53 @@ export function shiftBands<T extends { top: number; bottom: number }>(bands: rea
 }
 
 /**
- * Crop a top and/or bottom band off a clip, keeping its sound. The result is a new file. Only the
- * part `span` names is encoded (the reel's window with a little room either side): a whole 5-minute
- * source would not re-encode inside a slot.
+ * The filter that blurs the patches where they sit (ENG-1322), then crops the bands off. Patch times
+ * are the source's, moved onto the encoded span. PURE.
  */
-export async function cropClip(srcPath: string, destPath: string, crop: { top: number; bottom: number }, timeoutMs = 60_000, span?: { startSeconds: number; durationSeconds: number }): Promise<void> {
-  const binary = ffmpegBinaryPath()
-  if (!binary) throw new Error('ffmpeg is not available')
+export function cleanClipFilter(crop: { top: number; bottom: number }, patches: readonly ClutterPatch[] = [], spanStart = 0): string {
   const keep = 1 - crop.top - crop.bottom
   // Even sides: x264 needs them.
-  const filter = `crop=iw:trunc(ih*${keep.toFixed(4)}/2)*2:0:trunc(ih*${crop.top.toFixed(4)}/2)*2`
+  const cropStep = `crop=iw:trunc(ih*${keep.toFixed(4)}/2)*2:0:trunc(ih*${crop.top.toFixed(4)}/2)*2`
+  const blurred = patchSteps('[0:v]', patches, spanStart, 'k')
+  return [...blurred.steps, `${blurred.out}${cropStep}[v]`].join(';')
+}
+
+/**
+ * ENG-1322 — the steps that blur each patch where it sits (on an input that starts `spanStart` seconds
+ * into the source), and the label they end on. No patches: no steps, the input itself. PURE.
+ */
+export function patchSteps(input: string, patches: readonly ClutterPatch[], spanStart: number, prefix: string): { steps: string[]; out: string } {
+  const steps: string[] = []
+  let from = input
+  patches.forEach((p, k) => {
+    const w = (p.right - p.left).toFixed(4)
+    const h = (p.bottom - p.top).toFixed(4)
+    const x = p.left.toFixed(4)
+    const y = p.top.toFixed(4)
+    // Half a second either side: the watch's times are close, not exact (a crop never had the problem).
+    const on = p.from_seconds != null && p.to_seconds != null
+      ? `:enable='between(t,${Math.max(0, p.from_seconds - spanStart - PATCH_PAD_SECONDS).toFixed(2)},${Math.max(0, p.to_seconds - spanStart + PATCH_PAD_SECONDS).toFixed(2)})'`
+      : ''
+    steps.push(`${from}split[${prefix}${k}a][${prefix}${k}b]`)
+    steps.push(`[${prefix}${k}b]crop=max(2\\,trunc(iw*${w}/2)*2):max(2\\,trunc(ih*${h}/2)*2):trunc(iw*${x}/2)*2:trunc(ih*${y}/2)*2,gblur=sigma=18[${prefix}${k}c]`)
+    steps.push(`[${prefix}${k}a][${prefix}${k}c]overlay=trunc(W*${x}/2)*2:trunc(H*${y}/2)*2${on}[${prefix}${k}]`)
+    from = `[${prefix}${k}]`
+  })
+  return { steps, out: from }
+}
+
+/**
+ * Crop a top and/or bottom band off a clip, and (ENG-1322) blur the patches where they sit, keeping
+ * its sound. The result is a new file. Only the part `span` names is encoded (the reel's window with
+ * a little room either side): a whole 5-minute source would not re-encode inside a slot.
+ */
+export async function cropClip(srcPath: string, destPath: string, crop: { top: number; bottom: number }, timeoutMs = 60_000, span?: { startSeconds: number; durationSeconds: number }, patches: readonly ClutterPatch[] = []): Promise<void> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg is not available')
   await execFileAsync(binary, [
     '-hide_banner', '-nostdin', '-y',
     ...(span ? ['-ss', span.startSeconds.toFixed(3), '-t', span.durationSeconds.toFixed(3)] : []),
-    '-i', srcPath, '-vf', filter,
+    '-i', srcPath, '-filter_complex', cleanClipFilter(crop, patches, span?.startSeconds ?? 0), '-map', '[v]', '-map', '0:a?',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-c:a', 'copy', '-movflags', '+faststart', destPath,
   ], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 })
 }
@@ -175,6 +252,8 @@ export interface FindCleanCopyParams {
   service: SupabaseClient
   workspaceId: string
   actorUserId: string
+  /** ENG-1141 — the run / plan item / task this spend served, written on its ledger rows. */
+  link?: LedgerLink
   original: { postUrl: string; account: string; platform: 'instagram' | 'tiktok' | 'x'; postedAt: string | null; path: string; durationSeconds: number; caption: string; storyPoint: string }
   workDir: string
   /**
@@ -198,7 +277,7 @@ export interface FindCleanCopyParams {
 export async function findCleanCopy(params: FindCleanCopyParams): Promise<CleanCopy | null> {
   const query = copySearchQuery(params.original.caption, params.original.storyPoint)
   if (!query || params.timeLeft() < STEP_NEEDS_MS.search) return null
-  const sink = { service: params.service, workspaceId: params.workspaceId, actorUserId: params.actorUserId }
+  const sink = { service: params.service, workspaceId: params.workspaceId, actorUserId: params.actorUserId, ...params.link }
   // The search's own runs are on the ledger as `reel_search`, which the cap reads by operation; they
   // are NOT added to `costRefs` too, or the cap would count them twice.
   const found = await (params.search ?? searchTopicVideos)({ topic: query, sinceHours: COPY_SEARCH_HOURS, sink, operation: COPY_LEDGER_OPERATION })
@@ -312,7 +391,7 @@ async function compareFrames(params: FindCleanCopyParams, original: Buffer[], co
       // `maxRetries` counts attempts: one call, no retry.
       { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 2_000, responseFormat: { type: 'json_object' }, timeout: 45_000, maxRetries: 1, tag: COPY_COMPARE_TAG },
     )
-    const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_clean_copy', completion })
+    const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_clean_copy', completion, ...params.link })
     params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
     if (completion.finishReason !== 'stop') return null
     const parsed = compareSchema.safeParse(parseAIResponse(completion.content))

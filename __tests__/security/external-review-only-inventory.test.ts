@@ -90,6 +90,7 @@ const MACHINE: Record<string, string> = {
   'api/webhook/higgsfield/route.ts': 'provider webhook',
   'api/webhook/kling-video/route.ts': 'provider webhook',
   'api/webhook/stripe/route.ts': 'provider webhook',
+  'api/webhook/topaz-upscale/route.ts': 'provider webhook (secret token; only triggers a status read)',
   'api/social/webhook/route.ts': 'provider webhook',
   'api/internal/agent-effects/route.ts': 'internal signed request',
   // ENG-1032 — the morning run hands each video to its own slot; CRON_SECRET bearer only.
@@ -106,6 +107,7 @@ const MACHINE: Record<string, string> = {
 const SERVER_ACTIONS_EXEMPT: Record<string, string> = {
   '(marketing)/investors/actions.ts': 'public marketing enquiry form',
   '(site)/contact/actions.ts': 'public contact form (ENG-1186): emails the team, honeypot + per-IP limit, no database write',
+  '(site)/about-us/actions.ts': 'public About us closing box (ENG-1300): emails the team, honeypot + per-IP limit, no database write',
   'mission-control/demo/actions.ts': 'Mission Control demo popup: a signed-in user writes their own publishers row (RLS)',
   'dashboard/showcase-review/actions.ts': 'staff and named showcase reviewers; a signed-in creator may open a published card in Power Studio',
 }
