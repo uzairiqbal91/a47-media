@@ -19,6 +19,7 @@ import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { cancelGeneration } from '@/lib/studio/higgsfield-client'
+import { isSubmitIndeterminate, SUBMIT_INDETERMINATE_CANCEL_MESSAGE } from '@/lib/ai/submit-indeterminate'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
 
@@ -397,6 +398,10 @@ export async function DELETE(
 
   // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
   if (['pending', 'processing', 'downloading'].includes(row.status)) {
+    // The provider may still be making it (ENG-1335): a cancel would refund a video that may arrive.
+    if (row.status === 'processing' && isSubmitIndeterminate(row.options)) {
+      return NextResponse.json({ error: SUBMIT_INDETERMINATE_CANCEL_MESSAGE }, { status: 409 })
+    }
     if (row.provider === 'higgsfield' && row.external_task_id) {
       try {
         const cancelled = await cancelGeneration(row.external_task_id)

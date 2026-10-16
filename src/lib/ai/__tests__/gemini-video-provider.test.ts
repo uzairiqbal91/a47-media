@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // upload-video.ts reads Supabase env at module load and throws when unset (test env).
 // The function under test is pure and never calls it — mock the boundary so the import resolves.
 vi.mock('@/lib/storage/upload-video', () => ({ downloadAndUploadVideo: vi.fn(), uploadVideoToStorage: vi.fn() }))
 
-import { outputVideoSeconds, reconcileGeminiCredit, GEMINI_MAX_DURATION_SECONDS, VIDEO_TOKENS_PER_SECOND } from '@/lib/ai/gemini-video-provider'
+import { outputVideoSeconds, reconcileGeminiCredit, generateGeminiVideo, GEMINI_MAX_DURATION_SECONDS, VIDEO_TOKENS_PER_SECOND } from '@/lib/ai/gemini-video-provider'
+import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 
 /**
  * outputVideoSeconds is the billing-critical quantity: it derives the length we bill on
@@ -87,5 +88,40 @@ describe('reconcileGeminiCredit', () => {
   it('keeps the full cap for non-finite output (NaN / Infinity — never underbills)', () => {
     expect(reconcileGeminiCredit(CAP, Number.NaN, costPerSec)).toEqual({ creditCost: CAP, refund: 0 })
     expect(reconcileGeminiCredit(CAP, Number.POSITIVE_INFINITY, costPerSec)).toEqual({ creditCost: CAP, refund: 0 })
+  })
+})
+
+describe('generateGeminiVideo when Google gives no answer', () => {
+  const opts = {
+    ratio: '16:9',
+    publisherId: 'publisher-1',
+    rowId: 'row-1',
+    serviceClient: {} as never,
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.GEMINI_API_KEY
+  })
+
+  it('treats the first 504 as unknown and does not send the video again', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key'
+    const fetchMock = vi.fn().mockResolvedValue(new Response('gateway timeout', { status: 504 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(generateGeminiVideo('a street at night', opts)).rejects.toBeInstanceOf(SubmitOutcomeUnknownError)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('still retries a 500 Google answered', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('busy', { status: 500 }))
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const error = await generateGeminiVideo('a street at night', opts).catch(err => err)
+    expect(error).not.toBeInstanceOf(SubmitOutcomeUnknownError)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

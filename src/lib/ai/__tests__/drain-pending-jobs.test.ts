@@ -97,6 +97,7 @@ import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending
 import { getKeyForAccount, pickFillFirstAccount } from '@/lib/ai/byteplus-accounts'
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
 import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
+import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 
 interface Scenario {
   /** Rows returned for the active-by-provider count (one entry per active row). */
@@ -293,10 +294,37 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
 
     expect(submitSeedance2Job.mock.calls[0][2]).toMatchObject({
       safetyIdentifier: '123e4567e89b12d3a456426614174000',
-      callbackUrl: 'https://app.test/api/webhook/byteplus-video?token=shared-secret',
+      callbackUrl: 'https://app.test/api/webhook/byteplus-video?token=shared-secret&row=s1',
     })
     expect(row.options).not.toHaveProperty('safetyIdentifier')
     expect(row.options).not.toHaveProperty('callbackUrl')
+  })
+
+  it('holds a Seedance job whose submit got no answer: no refund, no resend, no backup model (ENG-1335)', async () => {
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    submitSeedance2Job.mockRejectedValueOnce(new SubmitOutcomeUnknownError('byteplus', timeout))
+    const { client, updates } = makeClient({ active: [], pending: [seedanceRow('s-unknown')] })
+
+    const result = await drainPendingJobs(client)
+
+    expect(result.failed).toBe(0)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(attemptModerationFallback).not.toHaveBeenCalled()
+    expect(submitSeedance2Job).toHaveBeenCalledTimes(1)
+    const marked = updates.find(update => update.payload.options && 'submitIndeterminate' in (update.payload.options as object))
+    expect(marked?.payload).toMatchObject({ status: 'processing', options: { submitIndeterminate: { provider: 'byteplus' } } })
+    expect(updates.some(update => update.payload.status === 'failed')).toBe(false)
+  })
+
+  it('still fails and refunds a Seedance refusal BytePlus actually returned', async () => {
+    submitSeedance2Job.mockRejectedValueOnce(new Error('Seedance 2.0 submit failed: 400 InvalidParameter'))
+    attemptModerationFallback.mockResolvedValueOnce(false)
+    const { client, updates } = makeClient({ active: [], pending: [seedanceRow('s-refused')] })
+
+    await drainPendingJobs(client)
+
+    expect(refundVideoCredits).toHaveBeenCalledTimes(1)
+    expect(updates.some(update => update.payload.status === 'failed')).toBe(true)
   })
 
   it('sends a Seedance 2.5 preview as a 480p draft and does not hop models on a face block', async () => {
@@ -757,8 +785,8 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitFalSeedanceFace).not.toHaveBeenCalled()
     expect(refundVideoCredits).not.toHaveBeenCalled()
     expect(updates.some(update => {
-      const options = update.payload.options as { higgsfieldSubmissionIndeterminate?: boolean } | undefined
-      return options?.higgsfieldSubmissionIndeterminate === true
+      const options = update.payload.options as { submitIndeterminate?: { provider?: string } } | undefined
+      return update.payload.status === 'processing' && options?.submitIndeterminate?.provider === 'higgsfield'
     })).toBe(true)
   })
 

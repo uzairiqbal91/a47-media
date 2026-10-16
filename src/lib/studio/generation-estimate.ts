@@ -48,3 +48,33 @@ export const LIVE_STATUS_STOP_MS = 30 * 60_000
 export function liveStatusDelayMs(elapsedMs: number): number {
   return elapsedMs >= STILL_GOING_SECONDS * 1000 ? 30_000 : 10_000
 }
+
+export type LivePollPhase = 'unknown' | 'checking' | 'rendering'
+
+export interface LivePollClock {
+  phase: LivePollPhase
+  elapsedMs: number
+}
+
+/**
+ * ENG-1335 — confirming an unanswered submit and rendering a known job each get 30 minutes.
+ * Time spent confirming does not count as render time, so the page does not paint a local
+ * failure on a video the provider has only just confirmed. Confirmation itself stops at 30
+ * minutes without that local failure. The check does not continue past either cap.
+ */
+export function observeLivePoll(clock: LivePollClock, checking: boolean): LivePollClock {
+  const next: LivePollPhase = checking ? 'checking' : 'rendering'
+  if (clock.phase === 'unknown' || (clock.phase === 'checking' && next === 'rendering')) {
+    return { phase: next, elapsedMs: 0 }
+  }
+  return { phase: next, elapsedMs: clock.elapsedMs }
+}
+
+export function livePollTimedOut(clock: LivePollClock): boolean {
+  return clock.elapsedMs >= LIVE_STATUS_STOP_MS
+}
+
+/** A local "failed" is only for a render whose own 30 minutes ran out. Confirming stays unfinished. */
+export function livePollMarkFailed(clock: LivePollClock): boolean {
+  return livePollTimedOut(clock) && clock.phase !== 'checking'
+}

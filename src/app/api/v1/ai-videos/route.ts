@@ -15,6 +15,7 @@ import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoMo
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { getFalH3MaxConcurrent, getProviderConcurrencyCap, isFalH3Model } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
@@ -118,7 +119,7 @@ async function cleanupStaleJobs(
 
   const { data: staleRows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, credit_cost, status, external_task_id, provider, created_at, processing_started_at')
+    .select('id, credit_cost, status, external_task_id, provider, created_at, processing_started_at, options')
     .eq('publisher_id', userId)
     .in('status', ['pending', 'processing', 'downloading'])
     .lt('created_at', thirtyMinAgo)
@@ -128,6 +129,9 @@ async function cleanupStaleJobs(
   const THIRTY_MIN_MS = 30 * 60 * 1000
 
   const reapRows = staleRows.filter(r => {
+    // An unanswered submit is not stale: the provider may still deliver it. The queue cron's
+    // settle step decides it; this sweep must never refund it (ENG-1335).
+    if (isSubmitIndeterminate(r.options)) return false
     const isQueued = r.status === 'pending' && !r.external_task_id && r.provider !== 'google'
     if (isQueued) return now - new Date(r.created_at).getTime() > QUEUED_ROW_TTL_MS
     // In flight: age THIS ATTEMPT from processing_started_at, never the row's created_at.
@@ -1323,7 +1327,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             taskId = await submitSeedance2Job(
               modelConfig.modelId,
               withConstraintTail(prompt.trim()),
-              withSeedanceRuntimeOptions(seedanceSubmitOptions, publisherId, callbackUrl),
+              withSeedanceRuntimeOptions(seedanceSubmitOptions, publisherId, callbackUrlForRow(callbackUrl, rowId)),
               apiKey,
             )
           } else {
@@ -1342,6 +1346,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         } catch (err) {
           console.error('[ai-videos] Seedance submission error for row', rowId, ':', err)
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
+          if (isIndeterminateSubmitError(err)) {
+            // BytePlus may have the job: keep the charge, never resend, let the settle step decide (ENG-1335).
+            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'byteplus', accountIndex, reason: errDetail })
+            return
+          }
           if (
             accountIndex !== null
             && isSeedance2Model
@@ -1420,15 +1429,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           console.error('[ai-videos] Kling submission error for row', rowId, ':', err)
           const message = err instanceof Error ? err.message : 'Unknown error'
           if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
-            await serviceClient
-              .from('ai_video_generations')
-              .update({
-                status: 'processing',
-                processing_started_at: new Date().toISOString(),
-                error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
-                options: studioDurableValue({ ...providerOpts, falSubmissionIndeterminate: true }),
-              })
-              .eq('id', rowId)
+            // fal may have the job: keep the charge, never resend, let the settle step decide (ENG-1335).
+            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'fal', accountIndex: null, reason: message })
             return
           }
           const failureClass = err instanceof FalKlingApiError ? err.failureClass : classifyKlingFailure({
@@ -1491,15 +1493,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           if (failureClass === 'indeterminate') {
             // The POST may have reached fal. Keep the charge held and flag the row for
             // reconciliation: never retry (duplicate render) and never refund (free render).
-            await serviceClient
-              .from('ai_video_generations')
-              .update({
-                status: 'processing',
-                processing_started_at: new Date().toISOString(),
-                error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
-                options: studioDurableValue({ ...providerOpts, falSubmissionIndeterminate: true }),
-              })
-              .eq('id', rowId)
+            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'fal', accountIndex: null, reason: message })
             return
           }
           if (err instanceof FalKlingApiError && err.httpStatus === 402) {
@@ -1605,6 +1599,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         } catch (err) {
           console.error('[ai-videos] Gemini submission error for row', rowId, ':', err)
           const errMsg = `Failed to generate: ${err instanceof Error ? err.message : 'Unknown error'}`.slice(0, 200)
+          if (isIndeterminateSubmitError(err)) {
+            // Google may have made and billed it: no refund; ops decide (ENG-1335). Same CAS as below.
+            await markSubmitIndeterminate(serviceClient, rowId, { provider: 'google', accountIndex: null, reason: errMsg, fromStatuses: ['pending'] })
+            return
+          }
           // Same CAS guard: a mid-flight cancel (row → 'cancelled') must not be clobbered to 'failed'.
           const { error: failErr } = await serviceClient
             .from('ai_video_generations')

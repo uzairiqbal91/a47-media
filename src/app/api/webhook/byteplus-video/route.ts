@@ -19,6 +19,7 @@ import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { parseSeedance25TotalTokens } from '@/lib/ai/seedance-2-5-pricing'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
+import { adoptCallbackTask } from '@/lib/ai/settle-indeterminate-submits'
 
 function safeCompare(a: string, b: string): boolean {
   if (a.length !== b.length) return false
@@ -60,12 +61,26 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Missing id or status' }, { status: 400 })
   }
 
-  // 3. Non-terminal statuses — acknowledge immediately, no DB work needed
+  // 3. A submit that got no answer (ENG-1335): the callback address names our row, so claim the
+  // task id now, on whichever callback arrives first. Only a flagged row without a task id is touched.
+  const rowParam = req.nextUrl.searchParams.get('row')
+  let serviceClient: Awaited<ReturnType<typeof createServiceClient>> | null = null
+  if (rowParam && /^[0-9a-f-]{36}$/i.test(rowParam)) {
+    serviceClient = await createServiceClient()
+    const adopted = await adoptCallbackTask(serviceClient, rowParam, {
+      id: taskId,
+      model: typeof body.model === 'string' ? body.model : undefined,
+      safetyIdentifier: typeof body.safety_identifier === 'string' ? body.safety_identifier : undefined,
+    })
+    if (adopted) console.log('[byteplus-webhook] Adopted task for a submit that got no answer:', { rowId: rowParam, taskId })
+  }
+
+  // Non-terminal statuses — acknowledge, no further DB work needed
   if (['submitted', 'queued', 'running'].includes(status)) {
     return NextResponse.json({ received: true })
   }
 
-  const serviceClient = await createServiceClient()
+  serviceClient ??= await createServiceClient()
 
   // 4. Look up DB row by external_task_id — only match rows still processing
   const { data: row } = await serviceClient

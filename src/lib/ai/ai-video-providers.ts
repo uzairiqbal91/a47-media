@@ -11,6 +11,7 @@ import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/s
 import { SEEDANCE_EDIT_REFUSAL_MESSAGE, seedanceEditPrompt, seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
+import { isOutcomeUnknownFetchError, SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
@@ -316,19 +317,11 @@ export async function submitSeedance2Job(
       await sleepWithJitter(delay)
     }
 
-    const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: requestBody,
-      signal: AbortSignal.timeout(30_000),
-    })
+    const res = await postArkTask(apiKey, requestBody)
 
     if (res.ok) {
       const data = await res.json()
-      if (!data.id) throw new Error('Seedance 2.0: no task id in response')
+      if (!data.id) throw new SubmitOutcomeUnknownError('byteplus', new Error('Seedance 2.0: no task id in response'))
       return data.id
     }
 
@@ -390,18 +383,10 @@ export async function submitSeedance25DraftFinal(
       console.warn(`[seedance2] draft final retry ${attempt}/${SUBMIT_MAX_RETRIES} after ${delay}ms base delay`)
       await sleepWithJitter(delay)
     }
-    const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: requestBody,
-      signal: AbortSignal.timeout(30_000),
-    })
+    const res = await postArkTask(apiKey, requestBody)
     if (res.ok) {
       const data = await res.json()
-      if (!data.id) throw new Error('Seedance 2.5 draft final: no task id in response')
+      if (!data.id) throw new SubmitOutcomeUnknownError('byteplus', new Error('Seedance 2.5 draft final: no task id in response'))
       return data.id
     }
     const body = await res.text().catch(() => '')
@@ -409,6 +394,87 @@ export async function submitSeedance25DraftFinal(
     if (!isRetryableStatus(res.status)) throw lastError
   }
   throw lastError ?? new Error('Seedance 2.5 draft final failed after retries')
+}
+
+/**
+ * Long enough for BytePlus to answer a submit with large reference clips (30 s cut real requests
+ * off mid-flight, ENG-1335), well inside the 300 s route budget across retries.
+ */
+const SUBMIT_TIMEOUT_MS = 60_000
+
+/**
+ * POSTs a task. A timeout or a connection that dies mid-request throws SubmitOutcomeUnknownError:
+ * BytePlus may have created the task, so the caller must not fail, refund or resend it (ENG-1335).
+ */
+async function postArkTask(apiKey: string, requestBody: string): Promise<Response> {
+  try {
+    return await fetch(`${ARK_BASE}/contents/generations/tasks`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
+    })
+  } catch (err) {
+    if (isOutcomeUnknownFetchError(err)) throw new SubmitOutcomeUnknownError('byteplus', err)
+    throw err
+  }
+}
+
+export interface SeedanceTaskSummary {
+  id: string
+  model: string
+  status: string
+  createdAtMs: number
+  /** What we sent as `safety_identifier`: the publisher id without dashes (withSeedanceRuntimeOptions). */
+  safetyIdentifier: string | null
+}
+
+const TASK_LIST_PAGE_SIZE = 100
+const TASK_LIST_MAX_PAGES = 5
+
+/**
+ * Tasks on one BytePlus account for one model, newest first, back to `sinceMs` (ENG-1335). Read
+ * only. BytePlus keeps the last 7 days. Stops at `TASK_LIST_MAX_PAGES` pages; `complete` says
+ * whether the whole window was read, so a caller never treats a truncated list as "no task".
+ */
+export async function listSeedanceTasks(
+  apiKey: string,
+  modelId: string,
+  sinceMs: number,
+): Promise<{ tasks: SeedanceTaskSummary[]; complete: boolean }> {
+  const tasks: SeedanceTaskSummary[] = []
+  for (let page = 1; page <= TASK_LIST_MAX_PAGES; page++) {
+    const query = new URLSearchParams({
+      page_num: String(page),
+      page_size: String(TASK_LIST_PAGE_SIZE),
+      'filter.model': modelId,
+    })
+    const res = await fetch(`${ARK_BASE}/contents/generations/tasks?${query}`, {
+      headers: { 'Authorization': `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!res.ok) throw new Error(`Seedance task list failed: ${res.status}`)
+    const data = await res.json() as { items?: Array<Record<string, unknown>> }
+    const items = Array.isArray(data.items) ? data.items : []
+    for (const item of items) {
+      if (typeof item.id !== 'string' || typeof item.created_at !== 'number') continue
+      tasks.push({
+        id: item.id,
+        model: typeof item.model === 'string' ? item.model : modelId,
+        status: typeof item.status === 'string' ? item.status : 'unknown',
+        createdAtMs: item.created_at * 1000,
+        safetyIdentifier: typeof item.safety_identifier === 'string' ? item.safety_identifier : null,
+      })
+    }
+    const oldest = tasks.length > 0 ? tasks[tasks.length - 1].createdAtMs : Infinity
+    if (items.length < TASK_LIST_PAGE_SIZE || oldest < sinceMs) {
+      return { tasks: tasks.filter(task => task.createdAtMs >= sinceMs), complete: true }
+    }
+  }
+  return { tasks: tasks.filter(task => task.createdAtMs >= sinceMs), complete: false }
 }
 
 // Retry config for transient failures (429 rate-limit, 5xx server errors)
@@ -477,19 +543,11 @@ export async function submitSeedanceJob(
       await sleepWithJitter(delay)
     }
 
-    const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: requestBody,
-      signal: AbortSignal.timeout(30_000),
-    })
+    const res = await postArkTask(apiKey, requestBody)
 
     if (res.ok) {
       const data = await res.json()
-      if (!data.id) throw new Error('Seedance: no task id in response')
+      if (!data.id) throw new SubmitOutcomeUnknownError('byteplus', new Error('Seedance: no task id in response'))
       return data.id
     }
 

@@ -8,6 +8,7 @@ import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { formatElapsed } from './utils'
 import { videoModelDisplay } from '@/lib/ai/ai-video-models'
 import { cn } from '@/lib/utils'
+import { isSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 
 interface Props {
   video: AiVideoGeneration
@@ -98,8 +99,12 @@ function VideoListDetails({ video }: { video: AiVideoGeneration }) {
   )
 }
 
+const STILL_WORKING_LABEL = 'Still working on your video'
+
 function ProcessingCard({ video, onClick, view }: { video: AiVideoGeneration; onClick: () => void; view: 'grid' | 'list' }) {
   const [elapsed, setElapsed] = useState('')
+  // The submit got no answer and we are confirming with the provider (ENG-1335).
+  const checking = isSubmitIndeterminate(video.options)
 
   useEffect(() => {
     const update = () => setElapsed(formatElapsed(video.created_at))
@@ -114,13 +119,13 @@ function ProcessingCard({ video, onClick, view }: { video: AiVideoGeneration; on
         data-testid="video-thumbnail"
         role="status"
         aria-live="polite"
-        aria-label="Video generation in progress"
+        aria-label={checking ? STILL_WORKING_LABEL : 'Video generation in progress'}
         className={cn(thumbnailFrameClass(view), 'generation-canvas isolate')}
       >
         <GenerationWaves />
         <div className="absolute inset-0 z-10 flex items-center justify-center">
           <div aria-hidden="true" className="rounded-xl border border-border/70 bg-background/75 px-3 py-2 text-center shadow-sm backdrop-blur-sm">
-            <p className="text-xs font-medium text-foreground">Generating</p>
+            <p className="text-xs font-medium text-foreground">{checking ? STILL_WORKING_LABEL : 'Generating'}</p>
             {video.queue_position != null && video.status === 'pending' && (
               <p className="mt-0.5 text-[11px] text-muted-foreground">
                 Position {video.queue_position}

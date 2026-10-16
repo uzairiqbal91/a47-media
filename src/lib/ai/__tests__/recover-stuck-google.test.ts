@@ -62,6 +62,18 @@ describe('recoverStuckGoogleJobs query contract', () => {
     expect(f).not.toMatch(/^created_at\.lt\./)
   })
 
+  it('leaves a Gemini row whose request got no answer for ops to decide (ENG-1335)', async () => {
+    const { client } = mockClient([{
+      id: 'row-1',
+      publisher_id: 'p1',
+      credit_cost: 10,
+      options: { submitIndeterminate: { provider: 'google', at: '2026-10-16T08:00:00.000Z', accountIndex: null, reason: 'timeout' } },
+    }])
+    const { recovered } = await recoverStuckGoogleJobs(client)
+    expect(recovered).toBe(0)
+    expect(refundSpy).not.toHaveBeenCalled()
+  })
+
   it('refunds a genuinely stuck row the query returns', async () => {
     const { client } = mockClient([{ id: 'row-1', publisher_id: 'p1', credit_cost: 10 }])
     const { recovered } = await recoverStuckGoogleJobs(client)

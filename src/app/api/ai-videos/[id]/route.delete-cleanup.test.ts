@@ -35,6 +35,7 @@ vi.mock('@/lib/ai/drain-pending-jobs', () => ({ drainPendingJobs: vi.fn(async ()
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits: vi.fn(async () => undefined) }))
 
 import { DELETE } from './route'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 
 function serviceClient() {
   return {
@@ -125,6 +126,24 @@ describe('DELETE /api/ai-videos/[id] upload cleanup', () => {
     const response = await DELETE(new NextRequest('http://localhost/api/ai-videos/row-1', { method: 'DELETE' }), { params: Promise.resolve({ id: 'row-1' }) })
     expect(response.status).toBe(500)
     expect(state.removed).toEqual([])
+  })
+
+  it('refuses to cancel a video whose submit got no answer, and refunds nothing (ENG-1335)', async () => {
+    state.row = {
+      id: 'row-1',
+      publisher_id: USER_ID,
+      status: 'processing',
+      provider: 'byteplus',
+      external_task_id: null,
+      credit_cost: 120,
+      options: { submitIndeterminate: { provider: 'byteplus', at: '2026-10-16T08:00:00.000Z', accountIndex: 0, reason: 'timeout' } },
+    }
+    vi.mocked(refundVideoCredits).mockClear()
+    const response = await DELETE(new NextRequest('http://localhost/api/ai-videos/row-1', { method: 'DELETE' }), { params: Promise.resolve({ id: 'row-1' }) })
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe("We're confirming this video with the provider. It can't be cancelled yet.")
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(state.events).toEqual([])
   })
 
 })

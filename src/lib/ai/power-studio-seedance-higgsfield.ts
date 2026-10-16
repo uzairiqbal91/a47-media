@@ -17,6 +17,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
@@ -292,16 +293,13 @@ export async function submitPowerStudioHiggsfieldJobs(
       }
     } catch (err) {
       if (isAmbiguousSubmitFailure(err)) {
-        console.error('[ai-videos] Higgsfield submit outcome unknown; not re-sending', rowId, err)
-        await client
-          .from('ai_video_generations')
-          .update({
-            status: 'processing',
-            processing_started_at: new Date().toISOString(),
-            error_message: 'Higgsfield submission outcome is uncertain; automatic resubmission disabled',
-          })
-          .eq('id', rowId)
-          .eq('status', 'pending')
+        // Higgsfield may have the job: keep the charge, never resend, let the settle step decide (ENG-1335).
+        await markSubmitIndeterminate(client, rowId, {
+          provider: 'higgsfield',
+          accountIndex: null,
+          reason: err instanceof Error ? err.message : String(err),
+          fromStatuses: ['pending'],
+        })
         return
       }
       const message = err instanceof Error ? err.message : 'Unknown error'

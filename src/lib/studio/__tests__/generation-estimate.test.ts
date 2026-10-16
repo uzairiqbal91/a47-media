@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { estimateGenerationSeconds, generationProgress, generationTimeCopy, liveStatusDelayMs, videoClipSeconds } from '../generation-estimate'
+import { estimateGenerationSeconds, generationProgress, generationTimeCopy, LIVE_STATUS_STOP_MS, livePollMarkFailed, liveStatusDelayMs, observeLivePoll, videoClipSeconds, type LivePollClock } from '../generation-estimate'
 
 describe('generation estimate', () => {
   it('fills with time between 3% and 95%', () => {
@@ -28,5 +28,17 @@ describe('generation estimate', () => {
   it('checks every 10 s, then every 30 s after 10 minutes', () => {
     expect(liveStatusDelayMs(0)).toBe(10_000)
     expect(liveStatusDelayMs(10 * 60_000)).toBe(30_000)
+  })
+
+  it('gives a confirmed render its own 30 minutes and does not fail a video still being confirmed', () => {
+    const start: LivePollClock = { phase: 'unknown', elapsedMs: 0 }
+    const checking = observeLivePoll({ ...start, elapsedMs: LIVE_STATUS_STOP_MS }, true)
+    expect(checking).toEqual({ phase: 'checking', elapsedMs: 0 })
+    expect(livePollMarkFailed({ phase: 'checking', elapsedMs: LIVE_STATUS_STOP_MS })).toBe(false)
+
+    const rendering = observeLivePoll({ phase: 'checking', elapsedMs: LIVE_STATUS_STOP_MS - 1_000 }, false)
+    expect(rendering).toEqual({ phase: 'rendering', elapsedMs: 0 })
+    expect(livePollMarkFailed({ phase: 'rendering', elapsedMs: LIVE_STATUS_STOP_MS })).toBe(true)
+    expect(livePollMarkFailed(observeLivePoll(start, false))).toBe(false)
   })
 })

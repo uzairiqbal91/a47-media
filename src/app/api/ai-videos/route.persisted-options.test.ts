@@ -28,6 +28,8 @@ const { state, mockCreateServiceClient } = vi.hoisted(() => {
       missingUpload: false,
       storagePaths: [] as string[],
       tablesTouched: [] as string[],
+      staleRows: [] as Array<Record<string, unknown>>,
+      updates: [] as Array<Record<string, unknown>>,
       rpc: vi.fn(async () => ({ error: null })),
     },
     mockCreateServiceClient: vi.fn(),
@@ -67,12 +69,20 @@ vi.mock('@/lib/ai/seedance-face-portrait', async (importOriginal) => ({
   })),
 }))
 
+vi.mock('@/lib/ai/submit-indeterminate', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  markSubmitIndeterminate: vi.fn(async () => true),
+}))
+
 vi.mock('@/lib/ai/gemini-video-provider', () => ({
   generateGeminiVideo: vi.fn(async () => ({ videoUrl: 'https://gemini.test/out.mp4', outputSeconds: 10 })),
   reconcileGeminiCredit: vi.fn(async () => undefined),
 }))
 
 import { POST } from './route'
+import { markSubmitIndeterminate, SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
+import { submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
 import { autoVideoInputFingerprint, normalizeAutoVideoCandidate, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import type { AutoVideoInputs } from '@/lib/ai/ai-video-auto-contracts'
@@ -100,7 +110,7 @@ function serviceClient() {
             in: () => chain,
             not: () => chain,
             gte: () => chain,
-            lt: () => Promise.resolve({ data: [] }),
+            lt: () => Promise.resolve({ data: state.staleRows }),
             single: () => Promise.resolve({ data: null }),
             maybeSingle: () => Promise.resolve({ data: null, error: null }),
             then: (resolve: (v: { data: unknown[]; error: null }) => unknown) => resolve({ data: [], error: null }),
@@ -118,8 +128,13 @@ function serviceClient() {
           state.inserted.push(...withIds)
           return { select: () => Promise.resolve({ data: withIds.map(r => ({ id: r.id })), error: null }) }
         },
-        update() {
-          const chain = { eq: () => Promise.resolve({ error: null }), in: () => Promise.resolve({ error: null }) }
+        update(patch: Record<string, unknown>) {
+          state.updates.push(patch)
+          const chain: Record<string, unknown> = {
+            eq: () => chain,
+            in: () => chain,
+            then: (resolve: (v: { error: null }) => unknown) => resolve({ error: null }),
+          }
           return chain
         },
       }
@@ -174,6 +189,8 @@ describe('POST /api/ai-videos persisted options', () => {
     state.missingUpload = false
     state.storagePaths.length = 0
     state.tablesTouched.length = 0
+    state.staleRows.length = 0
+    state.updates.length = 0
     state.rpc.mockClear()
     mockCreateServiceClient.mockReset()
     mockCreateServiceClient.mockImplementation(async () => serviceClient())
@@ -193,6 +210,61 @@ describe('POST /api/ai-videos persisted options', () => {
     },
   )
 
+  it('never times out a video whose submit got no answer, but still reaps a stuck one (ENG-1335)', async () => {
+    const longAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()
+    state.staleRows.push(
+      {
+        id: 'unknown-outcome', credit_cost: 120, status: 'processing', external_task_id: null, provider: 'byteplus',
+        created_at: longAgo, processing_started_at: longAgo,
+        options: { submitIndeterminate: { provider: 'byteplus', at: longAgo, accountIndex: 0, reason: 'timeout' } },
+      },
+      {
+        id: 'legacy-fal', credit_cost: 80, status: 'processing', external_task_id: null, provider: 'fal',
+        created_at: longAgo, processing_started_at: longAgo, options: { falSubmissionIndeterminate: true },
+      },
+    )
+    await storedOptions({ model: 'seedance-2-0', options: {} })
+    expect(state.updates.filter(patch => patch.error_message === 'Generation timed out')).toEqual([])
+
+    state.inserted.length = 0
+    state.staleRows.length = 0
+    state.updates.length = 0
+    state.staleRows.push({
+      id: 'stuck', credit_cost: 120, status: 'processing', external_task_id: 'task-9', provider: 'byteplus',
+      created_at: longAgo, processing_started_at: longAgo, options: {},
+    })
+    await storedOptions({ model: 'seedance-2-0', options: {} })
+    expect(state.updates.filter(patch => patch.error_message === 'Generation timed out')).toHaveLength(1)
+  })
+
+  it('holds a Seedance or Gemini video whose submit got no answer instead of failing and refunding it (ENG-1335)', async () => {
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    const refundCalls = () => state.rpc.mock.calls.filter(call => (call as unknown[])[0] === 'refund_credits')
+    vi.mocked(markSubmitIndeterminate).mockClear()
+
+    vi.mocked(submitSeedance2Job).mockRejectedValueOnce(new SubmitOutcomeUnknownError('byteplus', timeout))
+    await storedOptions({ model: 'seedance-2-0', options: {} })
+    expect(markSubmitIndeterminate).toHaveBeenCalledWith(expect.anything(), 'row-0', expect.objectContaining({ provider: 'byteplus', accountIndex: 0 }))
+    expect(state.updates.some(patch => patch.status === 'failed')).toBe(false)
+    expect(refundCalls()).toEqual([])
+
+    state.inserted.length = 0
+    vi.mocked(generateGeminiVideo).mockRejectedValueOnce(new SubmitOutcomeUnknownError('google', timeout))
+    await storedOptions({ model: 'gemini-omni-flash', options: {} })
+    expect(markSubmitIndeterminate).toHaveBeenLastCalledWith(expect.anything(), 'row-0', expect.objectContaining({ provider: 'google', fromStatuses: ['pending'] }))
+    expect(state.updates.some(patch => patch.status === 'failed')).toBe(false)
+    expect(refundCalls()).toEqual([])
+  })
+
+  it('still fails and refunds a Seedance refusal BytePlus actually returned', async () => {
+    vi.mocked(markSubmitIndeterminate).mockClear()
+    vi.mocked(submitSeedance2Job).mockRejectedValueOnce(new Error('Seedance 2.0 submit failed: 400 InvalidParameter'))
+    await storedOptions({ model: 'seedance-2-0', options: {} })
+    expect(markSubmitIndeterminate).not.toHaveBeenCalled()
+    expect(state.updates.some(patch => patch.status === 'failed')).toBe(true)
+    expect(state.rpc.mock.calls.some(call => (call as unknown[])[0] === 'refund_credits')).toBe(true)
+  })
+
   it('still tells BytePlus where to call back', async () => {
     // Dropping it from the ROW must not drop it from the SUBMIT: without a callback the job can
     // only ever finish via the poll cron.
@@ -200,7 +272,7 @@ describe('POST /api/ai-videos persisted options', () => {
 
     expect(state.submitted).toHaveLength(1)
     expect((state.submitted[0] as Record<string, unknown>).callbackUrl)
-      .toBe('https://app.test/api/webhook/byteplus-video?token=byteplus-shared-secret')
+      .toBe('https://app.test/api/webhook/byteplus-video?token=byteplus-shared-secret&row=row-0')
     expect((state.submitted[0] as Record<string, unknown>).safetyIdentifier).toBe('user1')
   })
 

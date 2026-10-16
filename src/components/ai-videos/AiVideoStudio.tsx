@@ -30,7 +30,8 @@ import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
-import { LIVE_STATUS_STOP_MS, liveStatusDelayMs } from '@/lib/studio/generation-estimate'
+import { livePollMarkFailed, livePollTimedOut, liveStatusDelayMs, observeLivePoll, type LivePollClock } from '@/lib/studio/generation-estimate'
+import { isSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 
 export interface SubmitFormData {
   prompt: string
@@ -234,7 +235,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     // after the job ends. A hidden tab waits instead of checking, and that wait does not count
     // toward the 30 min timeout. The webhook handles the fast path.
     const started = Date.now()
-    let activeMs = 0
+    let clock: LivePollClock = { phase: 'unknown', elapsedMs: 0 }
     let mark = started
     let timedOut = true
     const ageMs = () => {
@@ -243,7 +244,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
     }
 
     try {
-      while (activeMs < LIVE_STATUS_STOP_MS) {
+      while (!livePollTimedOut(clock)) {
         if (signal.aborted) { timedOut = false; break }
 
         if (document.visibilityState === 'hidden') {
@@ -268,6 +269,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
 
           if (res.ok) {
             const video: AiVideoGeneration = await res.json()
+            clock = observeLivePoll(clock, isSubmitIndeterminate(video.options))
             if (video.status === 'failed') {
               const error = categorizeVideoError(video.error_message, video.model)
               const refund = video.credits_refunded && video.credit_cost > 0
@@ -302,12 +304,15 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
         }
 
         const now = Date.now()
-        activeMs += now - mark
+        clock = { ...clock, elapsedMs: clock.elapsedMs + (now - mark) }
         mark = now
       }
 
-      // Timeout — mark as failed in local state
-      if (timedOut) {
+      // Timeout — mark as failed in local state only when this phase is a known render.
+      // Confirming an unanswered submit stops here without a local failure (ENG-1335): the
+      // provider may still deliver it. A render that was just confirmed gets its own 30 minutes,
+      // so the time we spent confirming does not paint the card failed.
+      if (timedOut && livePollMarkFailed(clock)) {
         setVideos(prev => prev.map(v =>
           v.id === id
             ? { ...v, status: 'failed' as const, error_message: 'Generation timed out after 30 minutes' }

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { FRESH_FLAGGED_FILTER, SUBMIT_ALERTED_AT, SUBMIT_INDETERMINATE_KEY, SUBMIT_LOOKUP_HORIZON_MS } from '@/lib/ai/submit-indeterminate'
 
 /**
  * ENG-623 — cheap existence probes for minute video crons.
@@ -104,6 +105,39 @@ export async function hasGoogleNonterminalJobs(client: SupabaseClient): Promise<
       .select('id')
       .eq('provider', 'google')
       .in('status', [...GOOGLE_NONTERMINAL])
+      .limit(1),
+  )
+}
+
+/**
+ * ENG-1335 — a processing row whose submit got no answer (no task id, flagged in options). The
+ * queue cron's settle step adopts, refunds or alerts on it; a false idle skip would leave it held.
+ */
+export async function hasSubmitIndeterminateWork(client: SupabaseClient, now: number = Date.now()): Promise<boolean> {
+  const fresh = await probeExists(
+    'submit-indeterminate',
+    client
+      .from('ai_video_generations')
+      .select('id')
+      .eq('status', 'processing')
+      .is('external_task_id', null)
+      .or(FRESH_FLAGGED_FILTER)
+      .is(SUBMIT_ALERTED_AT, null)
+      .limit(1),
+  )
+  if (fresh) return true
+  // An alerted BytePlus row can still be adopted from the task list until that list expires.
+  // After the horizon the row stays for a person and this probe stops waking the cron for it.
+  const horizon = new Date(now - SUBMIT_LOOKUP_HORIZON_MS).toISOString()
+  return probeExists(
+    'submit-indeterminate-retry',
+    client
+      .from('ai_video_generations')
+      .select('id')
+      .eq('status', 'processing')
+      .is('external_task_id', null)
+      .or(`and(options->${SUBMIT_INDETERMINATE_KEY}->>provider.eq.byteplus,options->${SUBMIT_INDETERMINATE_KEY}->>alertedAt.not.is.null)`)
+      .gte('processing_started_at', horizon)
       .limit(1),
   )
 }

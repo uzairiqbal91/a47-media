@@ -17,6 +17,7 @@ import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import { downloadAndUploadVideo, type StorageProvider } from '@/lib/storage/upload-video'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
+import { isOutcomeUnknownFetchError, SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta'
 const HOST = 'https://generativelanguage.googleapis.com' // Files API lives at the ROOT, not under /v1beta
@@ -209,24 +210,36 @@ export async function generateGeminiVideo(
   let data: Record<string, unknown> | null = null
   for (let attempt = 0; attempt <= GENERATE_MAX_RETRIES; attempt++) {
     if (attempt > 0) await new Promise(r => setTimeout(r, 1000 * attempt))
-    const res = await fetch(`${BASE}/interactions?key=${key}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: GEMINI_MODEL,
-        input,
-        response_format: responseFormat,
-        ...(generationConfig ? { generation_config: generationConfig } : {}),
-      }),
-      signal: budgetedSignal(deadline, INTERACTIONS_TIMEOUT_MS),
-    })
+    let res: Response
+    try {
+      res = await fetch(`${BASE}/interactions?key=${key}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: GEMINI_MODEL,
+          input,
+          response_format: responseFormat,
+          ...(generationConfig ? { generation_config: generationConfig } : {}),
+        }),
+        signal: budgetedSignal(deadline, INTERACTIONS_TIMEOUT_MS),
+      })
+    } catch (err) {
+      // The generate request went out and no answer came back: Google may have made and billed
+      // the video. Only this call is unknown; every leg before it never reached generation (ENG-1335).
+      if (isOutcomeUnknownFetchError(err)) throw new SubmitOutcomeUnknownError('google', err)
+      throw err
+    }
     if (res.ok) {
       data = (await res.json()) as Record<string, unknown>
       break
     }
     const body = await res.text().catch(() => '')
+    const failure = new Error(`Gemini generate failed (HTTP ${res.status}): ${body.slice(0, 300)}`)
+    // A gateway timeout is Google's front end giving up on a backend that may still be rendering.
+    // Retrying would send the video again. The caller holds the charge and does not resend.
+    if (res.status === 504) throw new SubmitOutcomeUnknownError('google', failure)
     if (attempt < GENERATE_MAX_RETRIES && isRetryableStatus(res.status)) continue
-    throw new Error(`Gemini generate failed (HTTP ${res.status}): ${body.slice(0, 300)}`)
+    throw failure
   }
   if (!data) throw new Error('Gemini generate returned no data')
 

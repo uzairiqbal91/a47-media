@@ -39,6 +39,10 @@ import {
 function clientRecording() {
   const updates: Array<Record<string, unknown>> = []
   const from = () => ({
+    select: () => {
+      const read = { eq: () => read, maybeSingle: async () => ({ data: { options: { ratio: '16:9' } }, error: null }) }
+      return read
+    },
     update: (payload: Record<string, unknown>) => {
       updates.push(payload)
       const api = {
@@ -206,7 +210,8 @@ describe('submitPowerStudioHiggsfieldJobs', () => {
     })
     expect(updates.at(-1)).toMatchObject({
       status: 'processing',
-      error_message: 'Higgsfield submission outcome is uncertain; automatic resubmission disabled',
+      error_message: null,
+      options: { ratio: '16:9', submitIndeterminate: { provider: 'higgsfield', reason: 'timed out' } },
     })
     expect(updates.at(-1)?.external_task_id).toBeUndefined()
     expect(rpc).not.toHaveBeenCalled()
