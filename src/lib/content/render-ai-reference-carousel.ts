@@ -297,6 +297,11 @@ export const PHOTOREAL_REPAINT_CODES: ReadonlySet<string> = new Set([
 ])
 /** ENG-985 — the slide was drawn text-only with the template: its paint read as a fake photo. */
 export const PAINTED_PHOTOREAL_TEXT_ONLY_CODE = 'painted_photoreal_text_only'
+/**
+ * ENG-1346 — the illustrated repaint shipped with its words checked but its picture check unread
+ * (twice): a person looks that it does not pass for a real photo.
+ */
+export const PAINTED_PICTURE_UNCHECKED_CODE = 'painted_picture_unchecked'
 /** ENG-985 — `ai_call_usage.tag` on the one repaint as an illustration (with any copy corrections). */
 export const CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG = 'carousel.illustrated-repaint'
 /**
@@ -625,6 +630,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
   PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE,
   PAINTED_PHOTOREAL_TEXT_ONLY_CODE,
+  PAINTED_PICTURE_UNCHECKED_CODE,
 ]
 
 /**
@@ -2227,13 +2233,14 @@ export async function renderAiReferenceCarouselForRun(params: {
          * (it carries a real photo); an illustrated repaint is read as the artwork it must be, without
          * the story picture it was painted without.
          */
-        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, illustrated = false): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
+        /** `keepMs`: what the check leaves of the slide's budget for the steps after it (ENG-1346's second read). */
+        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, illustrated = false, keepMs = 0): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
           ? Promise.resolve({ reasonCodes: [], record: null })
           : checkPaintedPicture({
               slide,
               manifest: illustrated ? withoutContentReference(manifest) : manifest,
               png: slidePaint.png,
-              leftMs: slideLeftMs,
+              leftMs: keepMs ? () => slideLeftMs() - keepMs : slideLeftMs,
               ...(illustrated || photoWindowRecord?.mode === 'artwork' ? { made: 'artwork' as const } : {}),
               ...(illustrated ? { skipReference: true as const } : {}),
             })
@@ -2290,7 +2297,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 /** The lines the repaint got wrong, for the one after it. */
                 wordCorrections: CarouselPaintedCopyCorrections | null
               }
-              const repaintOnce = async (round: 1 | 2, roundCorrections: CarouselPaintedCopyCorrections | null = correctWords ? corrections : null): Promise<RepaintRound> => {
+              const repaintOnce = async (round: 1 | 2, roundCorrections: CarouselPaintedCopyCorrections | null = correctWords ? corrections : null, unreadMayShip = true): Promise<RepaintRound> => {
                 const repaintStartedAt = Date.now()
                 const roundLeftMs = round === 1 ? leftMs : slideLeftMs()
                 try {
@@ -2305,19 +2312,34 @@ export async function renderAiReferenceCarouselForRun(params: {
                     ...(round === 2 ? { simplifiedIllustration: true as const } : {}),
                   }), result)
                   const repaintNormalized = await normalizeSlide(repainted.bytes)
-                  const [repaintCheck, repaintPicture] = repaintNormalized.verdict?.status === 'outside_safe_area'
+                  const [repaintCheck, firstRead] = repaintNormalized.verdict?.status === 'outside_safe_area'
                     ? [null, null]
                     : await Promise.all([
                         checkWords(repaintNormalized),
                         // An illustrated repaint must read as made, and is read without the picture it dropped.
                         pictureCheckOf(repaintNormalized, illustrate),
                       ])
+                  let repaintPicture = firstRead
+                  // ENG-1346 (15 Oct: berita ks slides 3–5, A47 social posts slide 7) — an illustrated
+                  // repaint whose words passed was thrown away when its picture check went unread, and
+                  // the slide went text-only. Its picture is read once more while there is time; still
+                  // unread, it ships flagged for a person (`painted_picture_unchecked`), never text-only.
+                  // Not after a repaint that itself still read as a photo (review): that slide goes text-only.
+                  const wordsPassed = repaintCheck?.check.status === 'match'
+                  let pictureReads = 1
+                  // The second read leaves the slide one check's floor for what comes after it (review).
+                  if (illustrate && wordsPassed && repaintPicture?.unread && slideLeftMs() >= 2 * STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
+                    repaintPicture = await pictureCheckOf(repaintNormalized, illustrate, STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS)
+                    pictureReads = 2
+                  }
+                  const keptUnread = illustrate && unreadMayShip && wordsPassed && repaintPicture?.unread === true
                   // ENG-985 — a paint that reads as a fake photo never ships over one that does not; a
-                  // repaint of a flagged paint must be READ clean (unread is not clean). Between two clean
-                  // paints, ENG-889/891's choice: correct words first, then a usable window.
+                  // repaint of a flagged paint must be READ clean (unread is not clean, unless its words
+                  // passed: ENG-1346 above). Between two clean paints, ENG-889/891's choice: correct
+                  // words first, then a usable window.
                   const repaintClean = repaintCheck !== null && repaintPicture !== null
                     && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0
-                    && (!illustrate || !repaintPicture.unread)
+                    && (!repaintPicture.unread || !illustrate || keptUnread)
                   // An illustrated repaint that broke words the first paint had right is not kept either:
                   // the text-only template carries the exact copy (review, round 1).
                   repaintKept = repaintClean && (illustrate
@@ -2336,7 +2358,16 @@ export async function renderAiReferenceCarouselForRun(params: {
                     ms: Date.now() - repaintStartedAt,
                     for: repaintFor,
                     ...(illustrate
-                      ? { picture: repaintPicture ? { reason_codes: repaintPicture.reasonCodes, ...(repaintPicture.unread ? { unread: true } : {}) } : { not_read: 'text_outside_safe_area' } }
+                      ? {
+                          picture: repaintPicture
+                            ? {
+                                reason_codes: repaintPicture.reasonCodes,
+                                ...(repaintPicture.unread ? { unread: true } : {}),
+                                ...(pictureReads > 1 ? { reads: pictureReads } : {}),
+                                ...(repaintKept && keptUnread ? { kept_unread: true } : {}),
+                              }
+                            : { not_read: 'text_outside_safe_area' },
+                        }
                       : {}),
                   }
                   if (repaintKept && repaintCheck && repaintPicture) {
@@ -2344,7 +2375,9 @@ export async function renderAiReferenceCarouselForRun(params: {
                     normalized = repaintNormalized
                     painted = repainted
                     wordCheck = repaintCheck.check
-                    shippedPicture = repaintPicture
+                    shippedPicture = keptUnread
+                      ? { ...repaintPicture, reasonCodes: [...repaintPicture.reasonCodes, PAINTED_PICTURE_UNCHECKED_CODE] }
+                      : repaintPicture
                   }
                   const stillPhotoreal = !repaintKept && repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length > 0
                   const readAsMade = repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0 && !repaintPicture.unread
@@ -2384,7 +2417,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                   : correctWords ? corrections : null
                 const simplified: Record<string, unknown> = secondLeftMs < reserveMs
                   ? { status: 'skipped', reason: 'no_time_left', left_ms: secondLeftMs, reserve_ms: reserveMs, after: secondFor }
-                  : { ...(await repaintOnce(2, secondCorrections)).record, for: [secondFor], after: secondFor }
+                  : { ...(await repaintOnce(2, secondCorrections, !firstRepaint.stillPhotoreal)).record, for: [secondFor], after: secondFor }
                 repaintRecord = {
                   ...repaintRecord,
                   // The top-level `kept` names the paint that ships (review of PR 1489).
@@ -2420,8 +2453,10 @@ export async function renderAiReferenceCarouselForRun(params: {
           )
           if (index === 0 && anchorPlan.use && !windowAnchorLater) {
             coverAnchorTried = true
-            // ENG-985 — a cover going text-only is no anchor: its paint is not what ships.
-            if (wordCheck.status === 'match' && !photorealTextOnly) {
+            // ENG-985 — a cover going text-only is no anchor: its paint is not what ships. ENG-1346 —
+            // nor one whose picture went unchecked: slides 2..n must not copy a picture nobody read.
+            const pictureUnchecked = shippedPicture?.reasonCodes.includes(PAINTED_PICTURE_UNCHECKED_CODE) === true
+            if (wordCheck.status === 'match' && !photorealTextOnly && !pictureUnchecked) {
               const anchorFinish = windowPlan ? await windowFinishOf(normalized, result.model) : null
               const anchorPng = windowPlan ? anchorFinish?.png : normalized.png
               // ENG-983 — slides 2..n are shown the cover with its photo blurred out; the sharp cover is
@@ -2433,7 +2468,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             }
             // The anchor exists: slides 2..n go now, not after the cover's own checks and upload.
             if (anchorUrl) settleCoverAnchor()
-            else coverIsNoAnchor(photorealTextOnly ? 'cover_photoreal_text_only' : wordCheck.status === 'match' ? 'anchor_upload_failed' : wordCheck.status === 'unavailable' ? 'cover_word_check_unavailable' : 'cover_failed_word_check')
+            else coverIsNoAnchor(photorealTextOnly ? 'cover_photoreal_text_only' : pictureUnchecked ? 'cover_picture_unchecked' : wordCheck.status === 'match' ? 'anchor_upload_failed' : wordCheck.status === 'unavailable' ? 'cover_word_check_unavailable' : 'cover_failed_word_check')
           }
           wordCheckRecord = {
             expected_lines: expectedLines,
@@ -3216,6 +3251,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             windowShort: slidePositionsWith(slideMetadata, PHOTO_WINDOW_CODES.short),
             photorealTextOnly: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_TEXT_ONLY_CODE),
             photorealPeopleOrSigns: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE),
+            pictureUnchecked: slidePositionsWith(slideMetadata, PAINTED_PICTURE_UNCHECKED_CODE),
           }),
         ].filter(Boolean).join(' ') || undefined,
       ),

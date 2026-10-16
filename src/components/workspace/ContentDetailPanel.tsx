@@ -3605,6 +3605,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Drawn text-only: the painting looked like a real photo',
     detail: 'This slide was painted as a picture that looked like a real photograph of people, real-world signs or buildings, with no real photo behind it. It was repainted once as an illustration (when there was time) and still looked real, so it was drawn text-only with your template. Attach a real photo for it, or retry it, before approving.',
   },
+  painted_picture_unchecked: {
+    label: 'Repainted picture not checked for a photo look',
+    detail: 'This slide\'s first painting looked like a real photo, so it was repainted as an illustration. The repaint\'s words were checked and are right, but the check that tells artwork from a real-looking photo could not give an answer. Make sure the picture cannot pass for a real photo before approving.',
+  },
   painted_artwork_reads_as_photo: {
     label: 'Artwork that looks like a real photo',
     detail: 'This slide\'s picture was meant to be painted artwork, not a photo (no real photo passed the photo checks), but it came out looking like a real photograph. Retry the slide, or attach a real photo for it, before approving.',
