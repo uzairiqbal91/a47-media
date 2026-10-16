@@ -265,7 +265,19 @@ export function safeShrinkArgs(input: string, output: string): string[] {
   return ['-hide_banner', '-loglevel', 'error', '-y', '-fflags', '+genpts', '-i', input, '-vf', fit, '-fps_mode', 'cfr', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-af', 'aresample=async=1', '-c:a', 'aac', '-b:a', '160k', '-max_muxing_queue_size', '4096', '-movflags', '+faststart', output]
 }
 
-type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number, options?: { force?: boolean }) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null; hasAudio?: boolean } | null> }
+/** ENG-1340 — does one frame of the copy's video actually decode? False on any doubt. */
+export async function decodesPicture(path: string): Promise<boolean> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) return false
+  try {
+    const { stderr } = await execFileAsync(binary, ['-hide_banner', '-v', 'error', '-i', path, '-map', '0:v:0', '-frames:v', '1', '-f', 'null', '-'], { timeout: 20_000, maxBuffer: 1024 * 1024 })
+    return !/after EOF|Invalid data|could not find codec/i.test(String(stderr ?? ''))
+  } catch {
+    return false
+  }
+}
+
+type Deps = { decodesPicture?: (path: string) => Promise<boolean>; runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number, options?: { force?: boolean }) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null; hasAudio?: boolean } | null> }
 
 /**
  * ENG-1340 — how each section request is asked. "best" as MP4 first; once a copy comes back with SOUND
@@ -439,7 +451,13 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
       if (kept) break
       return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
     }
-    const probed = await probe(tryPath)
+    const probedRaw = await probe(tryPath)
+    // ENG-1340 (staging, 16 Oct) — an MKV copy can carry an EMPTY video track: its header says
+    // 1920x1080 VP9, but not one frame decodes ("Cannot determine format of input 0:0 after EOF"). That
+    // is sound only too: one frame is decoded before the copy counts as having a picture.
+    const probed = probedRaw?.width && asked.outputFormat !== 'mp4' && !(await (options.deps?.decodesPicture ?? decodesPicture)(tryPath))
+      ? { ...probedRaw, width: null, height: null }
+      : probedRaw
     // Staging, 15 Oct — a run can end SUCCEEDED with a cut-off file (no moov atom: its ffmpeg died), and
     // a copy with no sound is no clip either: both are no copy, tried again.
     if (!probed?.width || !probed?.height || probed.hasAudio === false) {

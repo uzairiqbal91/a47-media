@@ -121,7 +121,7 @@ describe('downloading only the moment', () => {
     const probes: Array<{ width: number | null; height: number | null; hasAudio: boolean }> = [soundOnly, { width: 1920, height: 1080, hasAudio: true }]
     const shrink = vi.fn(async () => ({ ok: true as const, bytes: 5 }))
     const out = dest()
-    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: out, maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink, probe: async () => probes.shift() ?? null } })
+    const got = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: out, maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink, probe: async () => probes.shift() ?? null, decodesPicture: async () => true } })
     expect(got).toMatchObject({ ok: true })
     const asked = runActor.mock.calls.filter(([actor]) => actor === 'utils/youtube-video-downloader').map(([, input]) => [(input as { videoQuality: string }).videoQuality, (input as { outputFormat: string }).outputFormat])
     expect(asked).toEqual([['best', 'mp4'], ['best', 'mkv']])
@@ -143,6 +143,12 @@ describe('downloading only the moment', () => {
     const readEmpty = vi.fn(async (id: string) => (id === 't' ? rows : id === 'empty' ? [{}] : [{ downloadUrl: 'https://api.apify.com/v2/key-value-stores/k/records/s1' }]))
     const after = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: emptyAfter as never, readDataset: readEmpty as never, call: call as never, download: writes() as never, shrink, probe: async () => soundOnly } })
     expect(after).toMatchObject({ ok: false, reason: `Its moment could not be downloaded: ${SOUND_ONLY_THEN_NOTHING_REASON}.` })
+
+    // Staging, 16 Oct — an MKV whose header says 1920x1080 VP9 but whose video never decodes is sound only too.
+    runActor.mockClear()
+    const fake = [soundOnly, { width: 1920, height: 1080, hasAudio: true }, { width: 1920, height: 1080, hasAudio: true }]
+    const empty = await downloadYouTubeMoment('https://www.youtube.com/watch?v=RXeOiIDNNek', 'Apple launches Apple Intelligence', { destPath: dest(), maxBytes: 1e8, waitMs: 300_000, deps: { runActor: runActor as never, readDataset: readDataset as never, call: call as never, download: writes() as never, shrink, probe: async () => fake.shift() ?? null, decodesPicture: async () => false } })
+    expect(empty).toMatchObject({ ok: false, reason: `Its moment could not be downloaded: ${SOUND_ONLY_REASON}.` })
   })
 
   it('ENG-1340 — the requests: "best" MP4 until a copy comes back sound-only, then MKV, then WebM, counted from that copy (PURE)', () => {
