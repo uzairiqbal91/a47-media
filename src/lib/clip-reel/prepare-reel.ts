@@ -62,7 +62,7 @@ import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { renderKitVideoPage } from './kit-video-page'
-import { cleanFromBands, morningKitFor, morningReelCents } from './morning-kit'
+import { cleanFromBands, morningKitFor, morningReelCents, ownTextRows } from './morning-kit'
 import { kitPageFor } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
 import type { ResolvedVideoKit } from './video-kit-store'
@@ -159,6 +159,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   timeoutMs: () => number
   /** ENG-1337 — the clip shows its own subtitles in the window; where (fractions of the height), when known. */
   ownSubtitles?: { rows: Array<{ top: number; bottom: number }> | null }
+  /** ENG-1338 — the reel is one clip (not a montage): its keep-clear rows are that clip's own. */
+  oneClip?: boolean
 }) {
   const words = params.spokenWords
   const end = params.startSeconds + params.durationSeconds
@@ -181,6 +183,9 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
       hasAudio: true,
       ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
       ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? []),
+      // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
+      // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
+      ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? []) : {}),
     }],
     subtitles: subtitled && words ? { kit: kit.kit.subtitles, colours: params.branding.colors, wordsFor: async () => words } : null,
     outPath: params.outPath,
@@ -857,6 +862,7 @@ export async function prepareReel(
         return context.kit
           ? await renderKitReel(context.kit, {
             ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter,
+            oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
             ...(!montage && (reel.montage_clips ?? []).length <= 1 && hasOwnSubtitles(analysis, window)
               ? { ownSubtitles: { rows: ownSubtitleRows(analysis, window) } } : {}),

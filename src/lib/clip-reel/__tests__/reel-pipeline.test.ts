@@ -296,6 +296,8 @@ describe('prepareReel', () => {
       const params = (kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>
       expect(params).toMatchObject({ format: 'reel', still: null, text: { headline: 'Video shows a rider helping a driver.', brandName: 'Torchlight 10' } })
       expect(params.clips).toEqual([expect.objectContaining({ path: '/tmp/x.mp4', startSeconds: 10, endSeconds: 34 })])
+      // No words of its own seen: no text rows.
+      expect(params.clips[0].textBands).toBeUndefined()
       // Subtitles are on in the house style: the window's words are heard once and drawn.
       expect(subtitleMock).toHaveBeenCalledTimes(1)
       expect(await params.subtitles.wordsFor()).toEqual([{ text: 'Hello', start: 0.4, end: 0.8 }])
@@ -324,6 +326,21 @@ describe('prepareReel', () => {
       expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/too long for this style/) })
       const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]
       expect(clip.clean).toEqual({ x: 0, y: 0, width: 1080, height: 1632 })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
+  it('ENG-1338 — a morning reel in a video style hands the clip\'s own text rows (headline card, banner) to the page, so our subtitles stay above them', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    // berita ks 652c7bf7 (16 Oct): a face, and the clip's own headline from 72% to 98% of the frame.
+    mocks.watch.mockResolvedValue({ ...okWatch, analysis: { ...okWatch.analysis, keepClear: [{ top: 0.08, bottom: 0.55, kind: 'face' }, { top: 0.72, bottom: 0.98, kind: 'text' }] } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]
+      // In source pixels (the clip is 1920 tall); the face is not words.
+      expect(clip.textBands).toEqual([{ top: expect.closeTo(1382.4, 3), bottom: expect.closeTo(1881.6, 3) }])
     } finally {
       delete process.env.MORNING_VIDEO_KITS_ENABLED
     }

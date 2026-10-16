@@ -279,17 +279,21 @@ export async function kitSubtitleTrack(params: {
   workDir: string
 }): Promise<{ listPath: string; y: number } | null> {
   if (!params.subtitles.show || !params.words.length) return null
-  const track = await buildSubtitleTrack({
+  const build = (clipBands: ReadonlyArray<{ top: number; bottom: number }>) => buildSubtitleTrack({
     words: params.words,
     sentenceEnds: params.sentenceEnds,
     recipe: kitSubtitleRecipe(params.subtitles),
     colors: params.colours,
-    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, params.clipBands),
+    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, clipBands),
     durationSeconds: params.durationSeconds,
     workDir: params.workDir,
     // ENG-1280 — the style's own size and words per cue (canvas px; every canvas is 1080 wide like the reel frame).
     metrics: { fontPx: params.subtitles.sizePx, maxCueWords: params.subtitles.wordsPerCue },
   })
+  let track = await build(params.clipBands ?? [])
+  // ENG-1338 review — the clip's own words left no band for ours (a full-frame text card): ours are
+  // placed as before rather than lost, still clear of the page's words.
+  if (!track.listPath && params.clipBands?.length) track = await build([])
   return track.listPath ? { listPath: track.listPath, y: track.y } : null
 }
 

@@ -86,3 +86,26 @@ export function cleanFromBands(
   const focus = { x: Math.round(width / 2), y: Math.round(Math.min(clean.y + clean.height, Math.max(clean.y, fy))) }
   return clean.width > clean.height ? { clean, focus, content: clean } : { clean, focus }
 }
+
+/**
+ * ENG-1338 — the rows (source pixels) where a morning clip shows its own words, from its watch's
+ * keep-clear text bands (a headline card, a name banner; a face is not words), for our subtitles to
+ * stay above them (Andre, 15 Oct). Chat pages have done this since #1745; the morning path never
+ * passed them (production, 16 Oct: berita ks 652c7bf7, our subtitle over the clip's own headline). PURE.
+ */
+export function ownTextRows(height: number, keepClear: unknown): Pick<KitVideoClip, 'textBands'> {
+  const rows = ownTextBandShares(keepClear).map((band) => ({ top: band.top * height, bottom: band.bottom * height }))
+  return rows.length ? { textBands: rows } : {}
+}
+
+/**
+ * The one rule for which keep-clear bands are a clip's own words (shares of the frame height): every
+ * band but a face, clamped, at most eight. Chat plans (`withTextBands`) and the morning path both use it. PURE.
+ */
+export function ownTextBandShares(keepClear: unknown): Array<{ top: number; bottom: number }> {
+  return (Array.isArray(keepClear) ? keepClear : [])
+    .filter((b): b is { top: number; bottom: number; kind?: string } => typeof b?.top === 'number' && typeof b?.bottom === 'number' && b.kind !== 'face')
+    .map((b) => ({ top: Math.max(0, Math.min(1, b.top)), bottom: Math.max(0, Math.min(1, b.bottom)) }))
+    .filter((b) => b.bottom > b.top)
+    .slice(0, 8)
+}

@@ -40,7 +40,7 @@ import { deleteStoredReel, storeClipReel } from './store-reel'
 import { backgroundWorkGate, chargeBackgroundWork, type WorkspaceBilling } from '@/lib/usage/workspace-billing'
 import { PIECE_CENTS } from '@/lib/usage/prices'
 import { renderKitVideoPage } from './kit-video-page'
-import { cleanFromBands, morningVideoKitsEnabled } from './morning-kit'
+import { cleanFromBands, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import { hasOwnSubtitles, ownSubtitleRows, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
@@ -456,6 +456,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
             ...(ownSubtitles ? { ownSubtitles: true, ...(ownRows ? { ownSubtitleRows: ownRows.map((r) => ({ top: r.top * probed.height!, bottom: r.bottom * probed.height! })) } : {}) } : {}),
             // The watch's bands showing inside the window are cropped around.
             ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear),
+            // ENG-1338 — its own words (a headline card, a name banner): our subtitles stay above them.
+            ...ownTextRows(probed.height!, keepClear),
           }],
           subtitles: heardWords?.length ? { kit: kit.kit.subtitles, colours: branding.colors, wordsFor: async () => heardWords } : null,
           outPath: reelPath,

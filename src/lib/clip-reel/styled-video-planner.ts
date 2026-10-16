@@ -40,6 +40,7 @@ import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
 import { hasOwnSubtitles, ownSubtitleRows, type ReelCostRef, type TimedBand } from './reel-watch'
+import { ownTextBandShares } from './morning-kit'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
@@ -765,11 +766,7 @@ export function withOwnSubtitles(analysis: { subtitles?: SubtitleRows | null }, 
 
 /** The watch's text rows (not faces), kept for the subtitles to stay off (Andre, 15 Oct). PURE. */
 export function withTextBands(keepClear: unknown): Pick<StyledClip, 'textBands'> {
-  const bands = (Array.isArray(keepClear) ? keepClear : [])
-    .filter((b): b is { top: number; bottom: number; kind?: string } => typeof b?.top === 'number' && typeof b?.bottom === 'number' && b.kind !== 'face')
-    .map((b) => ({ top: Math.max(0, Math.min(1, b.top)), bottom: Math.max(0, Math.min(1, b.bottom)) }))
-    .filter((b) => b.bottom > b.top)
-    .slice(0, 8)
+  const bands = ownTextBandShares(keepClear)
   return bands.length ? { textBands: bands } : {}
 }
 

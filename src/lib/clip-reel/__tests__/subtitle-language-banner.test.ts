@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: vi.fn(async () => ({ recorded: true, costUsd: 0.0004 })) }))
 
-import { kitSubtitleAvoid, textBandsOnCanvas } from '../compose-kit-page'
+import { kitSubtitleAvoid, kitSubtitleTrack, textBandsOnCanvas } from '../compose-kit-page'
 import { contentLanguageOf, speechLines, spreadLine, wordsInLanguage, type SpokenWord } from '../reel-subtitles'
 import { withTextBands } from '../styled-video-planner'
 
@@ -79,4 +79,24 @@ describe("subtitles stay off the clip's own name banner", () => {
     const avoid = kitSubtitleAvoid({ x: 0, y: 400, width: 1080, height: 1080 }, 1920, [], [{ top: 1200, bottom: 1300 }])
     expect(avoid.bands).toContainEqual({ top: 1200, bottom: 1300 })
   })
+})
+
+describe('ENG-1338 — a clip whose own words fill the box', () => {
+  it('our subtitles are placed as before rather than lost when its words leave no band for them', async () => {
+    const { mkdtemp } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const workDir = await mkdtemp(join(tmpdir(), 'eng1338-'))
+    const mediaBox = { x: 0, y: 650, width: 1080, height: 760 }
+    const base = {
+      words: said('This is what he said', 0.2), subtitles: { show: true, style: 'lines', box: 'none', colour: '#ffffff', highlight: 'accent', case: 'as_written', wordsPerCue: 3, sizePx: 46 } as never,
+      colours: { accentHex: '#d7141a', groundHex: '#000000', inkHex: '#ffffff' } as never, mediaBox, canvasHeight: 1920, textBoxes: [], durationSeconds: 3, workDir,
+    }
+    // A banner low in the box: ours sit above it.
+    const above = await kitSubtitleTrack({ ...base, clipBands: [{ top: 1250, bottom: 1410 }] })
+    expect(above).not.toBeNull()
+    expect(above!.y + 46).toBeLessThanOrEqual(1250)
+    // Words over the whole box (a title card): no band clears them, so ours are not dropped.
+    expect(await kitSubtitleTrack({ ...base, clipBands: [{ top: 650, bottom: 1410 }] })).not.toBeNull()
+  }, 30_000)
 })
