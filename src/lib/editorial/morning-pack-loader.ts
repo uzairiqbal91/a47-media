@@ -28,6 +28,7 @@ import { filterStoriesToBeat } from './watched-story-beat'
 import { matchStoriesToPack } from './watched-story-match'
 import { type CorroborationSearch } from './watch-list-corroboration'
 import { aiSameStoryJudge, type SameStoryJudge } from './same-story-judge'
+import { beatSearchQueries, pageKey, recentMorningsThin, searchTheBeat, type BeatSearchResult } from './beat-search'
 import { exaWebSearch } from './second-search'
 import { screenWatchListForNews } from './watch-list-news-screen'
 import {
@@ -37,7 +38,7 @@ import {
   withoutWatchListDuplicates,
   type SocialRankMode,
 } from './social-first'
-import type { SourceSearch } from './two-source-search'
+import { sameStoryReports, type SourceSearch } from './two-source-search'
 import {
   aiOutletJudge,
   loadWorkspaceOutletTrust,
@@ -317,6 +318,11 @@ export interface MorningIo {
   rankMode?: SocialRankMode
   /** `false` keeps `watched_story_leads` untouched (replay). */
   recordLeads?: boolean
+  /**
+   * ENG-1353 — the beat news search after a thin streak (`beat-search.ts`). `false` turns it off;
+   * a replay (`asOf`) and a refresh never run it.
+   */
+  beatSearch?: boolean
   /** `false` reads no open leads (replay: today's table knows how they ended). */
   openLeads?: boolean
   /** `false` lists no footage (replay: a live Apify read of today's reels, and carousels need none). */
@@ -508,7 +514,8 @@ export async function assembleMorningPack(
   // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
   // filter the same list on different ticks and neither depends on the other's result, so running
   // them in series would add a minute to every morning for no reason.
-  const [recentOutput, recentPicks, footage, watched, dismissals, openLeads] = await Promise.all([
+  const beatSearchAllowed = input.io?.beatSearch !== false && !input.io?.asOf && !input.refresh
+  const [recentOutput, recentPicks, footage, watched, dismissals, openLeads, thinStreak] = await Promise.all([
     input.io?.recentOutput ? Promise.resolve(input.io.recentOutput) : readRecentOutput(client, routine.client_workspace_id, now, input.io?.asOf),
     input.io?.recentPicks ? Promise.resolve(input.io.recentPicks) : readRecentPicks(client, routine.client_workspace_id, now, input.io?.asOf),
     input.io?.footage === false ? Promise.resolve([]) : loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
@@ -523,6 +530,7 @@ export async function assembleMorningPack(
     ),
     listStoryDismissals(client, routine.client_workspace_id, input.io?.asOf ? now : undefined),
     input.io?.openLeads === false ? Promise.resolve([]) : listOpenLeads(client, routine.client_workspace_id, now),
+    beatSearchAllowed ? recentMorningsThin(client, routine.id, planDate) : Promise.resolve(false),
   ])
 
   const { timezone } = resolveRoutineTimezone(routine)
@@ -659,30 +667,56 @@ export async function assembleMorningPack(
     const byMeaning = reported.byCandidate.get(candidate.id)
     return byMeaning && !candidate.agreement ? { ...candidate, agreement: byMeaning.agreement } : candidate
   })
-  const sourcing = Date.now() - startedAt <= CORROBORATION_SKIP_AFTER_MS
-    ? await sourceTheWatchList({
-      stories: screened.kept,
-      feedCandidates: feedWithAgreement,
-      leads: scans.leads,
-      now,
-      nextCandidateNumber: numbered.length + 1,
-      rankMode: input.io?.rankMode ?? 'engagement_boost',
-      two: {
-        now,
-        search: input.io?.search ?? input.deps?.search,
-        secondSearch: input.io?.secondSearch === null ? undefined : input.io?.secondSearch ?? exaWebSearch,
-        requireDatedBefore: input.io?.requireDatedBefore,
-        outlets: {
-          feeds,
-          store: input.io?.outletStore ?? supabaseOutletVerdictStore(client),
-          judge: input.io?.outletJudge ?? aiOutletJudge(),
-          workspaceTrust: input.io?.workspaceTrust ?? await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
-        },
-        sameStory: input.io?.sameStory ?? aiSameStoryJudge(),
-        ...(input.attribution ? { attribution: input.attribution } : {}),
-      },
-    })
+  const searchesFit = Date.now() - startedAt <= CORROBORATION_SKIP_AFTER_MS
+  const beatQueries = thinStreak && searchesFit ? beatSearchQueries(beat, scans.leads) : []
+  const outlets = searchesFit
+    ? {
+      feeds,
+      store: input.io?.outletStore ?? supabaseOutletVerdictStore(client),
+      judge: input.io?.outletJudge ?? aiOutletJudge(),
+      workspaceTrust: input.io?.workspaceTrust ?? await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
+    }
     : null
+  // ENG-1353 — the beat news search runs BESIDE the two-source check, so it costs the morning no
+  // extra round. It only runs for a workspace whose recent mornings were thin (`beat-search.ts`).
+  const [sourcing, beatFound] = await Promise.all([
+    outlets
+      ? sourceTheWatchList({
+        stories: screened.kept,
+        feedCandidates: feedWithAgreement,
+        leads: scans.leads,
+        now,
+        nextCandidateNumber: numbered.length + 1,
+        rankMode: input.io?.rankMode ?? 'engagement_boost',
+        two: {
+          now,
+          search: input.io?.search ?? input.deps?.search,
+          secondSearch: input.io?.secondSearch === null ? undefined : input.io?.secondSearch ?? exaWebSearch,
+          requireDatedBefore: input.io?.requireDatedBefore,
+          outlets,
+          sameStory: input.io?.sameStory ?? aiSameStoryJudge(),
+          ...(input.attribution ? { attribution: input.attribution } : {}),
+        },
+      })
+      : Promise.resolve(null),
+    outlets && beatQueries.length > 0
+      ? searchTheBeat({
+        queries: beatQueries,
+        existing: feedWithAgreement,
+        now,
+        outlets,
+        search: input.io?.search ?? input.deps?.search,
+        ...(input.attribution ? { attribution: input.attribution } : {}),
+      }).catch((error): BeatSearchResult | null => {
+        // A failed beat search leaves the morning it would have had without one.
+        console.error('[morning-pack] beat news search failed', {
+          workspaceId: routine.client_workspace_id,
+          error: (error as Error).message,
+        })
+        return null
+      })
+      : Promise.resolve(null),
+  ])
   if (sourcing === null) {
     console.warn('[morning-pack] two-source check skipped — pack allowance nearly spent', {
       workspaceId: routine.client_workspace_id,
@@ -698,7 +732,16 @@ export async function assembleMorningPack(
   const watchSide = [...watchCandidates, ...feedSide.filter((c) => c.origin === 'watch_list')]
   const feedOnly = feedSide.filter((c) => c.origin !== 'watch_list')
   const feedKept = withoutWatchListDuplicates(feedOnly, watchSide)
-  const resolvedLeads = resolveLeads(openLeads, [...watchSide, ...feedKept], now)
+  // ENG-1353 — the beat search's articles, numbered after the watch list's new candidates, less any
+  // that turned out to be a story the watch list now carries. Built before the leads resolve, so a
+  // lead one of them now covers is closed and credited like any other.
+  const watchTexts = watchSide.map((c) => ({ title: c.title, summary: c.summary }))
+  const watchPages = new Set(watchSide.flatMap((c) => [c.url, ...(c.sources ?? []).map((source) => source.url)]).map(pageKey))
+  let nextNumber = numbered.length + 1 + watchCandidates.length
+  const beatKept: OriginatedCandidate[] = (beatFound?.candidates ?? [])
+    .filter((c) => !watchPages.has(pageKey(c.url)) && sameStoryReports(`${c.title} ${c.summary}`, watchTexts).length === 0)
+    .map((c) => ({ ...c, id: `c${nextNumber++}` }))
+  const resolvedLeads = resolveLeads(openLeads, [...watchSide, ...beatKept, ...feedKept], now)
   const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
 
   if (input.io?.recordLeads !== false) {
@@ -719,6 +762,7 @@ export async function assembleMorningPack(
     return headStart ? { ...candidate, headStart } : candidate
   }
   const watchList = watchSide.map(withHeadStart)
+  const fromBeatSearch = beatKept.map(withHeadStart)
   // ENG-1025 follow-up (6 Oct) — a feed article that is the SAME story as a watch-list candidate is
   // left out, so the watch-list copy is the only one the model can keep. On A47 News's first
   // social-first morning the model rejected the watch-list "Golden Visas for teachers" as a duplicate
@@ -760,7 +804,9 @@ export async function assembleMorningPack(
     // feed pack fills it; appended, the watch-list stories would be exactly the ones dropped.
     // ENG-1072 — a refresh offers only what the watch list posted since the last card: the feeds'
     // articles were the morning's to offer, and re-offering them would make "nothing new" impossible.
-    candidates: input.refresh ? [...watchList] : [...watchList, ...fromFeeds],
+    // ENG-1353 — the beat search's articles BEFORE the feeds, for the same reason: on a thin streak
+    // they are what the feeds were missing, and the feeds alone fill the block.
+    candidates: input.refresh ? [...watchList] : [...watchList, ...fromBeatSearch, ...fromFeeds],
     unreportedSocial: stillUnreported,
     storiesMatchedByMeaning: reported.stories.size,
     corroboratedCount: watchList.length,
@@ -785,7 +831,12 @@ export async function assembleMorningPack(
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
     },
-    scanSummaries: [...scans.summaries, watched.summary, ...(sourcing?.summary ? [sourcing.summary] : [])],
+    scanSummaries: [
+      ...scans.summaries,
+      watched.summary,
+      ...(sourcing?.summary ? [sourcing.summary] : []),
+      ...(beatFound ? [beatFound.summary] : []),
+    ],
     maxPieces: maxPiecesForDay(routine, now),
     videoAllowed: !regulated,
     // ENG-561 — the client's own reel preference, read for the first time. See MorningPack.
@@ -794,7 +845,7 @@ export async function assembleMorningPack(
     creditsCharged: scans.creditsCharged,
     // Counted, not `scanSummaries.length`: the watched step files a summary even when it made no
     // vendor call at all, and one of the two is a spend record.
-    vendorCalls: scans.summaries.length + watched.vendorCalls + (sourcing?.searched ?? 0),
+    vendorCalls: scans.summaries.length + watched.vendorCalls + (sourcing?.searched ?? 0) + (beatFound?.searched ?? 0),
   }
 }
 

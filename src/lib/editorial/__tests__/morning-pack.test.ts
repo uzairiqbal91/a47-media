@@ -143,6 +143,7 @@ function stubClient(
     daily_plan_items?: unknown[]
     watched_story_dismissals?: unknown[]
     watched_story_leads?: unknown[]
+    daily_plans?: unknown[]
   } = {},
 ) {
   const table = (name: keyof typeof rows) => {
@@ -151,6 +152,7 @@ function stubClient(
       select: () => chain,
       eq: () => chain,
       gte: () => chain,
+      lt: () => chain,
       is: () => chain,
       in: () => chain,
       order: () => chain,
@@ -1684,5 +1686,55 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
       warn.mockRestore()
       vi.useRealTimers()
     }
+  })
+})
+
+describe('ENG-1353 — the beat news search after a thin streak', () => {
+  const article = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', source: 'mm', source_url: 'https://www.malaymail.com/news/one', title: 'Haze returns to the Klang Valley', summary: 'Air quality worsens', published_at: '2026-09-07T02:00:00.000Z', credibility: 0.9, tier: 'tier1' }
+  const found = { url: 'https://www.theedgemalaysia.com/node/1', title: 'Big Caring Group fixes IPO price ahead of ACE Market listing', summary: 'Bursa Malaysia listing', source_name: 'theedgemalaysia.com', published_date: '2026-09-07T01:00:00.000Z', key_facts: [] }
+
+  async function packWith(dailyPlans: unknown[], search: ReturnType<typeof vi.fn>) {
+    listFeedArticlesForWorkspace.mockResolvedValue([article])
+    loadWorkspaceBeat.mockResolvedValue('Malaysian IPOs on Bursa Malaysia')
+    const { memoryOutletVerdictStore } = await import('../outlet-reputability')
+    return assembleMorningPack(stubClient({ daily_plans: dailyPlans }), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+      io: {
+        scans: false,
+        footage: false,
+        videos: false,
+        search: search as never,
+        secondSearch: null,
+        outletStore: memoryOutletVerdictStore(),
+        outletJudge: async (items) => new Map(items.map((item) => [item.host, { verdict: 'reputable' as const, reason: 'business daily' }])),
+        workspaceTrust: new Map(),
+      },
+    })
+  }
+
+  it('a workspace with thin mornings gets the articles its feeds missed, ahead of the feeds', async () => {
+    const search = vi.fn(async () => ({ status: 'ok', sources: [found] }))
+    const pack = await packWith([{ thin_day: true }, { thin_day: true }, { thin_day: false }], search)
+
+    expect(search).toHaveBeenCalledWith('Latest news: Malaysian IPOs on Bursa Malaysia', 'news', expect.anything())
+    expect(pack.candidates.map((c) => c.url)).toEqual([found.url, article.source_url])
+    expect(pack.candidates.map((c) => c.id)).toEqual(['c2', 'c1'])
+    expect((pack.candidates[0] as OriginatedCandidate).origin).toBe('feed')
+    const receipt = pack.scanSummaries.find((summary) => summary.platform_label === 'Beat news search')
+    expect(receipt).toBeDefined()
+    expect(planScanSummarySchema.safeParse(receipt).success).toBe(true)
+  })
+
+  it('a workspace whose mornings were fine searches nothing extra', async () => {
+    const search = vi.fn(async () => ({ status: 'ok', sources: [found] }))
+    const pack = await packWith([{ thin_day: true }, { thin_day: false }], search)
+
+    expect(search).not.toHaveBeenCalled()
+    expect(pack.candidates.map((c) => c.url)).toEqual([article.source_url])
+    expect(pack.scanSummaries.some((summary) => summary.platform_label === 'Beat news search')).toBe(false)
   })
 })
