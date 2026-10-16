@@ -253,6 +253,9 @@ describe('ENG-1333 R4 — every slide cut at once, shrunk together in a Vercel S
     expect(script).toContain('env -u APIFY_TOKEN /tmp/talk/ffmpeg')
     expect(script).toMatch(/'https:\/\/api.apify.com\/b'\\''.mp4'/)
     expect(script.trim().endsWith('wait')).toBe(true)
+    // Four at a time, two threads each; ffmpeg's errors kept for the logs.
+    expect(script).toContain('do wait -n; done')
+    expect(script).toContain('2> /tmp/talk/err0')
     expect(isApifyFileUrl('https://api.apify.com/v2/key-value-stores/k/records/a.mp4')).toBe(true)
     expect(isApifyFileUrl('https://evil.example/a.mp4')).toBe(false)
     expect(isApifyFileUrl('http://api.apify.com/a.mp4')).toBe(false)
@@ -264,6 +267,8 @@ describe('ENG-1333 R4 — every slide cut at once, shrunk together in a Vercel S
     expect(partReason(undefined)).toBe('converting its copy took too long')
     expect(partReason('c22')).toBe('its part could not be fetched')
     expect(partReason('f1')).toBe('its copy could not be converted')
+    // Killed (memory or time): retried later (staging, 16 Oct: five of seven at once failed in seconds).
+    expect(partReason('f137')).toBe('converting its copy took too long')
   })
 
   it('openTalkSandbox: 8 vCPUs; not started or not set up is null (and stopped); unsafe addresses never fetched', async () => {

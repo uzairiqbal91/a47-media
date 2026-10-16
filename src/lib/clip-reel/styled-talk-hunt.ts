@@ -57,7 +57,7 @@ export const TALK_SLIDES_AT_ONCE = 2
  * side by side, then shrunk together in a Vercel Sandbox. What a slot needs left to start them: the
  * parts' runs (≤90 s), the Sandbox (start, fetch, shrink), then each slide's words, keep and framing.
  */
-export const TALK_TOGETHER_NEEDS_MS = 360_000
+export const TALK_TOGETHER_NEEDS_MS = 395_000
 /**
  * Staging, 16 Oct — seven parts made side by side each download slower: 27–45 s parts were still
  * downloading at 64 s (alone: ~30 s), and five of seven ran past a 90 s wait. Each is waited for longer.
