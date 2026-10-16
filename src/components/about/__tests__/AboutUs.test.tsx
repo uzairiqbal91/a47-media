@@ -1,7 +1,7 @@
 /**
  * /about-us (ENG-1300). Checks what the page promises: Andre's copy word for word where it must be
- * (the opening sentence and the FAQ, which the schema reuses), no em dashes, and the two card pairs
- * opening the right panel with every service and founder note in the HTML.
+ * (the opening sentence and the FAQ, which the schema reuses), no em dashes, the service cards
+ * opening the right panel with every service in the HTML, and the whole team as plain portraits.
  */
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
@@ -27,6 +27,11 @@ describe('about-us copy', () => {
     expect(content.FAQ[0].a.startsWith(content.OPENING_SENTENCE)).toBe(true)
   })
 
+  it('points the hero buttons at the services section and at sign-up into Video Studio', () => {
+    expect(content.HERO_CTAS.primary).toEqual({ label: 'Explore our services', href: '#what-we-do' })
+    expect(content.HERO_CTAS.secondary).toEqual({ label: 'Create Video', href: '/auth/sign-up?next=/dashboard/ai-videos' })
+  })
+
   it('lists four Mission Control services and three Studio services', () => {
     expect(content.MISSION_CONTROL_SERVICES).toHaveLength(4)
     expect(content.STUDIO_SERVICES).toHaveLength(3)
@@ -46,7 +51,7 @@ describe('WhatWeDoCards', () => {
 
   it('opens the Mission Control panel in the other slot, with the main button', () => {
     render(<WhatWeDoCards />)
-    fireEvent.click(screen.getByRole('button', { name: /^Mission Control:/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^For Business: Mission Control/ }))
     const panel = screen.getByRole('region', { name: 'Mission Control' })
     expect(panel.className).toContain('is-shown')
     expect(within(panel).getByRole('link', { name: content.MAIN_CTA.label })).toHaveAttribute('href', '/contact')
@@ -56,14 +61,19 @@ describe('WhatWeDoCards', () => {
 })
 
 describe('TeamSection', () => {
-  it('shows a founder’s note with a LinkedIn button when their card is picked', () => {
-    render(<TeamSection intro={content.TEAM_INTRO} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Ali Rizvi, Co-founder and CEO' }))
-    const note = screen.getByRole('region', { name: 'Ali Rizvi' })
-    expect(note.className).toContain('is-shown')
-    const link = within(note).getByRole('link', { name: 'Connect with Ali on LinkedIn' })
-    expect(link).toHaveAttribute('href', 'https://www.linkedin.com/in/alirizvi7957')
-    expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+  it('shows all 15 people as plain portrait cards, founders first', () => {
+    const { container } = render(<TeamSection intro={content.TEAM_INTRO} />)
+    const people = [...content.FOUNDERS, ...content.TEAM_LEADS, ...content.TEAMMATES]
+    expect(people).toHaveLength(15)
+    for (const p of people) {
+      expect(screen.getByText(p.name)).toBeInTheDocument()
+      expect(screen.getByRole('img', { name: p.name })).toHaveAttribute('src', p.photo)
+    }
+    const names = [...container.querySelectorAll('.card-title')].map((n) => n.textContent)
+    expect(names.slice(0, 3)).toEqual(['Ali Rizvi', 'Andre Teow', 'Saqib Pathan'])
+    // No founder notes and nothing to click: every card is the same as the staff cards.
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryByText(/Connect with .* on LinkedIn/)).toBeNull()
   })
 })
 

@@ -20,7 +20,19 @@
 .about .dark { background: var(--ink-deep); color: var(--bg); }
 .about h2 { margin: 0; }
 .about .sub { margin: 12px 0 0; max-width: 56ch; font-size: 15px; line-height: 1.55; color: var(--muted); }
+/* "What A47 Media does": title and line centred over the cards (Fish, Figma 16 Oct). */
+.about #what-we-do { scroll-margin-top: 16px; }
+@media (prefers-reduced-motion: no-preference) { html:has(.about #what-we-do) { scroll-behavior: smooth; } }
+.about .sec-head-center > h2, .about .sec-head-center > .sub { text-align: center; margin-inline: auto; }
 .about .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .about [data-reveal-state='pending'] { opacity: 0; transform: translateY(16px); }
+  .about [data-reveal-state='visible'] { opacity: 1; transform: none; transition: opacity 500ms var(--ease-out), transform 600ms var(--ease-out); }
+  .about [data-reveal-state='visible'][data-reveal-delay='1'] { transition-delay: 80ms; }
+  .about [data-reveal-state='visible'][data-reveal-delay='2'] { transition-delay: 160ms; }
+  .about [data-scroll-reveal]:focus-within { opacity: 1; transform: none; transition: none; }
+}
 
 /* ── Hero: the moving wall of real A47 work ───────────────────────── */
 .about-hero { position: relative; min-height: min(760px, 100dvh); display: flex; flex-direction: column; overflow: hidden; background: var(--ink-deep); color: var(--bg); }
@@ -57,7 +69,7 @@
 .about .logos img.short { height: 24px; }
 @media (hover: hover) and (pointer: fine) { .about .logos li:hover img { opacity: 1; filter: grayscale(1) brightness(.2); } }
 
-/* ── Card pairs (What A47 Media does + the team) ─────────────────── */
+/* ── Card pairs (What A47 Media does) and portrait frames ───────────── */
 .about .pair { margin-top: 36px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 .about .slot { position: relative; }
 .about .card-wrap { transition: opacity 520ms ease 200ms, transform 800ms var(--ease-out) 200ms, filter 520ms ease 200ms, visibility 0s linear 0s; }
@@ -117,31 +129,22 @@
 .about .icon-btn:active { transform: scale(.94); }
 @media (hover: hover) and (pointer: fine) { .about .icon-btn:hover { border-color: var(--ink); } }
 
-/* Team: half-size cards on the right, the note swaps in for the intro on the left */
-.about .team { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; align-items: start; }
-.about .team-cards { margin-top: 0; }
-.about .team-cards .frame { aspect-ratio: 4 / 5; }
-.about .team-cards .card-title { font-size: 18px; }
-.about .team-cards .card-sub { font-size: 13px; }
-.about .card-wrap.is-quiet { opacity: .55; transition: opacity .3s ease; }
-.about .team-stage { position: relative; margin-top: 16px; min-height: 392px; }
-.about .team-intro { margin: 0; transition: opacity .3s ease, transform .5s var(--ease-out); }
-.about .team-intro.is-away { opacity: 0; transform: translateY(-8px); pointer-events: none; }
-.about .note { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px 28px; background: var(--cream); box-shadow: 0 0 0 1px #EFE2CC; opacity: 0; visibility: hidden; transform: translateY(10px); transition: opacity 240ms ease, transform 400ms var(--ease-out), visibility 0s linear 240ms; }
-.about .note.is-shown { opacity: 1; visibility: visible; transform: none; transition: opacity 480ms ease 120ms, transform 800ms var(--ease-out) 120ms, visibility 0s linear 0s; }
-.about .note-body { display: flex; flex-direction: column; gap: 10px; }
-.about .note .role { margin: 0; font: 600 13px/1.3 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
-.about .note h3.hand { margin: 0; font: 600 32px/1 var(--font-caveat), 'Segoe Print', cursive; color: #2B2B2B; }
-.about .note ul { margin: 4px 0 0; padding: 0; list-style: none; background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 31px, rgba(151, 49, 38, .16) 31px, rgba(151, 49, 38, .16) 32px); }
-.about .note li { font: 500 20px/32px var(--font-caveat), 'Segoe Print', cursive; color: #2B2B2B; }
-.about .note li::before { content: '- '; color: var(--accent); }
-.about .note .sign { display: inline-block; font: 600 28px/1 var(--font-caveat), cursive; color: var(--accent); transform: rotate(-4deg); }
+/* Team: heading and intro on the left, the whole team as plain portraits on the right (Fish, 16 Oct) */
+.about .team { display: grid; grid-template-columns: minmax(0, 344px) minmax(0, 1fr); gap: 64px; align-items: start; }
+.about .team-grid { display: flex; flex-direction: column; gap: 36px; }
+/* 4 columns of 180px at 1440 (Figma); drops to 3, then 2, when a card would be under 150px. */
+.about .team-row { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 36px 24px; }
+.about .team-row > li { min-width: 0; }
+.about .member { display: flex; flex-direction: column; gap: 14px; }
+.about .team-row .card-title { font-size: 18px; line-height: 1.25; }
+.about .team-row .card-sub { font-size: 13px; line-height: 1.5; }
+@media (hover: hover) and (pointer: fine) { .about .member:hover .layer img { filter: none; } }
+.about .team-copy .sub { margin-top: 16px; }
 
 /* ── What makes A47 Media different: three points on black ───────── */
 .about .three { margin-top: 40px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
 .about .three article { display: flex; flex-direction: column; gap: 12px; }
-.about .crop { height: 200px; margin-bottom: 12px; background-color: #ECEEF1; background-repeat: no-repeat; filter: grayscale(1); transition: filter .6s var(--ease-out); }
-.about .three article:hover .crop { filter: none; }
+.about .about-illustration { display: block; width: 100%; height: auto; aspect-ratio: 384 / 250; margin-bottom: 12px; overflow: hidden; font-family: var(--sans); }
 .about .three h3 { margin: 0; font: 500 21px/1.2 var(--serif); letter-spacing: -0.012em; text-wrap: balance; }
 .about .three p { margin: 0; max-width: 40ch; font-size: 15px; line-height: 1.5; color: var(--soft-dk); }
 
@@ -196,9 +199,8 @@
 .about .pt { fill: var(--ink-deep); stroke: var(--rust-hi); stroke-width: 2; }
 .about .br { fill: var(--rust-hi); transform-box: fill-box; transform-origin: bottom; }
 .about .br.b2 { fill: #8F5148; }
-.about .cty { margin: 0; padding: 0; list-style: none; height: 120px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 12px; align-content: center; }
-.about .cty li { display: flex; align-items: center; gap: 10px; font: 500 12.5px/1.2 var(--sans); color: var(--soft-dk); }
-.about .cty li i { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--rust-hi); box-shadow: 0 0 0 5px rgba(208, 112, 95, .18); }
+.about .cty { margin: 6px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px 12px; }
+.about .cty li { font: 500 12px/1.2 var(--sans); color: var(--soft-dk); }
 .about .cA::before { counter-reset: a var(--about-na); content: counter(a); }
 .about .cB::before { counter-reset: b var(--about-nb); content: counter(b); }
 .about .cC::before { counter-reset: c var(--about-nc); content: counter(c); }
@@ -207,14 +209,12 @@
 @keyframes about-cc { from { --about-nc: 0; } }
 @keyframes about-draw { from { stroke-dashoffset: 420; } }
 @keyframes about-grow { from { transform: scaleY(0); } }
-@keyframes about-pop { from { opacity: .15; transform: scale(.3); } }
 @keyframes about-fade { from { opacity: 0; } }
 /* Armed by PlayInView: hold the start frame until the block is on screen, then play once. */
 .about [data-anim='armed'] .ln { stroke-dashoffset: 420; }
 .about [data-anim='armed'] .ar,
 .about [data-anim='armed'] .pt { opacity: 0; }
 .about [data-anim='armed'] .br { transform: scaleY(0); }
-.about [data-anim='armed'] .cty li i { opacity: .15; transform: scale(.3); }
 .about [data-anim='armed'] .cA::before { --about-na: 0; }
 .about [data-anim='armed'] .cB::before { --about-nb: 0; }
 .about [data-anim='armed'] .cC::before { --about-nc: 0; }
@@ -226,12 +226,6 @@
 .about [data-anim='play'] .pt { animation: about-fade .4s ease 1.7s both; }
 .about [data-anim='play'] .br { animation: about-grow 1.2s cubic-bezier(.16, 1, .3, 1) .2s both; }
 .about [data-anim='play'] .br.b2 { animation-delay: .4s; }
-.about [data-anim='play'] .cty li i { animation: about-pop .6s cubic-bezier(.16, 1, .3, 1) both; }
-.about [data-anim='play'] .cty li:nth-child(2) i { animation-delay: .15s; }
-.about [data-anim='play'] .cty li:nth-child(3) i { animation-delay: .3s; }
-.about [data-anim='play'] .cty li:nth-child(4) i { animation-delay: .45s; }
-.about [data-anim='play'] .cty li:nth-child(5) i { animation-delay: .6s; }
-.about [data-anim='play'] .cty li:nth-child(6) i { animation-delay: .75s; }
 
 /* ── FAQ ───────────────────────────────────────────────────────────── */
 .about .faq { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 48px; align-items: start; }
@@ -266,10 +260,6 @@
   .about .nums { grid-template-columns: 1fr; gap: 48px; }
   .about .nc { padding: 0; border-left: 0; }
   .about .faq, .about .closing-grid, .about .team { grid-template-columns: 1fr; gap: 32px; }
-  .about .team-stage { min-height: 0; }
-  .about .note { position: relative; inset: auto; display: none; }
-  .about .note.is-shown { display: flex; }
-  .about .team-intro.is-away { display: none; }
 }
 @media (max-width: 760px) {
   .about .pair { grid-template-columns: 1fr; }
@@ -285,6 +275,9 @@
   .about .v-b2b .cal { width: calc(100% - 100px); }
   .about .v-b2b .phone { width: 100px; right: 20px; }
   .about .v-fan img { width: 100px; }
+}
+@media (max-width: 600px) {
+  .about .team-row { gap: 28px 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .about *, .about *::before, .about *::after { transition-duration: 0ms !important; transition-delay: 0ms !important; }

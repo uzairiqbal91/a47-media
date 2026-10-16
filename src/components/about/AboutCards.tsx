@@ -8,15 +8,18 @@ import {
   STUDIO_SHOTS,
   MAIN_CTA,
   STUDIO_CTA,
+  CARD_TITLES,
   FOUNDERS,
-  type Founder,
+  TEAM_LEADS,
+  TEAMMATES,
+  type Teammate,
   type Service,
   type Shot,
 } from './about-content'
 
-// Fish's card-states prototype (15 Oct), used twice on /about-us: "What A47 Media does" and the
-// team. Two cards side by side; picking one lifts it and turns the other card's slot into a
-// panel. The panels are rendered on the server too (hidden), so every word is in the HTML.
+// Fish's card-states prototype (15 Oct) for "What A47 Media does": two cards side by side; picking
+// one lifts it and turns the other card's slot into a panel. The panels are rendered on the server
+// too (hidden), so every word is in the HTML. The team grid sits at the bottom of this file.
 
 function BackIcon() {
   return (
@@ -132,10 +135,10 @@ export function WhatWeDoCards() {
     <div className="pair">
       <div className="slot">
         <div className={cardClass('mc', picked)}>
-          <button type="button" className="card-btn" aria-label="Mission Control: a done-for-you content team" aria-pressed={picked === 'mc'} onClick={() => pick('mc')}>
+          <button type="button" className="card-btn" data-scroll-reveal aria-label={`${CARD_TITLES.mc}: Mission Control, a done-for-you content team`} aria-pressed={picked === 'mc'} onClick={() => pick('mc')}>
             <Frame shots={MISSION_CONTROL_SHOTS} active={picked === 'mc'} step={step} />
             <span className="card-txt">
-              <span className="card-title">Mission Control</span>
+              <span className="card-title">{CARD_TITLES.mc}</span>
               <span className="card-sub">A done-for-you content team for B2B companies whose marketing is one person.</span>
             </span>
           </button>
@@ -144,10 +147,10 @@ export function WhatWeDoCards() {
       </div>
       <div className="slot">
         <div className={cardClass('studio', picked)}>
-          <button type="button" className="card-btn" aria-label="A47 Studio: a self-serve studio" aria-pressed={picked === 'studio'} onClick={() => pick('studio')}>
+          <button type="button" className="card-btn" data-scroll-reveal data-reveal-delay="1" aria-label={`${CARD_TITLES.studio}: A47 Studio, a self-serve studio`} aria-pressed={picked === 'studio'} onClick={() => pick('studio')}>
             <Frame shots={STUDIO_SHOTS} active={picked === 'studio'} step={step} />
             <span className="card-txt">
-              <span className="card-title">A47 Studio</span>
+              <span className="card-title">{CARD_TITLES.studio}</span>
               <span className="card-sub">A self-serve studio for making AI video, images and voice.</span>
             </span>
           </button>
@@ -158,67 +161,39 @@ export function WhatWeDoCards() {
   )
 }
 
-function NotePanel({ founder, shown, onBack }: { founder: Founder; shown: boolean; onBack: () => void }) {
+// Team (Fish, Figma 16 Oct): heading and intro in a sidebar, then a portrait grid of the whole team,
+// founders' row first. Every card is the same plain portrait that turns to colour on hover.
+function MemberCard({ person }: { person: Teammate }) {
   return (
-    <section className={'note' + (shown ? ' is-shown' : '')} aria-label={founder.name} aria-hidden={!shown} inert={!shown}>
-      <div className="note-body">
-        <p className="role">{founder.role}</p>
-        <h3 className="hand">{founder.name}</h3>
-        <ul>
-          {founder.notes.map((n) => <li key={n}>{n}</li>)}
-        </ul>
-        <span className="sign" aria-hidden="true">{founder.first}</span>
-      </div>
-      <div className="panel-foot">
-        <button type="button" className="icon-btn" aria-label="Back" onClick={onBack}>
-          <BackIcon />
-        </button>
-        <a className="pill" href={founder.linkedin} target="_blank" rel="noopener noreferrer">
-          Connect with {founder.first} on LinkedIn
-        </a>
-      </div>
-    </section>
+    <li className="member">
+      <span className="frame">
+        <span className="layer on">
+          {/* eslint-disable-next-line @next/next/no-img-element -- portrait, sized by CSS */}
+          <img src={person.photo} alt={person.name} loading="lazy" decoding="async" style={person.photoPosition ? { objectPosition: person.photoPosition } : undefined} />
+        </span>
+      </span>
+      <span className="card-txt">
+        <span className="card-title">{person.name}</span>
+        <span className="card-sub">{person.role}</span>
+      </span>
+    </li>
   )
 }
 
-// Team (Fish, 15 Oct): the same card build at half size. The heading and intro sit on the left;
-// picking a founder swaps the intro for their handwritten note.
 export function TeamSection({ intro }: { intro: string }) {
-  const [picked, setPicked] = useState<Founder['key'] | null>(null)
   return (
     <div className="team">
-      <div className="team-copy">
+      <div className="team-copy" data-scroll-reveal>
         <h2>Meet the team behind A47 Media</h2>
-        <div className="team-stage">
-          <p className={'sub team-intro' + (picked ? ' is-away' : '')} aria-hidden={picked ? true : undefined}>{intro}</p>
-          {FOUNDERS.map((f) => (
-            <NotePanel key={f.key} founder={f} shown={picked === f.key} onBack={() => setPicked(null)} />
-          ))}
-        </div>
+        <p className="sub">{intro}</p>
       </div>
-      <div className="pair team-cards">
-        {FOUNDERS.map((f) => (
-          <div key={f.key} className={'card-wrap' + (picked === f.key ? ' is-active' : '') + (picked && picked !== f.key ? ' is-quiet' : '')}>
-            <button
-              type="button"
-              className="card-btn"
-              aria-label={`${f.name}, ${f.role}`}
-              aria-pressed={picked === f.key}
-              onClick={() => setPicked((p) => (p === f.key ? null : f.key))}
-            >
-              <span className="frame">
-                <span className="layer on">
-                  {/* eslint-disable-next-line @next/next/no-img-element -- portrait, sized by CSS */}
-                  <img src={f.photo} alt={f.name} loading="lazy" decoding="async" />
-                </span>
-              </span>
-              <span className="card-txt">
-                <span className="card-title">{f.name}</span>
-                <span className="card-sub">{f.role}</span>
-              </span>
-            </button>
-          </div>
-        ))}
+      <div className="team-grid">
+        <ul className="team-row" aria-label="Founders and leadership" data-scroll-reveal>
+          {[...FOUNDERS, ...TEAM_LEADS].map((t) => <MemberCard key={t.name} person={t} />)}
+        </ul>
+        <ul className="team-row" aria-label="Team" data-scroll-reveal data-reveal-delay="1">
+          {TEAMMATES.map((t) => <MemberCard key={t.name} person={t} />)}
+        </ul>
       </div>
     </div>
   )

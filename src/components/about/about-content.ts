@@ -15,6 +15,17 @@ export const META = {
 export const MAIN_CTA = { label: 'Get your first week, done for you', href: '/contact' }
 export const STUDIO_CTA = { label: 'Start free', href: '/auth/sign-up' }
 
+// Fish (16 Oct, Figma): the hero's two buttons. The first scrolls to "What A47 Media does"; the second
+// signs up and lands in Video Studio.
+export const VIDEO_STUDIO_ROUTE = '/dashboard/ai-videos'
+export const HERO_CTAS = {
+  primary: { label: 'Explore our services', href: '#what-we-do' },
+  secondary: { label: 'Create Video', href: `/auth/sign-up?next=${VIDEO_STUDIO_ROUTE}` },
+}
+
+// Fish (16 Oct, Figma): card titles say who each way in is for; the product names stay on the panels.
+export const CARD_TITLES = { mc: 'For Business', studio: 'For Personal' }
+
 // Fish (15 Oct): logo strip right after the hero.
 export const LOGOS_LINE = 'Trusted by publishers and brands to scale their content production'
 export const CLIENT_LOGOS = [
@@ -105,23 +116,20 @@ export const DIFFERENT_POINTS = [
   {
     title: 'Every post starts from a real story',
     body: "Each post is built on a published article from a news source the client follows or a known publisher. A47 Media's engine has rated more than 790 news websites for reliability, so the facts come from real reporting, not from the AI.",
-    image: '/about/mc-morning-brief.webp',
-    crop: { size: '167%', position: '0% 30%' },
-    alt: "The morning brief: each pick names its source and shows it's checked",
+    illustration: 'reporting' as const,
+    alt: 'Classical stone bust with published-source and fact-check labels',
   },
   {
     title: 'Human judgement, AI speed',
-    body: 'An A47 editor decides what is worth posting and how it should sound. AI does the research, writing and design at the speed only software can, and the client approves the finished posts.',
-    image: '/about/mc-autopilot.webp',
-    crop: { size: '100%', position: '0% 0%' },
-    alt: 'One month later: the editor-in-chief has learned from a month of picks',
+    body: 'An A47 editor-in-chief decides what is worth posting and how it should sound. AI does the research, writing and design at the speed only software can, and the client approves the finished posts.',
+    illustration: 'judgement' as const,
+    alt: 'Stone hand and stamp with human-direction and editor-approval labels',
   },
   {
     title: 'It gets better the longer you work together',
     body: 'Every rejected post with a reason becomes a house rule, so the posts sound more like the brand each week. It works like having a content strategist and a social media manager, without hiring either.',
-    image: '/about/mc-morning-brief.webp',
-    crop: { size: '250%', position: '100% 73%' },
-    alt: 'Approve, add a note or skip each pick',
+    illustration: 'learning' as const,
+    alt: 'Stone pillar and orbit with feedback and saved house-rule labels',
   },
 ]
 
@@ -136,48 +144,63 @@ export const STORY_POINTS = [
   { date: '28 Jun 2026', day: 185, stories: 20620 },
   { date: '12 Oct 2026', day: 291, stories: 32939 },
 ]
-export const CLIENT_COUNTRIES = ['UAE', 'Pakistan', 'United States', 'United Kingdom', 'Singapore', 'Malaysia']
+export const CLIENT_COUNTRY_MARKERS = [
+  { label: 'UAE', lon: 54, lat: 24 },
+  { label: 'Pakistan', lon: 69.5, lat: 30.5 },
+  { label: 'United States', lon: -96, lat: 39 },
+  { label: 'United Kingdom', lon: -1.5, lat: 52.5 },
+  { label: 'Singapore', lon: 103.8, lat: 1.35 },
+  { label: 'Malaysia', lon: 102, lat: 4.2 },
+]
+export const CLIENT_COUNTRIES = CLIENT_COUNTRY_MARKERS.map((country) => country.label)
 
-export type Founder = {
-  key: 'ali' | 'andre'
+export type Teammate = {
   name: string
-  first: string
   role: string
   photo: string
-  linkedin: string
-  notes: string[]
+  // Where a tall portrait sits in its square frame; the 256px HR photos are already square.
+  photoPosition?: string
 }
+export type Founder = Teammate & { linkedin: string }
 
-// Team: short handwritten notes simplified from the brief's founder bios (Fish, 15 Oct).
+// Team: the founders lead the portrait grid (Fish, Figma 16 Oct). Their notes were removed the same
+// day (Fish): every card is a plain portrait. LinkedIn stays in the page's structured data.
 export const FOUNDERS: Founder[] = [
   {
-    key: 'ali',
     name: 'Ali Rizvi',
-    first: 'Ali',
     role: 'Co-founder and CEO',
     photo: '/about/ali-rizvi.webp',
+    // Fish's Figma crop of the 787x1400 portrait, 16 Oct.
+    photoPosition: 'center 11.4%',
     linkedin: 'https://www.linkedin.com/in/alirizvi7957',
-    notes: [
-      'Was on the founding team of Nukta, a digital newsroom later acquired by ARY Group.',
-      "Built Alibaba's live-commerce business in South Asia.",
-      "Started out in journalism at Dawn and Pakistan's state TV.",
-      'BSc Business Management, LSE.',
-    ],
   },
   {
-    key: 'andre',
     name: 'Andre Teow',
-    first: 'Andre',
     role: 'Co-founder and CPO',
     photo: '/about/andre-teow.webp',
+    photoPosition: 'center 27.7%',
     linkedin: 'https://www.linkedin.com/in/andreteow',
-    notes: [
-      'Co-founded Tiki, a short-video app in India that reached 30 million monthly active users.',
-      'Founded Blue Bolt Labs, an AI product studio.',
-      'Started Build with AI Malaysia, a community of hands-on AI builders.',
-      'Worked with Rocket Internet companies.',
-    ],
   },
+]
+
+// The rest of the team (Fish, Figma 16 Oct: "Split introduction and portrait grid"). Names, roles
+// and photos from the A47 HR Hub people directory. Saqib sits on the founders' row.
+export const TEAM_LEADS: Teammate[] = [
+  { name: 'Saqib Pathan', role: 'Co-founder and COO', photo: '/about/team/saqib-pathan.webp' },
+]
+export const TEAMMATES: Teammate[] = [
+  { name: 'Maisa Aloul', role: 'Chief Marketing Officer', photo: '/about/team/maisa-aloul.webp' },
+  { name: 'Annum Tirmizi', role: 'Head of People & Culture', photo: '/about/team/annum-tirmizi.webp' },
+  { name: 'Ali Zorays', role: 'Head of Creative & Content', photo: '/about/team/ali-zorays.webp' },
+  { name: 'Amna Soomro', role: 'Head of Marketing', photo: '/about/team/amna-soomro.webp' },
+  { name: 'Haris Hadi', role: 'Head of Engineering', photo: '/about/team/haris-hadi.webp' },
+  { name: 'Asad Memon', role: 'Social Media & Community Manager', photo: '/about/team/asad-memon.webp' },
+  { name: 'Ken Ooi', role: 'Senior Software Engineer', photo: '/about/team/ken-ooi.webp' },
+  { name: 'Muhammad Shahroz', role: 'Client Success Manager', photo: '/about/team/muhammad-shahroz.webp' },
+  { name: 'Muhammad Uzair', role: 'Senior Software Engineer', photo: '/about/team/muhammad-uzair.webp' },
+  { name: 'Shahmeer Ahmed', role: 'AI Motion Graphic Designer', photo: '/about/team/shahmeer-ahmed.webp' },
+  { name: 'Shi Wei Leong', role: 'Software Engineer', photo: '/about/team/shi-wei-leong.webp' },
+  { name: 'Tan Chyi-Fish', role: 'Product Designer', photo: '/about/team/tan-chyi-fish.webp' },
 ]
 
 export const TEAM_INTRO =

@@ -1,19 +1,22 @@
 import type { Metadata } from 'next'
-import { Caveat } from 'next/font/google'
 import { WhatWeDoCards, TeamSection } from '@/components/about/AboutCards'
-import { PlayInView } from '@/components/about/PlayInView'
+import { AboutIllustration } from '@/components/about/AboutIllustration'
+import { PlayInView, ScrollReveal } from '@/components/about/PlayInView'
 import { TalkForm } from '@/components/about/TalkForm'
+import Map from '@/components/ui/map'
 import {
   OPENING_SENTENCE,
   META,
   MAIN_CTA,
   STUDIO_CTA,
+  HERO_CTAS,
   LOGOS_LINE,
   CLIENT_LOGOS,
   DIFFERENT_POINTS,
   WHO_FOR_NOTE,
   STORY_POINTS,
   CLIENT_COUNTRIES,
+  CLIENT_COUNTRY_MARKERS,
   FOUNDERS,
   TEAM_INTRO,
   FAQ,
@@ -24,11 +27,8 @@ import {
 import '@/components/about/about.css'
 
 // /about-us (ENG-1300): Fish's Page A from the Claude Design canvas (15 Oct), with Andre's brief
-// as the copy source. Server-rendered; the two card pairs, the numbers' animation and the closing
-// box are the only client islands.
-
-// Handwriting for the founders' notes (Fish, 15 Oct).
-const caveat = Caveat({ subsets: ['latin'], weight: ['500', '600'], display: 'swap', variable: '--font-caveat' })
+// as the copy source. Server-rendered; the service cards, the scroll reveal, the numbers' animation
+// and the closing box are the client islands.
 
 export const metadata: Metadata = {
   title: { absolute: META.title },
@@ -81,8 +81,8 @@ function Hero() {
         <h1>About A47 Media</h1>
         <p className="lede">{OPENING_SENTENCE}</p>
         <div className="ctas">
-          <a className="pill" href={MAIN_CTA.href}>{MAIN_CTA.label}</a>
-          <a className="pill ghost-dark" href={STUDIO_CTA.href}>{STUDIO_CTA.label}</a>
+          <a className="pill" href={HERO_CTAS.primary.href}>{HERO_CTAS.primary.label}</a>
+          <a className="pill ghost-dark" href={HERO_CTAS.secondary.href}>{HERO_CTAS.secondary.label}</a>
         </div>
       </div>
     </section>
@@ -93,8 +93,8 @@ function Logos() {
   return (
     <section className="logos" aria-label="Clients">
       <div className="wrap">
-        <p>{LOGOS_LINE}</p>
-        <ul>
+        <p data-scroll-reveal>{LOGOS_LINE}</p>
+        <ul data-scroll-reveal data-reveal-delay="1">
           {CLIENT_LOGOS.map((l) => (
             <li key={l.alt}>
               {/* eslint-disable-next-line @next/next/no-img-element -- small logo files */}
@@ -111,11 +111,11 @@ function Different() {
   return (
     <section className="sec dark">
       <div className="wrap">
-        <h2>What makes A47 Media different</h2>
+        <h2 data-scroll-reveal>What makes A47 Media different</h2>
         <div className="three">
-          {DIFFERENT_POINTS.map((p) => (
-            <article key={p.title}>
-              <div className="crop" role="img" aria-label={p.alt} style={{ backgroundImage: `url(${p.image})`, backgroundSize: p.crop.size, backgroundPosition: p.crop.position }} />
+          {DIFFERENT_POINTS.map((p, i) => (
+            <article key={p.title} data-scroll-reveal data-reveal-delay={i}>
+              <AboutIllustration kind={p.illustration} label={p.alt} />
               <h3>{p.title}</h3>
               <p>{p.body}</p>
             </article>
@@ -130,10 +130,10 @@ function WhoFor() {
   return (
     <section className="sec">
       <div className="wrap">
-        <h2>Who is A47 Media for?</h2>
-        <p className="sub">{WHO_FOR_NOTE}</p>
+        <h2 data-scroll-reveal>Who is A47 Media for?</h2>
+        <p className="sub" data-scroll-reveal data-reveal-delay="1">{WHO_FOR_NOTE}</p>
         <div className="bento">
-          <a className="wt span7" href={MAIN_CTA.href}>
+          <a className="wt span7" href={MAIN_CTA.href} data-scroll-reveal>
             <div className="wt-h"><h3><b>B2B companies</b> with a one-person marketing team, who approve posts instead of making them</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
             <div className="wt-v v-b2b">
               {/* eslint-disable @next/next/no-img-element -- composed product shots */}
@@ -141,7 +141,7 @@ function WhoFor() {
               <img className="phone" src="/about/mc-instagram-post.webp" alt="An Instagram carousel for Dhow Invoicing, ready to approve" loading="lazy" decoding="async" />
             </div>
           </a>
-          <a className="wt span5" href={STUDIO_CTA.href}>
+          <a className="wt span5" href={STUDIO_CTA.href} data-scroll-reveal data-reveal-delay="1">
             <div className="wt-h"><h3><b>Creators and small brands</b> making launch, vlog and UGC-style videos</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
             <div className="wt-v v-fan">
               <img src="/about/snack.webp" alt="UGC-style clip made in A47 Studio" loading="lazy" decoding="async" />
@@ -149,7 +149,7 @@ function WhoFor() {
               <img src="/landing/palmride.jpg" alt="Vlog-style clip made in A47 Studio" loading="lazy" decoding="async" />
             </div>
           </a>
-          <a className="wt span5" href={STUDIO_CTA.href}>
+          <a className="wt span5" href={STUDIO_CTA.href} data-scroll-reveal>
             <div className="wt-h"><h3><b>Agencies</b> making video, images and voiceovers for their own clients</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
             <div className="wt-v v-grid">
               <img src="/landing/plateddish.jpg" alt="Food image made in A47 Studio" loading="lazy" decoding="async" />
@@ -158,7 +158,7 @@ function WhoFor() {
               <img src="/landing/desertresort.jpg" alt="Travel image made in A47 Studio" loading="lazy" decoding="async" />
             </div>
           </a>
-          <a className="wt span7" href={MAIN_CTA.href}>
+          <a className="wt span7" href={MAIN_CTA.href} data-scroll-reveal data-reveal-delay="1">
             <div className="wt-h"><h3><b>Publishers and media</b> in news, sports streaming and financial media, where the engine started</h3><span className="arr" aria-hidden="true">&#8599;</span></div>
             <div className="wt-v v-pub">
               <img className="news" src="/about/mena-newsroom.webp" alt="MENA Fintech Association newsroom run on A47" loading="lazy" decoding="async" />
@@ -181,7 +181,7 @@ function StoriesChart() {
   const y = (v: number) => H - (v / 33000) * (H - 12)
   const d = 'M' + STORY_POINTS.map((p) => `${x(p.day).toFixed(1)},${y(p.stories).toFixed(1)}`).join(' L')
   return (
-    <svg className="chart" viewBox={`0 -6 ${W} ${H + 24}`} role="img" aria-label="Researched stories by A47 News: 0 in December 2025, 20,620 by 28 June 2026, 32,939 by 12 October 2026">
+    <svg className="chart" preserveAspectRatio="xMinYMid meet" viewBox={`0 -6 ${W} ${H + 24}`} role="img" aria-label="Researched stories by A47 News: 0 in December 2025, 20,620 by 28 June 2026, 32,939 by 12 October 2026">
       <path className="ar" d={`${d} L${W},${H} L0,${H} Z`} />
       <line className="base" x1="0" y1={H} x2={W} y2={H} />
       <path className="ln" d={d} />
@@ -198,7 +198,7 @@ function StoriesChart() {
 function OutputsChart() {
   const h = (v: number) => (v / 9000) * (H - 10)
   return (
-    <svg className="chart" viewBox={`0 -6 ${W} ${H + 24}`} role="img" aria-label="Made on A47: more than 8,000 AI videos and more than 4,000 AI images">
+    <svg className="chart" preserveAspectRatio="xMinYMid meet" viewBox={`0 -6 ${W} ${H + 24}`} role="img" aria-label="Made on A47: more than 8,000 AI videos and more than 4,000 AI images">
       <line className="base" x1="0" y1={H} x2={W} y2={H} />
       <rect className="br" x="40" y={(H - h(8778)).toFixed(1)} width="96" height={h(8778).toFixed(1)} rx="4"><title>AI videos: more than 8,000</title></rect>
       <rect className="br b2" x="184" y={(H - h(4365)).toFixed(1)} width="96" height={h(4365).toFixed(1)} rx="4"><title>AI images: more than 4,000</title></rect>
@@ -212,7 +212,7 @@ function Numbers() {
   return (
     <section className="sec dark">
       <div className="wrap">
-        <h2>By the numbers</h2>
+        <h2 data-scroll-reveal>By the numbers</h2>
         <PlayInView className="nums">
           <div className="nc">
             <StoriesChart />
@@ -225,8 +225,9 @@ function Numbers() {
             <p className="ncap"><span className="sr-only">More than 8,000 </span>AI videos made on the A47 Media platform, plus more than 4,000 AI images</p>
           </div>
           <div className="nc">
+            <Map markers={CLIENT_COUNTRY_MARKERS} />
             <ul className="cty" aria-label="Client countries">
-              {CLIENT_COUNTRIES.map((c) => <li key={c}><i />{c}</li>)}
+              {CLIENT_COUNTRIES.map((c) => <li key={c}>{c}</li>)}
             </ul>
             <p className="big" aria-hidden="true"><span className="cC" /></p>
             <p className="ncap"><span className="sr-only">6 </span>countries where A47 Media has clients</p>
@@ -241,8 +242,8 @@ function Faq() {
   return (
     <section className="sec ruled">
       <div className="wrap faq">
-        <h2>Frequently asked questions</h2>
-        <div className="qa">
+        <h2 data-scroll-reveal>Frequently asked questions</h2>
+        <div className="qa" data-scroll-reveal data-reveal-delay="1">
           {FAQ.map((f, i) => (
             <details key={f.q} name="about-faq" open={i === 0}>
               <summary><h3>{f.q}</h3></summary>
@@ -322,14 +323,14 @@ function JsonLd() {
 
 export default function AboutUsPage() {
   return (
-    <div className={`about ${caveat.variable}`}>
+    <ScrollReveal className="about">
       <JsonLd />
       <Hero />
       <Logos />
-      <section className="sec">
-        <div className="wrap">
-          <h2>What A47 Media does</h2>
-          <p className="sub">Same engine, two ways in.</p>
+      <section className="sec" id="what-we-do">
+        <div className="wrap sec-head-center">
+          <h2 data-scroll-reveal>What A47 Media does</h2>
+          <p className="sub" data-scroll-reveal data-reveal-delay="1">Same engine, two ways in.</p>
           <WhatWeDoCards />
         </div>
       </section>
@@ -343,11 +344,11 @@ export default function AboutUsPage() {
       </section>
       <Faq />
       <section className="sec ruled closing">
-        <div className="wrap closing-grid">
+        <div className="wrap closing-grid" data-scroll-reveal>
           <h2>{CLOSING_LINE}</h2>
           <TalkForm />
         </div>
       </section>
-    </div>
+    </ScrollReveal>
   )
 }
