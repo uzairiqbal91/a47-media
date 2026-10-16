@@ -320,6 +320,32 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, cover_ready: true, anchored_slides: 2 })
   })
 
+  it('ENG-1366 — a slide whose headline was painted twice is repainted once, told to paint each line once; the clean repaint ships', async () => {
+    deck(1)
+    mocks.words
+      .mockResolvedValueOnce({ ...mismatch({}), repeated: [HEADLINE.toUpperCase()] })
+      .mockResolvedValue(CLEAN)
+    const { slides } = await render()
+    const calls = mocks.generate.mock.calls
+    expect(calls).toHaveLength(2)
+    expect(optionsOf(calls[1]).usageTag).toBe(CAROUSEL_COPY_REPAINT_USAGE_TAG)
+    expect(promptOf(calls[1])).toContain(`The last paint set this line twice: "${HEADLINE}". Paint each line of the copy ONCE, in one place only.`)
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint' } } })
+  })
+
+  it('ENG-1366 — OCR reading a story slide\'s headline twice fails the paint even when the judge says match; the repaint is told to paint it once', async () => {
+    deck(1)
+    mocks.recognize.mockResolvedValueOnce(reads(`${HEADLINE} ${HEADLINE} ${BODY}`)).mockResolvedValue(reads(`${HEADLINE} ${BODY}`))
+    const { slides } = await render()
+    const calls = mocks.generate.mock.calls
+    expect(calls).toHaveLength(2)
+    expect(promptOf(calls[1])).toContain(`The last paint set this line twice: "${HEADLINE}".`)
+    expect(promptOf(calls[1])).not.toContain('no logo, sign, placeholder word or stray lettering')
+    expect(slides[0]).toMatchObject({
+      word_check: { attempts: [{ attempt: 'first', verdict: 'mismatch', unexpected_text: [], repeated: [HEADLINE] }, expect.objectContaining({ attempt: 'repaint', verdict: 'match' })], repaint: { kept: 'repaint' } },
+    })
+  })
+
   it('round 3 — a cover that fails its word check is never an anchor: its repaint is painted from the slide\'s own references, and anchors the deck once IT passes', async () => {
     deck(3)
     mocks.words

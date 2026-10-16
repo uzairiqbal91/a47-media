@@ -999,6 +999,13 @@ Hard constraints:
 export interface CarouselPaintedCopyCorrections {
   linesToPaint: string[]
   removeExtraText: boolean
+  /** ENG-1366 — lines the last paint set twice: each is painted once. */
+  paintOnce?: string[]
+}
+
+/** Does a correction tell the repaint anything? PURE. */
+export function hasCopyCorrections(corrections: CarouselPaintedCopyCorrections | null | undefined): corrections is CarouselPaintedCopyCorrections {
+  return Boolean(corrections && (corrections.linesToPaint.length > 0 || corrections.removeExtraText || (corrections.paintOnce?.length ?? 0) > 0))
 }
 
 /**
@@ -1036,10 +1043,19 @@ export function paintedCopyCorrections(
   expectedLines: string[],
 ): CarouselPaintedCopyCorrections {
   const flagged = [...check.misspelled, ...check.missing].filter((flag) => copyWords(flag).length > 0)
+  // ENG-1366 — lines set twice (the judge's or OCR's): the copy line each IS, by its words; one
+  // matching no line is named as it was read, so the repaint is still told.
+  const twice = check.repeated ?? []
+  const sameWords = (a: string, b: string) => copyWords(a).join(' ') === copyWords(b).join(' ')
+  const paintOnce = twice.flatMap((flag) => {
+    const exact = expectedLines.filter((line) => sameWords(flag, line))
+    return exact.length ? exact : [flag.trim()]
+  }).filter((line, index, all) => line && all.indexOf(line) === index)
   const unmatched = flagged.some((flag) => !expectedLines.some((line) => flagNamesLine(flag, line)))
   return {
     linesToPaint: unmatched ? expectedLines : expectedLines.filter((line) => flagged.some((flag) => flagNamesLine(flag, line))),
     removeExtraText: check.unexpectedText.length > 0,
+    ...(paintOnce.length ? { paintOnce } : {}),
   }
 }
 
@@ -1053,11 +1069,14 @@ export function paintedCopyCorrections(
 export const PROPS_CARRY_NO_TEXT_RULE = 'Every word, date and number in a LAYOUT or STYLE reference is a placeholder, never copy: do not paint it. Objects in the picture — a phone or laptop screen, a receipt or bill, a document, form, chart, sign or label — carry no readable words or numbers that are not in the VISIBLE COPY: draw them blank, or with plain lines where other text would be.'
 
 function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefined): string {
-  if (!corrections || (corrections.linesToPaint.length === 0 && !corrections.removeExtraText)) return ''
+  if (!hasCopyCorrections(corrections)) return ''
   return [
     '- REPAINT — THE LAST PAINT OF THIS SLIDE GOT ITS WORDS WRONG.',
     corrections.linesToPaint.length
       ? ` Paint these lines exactly as written, letter for letter, and complete: ${corrections.linesToPaint.map((line) => `"${line}"`).join('; ')}.`
+      : '',
+    corrections.paintOnce?.length
+      ? ` The last paint set ${corrections.paintOnce.length === 1 ? 'this line twice' : 'these lines twice'}: ${corrections.paintOnce.map((line) => `"${line}"`).join('; ')}. Paint each line of the copy ONCE, in one place only.`
       : '',
     corrections.removeExtraText
       ? ` Paint no words that are not in the VISIBLE COPY: no logo, sign, placeholder word or stray lettering; leave a label with nothing to say out entirely. ${PROPS_CARRY_NO_TEXT_RULE}`

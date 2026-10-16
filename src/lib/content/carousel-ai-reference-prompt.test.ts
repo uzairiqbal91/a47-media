@@ -14,6 +14,7 @@ import {
   NO_ILLUSTRATIONS_TEXT_ONLY_RULE,
   buildCarouselDeckConstants,
   noContentPictureRule,
+  hasCopyCorrections,
   paintedCopyCorrections,
   carouselPaintedCopyFields,
   formatCarouselDeckConstants,
@@ -1059,6 +1060,18 @@ describe('ENG-889 — the one repaint names the CORRECT words, never the garbled
     // Nor the other way: a short copy line is not "inside" a longer flagged garble.
     expect(paintedCopyCorrections({ status: 'mismatch', misspelled: ['Retailing salesman'], missing: [], unexpectedText: [], cutAtEdge: [] }, ['Retail', 'Sales']))
       .toEqual({ linesToPaint: ['Retail', 'Sales'], removeExtraText: false })
+  })
+
+  it('ENG-1366 — a line the last paint set twice is named, and the repaint is told to paint each line once', () => {
+    const corrections = paintedCopyCorrections({
+      status: 'mismatch', misspelled: [], missing: [], unexpectedText: [], cutAtEdge: [], repeated: ['BAHRAIN PAYS THE HOSTING FEE'],
+    }, EXPECTED)
+    expect(corrections).toEqual({ linesToPaint: [], removeExtraText: false, paintOnce: ['Bahrain pays the hosting fee'] })
+    expect(hasCopyCorrections(corrections)).toBe(true)
+    expect(hasCopyCorrections({ linesToPaint: [], removeExtraText: false })).toBe(false)
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, copyCorrections: corrections })
+    expect(prompt).toContain('REPAINT — THE LAST PAINT OF THIS SLIDE GOT ITS WORDS WRONG.')
+    expect(prompt).toContain('The last paint set this line twice: "Bahrain pays the hosting fee". Paint each line of the copy ONCE, in one place only.')
   })
 
   it('says nothing on a first paint', () => {

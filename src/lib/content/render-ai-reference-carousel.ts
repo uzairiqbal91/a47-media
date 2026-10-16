@@ -18,6 +18,7 @@ import {
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
   referenceTypeSizes,
+  hasCopyCorrections,
   paintedCopyCorrections,
   type CarouselAiProviderCanvas,
   type CarouselDeckConstants,
@@ -655,7 +656,8 @@ export function paintedWordCheckReasonCodes(check: GraphicWordCheck): string[] {
 export function paintedWordsBetter(candidate: GraphicWordCheck, current: Extract<GraphicWordCheck, { status: 'mismatch' }>): boolean {
   if (candidate.status === 'match') return true
   if (candidate.status === 'unavailable') return false
-  const faults = (check: Extract<GraphicWordCheck, { status: 'mismatch' }>) => [check.missing.length, check.misspelled.length, check.unexpectedText.length]
+  // ENG-1366 — a line set twice counts with the stray words.
+  const faults = (check: Extract<GraphicWordCheck, { status: 'mismatch' }>) => [check.missing.length, check.misspelled.length, check.unexpectedText.length + (check.repeated?.length ?? 0)]
   const [a, b] = [faults(candidate), faults(current)]
   const firstDifference = a.findIndex((value, index) => value !== b[index])
   return firstDifference >= 0 && a[firstDifference] < b[firstDifference]
@@ -746,18 +748,22 @@ export interface SettledPaintedWordCheck {
  */
 export function settlePaintedWordCheck(
   check: GraphicWordCheck,
-  params: { ocrUnexpected: string[]; brandTokens: Set<string>; copyLines: string[] },
+  params: { ocrUnexpected: string[]; brandTokens: Set<string>; copyLines: string[]; ocrRepeated?: string[] },
 ): SettledPaintedWordCheck {
+  const ocrRepeated = params.ocrRepeated ?? []
+  const ocrFails = params.ocrUnexpected.length > 0 || ocrRepeated.length > 0
   const ocrMismatch = (cutAtEdge: string[]): SettledPaintedWordCheck => ({
-    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.ocrUnexpected, cutAtEdge },
+    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.ocrUnexpected, cutAtEdge, ...(ocrRepeated.length ? { repeated: ocrRepeated } : {}) },
   })
-  if (check.status === 'unavailable') return params.ocrUnexpected.length ? ocrMismatch([]) : { check }
-  if (check.status === 'match') return params.ocrUnexpected.length ? ocrMismatch(check.cutAtEdge) : { check }
+  if (check.status === 'unavailable') return ocrFails ? ocrMismatch([]) : { check }
+  if (check.status === 'match') return ocrFails ? ocrMismatch(check.cutAtEdge) : { check }
+  const repeated = Array.from(new Set([...(check.repeated ?? []), ...ocrRepeated]))
   const vocabulary = paintedCopyVocabulary(params.copyLines)
   const judged = check.unexpectedText.filter((text) => !isBrandText(text, params.brandTokens)
     && !isPaintedCopyText(text, vocabulary, params.brandTokens))
   const unexpectedText = Array.from(new Set([...judged, ...params.ocrUnexpected]))
-  if (check.misspelled.length === 0 && check.missing.length === 0 && unexpectedText.length === 0) {
+  // ENG-1366 — a copy line painted twice (the judge's or OCR's) keeps the paint a mismatch.
+  if (check.misspelled.length === 0 && check.missing.length === 0 && unexpectedText.length === 0 && repeated.length === 0) {
     return {
       check: { status: 'match', cutAtEdge: check.cutAtEdge },
       note: check.unexpectedText.length === 0
@@ -765,7 +771,7 @@ export function settlePaintedWordCheck(
         : check.unexpectedText.every((text) => isBrandText(text, params.brandTokens)) ? 'only_brand_text' : 'only_copy_text',
     }
   }
-  return { check: { ...check, unexpectedText } }
+  return { check: { ...check, unexpectedText, ...(repeated.length ? { repeated } : {}) } }
 }
 
 function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
@@ -774,7 +780,7 @@ function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplifi
     attempt,
     verdict: check.status,
     ...(check.status === 'mismatch'
-      ? { misspelled: check.misspelled, missing: check.missing, unexpected_text: check.unexpectedText }
+      ? { misspelled: check.misspelled, missing: check.missing, unexpected_text: check.unexpectedText, ...(check.repeated?.length ? { repeated: check.repeated } : {}) }
       : {}),
     ...(check.status === 'unavailable' ? { reason: check.reason } : { cut_at_edge: check.cutAtEdge }),
     ...(settled.note ? { note: settled.note } : {}),
@@ -2095,9 +2101,11 @@ export async function renderAiReferenceCarouselForRun(params: {
           ocrUnexpected: [
             ...placeholderWordsIn(slidePaint.paintedWords, expectedLines, brandTokensForCheck),
             ...paintedNumbersNotInCopy(slidePaint.paintedNumberWords, expectedLines, brandTokensForCheck),
-            // ENG-995 — an end card says its line once; a second copy of it is not the copy.
-            ...(slide.endCard ? copyLinesPaintedTwice(slidePaint.paintedWords, expectedLines, brandTokensForCheck) : []),
           ],
+          // ENG-995 — an end card says its line once; a second copy of it is not the copy. ENG-1366
+          // (staging, 16 Oct: Torchlight 10 slide 6 set its headline twice and passed) — nor does any
+          // slide, for a line of two or more words (a one-word line reused as a label is not a repeat).
+          ocrRepeated: copyLinesPaintedTwice(slidePaint.paintedWords, expectedLines, brandTokensForCheck, { minWords: slide.endCard ? 1 : 2 }),
           brandTokens: brandTokensForCheck,
           copyLines: expectedLines,
         })
@@ -2271,7 +2279,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           if (wordCheck.status === 'mismatch' || firstPhotoreal.length > 0) {
             const first = wordCheck
             const corrections = first.status === 'mismatch' ? paintedCopyCorrections(first, expectedLines) : null
-            const correctWords = corrections !== null && (corrections.linesToPaint.length > 0 || corrections.removeExtraText)
+            const correctWords = hasCopyCorrections(corrections)
             const illustrate = firstPhotoreal.length > 0
             const repaintFor = [...(correctWords ? ['words'] : []), ...(illustrate ? ['photoreal'] : [])]
             const leftMs = slideLeftMs()
@@ -2411,8 +2419,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 const secondLeftMs = slideLeftMs()
                 const secondFor = firstRepaint.wordsFailed ? 'words' : 'photoreal'
                 // The words the first repaint got wrong are what the second is told to paint right.
-                const secondCorrections = firstRepaint.wordCorrections
-                  && (firstRepaint.wordCorrections.linesToPaint.length > 0 || firstRepaint.wordCorrections.removeExtraText)
+                const secondCorrections = hasCopyCorrections(firstRepaint.wordCorrections)
                   ? firstRepaint.wordCorrections
                   : correctWords ? corrections : null
                 const simplified: Record<string, unknown> = secondLeftMs < reserveMs

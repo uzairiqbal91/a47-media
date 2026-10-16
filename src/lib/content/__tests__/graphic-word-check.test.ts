@@ -64,6 +64,34 @@ describe('checkGraphicWords', () => {
     expect(check).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [], cutAtEdge: [] })
   })
 
+  it('ENG-1366 — a whole expected line painted twice (a headline set twice) is a mismatch, even under a "match" verdict', async () => {
+    // Staging, 16 Oct (Torchlight 10, slide 6): "Public lot permits" painted twice, and the check said match.
+    const expected = ['Public lot permits', 'Unauthorised work or occupation of a public parking lot costs Dh2,500.']
+    const twice = await checkGraphicWords(await picture(), {
+      expected,
+      allowed: ['Torchlight 10'],
+      wordless: false,
+      vision: vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[],"repeated":["PUBLIC LOT PERMITS"]}'),
+    })
+    expect(twice).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [], cutAtEdge: [], repeated: ['PUBLIC LOT PERMITS'] })
+    // One word reused (a map label), or text not on the list, is not a repeated line.
+    const label = await checkGraphicWords(await picture(), {
+      expected: ['Accra → European banks → Lagos'],
+      allowed: [],
+      wordless: false,
+      vision: vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[],"repeated":["Accra","European banks today"]}'),
+    })
+    expect(label).toEqual({ status: 'match', cutAtEdge: [] })
+  })
+
+  it('tells the judge a line must appear once', async () => {
+    const call = vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[]}')
+    await checkGraphicWords(await picture(), { expected: EXPECTED, allowed: [], wordless: false, vision: call })
+    const system = (call as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as string
+    expect(system).toContain('"repeated"')
+    expect(system).toContain('appears exactly once')
+  })
+
   it('ENG-733: a line cut at the edge rides beside the verdict and never turns a match into a mismatch', async () => {
     const check = await checkGraphicWords(await picture(), {
       expected: ['WHY HIGHER RATES CAN SHRINK TRANSFER BUDGETS'],
