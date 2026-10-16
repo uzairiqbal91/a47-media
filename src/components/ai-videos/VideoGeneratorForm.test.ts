@@ -172,7 +172,7 @@ describe('locked-ratio caption', () => {
 describe('HappyHorse reference image upload', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('uploads directly to storage through a signed URL', async () => {
+  it('completes the direct upload before returning a readable image URL', async () => {
     const file = new File(['image'], 'reference.png', { type: 'image/png' })
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
@@ -180,9 +180,10 @@ describe('HappyHorse reference image upload', () => {
         json: async () => ({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/reference.png' }),
       })
       .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: 'https://storage.test/read/reference.png' }) })
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(uploadHappyHorseReferenceImage(file)).resolves.toBe('https://storage.test/reference.png')
+    await expect(uploadHappyHorseReferenceImage(file)).resolves.toBe('https://storage.test/read/reference.png')
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/v1/ai-videos/upload-frame', expect.objectContaining({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -191,6 +192,9 @@ describe('HappyHorse reference image upload', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://storage.test/signed', {
       method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: file,
     })
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/v1/ai-videos/upload-frame', expect.objectContaining({
+      body: JSON.stringify({ action: 'complete', model: 'happyhorse-1.1-r2v', url: 'https://storage.test/reference.png' }),
+    }))
   })
 
   it('rejects files above 20 MB before requesting a signed URL', async () => {

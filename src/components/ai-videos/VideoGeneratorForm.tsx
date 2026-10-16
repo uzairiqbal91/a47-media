@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
-import { uploadVideoReferenceFile } from './VideoReferenceUploader'
+import { completeReferenceImageUpload, uploadVideoReferenceFile } from './VideoReferenceUploader'
 import type { SubmitFormData } from './AiVideoStudio'
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import {
@@ -131,7 +131,7 @@ export async function uploadHappyHorseReferenceImage(file: File): Promise<string
     body: file,
   })
   if (!uploadRes.ok) throw new Error('Direct image upload failed')
-  return publicUrl
+  return completeReferenceImageUpload(publicUrl, 'happyhorse-1.1-r2v')
 }
 
 /**

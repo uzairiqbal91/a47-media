@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
-import { VideoReferenceUploader, type ClientVideoReference } from './VideoReferenceUploader'
+import { VideoReferenceUploader, ReferenceImagePreview, uploadVideoReferenceFile, type ClientVideoReference } from './VideoReferenceUploader'
 import { ReferenceUploadZone, type UploadedReference } from './ReferenceUploadZone'
 import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 
@@ -47,13 +47,19 @@ function references(): ClientVideoReference[] {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  fetchMock.mockReset()
   videoMetadata = { width: 1280, height: 720, duration: 5 }
   failDecode = false
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:video'), revokeObjectURL: vi.fn() }))
   fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
     if (url === '/api/v1/ai-videos/upload-video') return response({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/video.mp4' })
-    if (url === '/api/v1/ai-videos/upload-frame') return response({ signedUrl: 'https://storage.test/signed-image', publicUrl: 'https://storage.test/image.png' })
+    if (url === '/api/v1/ai-videos/upload-frame') {
+      const body = JSON.parse(options?.body as string)
+      return body.action === 'complete'
+        ? response({ url: 'https://storage.test/read/image.png?token=read' })
+        : response({ signedUrl: 'https://storage.test/signed-image', publicUrl: 'https://storage.test/image.png' })
+    }
     if (url === '/api/v1/ai-videos/normalize-reference') return response({ url: 'https://storage.test/video.mp4', width: videoMetadata.width, height: videoMetadata.height })
     if (options?.method === 'PUT') return response({})
     const file = (options?.body as FormData).get('file') as File
@@ -87,6 +93,38 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+describe('reference preview recovery', () => {
+  it.each(['First frame', 'Last frame'])('refreshes an unreadable %s without clearing the attachment', async alt => {
+    render(<ReferenceImagePreview url="https://storage.test/image.png" alt={alt} className="h-16" />)
+    fireEvent.error(screen.getByRole('img', { name: alt }))
+    fireEvent.click(screen.getByRole('button', { name: `Retry preview for ${alt}` }))
+    await waitFor(() => expect(screen.getByRole('img', { name: alt })).toHaveAttribute('src', 'https://storage.test/read/image.png?token=read'))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ body: JSON.stringify({ action: 'complete', model: 'seedance', url: 'https://storage.test/image.png' }) })
+  })
+
+  it('preserves filename, identity and remove action when preview recovery fails', async () => {
+    const attachment = { id: 'kept', type: 'image' as const, url: 'https://storage.test/image.png', fileName: 'product.png' }
+    fetchMock.mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Preview unavailable' }) })
+    render(<Harness initial={[attachment]} />)
+    fireEvent.error(screen.getByRole('img', { name: 'product.png' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry preview for product.png' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Preview unavailable'))
+    expect(references()).toEqual([attachment])
+    expect(screen.getByTitle('product.png')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove product.png' }))
+    expect(references()).toEqual([])
+  })
+
+  it('does not publish after cancellation while completion is pending', async () => {
+    let active = true
+    fetchMock.mockResolvedValueOnce(response({ signedUrl: 'https://storage.test/write', publicUrl: 'https://storage.test/image.png' }))
+      .mockResolvedValueOnce(response({}))
+      .mockImplementationOnce(async () => { active = false; return response({ url: 'https://storage.test/read/image.png' }) })
+    await expect(uploadVideoReferenceFile(image(), 'image', () => active)).rejects.toThrow('Upload cancelled')
+  })
 })
 
 describe('VideoReferenceUploader', () => {
@@ -134,11 +172,12 @@ describe('VideoReferenceUploader', () => {
     selectFiles([image(), video(), audio()])
     await waitFor(() => expect(references()).toHaveLength(3))
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      '/api/v1/ai-videos/upload-frame', 'https://storage.test/signed-image',
+      '/api/v1/ai-videos/upload-frame', 'https://storage.test/signed-image', '/api/v1/ai-videos/upload-frame',
       '/api/v1/ai-videos/upload-video', 'https://storage.test/signed', '/api/v1/ai-videos/normalize-reference',
       '/api/v1/ai-videos/upload-audio',
     ])
     const result = references()
+    expect(result[0].url).toBe('https://storage.test/read/image.png?token=read')
     expect(result.map(ref => ref.type)).toEqual(['image', 'video', 'audio'])
     for (const ref of result) expect(ref.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
     expect(new Set(result.map(ref => ref.id)).size).toBe(3)
@@ -146,8 +185,49 @@ describe('VideoReferenceUploader', () => {
     expect(screen.getByTitle('Browser-reported dimensions')).toHaveTextContent('1280×720')
     expect(drawImage).toHaveBeenCalledWith(expect.any(HTMLVideoElement), 0, 0, 512, 288)
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:video')
-    expect(fetchMock.mock.calls[2][1]).toMatchObject({ body: JSON.stringify({ fileName: 'clip.mp4', fileSize: 5, contentType: 'video/mp4' }) })
-    expect(fetchMock.mock.calls[3][1]).toMatchObject({ method: 'PUT', body: expect.any(File) })
+    expect(fetchMock.mock.calls[3][1]).toMatchObject({ body: JSON.stringify({ fileName: 'clip.mp4', fileSize: 5, contentType: 'video/mp4' }) })
+    expect(fetchMock.mock.calls[4][1]).toMatchObject({ method: 'PUT', body: expect.any(File) })
+  })
+
+  it('keeps the upload locked until the uploaded image has a readable URL', async () => {
+    let finishPreview!: (value: Response) => void
+    fetchMock.mockResolvedValueOnce(response({ signedUrl: 'https://storage.test/write', publicUrl: 'https://storage.test/image.png' }))
+      .mockResolvedValueOnce(response({}))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishPreview = resolve }))
+    const onUploadingChange = vi.fn()
+    const onChange = vi.fn()
+    render(<VideoReferenceUploader references={[]} onChange={onChange} onUploadingChange={onUploadingChange} requireVisualCompanionForAudio={false} />)
+
+    selectFiles([image()])
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onUploadingChange.mock.calls).toEqual([[true]])
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({
+      body: JSON.stringify({ action: 'complete', model: 'seedance', url: 'https://storage.test/image.png' }),
+    })
+
+    await act(async () => finishPreview(response({ url: 'https://storage.test/read/image.png' })))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith([expect.objectContaining({ url: 'https://storage.test/read/image.png' })]))
+    expect(onUploadingChange.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('does not publish a public pointer when preview completion fails', async () => {
+    fetchMock.mockResolvedValueOnce(response({ signedUrl: 'https://storage.test/write', publicUrl: 'https://storage.test/image.png' }))
+      .mockResolvedValueOnce(response({}))
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Image preview could not be prepared' }) })
+    render(<Harness />)
+    selectFiles([image()])
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Image preview could not be prepared'))
+    expect(references()).toEqual([])
+  })
+
+  it('stops a cancelled image upload before requesting completion', async () => {
+    let active = true
+    fetchMock.mockResolvedValueOnce(response({ signedUrl: 'https://storage.test/write', publicUrl: 'https://storage.test/image.png' }))
+      .mockImplementationOnce(async () => { active = false; return response({}) })
+
+    await expect(uploadVideoReferenceFile(image(), 'image', () => active)).rejects.toThrow('Upload cancelled')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('accepts audio without any visual reference', async () => {
@@ -273,7 +353,7 @@ describe('VideoReferenceUploader', () => {
     render(<Harness />)
     selectFiles(Array.from({ length: 10 }, (_, index) => image(`${index}.png`)))
     await waitFor(() => expect(references()).toHaveLength(9))
-    expect(fetchMock).toHaveBeenCalledTimes(18)
+    expect(fetchMock).toHaveBeenCalledTimes(27)
     expect(toast.error).toHaveBeenCalledWith('Maximum 9 image files allowed')
   })
 

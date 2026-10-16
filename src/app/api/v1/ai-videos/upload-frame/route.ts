@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { STORAGE_BUCKET as IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
-import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
+import { ownAiImageStoragePath, ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { AUTO_VIDEO_IMAGE_MAX_BYTES } from '@/lib/ai/ai-video-auto-media'
 import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
 import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
@@ -19,6 +19,8 @@ const EXT_MAP: Record<string, string> = {
 }
 const signedUploadAttempts = new Map<string, number[]>()
 const MAX_SIGNED_IMAGE_UPLOADS_PER_HOUR = 60
+const completionAttempts = new Map<string, number[]>()
+const MAX_IMAGE_COMPLETIONS_PER_HOUR = 120
 
 function canCreateSignedImageUpload(userId: string): boolean {
   const cutoff = Date.now() - 3_600_000
@@ -29,6 +31,15 @@ function canCreateSignedImageUpload(userId: string): boolean {
 
 function recordSignedImageUpload(userId: string): void {
   signedUploadAttempts.set(userId, [...(signedUploadAttempts.get(userId) ?? []), Date.now()])
+}
+
+function canCompleteImageUpload(userId: string): boolean {
+  const now = Date.now()
+  const recent = (completionAttempts.get(userId) ?? []).filter(timestamp => timestamp > now - 3_600_000)
+  completionAttempts.set(userId, recent)
+  if (recent.length >= MAX_IMAGE_COMPLETIONS_PER_HOUR) return false
+  recent.push(now)
+  return true
 }
 
 // Validate file content via magic bytes — prevents MIME spoofing on public bucket
@@ -51,6 +62,33 @@ export async function POST(request: NextRequest) {
 
     if (request.headers.get('content-type')?.includes('application/json')) {
       const body = await request.json().catch(() => null) as Record<string, unknown> | null
+      if (body?.action !== undefined) {
+        if (body.action !== 'complete') return NextResponse.json({ error: 'Invalid upload action' }, { status: 400 })
+        if (body.model !== 'seedance' && body.model !== 'happyhorse-1.1-r2v') {
+          return NextResponse.json({ error: 'Invalid upload model' }, { status: 400 })
+        }
+        const storagePath = typeof body.url === 'string' ? ownAiVideoStoragePath(body.url, user.id) : null
+        if (!storagePath || !/\.(?:jpe?g|png|webp)$/i.test(storagePath)) {
+          return NextResponse.json({ error: 'Invalid uploaded image' }, { status: 400 })
+        }
+        if (!canCompleteImageUpload(user.id)) {
+          return NextResponse.json({ error: 'Image completion rate limit exceeded (120/hour). Please wait and try again.' }, { status: 429 })
+        }
+        const maxBytes = body.model === 'happyhorse-1.1-r2v' ? MAX_HAPPYHORSE_REFERENCE_SIZE : MAX_SEEDANCE_REFERENCE_SIZE
+        const maxLabel = body.model === 'happyhorse-1.1-r2v' ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB : 10
+        const serviceClient = await createServiceClient()
+        const { data: uploaded, error: downloadError } = await serviceClient.storage.from(BUCKET).download(storagePath)
+        if (downloadError || !uploaded) return NextResponse.json({ error: 'Uploaded image not found' }, { status: 404 })
+        if (uploaded.size <= 0 || uploaded.size > maxBytes) {
+          return NextResponse.json({ error: `File must be ${maxLabel} MB or smaller` }, { status: 400 })
+        }
+        if (!detectImageType(new Uint8Array(await uploaded.arrayBuffer()))) {
+          return NextResponse.json({ error: 'File content does not match a supported image format' }, { status: 400 })
+        }
+        return NextResponse.json({
+          url: await studioSignedResponseUrl(serviceClient, BUCKET, storagePath, VIDEO_SIGNED_TTL_SECONDS),
+        })
+      }
       if (body?.model === 'happyhorse-1.1-r2v' || body?.model === 'seedance') {
         const maxBytes = body.model === 'happyhorse-1.1-r2v'
           ? MAX_HAPPYHORSE_REFERENCE_SIZE
@@ -80,7 +118,7 @@ export async function POST(request: NextRequest) {
         recordSignedImageUpload(user.id)
         return NextResponse.json({
           signedUrl: signedData.signedUrl,
-          // Object is not uploaded yet — createSignedUrls would 500. Public-shaped until PR-C.
+          // Complete the direct upload before requesting its signed read URL.
           publicUrl: studioPublicObjectUrl(BUCKET, storagePath),
         })
       }
