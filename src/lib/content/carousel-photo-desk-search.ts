@@ -87,10 +87,14 @@ export interface TryHarderRecord {
 }
 /** ENG-1358 — the most new photos the wider round adds. */
 export const TRY_HARDER_MAX_CANDIDATES = 8
-/** ENG-1358 — the wider round's own time limit. */
-export const TRY_HARDER_MAX_MS = 40_000
-/** ENG-1358 — the render's deadline must be at least this far off for the wider round to start (the painter needs the rest). */
-export const TRY_HARDER_MIN_LEFT_MS = 240_000
+/**
+ * ENG-1358 — the wider round's own time limit. Staging, 16 Oct (Torchlight 10, a Gulf News parking
+ * story): the first round's three-angle web search took ~98 s, and a 40 s limit dropped every wider
+ * round unfinished.
+ */
+export const TRY_HARDER_MAX_MS = 90_000
+/** ENG-1358 — the render's deadline must be at least this far off for the wider round to start (the painter keeps ≥ 210 s). */
+export const TRY_HARDER_MIN_LEFT_MS = 300_000
 
 /** Two lists taken one from each in turn, the rest of the longer at the end. */
 function alternate<T>(first: T[], second: T[]): T[] {
