@@ -89,7 +89,13 @@ export const styledClipSchema = z.object({
    * The rows of the frame where the clip shows its own words (a name banner, a lower third, a ticker;
    * fractions, from the watch's keep_clear): our subtitles stay off them (Andre, 15 Oct).
    */
-  textBands: z.array(z.object({ top: fraction, bottom: fraction })).max(8).optional(),
+  textBands: z.array(z.object({
+    top: fraction,
+    bottom: fraction,
+    /** ENG-1338 — the clip's own words shown only for a while (a headline card): the video's seconds. */
+    from: z.number().nullable().optional(),
+    to: z.number().nullable().optional(),
+  })).max(16).optional(),
 })
 export type StyledClip = z.infer<typeof styledClipSchema>
 

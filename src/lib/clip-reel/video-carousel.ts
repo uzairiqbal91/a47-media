@@ -42,7 +42,7 @@ import { PIECE_CENTS } from '@/lib/usage/prices'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
-import { hasOwnSubtitles, ownSubtitleRows, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
+import { hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -366,6 +366,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
     let keepClear = analysis.keepClear ?? []
     /** ENG-1290 — the watch's clutter bands, in the frame and timeline of the file drawn from. */
     let clutter = ((analysis as { clutter?: ClutterItem[] }).clutter ?? [])
+    /** ENG-1338 — the clip's own headline cards and banners showing in the window, in the frame drawn from. */
+    let ownText = ownTextShowing(analysis as { ownText?: SubtitleBand[] }, { startSeconds: start, endSeconds: end })
     // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel; and
     // (ENG-1322) clutter it planned to blur is blurred where it sits.
     const patches = planPatches(analysis.clean_plan)
@@ -380,6 +382,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       keepClear = shiftBands(keepClear, crop)
       // What the crop left is still cropped around, moved into the cropped file's frame and time.
       const from = Number(candidate.window_start)
+      ownText = shiftBands(ownText, crop).map((b) => ({ ...b, from: b.from == null ? null : b.from - from, to: b.to == null ? null : b.to - from }))
       clutter = shiftBands(withoutPatched(clutter, patches), crop).map((c) => ({ ...c, from_seconds: c.from_seconds == null ? null : c.from_seconds - from, to_seconds: c.to_seconds == null ? null : c.to_seconds - from }))
     }
     const probed = await probeMedia(clipPath)
@@ -457,7 +460,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
             // The watch's bands showing inside the window are cropped around.
             ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear),
             // ENG-1338 — its own words (a headline card, a name banner): our subtitles stay above them.
-            ...ownTextRows(probed.height!, keepClear),
+            ...ownTextRows(probed.height!, keepClear, ownText),
           }],
           subtitles: heardWords?.length ? { kit: kit.kit.subtitles, colours: branding.colors, wordsFor: async () => heardWords } : null,
           outPath: reelPath,

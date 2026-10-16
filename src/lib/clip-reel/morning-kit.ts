@@ -5,7 +5,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { KeepClearBand } from './brand-reel-layout'
 import type { KitVideoClip } from './kit-video-page'
-import { COUNTED_CLUTTER, type ClutterItem } from './reel-watch'
+import { COUNTED_CLUTTER, type ClutterItem, type TimedRows } from './reel-watch'
 import type { EditorialReelRow } from './reel-store'
 import { MIN_CLEAN_SHARE } from './styled-clean-area'
 import { PIECE_CENTS, REEL_CENTS } from '@/lib/usage/prices'
@@ -89,23 +89,33 @@ export function cleanFromBands(
 
 /**
  * ENG-1338 — the rows (source pixels) where a morning clip shows its own words, from its watch's
- * keep-clear text bands (a headline card, a name banner; a face is not words), for our subtitles to
- * stay above them (Andre, 15 Oct). Chat pages have done this since #1745; the morning path never
- * passed them (production, 16 Oct: berita ks 652c7bf7, our subtitle over the clip's own headline). PURE.
+ * keep-clear text bands (a face is not words) and its `own_text` showing in the window (a headline
+ * card, a name banner: `ownTextShowing`, with the seconds they show), for our subtitles to stay off
+ * them (Andre, 15 Oct). Production, 16 Oct: berita ks 652c7bf7, our subtitle over the clip's own
+ * one-second headline card, which keep-clear never held. PURE.
  */
-export function ownTextRows(height: number, keepClear: unknown): Pick<KitVideoClip, 'textBands'> {
-  const rows = ownTextBandShares(keepClear).map((band) => ({ top: band.top * height, bottom: band.bottom * height }))
+export function ownTextRows(height: number, keepClear: unknown, showing: TimedRows = []): Pick<KitVideoClip, 'textBands'> {
+  const rows = ownTextBandShares(keepClear, showing).map((band) => ({ ...band, top: band.top * height, bottom: band.bottom * height }))
   return rows.length ? { textBands: rows } : {}
 }
 
 /**
- * The one rule for which keep-clear bands are a clip's own words (shares of the frame height): every
- * band but a face, clamped, at most eight. Chat plans (`withTextBands`) and the morning path both use it. PURE.
+ * The one rule for which rows are a clip's own words (shares of the frame height):
+ * every keep-clear band but a face (shown all the time: kept first), then the `own_text` rows showing in
+ * the window (with their seconds); clamped, at most `MAX_TEXT_BANDS`. Chat plans (`withTextBands`) and the morning path both use it. PURE.
  */
-export function ownTextBandShares(keepClear: unknown): Array<{ top: number; bottom: number }> {
-  return (Array.isArray(keepClear) ? keepClear : [])
-    .filter((b): b is { top: number; bottom: number; kind?: string } => typeof b?.top === 'number' && typeof b?.bottom === 'number' && b.kind !== 'face')
-    .map((b) => ({ top: Math.max(0, Math.min(1, b.top)), bottom: Math.max(0, Math.min(1, b.bottom)) }))
+export function ownTextBandShares(keepClear: unknown, showing: TimedRows = []): TimedRows {
+  return [...(Array.isArray(keepClear) ? keepClear : []), ...showing]
+    .filter((b): b is TimedRows[number] & { kind?: string } => typeof b?.top === 'number' && typeof b?.bottom === 'number' && b.kind !== 'face')
+    .map((b) => ({
+      top: Math.max(0, Math.min(1, b.top)),
+      bottom: Math.max(0, Math.min(1, b.bottom)),
+      ...(b.from != null ? { from: b.from } : {}),
+      ...(b.to != null ? { to: b.to } : {}),
+    }))
     .filter((b) => b.bottom > b.top)
-    .slice(0, 8)
+    .slice(0, MAX_TEXT_BANDS)
 }
+
+/** Rows of a clip's own words kept per clip: eight keep-clear rows and eight `own_text` rows fit. */
+export const MAX_TEXT_BANDS = 16

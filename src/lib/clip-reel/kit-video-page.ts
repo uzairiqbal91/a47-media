@@ -10,7 +10,7 @@
  */
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { SpokenWord } from './reel-subtitles'
-import { composeKitVideo, cropForBox, framingForBox, textBandsOnCanvas, type KitClipSegment } from './compose-kit-page'
+import { composeKitVideo, cropForBox, framingForBox, textBandsOnCanvas, type ClipTextBand, type KitClipSegment } from './compose-kit-page'
 import { renderKitPage, scrimDarknessAt, type KitPageText, type PixelBox, type RenderKitPageResult } from './render-kit-page'
 import { VIDEO_CANVAS, fullFrameKitPage, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
 
@@ -38,8 +38,11 @@ export interface KitVideoClip {
    * anywhere in the clean area), empty when a crop took them all off.
    */
   ownSubtitleRows?: Array<{ top: number; bottom: number }>
-  /** Rows (source pixels) where the clip shows its own words — a name banner, a lower third: our subtitles stay off them. */
-  textBands?: Array<{ top: number; bottom: number }>
+  /**
+   * Rows (source pixels) where the clip shows its own words — a name banner, a lower third: our
+   * subtitles stay off them; ENG-1338 — with `from`/`to` (this file's seconds), only while they show.
+   */
+  textBands?: ClipTextBand[]
 }
 
 export interface KitVideoPageParams {

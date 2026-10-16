@@ -102,6 +102,29 @@ export function ownSubtitleRows(analysis: { subtitles?: Array<TimedBand & { top?
   return rows.length > 4 ? [{ top: Math.min(...rows.map((r) => r.top)), bottom: Math.max(...rows.map((r) => r.bottom)) }] : rows
 }
 
+/**
+ * ENG-1338 — the clip's own words (`own_text`: a headline card, a lower third, a banner) that show
+ * inside the window: their rows (fractions of the height) and when they show (the clip's seconds; null
+ * = the whole video), for our subtitles to stay off them while they show. The watch sees about one
+ * frame a second, so each is taken to show a second longer at both ends (production, 16 Oct: a card
+ * reported to 2.3 s was still on screen then). Empty on an analysis stored before 17 Oct. PURE.
+ */
+export function ownTextShowing(analysis: { ownText?: Array<TimedBand & { top?: number | null; bottom?: number | null }> | null } | null | undefined, window: { startSeconds: number; endSeconds: number }): TimedRows {
+  return (analysis?.ownText ?? [])
+    .flatMap((band) => {
+      if (typeof band.top !== 'number' || typeof band.bottom !== 'number') return []
+      const from = band.from_seconds == null ? null : band.from_seconds - OWN_TEXT_PAD_SECONDS
+      const to = band.to_seconds == null ? null : band.to_seconds + OWN_TEXT_PAD_SECONDS
+      return showsIn({ from_seconds: from, to_seconds: to }, window) ? [{ top: Math.max(0, Math.min(1, band.top)), bottom: Math.max(0, Math.min(1, band.bottom)), from, to }] : []
+    })
+    .filter((band) => band.bottom > band.top)
+}
+
+/** Rows of a frame and, when known, the seconds they show for (null: always). */
+export type TimedRows = Array<{ top: number; bottom: number; from?: number | null; to?: number | null }>
+/** How much longer than the watch said a clip's own words are taken to show, at each end. */
+export const OWN_TEXT_PAD_SECONDS = 1
+
 const text = (max: number) => z.string().catch('').transform((s) => s.trim().slice(0, max)).default('')
 
 /**
@@ -153,6 +176,18 @@ export const reelWatchReplySchema = z.object({
       return item.success && item.data.bottom > item.data.top ? [item.data] : []
     }).slice(0, 4))
     .default([]),
+  /**
+   * ENG-1338 — every block of the video's own words burned into the picture that is not its spoken
+   * subtitles: a headline or title card (even one shown for a second), a name banner, a lower third.
+   * Where and when, like subtitles. Our subtitles stay off them while they show (production, 16 Oct:
+   * a one-second headline card at 33–60% of the frame was never in keep_clear).
+   */
+  own_text: z.array(z.unknown()).catch([])
+    .transform((a) => a.flatMap((raw) => {
+      const item = subtitleBandSchema.safeParse(raw)
+      return item.success && item.data.bottom > item.data.top ? [item.data] : []
+    }).slice(0, 8))
+    .default([]),
   /** Corners where the creator's own logo or watermark sits; our logo is never drawn over it. */
   // Filtered item by item: one unknown value ("top_center") must not throw away a real corner beside it.
   own_logo_corners: z.array(z.unknown()).catch([])
@@ -201,6 +236,7 @@ export const REEL_WATCH_EXAMPLE = {
   own_logo_corners: ['top_right'],
   clutter: [],
   subtitles: [],
+  own_text: [{ top: 0.08, bottom: 0.2, from_seconds: 12.5, to_seconds: 16 }, { top: 0.74, bottom: 0.82, from_seconds: 20, to_seconds: 26 }],
 } satisfies z.input<typeof reelWatchReplySchema>
 
 export const REEL_WATCH_SYSTEM = [
@@ -236,6 +272,10 @@ export const REEL_WATCH_SYSTEM = [
   '- subtitles: subtitles burned into the video — the SPOKEN words written on screen as they are said. For each: the',
   '  band of the frame (top and bottom as fractions of the height) and when they show (from_seconds / to_seconds; null =',
   '  the whole video). Empty when there are none. Subtitles are NOT clutter: never list them under clutter.',
+  '- own_text: EVERY other block of words burned into the picture, each one separately: a headline or title card (even one',
+  '  that shows for only a second or animates in), a name banner or lower third, a location or "breaking" tag, a ticker.',
+  '  For each: its band of the frame (top and bottom as fractions of the height) and when it shows (from_seconds /',
+  '  to_seconds; null = the whole video). Not the spoken subtitles. Empty when there is none. Our subtitles will avoid them.',
   '- clutter: ONLY these three kinds. "captions" (a caption, headline or reaction line written ON TOP of the footage in a',
   '  social-post style — a text block above or below the picture, a headline bar, big text over it — WHOEVER posted it; NOT',
   '  the produced video\'s own titles or lower thirds and NOT the spoken words), "outlet_logo" (ANOTHER outlet\'s or account\'s logo or handle, not the creator\'s own), "watermark"',
@@ -400,11 +440,13 @@ export interface ReelCostRef {
   recorded: boolean
 }
 
-export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seconds' | 'reason' | 'keep_clear' | 'own_logo_corners' | 'clutter' | 'subtitles'> & {
+export type ReelWatchAnalysis = Omit<ReelWatchReply, 'start_seconds' | 'end_seconds' | 'reason' | 'keep_clear' | 'own_logo_corners' | 'clutter' | 'subtitles' | 'own_text'> & {
   /** ENG-1173 — absent on analyses stored before 9 Oct; read it as "not checked". */
   clutter?: ClutterItem[]
   /** ENG-1294 — absent on analyses stored before 14 Oct (their subtitles, if any, are "captions" clutter). */
   subtitles?: SubtitleBand[]
+  /** ENG-1338 — absent on analyses stored before 17 Oct: their own words are known only as keep-clear rows. */
+  ownText?: SubtitleBand[]
   keepClear: KeepClearBand[]
   /** Absent on analyses stored before 7 Oct; read it as "none reported". */
   ownLogoCorners?: OwnLogoCorner[]
@@ -628,6 +670,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
         ownLogoCorners: reply.own_logo_corners,
         clutter: reply.clutter,
         subtitles: reply.subtitles,
+        ownText: reply.own_text,
       },
       costRefs,
       attempts,

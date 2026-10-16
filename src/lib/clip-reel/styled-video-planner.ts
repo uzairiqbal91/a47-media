@@ -39,7 +39,7 @@ import { interleave, watchListVideosForStory, type WatchListVideo } from './chat
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
-import { hasOwnSubtitles, ownSubtitleRows, type ReelCostRef, type TimedBand } from './reel-watch'
+import { hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
 import { ownTextBandShares } from './morning-kit'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
@@ -751,7 +751,8 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     ...(operatorChose && watched.offLimits ? { offLimits: watched.offLimits } : {}),
     ...withOwnSubtitles(watched.analysis as { subtitles?: SubtitleRows }, watched.window),
     ...withCleanEnds(cleanEndsOf(storedBreaksOf(watched.analysis), watched.window)),
-    ...withTextBands(watched.analysis.keepClear),
+    // ENG-1338 — the whole clip's own words with their seconds: a slide may be cut from any moment of it.
+    ...withTextBands(watched.analysis.keepClear, ownTextShowing(watched.analysis as { ownText?: SubtitleRows }, { startSeconds: 0, endSeconds: Number.POSITIVE_INFINITY })),
   }
 }
 
@@ -764,9 +765,12 @@ export function withOwnSubtitles(analysis: { subtitles?: SubtitleRows | null }, 
   return rows ? { ownSubtitles: true, ownSubtitleRows: rows } : { ownSubtitles: true }
 }
 
-/** The watch's text rows (not faces), kept for the subtitles to stay off (Andre, 15 Oct). PURE. */
-export function withTextBands(keepClear: unknown): Pick<StyledClip, 'textBands'> {
-  const bands = ownTextBandShares(keepClear)
+/**
+ * The watch's text rows (not faces) and (ENG-1338) the clip's own headline cards and banners showing in
+ * its window, kept for the subtitles to stay off (Andre, 15 Oct). PURE.
+ */
+export function withTextBands(keepClear: unknown, showing: TimedRows = []): Pick<StyledClip, 'textBands'> {
+  const bands = ownTextBandShares(keepClear, showing)
   return bands.length ? { textBands: bands } : {}
 }
 

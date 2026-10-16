@@ -681,7 +681,12 @@ export async function buildSubtitleTrack(params: {
   /** A reel's layout and its clip's keep-clear bands, or (ENG-1199) the boxes and frame bands to avoid. */
   layout?: ReelLayout
   keepClear?: readonly KeepClearBand[]
-  avoid?: { boxes: readonly ReelBox[]; bands: ReadonlyArray<{ top: number; bottom: number }> }
+  avoid?: {
+    boxes: readonly ReelBox[]
+    bands: ReadonlyArray<{ top: number; bottom: number }>
+    /** ENG-1338 — bands shown only for a while (the track's seconds): a cue said then stays off them. */
+    timed?: ReadonlyArray<{ top: number; bottom: number; from: number; to: number }>
+  }
   durationSeconds: number
   workDir: string
   /** ENG-1280 — a video style's size and words per cue; it may also fall back to a one-line band. */
@@ -699,9 +704,39 @@ export async function buildSubtitleTrack(params: {
       ? clear(bandHeightOf(fontPx, MAX_LINES)) ?? clear(bandHeightOf(fontPx, 1))
       : clear(SUBTITLE_BAND_HEIGHT)
   if (!band) return { listPath: null, reason: 'no_clear_band' }
-  const frames = subtitleFrames(cues, params.recipe.style)
+  const placed = params.layout ? cues.map(() => band) : cueBands(cues, band, params.avoid?.boxes ?? [], params.avoid?.bands ?? [], params.avoid?.timed ?? [])
+  if (!placed.some(Boolean)) return { listPath: null, reason: 'no_clear_band' }
+  // The track covers every band a cue sits in; each cue is drawn in its own band within it.
+  const used = placed.filter((b): b is ReelBox => Boolean(b))
+  const top = Math.min(...used.map((b) => b.y))
+  const track: ReelBox = { ...band, y: top, height: Math.max(...used.map((b) => b.y + b.height)) - top }
+  const frames = subtitleFrames(cues, params.recipe.style).filter((frame) => placed[frame.cue])
   const pngs: Buffer[] = []
-  for (const frame of frames) pngs.push(await drawSubtitleFrame(cues[frame.cue], frame.lit, params.recipe, params.colors, band, fontPx))
-  const listPath = await writeSubtitleTrack(frames, pngs, band, params.durationSeconds, params.workDir)
-  return { listPath, y: band.y, cues: cues.length, spans: subtitleSpans(cues) }
+  for (const frame of frames) {
+    const own = placed[frame.cue]!
+    const png = await drawSubtitleFrame(cues[frame.cue], frame.lit, params.recipe, params.colors, own, fontPx)
+    pngs.push(own.y === track.y && own.height === track.height ? png : await sharp(png).extend({ top: own.y - track.y, bottom: track.y + track.height - own.y - own.height, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer())
+  }
+  const listPath = await writeSubtitleTrack(frames, pngs, track, params.durationSeconds, params.workDir)
+  return { listPath, y: track.y, cues: used.length, spans: subtitleSpans(cues.filter((_, i) => placed[i])) }
+}
+
+/**
+ * ENG-1338 — each cue's band: the track's own, unless a band of the clip's own words shown only for a
+ * while (a one-second headline card) is on screen during the cue and in the way. Then the lowest band
+ * clear of it and of everything else, the same height; none: the cue is left out while it shows
+ * (Andre's ticket: "move them clear of it, or leave them off while that text is on screen"). PURE.
+ */
+export function cueBands(
+  cues: readonly SubtitleCue[],
+  band: ReelBox,
+  boxes: readonly ReelBox[],
+  bands: ReadonlyArray<{ top: number; bottom: number }>,
+  timed: ReadonlyArray<{ top: number; bottom: number; from: number; to: number }>,
+): Array<ReelBox | null> {
+  return cues.map((cue) => {
+    const showing = timed.filter((t) => t.from < cue.end && t.to > cue.start)
+    if (!showing.some((t) => verticalOverlap(band, t) > 0)) return band
+    return clearSubtitleBand(boxes, [...bands, ...showing], band.height)
+  })
 }

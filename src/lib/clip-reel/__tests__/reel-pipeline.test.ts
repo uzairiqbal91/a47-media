@@ -346,6 +346,21 @@ describe('prepareReel', () => {
     }
   })
 
+  it('ENG-1338 — the clip\'s own headline card (own_text) showing in the window reaches the page too; one outside it does not', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    // The window is 10–34 s. A card at 33–60% from 9 to 12 s shows in it; one at 10–20% from 40 s does not.
+    mocks.watch.mockResolvedValue({ ...okWatch, analysis: { ...okWatch.analysis, ownText: [{ top: 0.33, bottom: 0.6, from_seconds: 9, to_seconds: 12 }, { top: 0.1, bottom: 0.2, from_seconds: 40, to_seconds: 45 }] } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]
+      // With the seconds it shows for (a second longer at each end), for our subtitles to move off it only then.
+      expect(clip.textBands).toEqual([{ top: expect.closeTo(633.6, 3), bottom: expect.closeTo(1152, 3), from: 8, to: 13 }])
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
   it('ENG-1171 — a chosen candidate\'s reel reuses its kept download and its watch: nothing is paid twice', async () => {
     candidateRow.value = {
       id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'own caption',

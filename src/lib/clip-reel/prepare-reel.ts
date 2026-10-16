@@ -47,7 +47,7 @@ import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, ownSubtitleRows, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, ownSubtitleRows, ownTextShowing, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
@@ -161,6 +161,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   ownSubtitles?: { rows: Array<{ top: number; bottom: number }> | null }
   /** ENG-1338 — the reel is one clip (not a montage): its keep-clear rows are that clip's own. */
   oneClip?: boolean
+  /** ENG-1338 — that clip's own words showing in the window (`ownTextShowing`: fractions of the height, this file's seconds). */
+  ownText?: TimedRows
 }) {
   const words = params.spokenWords
   const end = params.startSeconds + params.durationSeconds
@@ -185,7 +187,7 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
       ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? []),
       // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
       // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
-      ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? []) : {}),
+      ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
     }],
     subtitles: subtitled && words ? { kit: kit.kit.subtitles, colours: params.branding.colors, wordsFor: async () => words } : null,
     outPath: params.outPath,
@@ -547,6 +549,8 @@ export async function prepareReel(
             // ENG-1337 — and their rows into its frame (a row the crop took off stays, empty: still
             // their subtitles for ours to stay off, but nothing left to show).
             ...(analysis.subtitles ? { subtitles: analysis.subtitles.map((band) => ({ ...band, ...cropRows(band, crop), from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
+            // ENG-1338 — and the clip's own headline cards and banners, the same way.
+            ...(analysis.ownText ? { ownText: analysis.ownText.map((band) => ({ ...band, ...cropRows(band, crop), from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
           }
           captionsLeft = shiftBands(withoutPatched(analysis.clutter ?? [], patches), crop).map((item) => ({
             ...item,
@@ -863,6 +867,7 @@ export async function prepareReel(
           ? await renderKitReel(context.kit, {
             ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter,
             oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
+            ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
             ...(!montage && (reel.montage_clips ?? []).length <= 1 && hasOwnSubtitles(analysis, window)
               ? { ownSubtitles: { rows: ownSubtitleRows(analysis, window) } } : {}),

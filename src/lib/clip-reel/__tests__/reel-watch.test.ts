@@ -21,6 +21,7 @@ import {
   copiesTheExample,
   fallbackReelWindow,
   hasOwnSubtitles,
+  ownTextShowing,
   reelWatchReplySchema,
   repairReelWindow,
   timesPastTheEnd,
@@ -553,5 +554,30 @@ describe('ENG-1294 — subtitles are reported apart from clutter (Andre, 14 Oct)
     expect(hasOwnSubtitles({ subtitles: [{ from_seconds: 30, to_seconds: 40 }] }, window)).toBe(false)
     expect(hasOwnSubtitles({}, window)).toBe(false)
     expect(hasOwnSubtitles(null, window)).toBe(false)
+  })
+})
+
+describe("ENG-1338 — the clip's own words (headline cards, banners) are reported with where and when", () => {
+  it('the prompt asks for every block, a one-second card included, apart from the spoken subtitles', () => {
+    expect(REEL_WATCH_SYSTEM).toMatch(/- own_text: EVERY other block of words burned into the picture/)
+    expect(REEL_WATCH_SYSTEM).toMatch(/shows for only a second/)
+  })
+  it('reads them item by item; an odd one never takes the reply down; older replies have none', () => {
+    const parsed = reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, own_text: [{ top: 0.33, bottom: 0.6, from_seconds: 0, to_seconds: 1.2 }, { top: 'x' }, { top: 0.9, bottom: 0.8 }] })
+    expect(parsed.own_text).toEqual([{ top: 0.33, bottom: 0.6, from_seconds: 0, to_seconds: 1.2 }])
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, own_text: 'yes' }).own_text).toEqual([])
+    const { own_text: _omitted, ...older } = REEL_WATCH_EXAMPLE
+    expect(reelWatchReplySchema.parse(older).own_text).toEqual([])
+  })
+  it('ownTextShowing — PURE: only rows showing inside the window (a second longer at each end: the watch sees a frame a second), clamped', () => {
+    const window = { startSeconds: 10, endSeconds: 30 }
+    expect(ownTextShowing({ ownText: [
+      { top: 0.33, bottom: 0.6, from_seconds: 8, to_seconds: 11 },
+      { top: 0.7, bottom: 1.2, from_seconds: null, to_seconds: null },
+      // Reported to 9.5 s: taken to show to 10.5 s, inside the window.
+      { top: 0.2, bottom: 0.3, from_seconds: 5, to_seconds: 9.5 },
+      { top: 0.1, bottom: 0.2, from_seconds: 31.5, to_seconds: 40 },
+    ] }, window)).toEqual([{ top: 0.33, bottom: 0.6, from: 7, to: 12 }, { top: 0.7, bottom: 1, from: null, to: null }, { top: 0.2, bottom: 0.3, from: 4, to: 10.5 }])
+    expect(ownTextShowing(null, window)).toEqual([])
   })
 })
