@@ -111,6 +111,11 @@ export const styledPageSchema = z.object({
   story: z.string().optional(),
   /** The `news` row its research made: its sources and excerpts are what the claim check reads (V6). */
   newsId: z.string().optional(),
+  /**
+   * ENG-1339 — what the page's clip is searched for and judged against: the story research found,
+   * fixed when the plan is written (the headline can be edited on the plan card; this cannot).
+   */
+  searchFor: z.string().optional(),
   sources: z.array(sourceSchema).default([]),
   headline: z.string().default(''),
   body: z.string().default(''),

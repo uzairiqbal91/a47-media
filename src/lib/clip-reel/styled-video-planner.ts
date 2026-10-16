@@ -298,18 +298,23 @@ export function unsupportedNumbers(text: string, research: string): string[] {
 /** The plan's pages from the writer's reply. PURE. */
 export function planPages(format: StyledRequest['format'], stories: readonly ResearchedStory[], reply: WriterReply, brandName: string): StyledPage[] {
   const empty = { moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }
-  const story = (s: ResearchedStory, words: WriterReply['pages'][number], role: 'inside' | 'reel'): StyledPage => ({
-    role,
-    story: s.story,
-    newsId: s.newsId,
-    sources: s.sources,
-    headline: words.headline.trim(),
-    body: words.body.trim(),
-    ...(words.stat ? { stat: words.stat.trim() } : {}),
-    clipMoment: words.clip_moment.trim() || s.story,
-    kind: 'video',
-    ...empty,
-  })
+  const story = (s: ResearchedStory, words: WriterReply['pages'][number], role: 'inside' | 'reel'): StyledPage => {
+    const headline = words.headline.trim()
+    return {
+      role,
+      story: s.story,
+      newsId: s.newsId,
+      // ENG-1339 — the story research found, kept apart from the headline a person may edit.
+      searchFor: headline,
+      sources: s.sources,
+      headline,
+      body: words.body.trim(),
+      ...(words.stat ? { stat: words.stat.trim() } : {}),
+      clipMoment: words.clip_moment.trim() || s.story,
+      kind: 'video',
+      ...empty,
+    }
+  }
   if (format === 'reel') return [story(stories[0], reply.pages[0], 'reel')]
   const inside = stories.map((s, i) => story(s, reply.pages[i], 'inside'))
   const cover: StyledPage = {
@@ -663,6 +668,38 @@ export function rankClipCandidates<T extends { account: string }>(candidates: re
   return candidates.map((c, i) => ({ c, i, r: rankOf(c) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.c)
 }
 
+const SEARCH_STOP_WORDS = new Set(['the', 'an', 'of', 'for', 'to', 'in', 'on', 'and', 'or', 'about', 'this', 'that', 'with', 'from', 'its', 'is', 'are', 'was', 'at', 'by', 'as', 'it'])
+
+/** A phrase's words for comparing two phrases: lower case, no small words, a plural's "s" off. PURE. */
+function contentWords(text: string): Set<string> {
+  return new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 2 && !SEARCH_STOP_WORDS.has(w))
+    .map((w) => (w.length > 3 ? w.replace(/s$/, '') : w)))
+}
+
+/**
+ * ENG-1339 — what a page's clip is searched for, and the story the clip judge holds it to.
+ *
+ * The ask alone, as before, when the story research found (`searchFor`, fixed when the plan is
+ * written) shares at least half its words: a specific ask ("Fable 5.5", "Garry Tan's advice for
+ * founders") searches better than an editorial headline. When they share less, the ask named no
+ * subject of its own (staging, 16 Oct: "Latest Formula 1 race result this month" was searched as is,
+ * found a slideshow and an ad, and the reel failed though research had found "Verstappen wins
+ * Singapore Grand Prix"): both are searched, the research's first, and the judge reads both. A page
+ * with no research (a video to find, or a plan written before `searchFor`) keeps its story. PURE.
+ */
+export function clipSearchOf(page: Pick<StyledPage, 'story' | 'searchFor'>): { queries: string[]; judge: string | undefined } {
+  const ask = page.story?.trim() ?? ''
+  const found = page.searchFor?.trim() ?? ''
+  const one = ask || found
+  if (!ask || !found) return { queries: one ? [one] : [], judge: one || undefined }
+  const askWords = contentWords(ask)
+  const foundWords = contentWords(found)
+  const shared = [...askWords].filter((w) => foundWords.has(w)).length
+  if (!askWords.size || shared * 2 >= askWords.size) return { queries: [ask], judge: ask }
+  return { queries: [found, ask], judge: `${found} — ${ask}` }
+}
+
 /** A watched clip as the plan keeps it. */
 /**
  * Whether a clip reached too late may wait for a slot of its own: never after the page's waiting is
@@ -798,6 +835,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     const hunted = await Promise.allSettled(todo.slice(0, PAGES_PER_SLOT).map(async ({ page, index }) => {
       // Each page keeps its own reasons (the two pages of a slot run side by side).
       const pageCtx: WatchContext = { ...ctx, reasons: [] }
+      const clipSearch = clipSearchOf(page)
+      const clipStory = clipSearch.judge
       // V7 — the alternate a person picked: watched like any searched clip (the story, the brand's
       // rules, never-repost). Used, it replaces the page's clip; refused, the page keeps what it had.
       if (page.swapTo) {
@@ -807,7 +846,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         // A pick of a link the operator pasted is still theirs (review of #1681): judged and kept as pasted.
         const pastedPick = request.pastedUrls.includes(pick.postUrl)
         const watched = !onAnother && isReelPlatform(pick.platform)
-          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : page.story ?? null, pastedPick).catch(() => null)
+          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : clipStory ?? null, pastedPick).catch(() => null)
           : null
         if (!watched) {
           const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'
@@ -854,21 +893,24 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
           ...(page.pendingMore ?? []).map(({ long, ...c }) => ({ ...c, platform: c.platform as ChatCandidate['platform'], ...(long ? { long: true } : {}) })),
         ]
       // A pasted talk that cannot be used is said so, never swapped for a search (it is the video asked for).
-      } else if (!candidates.length && page.story && !(request.findVideo && request.pastedUrls.length)) {
-        const [searched, listed, youtube] = await Promise.all([
-          (deps.search ?? searchTopicVideos)({ topic: page.story, platforms: ['x', 'tiktok'], sinceHours: request.findVideo ? FIND_SEARCH_HOURS : SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
-          watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: [page.story], blocked, sink }).then((m) => m.get(page.story ?? '') ?? []).catch(() => [] as WatchListVideo[]),
+      } else if (!candidates.length && clipSearch.queries.length && !(request.findVideo && request.pastedUrls.length)) {
+        const listedByStory = watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: clipSearch.queries, blocked, sink }).catch(() => new Map<string, WatchListVideo[]>())
+        // ENG-1339 — one search per phrase (two only when the ask named no subject), the research's first.
+        const perQuery = await Promise.all(clipSearch.queries.map((topic) => Promise.all([
+          (deps.search ?? searchTopicVideos)({ topic, platforms: ['x', 'tiktok'], sinceHours: request.findVideo ? FIND_SEARCH_HOURS : SEARCH_HOURS, sink, operation: STYLED_SEARCH_OPERATION, now: deps.now }).catch(() => null),
+          listedByStory.then((m) => m.get(topic) ?? []),
           // ENG-1272 — recent YouTube Shorts and short videos (official channels' launch clips, mostly).
-          (deps.searchYouTube ?? searchYouTubeClips)({ topic: page.story, sinceHours: request.findVideo ? null : SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
-        ])
-        const found = [
+          (deps.searchYouTube ?? searchYouTubeClips)({ topic, sinceHours: request.findVideo ? null : SEARCH_HOURS, sink, now: deps.now }).catch(() => []),
+        ])))
+        const seen = new Set<string>()
+        const found = perQuery.flatMap(([searched, listed, youtube]) => [
           ...interleave(listed, searched ? chatShortlist(searched.videos, blocked) : [])
             .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: v.platform as ChatCandidate['platform'], caption: v.caption })),
           ...youtube
             // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
             .filter((v) => !(['instagram', 'tiktok', 'x', 'youtube'] as const).some((p) => blocked.has(neverRepostKey(p, v.account))))
             .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: 'youtube' as const, caption: v.caption, ...(v.long ? { long: true } : {}) })),
-        ]
+        ]).filter((c) => !seen.has(c.postUrl) && Boolean(seen.add(c.postUrl)))
         candidates = rankClipCandidates(found, page.story).map(({ postUrl, account, platform, caption, ...rest }) => ({ postUrl, account, platform, caption, ...('long' in rest && rest.long ? { long: true } : {}) }))
       }
       const operatorChose = pastedCandidates.length > 0
@@ -893,7 +935,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         taken.add(candidate.postUrl)
         tried.add(candidate.postUrl)
         // A pasted long video is still cut for a story: what the operator asked for, and its own title.
-        const story = operatorChose ? (candidate.long ? [page.story, candidate.caption].filter(Boolean).join(' — ') || null : null) : (page.story ?? null)
+        const story = operatorChose ? (candidate.long ? [clipStory, candidate.caption].filter(Boolean).join(' — ') || null : null) : (clipStory ?? null)
         const watched = await watch(pageCtx, candidate, story, operatorChose).catch(() => null)
         if (!watched) continue
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
@@ -1242,7 +1284,7 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
     // ENG-1333 (Andre, 16 Oct) — a reel is made only of a clip that shows its story; none did: no reel,
     // and the chat says why and what to do next.
     const reason = `No usable video was found for this reel. ${pages[0]?.clipNote ?? ''} Paste a video link (Instagram, TikTok or X), or ask for a carousel, which can use photos.`
-    await failStyled(service, row, reason, costRefs, request, noClipMessage(pages[0]?.story ?? request.stories[0] ?? '', pages[0]?.clipNote ?? ''))
+    await failStyled(service, row, reason, costRefs, request, noClipMessage((pages[0] && clipSearchOf(pages[0]).queries[0]) ?? request.stories[0] ?? '', pages[0]?.clipNote ?? ''))
     return false
   }
   await withCheckedPhotos(service, row, request, pages, timeLeft)
