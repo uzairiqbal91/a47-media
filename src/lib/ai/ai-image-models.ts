@@ -179,6 +179,8 @@ export interface AiImageGeneration {
   is_favorite?: boolean
   created_at: string
   updated_at: string
+  /** Null for Image Studio. `power-studio` and `story-studio` belong to their own views. */
+  source?: string | null
   /** Present only in the unified Creative archive. */
   sourceLabel?: string
 }

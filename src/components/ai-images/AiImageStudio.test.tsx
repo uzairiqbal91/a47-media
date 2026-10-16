@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { AiImageStudio } from './AiImageStudio'
@@ -21,6 +21,8 @@ const failedImage: AiImageGeneration = {
   created_at: '2026-08-30T10:00:00.000Z',
   updated_at: '2026-08-30T10:00:00.000Z',
 }
+
+const IMAGE_STUDIO_HISTORY_URL = '/api/v1/ai-images?scope=studio'
 
 const completedImage = (
   id: string,
@@ -49,6 +51,7 @@ afterEach(() => {
   sessionStorage.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 })
 
 describe('AiImageStudio desktop generation', () => {
@@ -482,4 +485,219 @@ it('restores the same saved prompt again after edits without starting a generati
   rerender(<AiImageStudio initialRecreation={{ ...recreation }} />)
   expect(input).toHaveValue('Original saved prompt')
   expect(fetcher).not.toHaveBeenCalled()
+})
+
+
+describe('AiImageStudio tab recovery', () => {
+  it('refreshes history and frees stale processing slots when the tab becomes visible', async () => {
+    const stale = { ...completedImage('stale', 'Old processing image', '2026-10-01T00:00:00Z'), status: 'processing' as const }
+    const fresh = completedImage('fresh', 'Created in another tab', '2026-10-02T00:00:00Z')
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ images: [fresh] })))
+    vi.stubGlobal('fetch', fetcher)
+    render(<AiImageStudio initialImages={[stale]} />)
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+
+    fireEvent(document, new Event('visibilitychange'))
+
+    expect(await screen.findByRole('button', { name: `Open image: ${fresh.prompt}` })).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher).toHaveBeenCalledWith(IMAGE_STUDIO_HISTORY_URL)
+  })
+
+  it('drops Power Studio rows from a tab refresh so they cannot take a slot', async () => {
+    const studio = completedImage('studio', 'Studio image', '2026-10-01T00:00:00Z')
+    const power = {
+      ...completedImage('power', 'Power Studio image', '2026-10-02T00:00:00Z'),
+      source: 'power-studio',
+      status: 'processing' as const,
+      image_url: null,
+    }
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ images: [power, studio] })))
+    vi.stubGlobal('fetch', fetcher)
+    render(<AiImageStudio initialImages={[studio]} />)
+
+    fireEvent(document, new Event('visibilitychange'))
+
+    expect(fetcher).toHaveBeenCalledWith(IMAGE_STUDIO_HISTORY_URL)
+    expect(await screen.findByRole('button', { name: `Open image: ${studio.prompt}` })).toBeInTheDocument()
+    expect(screen.queryByText(power.prompt)).not.toBeInTheDocument()
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+  })
+
+  it('does not refresh hidden tabs and keeps history after a failed refresh, then retries on focus', async () => {
+    const existing = completedImage('existing', 'Existing image', '2026-10-01T00:00:00Z')
+    const fresh = completedImage('fresh', 'A later image', '2026-10-02T00:00:00Z')
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ images: [fresh, existing] })))
+    vi.stubGlobal('fetch', fetcher)
+    render(<AiImageStudio initialImages={[existing]} />)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent(window, new Event('focus'))
+    expect(fetcher).not.toHaveBeenCalled()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    await act(async () => { fireEvent(window, new Event('focus')) })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: `Open image: ${existing.prompt}` })).toBeInTheDocument()
+    expect(toast.error).not.toHaveBeenCalled()
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByRole('button', { name: `Open image: ${fresh.prompt}` })).toBeInTheDocument()
+  })
+
+  it('deduplicates overlapping focus and visibility requests and updates an existing image', async () => {
+    const existing = completedImage('existing', 'Same image', '2026-10-01T00:00:00Z')
+    let resolveRefresh!: (response: Response) => void
+    const fetcher = vi.fn(() => new Promise<Response>(resolve => { resolveRefresh = resolve }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<AiImageStudio initialImages={[existing]} />)
+    fireEvent(window, new Event('focus'))
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent(window, new Event('focus'))
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      resolveRefresh(new Response(JSON.stringify({ images: [{ ...existing, image_url: 'https://media.example/refreshed.png' }] })))
+    })
+    expect(screen.getByRole('img', { name: existing.prompt })).toHaveAttribute('src', 'https://media.example/refreshed.png')
+  })
+
+  it('preserves an optimistic image and its completion when older refresh responses arrive', async () => {
+    const user = userEvent.setup()
+    const generated = completedImage('generated', 'Made during refresh', '2026-10-03T00:00:00Z')
+    const refreshResolvers: Array<(response: Response) => void> = []
+    let resolveGeneration!: (response: Response) => void
+    const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (input === '/api/v1/ai-images' && init?.method === 'POST') {
+        return new Promise<Response>(resolve => { resolveGeneration = resolve })
+      }
+      return new Promise<Response>(resolve => { refreshResolvers.push(resolve) })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    render(<AiImageStudio initialImages={[]} />)
+    await selectManualSeedream(user)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
+    fireEvent(window, new Event('focus'))
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    await act(async () => { refreshResolvers[0](new Response(JSON.stringify({ images: [] }))) })
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    fireEvent(window, new Event('focus'))
+    expect(refreshResolvers).toHaveLength(1)
+    await act(async () => {
+      resolveGeneration(new Response(JSON.stringify({ images: [{ id: generated.id, status: 'completed', image_url: generated.image_url }] })))
+    })
+    expect(refreshResolvers).toHaveLength(2)
+    await act(async () => { refreshResolvers[1](new Response(JSON.stringify({ images: [generated] }))) })
+    expect(screen.getByRole('button', { name: `Open image: ${generated.prompt}` })).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+  })
+
+  it.each(['completed', 'failed'] as const)('defers real processing history during a local %s generation and flushes afterward', async status => {
+    const user = userEvent.setup()
+    const generated = completedImage('generated', 'Image acknowledged during refresh', '2026-10-03T00:00:00Z')
+    let resolveGeneration!: (response: Response) => void
+    let finished = false
+    const historyFetch = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ images: finished ? status === 'completed' ? [generated] : [] : [{ ...generated, status: 'processing', image_url: null }] }))))
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (input === '/api/v1/ai-images' && init?.method === 'POST') {
+        return new Promise<Response>(resolve => { resolveGeneration = resolve })
+      }
+      return historyFetch()
+    }))
+    render(<AiImageStudio initialImages={[]} />)
+    await selectManualSeedream(user)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+    await act(async () => { fireEvent(window, new Event('focus')) })
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    expect(historyFetch).not.toHaveBeenCalled()
+
+    finished = true
+    await act(async () => {
+      resolveGeneration(new Response(JSON.stringify({ images: [{ id: generated.id, status, image_url: generated.image_url, error_message: status === 'failed' ? 'Provider timed out' : undefined }] })))
+    })
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+    expect(screen.queryAllByRole('button', { name: `Open image: ${generated.prompt}` })).toHaveLength(status === 'completed' ? 1 : 0)
+    expect(historyFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([500, 200])('keeps loaded history after an unsuccessful or invalid response (%s)', async status => {
+    const existing = completedImage('existing', 'Kept image', '2026-10-01T00:00:00Z')
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'Unavailable' }), { status }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<AiImageStudio initialImages={[existing]} />)
+    await act(async () => { fireEvent(window, new Event('focus')) })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: `Open image: ${existing.prompt}` })).toBeInTheDocument()
+  })
+
+  it('keeps the open preview selected and refreshes after it is closed', async () => {
+    const user = userEvent.setup()
+    const existing = completedImage('existing', 'Previewed image', '2026-10-01T00:00:00Z')
+    const fresh = completedImage('fresh', 'Another tab image', '2026-10-02T00:00:00Z')
+    let resolveRefresh!: (response: Response) => void
+    const historyFetch = vi.fn(() => new Promise<Response>(resolve => { resolveRefresh = resolve }))
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => input === IMAGE_STUDIO_HISTORY_URL
+      ? historyFetch()
+      : Promise.resolve(new Response(JSON.stringify({ edit: null })))))
+    render(<AiImageStudio initialImages={[existing]} />)
+    fireEvent(window, new Event('focus'))
+    await user.click(screen.getByRole('button', { name: `Open image: ${existing.prompt}` }))
+    await act(async () => { resolveRefresh(new Response(JSON.stringify({ images: [fresh, existing] }))) })
+    expect(screen.getByRole('dialog', { name: existing.prompt })).toBeInTheDocument()
+    fireEvent(window, new Event('focus'))
+    expect(historyFetch).toHaveBeenCalledTimes(1)
+
+    await user.keyboard('{Escape}')
+    expect(historyFetch).toHaveBeenCalledTimes(2)
+    await act(async () => { resolveRefresh(new Response(JSON.stringify({ images: [fresh, existing] }))) })
+    expect(screen.getByRole('button', { name: `Open image: ${fresh.prompt}` })).toBeInTheDocument()
+  })
+
+  it('does not refresh when closing a preview without a pending request', async () => {
+    const user = userEvent.setup()
+    const image = completedImage('existing', 'Previewed image', '2026-10-01T00:00:00Z')
+    const historyFetch = vi.fn()
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => input === IMAGE_STUDIO_HISTORY_URL
+      ? historyFetch()
+      : Promise.resolve(new Response(JSON.stringify({ edit: null })))))
+    render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    await user.keyboard('{Escape}')
+    expect(historyFetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['visible', 'hidden'])('flushes a suppressed refresh after closing a %s preview', async visibility => {
+    const user = userEvent.setup()
+    const image = completedImage('existing', 'Previewed image', '2026-10-01T00:00:00Z')
+    const historyFetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ images: [image] })))
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => input === IMAGE_STUDIO_HISTORY_URL
+      ? historyFetch()
+      : Promise.resolve(new Response(JSON.stringify({ edit: null })))))
+    render(<AiImageStudio initialImages={[image]} />)
+    await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
+    fireEvent(window, new Event('focus'))
+    fireEvent(document, new Event('visibilitychange'))
+    expect(historyFetch).not.toHaveBeenCalled()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: visibility })
+    await user.keyboard('{Escape}')
+    if (visibility === 'hidden') {
+      expect(historyFetch).not.toHaveBeenCalled()
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await act(async () => { fireEvent(document, new Event('visibilitychange')) })
+    }
+    expect(historyFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('removes recovery listeners on unmount', () => {
+    const fetcher = vi.fn()
+    vi.stubGlobal('fetch', fetcher)
+    const { unmount } = render(<AiImageStudio initialImages={[]} />)
+    unmount()
+    fireEvent(window, new Event('focus'))
+    fireEvent(document, new Event('visibilitychange'))
+    expect(fetcher).not.toHaveBeenCalled()
+  })
 })
