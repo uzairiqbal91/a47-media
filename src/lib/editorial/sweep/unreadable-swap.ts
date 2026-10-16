@@ -47,7 +47,7 @@ export interface ReplacesUnreadable {
   at: string
 }
 
-function hostOf(url: string): string | null {
+export function hostOf(url: string): string | null {
   try {
     return new URL(url).hostname.toLowerCase().replace(/^www\./, '')
   } catch {
@@ -128,6 +128,8 @@ export async function replaceUnreadablePick(
   ctx: SweepContext,
   entry: SweepItem,
   taskId: string,
+  /** The pick's unreadable planned links when the caller already read them (ENG-1357). */
+  knownUnreadable?: readonly string[],
 ): Promise<DailyPlanItemRow | null> {
   const { item: failed, plan, routine } = entry
   try {
@@ -135,7 +137,7 @@ export async function replaceUnreadablePick(
     if (plan.status === 'cancelled' || plan.status === 'planning') return null
     // Approve only works on today's card: a swap onto a day that has ended would be a dead end.
     if (localDateFor(routine, ctx.now) !== plan.plan_date) return null
-    const failedUrls = await unreadablePlannedSources(ctx.service, failed, taskId)
+    const failedUrls = knownUnreadable ? [...knownUnreadable] : await unreadablePlannedSources(ctx.service, failed, taskId)
     if (failedUrls.length === 0) return null
     const url = failedUrls[0]
 

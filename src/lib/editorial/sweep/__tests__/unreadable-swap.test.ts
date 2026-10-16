@@ -71,6 +71,9 @@ describe('ENG-1131 — a backup replaces a story whose article could not be open
     const summary = await runSettlementWatch(await buildContext(db))
     expect(summary).toMatchObject({ failed: 1 })
     expect(db.row('daily_plan_items', 'item-1')?.execution_status).toBe('failed')
+    // ENG-1357 — the card names the site, not "the run finished without producing a piece".
+    expect(String(db.row('daily_plan_items', 'item-1')?.failure_reason))
+      .toBe('output_missing: the source link could not be read (bharian.com.my), so nothing was made from it')
 
     const replacement = db.rows('daily_plan_items').find((row) => (row.material as { replaces_unreadable?: unknown })?.replaces_unreadable)
     expect(replacement).toMatchObject({
