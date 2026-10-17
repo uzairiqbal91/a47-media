@@ -147,4 +147,21 @@ describe('VideoCard processing state', () => {
     expect(status.querySelector('.generation-wave')?.parentElement).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByText('Generating').parentElement).toHaveAttribute('aria-hidden', 'true')
   })
+
+  it('says it is still working, not failed, while we confirm an unanswered submit (ENG-1335)', () => {
+    render(
+      <VideoCard
+        video={{
+          ...processingVideo,
+          options: { submitIndeterminate: { provider: 'byteplus', at: '2026-08-30T10:00:00.000Z', accountIndex: 0, reason: 'timeout' } },
+        }}
+        onClick={vi.fn()}
+        view="grid"
+      />,
+    )
+
+    expect(screen.getByRole('status', { name: 'Still working on your video' })).toBeInTheDocument()
+    expect(screen.getByText('Still working on your video')).toBeInTheDocument()
+    expect(screen.queryByText('Generating')).not.toBeInTheDocument()
+  })
 })

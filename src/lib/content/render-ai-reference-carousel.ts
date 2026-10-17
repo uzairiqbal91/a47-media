@@ -18,6 +18,7 @@ import {
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
   referenceTypeSizes,
+  hasCopyCorrections,
   paintedCopyCorrections,
   type CarouselAiProviderCanvas,
   type CarouselDeckConstants,
@@ -297,6 +298,11 @@ export const PHOTOREAL_REPAINT_CODES: ReadonlySet<string> = new Set([
 ])
 /** ENG-985 — the slide was drawn text-only with the template: its paint read as a fake photo. */
 export const PAINTED_PHOTOREAL_TEXT_ONLY_CODE = 'painted_photoreal_text_only'
+/**
+ * ENG-1346 — the illustrated repaint shipped with its words checked but its picture check unread
+ * (twice): a person looks that it does not pass for a real photo.
+ */
+export const PAINTED_PICTURE_UNCHECKED_CODE = 'painted_picture_unchecked'
 /** ENG-985 — `ai_call_usage.tag` on the one repaint as an illustration (with any copy corrections). */
 export const CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG = 'carousel.illustrated-repaint'
 /**
@@ -625,6 +631,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
   PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE,
   PAINTED_PHOTOREAL_TEXT_ONLY_CODE,
+  PAINTED_PICTURE_UNCHECKED_CODE,
 ]
 
 /**
@@ -649,7 +656,8 @@ export function paintedWordCheckReasonCodes(check: GraphicWordCheck): string[] {
 export function paintedWordsBetter(candidate: GraphicWordCheck, current: Extract<GraphicWordCheck, { status: 'mismatch' }>): boolean {
   if (candidate.status === 'match') return true
   if (candidate.status === 'unavailable') return false
-  const faults = (check: Extract<GraphicWordCheck, { status: 'mismatch' }>) => [check.missing.length, check.misspelled.length, check.unexpectedText.length]
+  // ENG-1366 — a line set twice counts with the stray words.
+  const faults = (check: Extract<GraphicWordCheck, { status: 'mismatch' }>) => [check.missing.length, check.misspelled.length, check.unexpectedText.length + (check.repeated?.length ?? 0)]
   const [a, b] = [faults(candidate), faults(current)]
   const firstDifference = a.findIndex((value, index) => value !== b[index])
   return firstDifference >= 0 && a[firstDifference] < b[firstDifference]
@@ -740,18 +748,22 @@ export interface SettledPaintedWordCheck {
  */
 export function settlePaintedWordCheck(
   check: GraphicWordCheck,
-  params: { ocrUnexpected: string[]; brandTokens: Set<string>; copyLines: string[] },
+  params: { ocrUnexpected: string[]; brandTokens: Set<string>; copyLines: string[]; ocrRepeated?: string[] },
 ): SettledPaintedWordCheck {
+  const ocrRepeated = params.ocrRepeated ?? []
+  const ocrFails = params.ocrUnexpected.length > 0 || ocrRepeated.length > 0
   const ocrMismatch = (cutAtEdge: string[]): SettledPaintedWordCheck => ({
-    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.ocrUnexpected, cutAtEdge },
+    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.ocrUnexpected, cutAtEdge, ...(ocrRepeated.length ? { repeated: ocrRepeated } : {}) },
   })
-  if (check.status === 'unavailable') return params.ocrUnexpected.length ? ocrMismatch([]) : { check }
-  if (check.status === 'match') return params.ocrUnexpected.length ? ocrMismatch(check.cutAtEdge) : { check }
+  if (check.status === 'unavailable') return ocrFails ? ocrMismatch([]) : { check }
+  if (check.status === 'match') return ocrFails ? ocrMismatch(check.cutAtEdge) : { check }
+  const repeated = Array.from(new Set([...(check.repeated ?? []), ...ocrRepeated]))
   const vocabulary = paintedCopyVocabulary(params.copyLines)
   const judged = check.unexpectedText.filter((text) => !isBrandText(text, params.brandTokens)
     && !isPaintedCopyText(text, vocabulary, params.brandTokens))
   const unexpectedText = Array.from(new Set([...judged, ...params.ocrUnexpected]))
-  if (check.misspelled.length === 0 && check.missing.length === 0 && unexpectedText.length === 0) {
+  // ENG-1366 — a copy line painted twice (the judge's or OCR's) keeps the paint a mismatch.
+  if (check.misspelled.length === 0 && check.missing.length === 0 && unexpectedText.length === 0 && repeated.length === 0) {
     return {
       check: { status: 'match', cutAtEdge: check.cutAtEdge },
       note: check.unexpectedText.length === 0
@@ -759,7 +771,7 @@ export function settlePaintedWordCheck(
         : check.unexpectedText.every((text) => isBrandText(text, params.brandTokens)) ? 'only_brand_text' : 'only_copy_text',
     }
   }
-  return { check: { ...check, unexpectedText } }
+  return { check: { ...check, unexpectedText, ...(repeated.length ? { repeated } : {}) } }
 }
 
 function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
@@ -768,7 +780,7 @@ function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplifi
     attempt,
     verdict: check.status,
     ...(check.status === 'mismatch'
-      ? { misspelled: check.misspelled, missing: check.missing, unexpected_text: check.unexpectedText }
+      ? { misspelled: check.misspelled, missing: check.missing, unexpected_text: check.unexpectedText, ...(check.repeated?.length ? { repeated: check.repeated } : {}) }
       : {}),
     ...(check.status === 'unavailable' ? { reason: check.reason } : { cut_at_edge: check.cutAtEdge }),
     ...(settled.note ? { note: settled.note } : {}),
@@ -2089,9 +2101,11 @@ export async function renderAiReferenceCarouselForRun(params: {
           ocrUnexpected: [
             ...placeholderWordsIn(slidePaint.paintedWords, expectedLines, brandTokensForCheck),
             ...paintedNumbersNotInCopy(slidePaint.paintedNumberWords, expectedLines, brandTokensForCheck),
-            // ENG-995 — an end card says its line once; a second copy of it is not the copy.
-            ...(slide.endCard ? copyLinesPaintedTwice(slidePaint.paintedWords, expectedLines, brandTokensForCheck) : []),
           ],
+          // ENG-995 — an end card says its line once; a second copy of it is not the copy. ENG-1366
+          // (staging, 16 Oct: Torchlight 10 slide 6 set its headline twice and passed) — nor does any
+          // slide, for a line of two or more words (a one-word line reused as a label is not a repeat).
+          ocrRepeated: copyLinesPaintedTwice(slidePaint.paintedWords, expectedLines, brandTokensForCheck, { minWords: slide.endCard ? 1 : 2 }),
           brandTokens: brandTokensForCheck,
           copyLines: expectedLines,
         })
@@ -2227,13 +2241,14 @@ export async function renderAiReferenceCarouselForRun(params: {
          * (it carries a real photo); an illustrated repaint is read as the artwork it must be, without
          * the story picture it was painted without.
          */
-        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, illustrated = false): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
+        /** `keepMs`: what the check leaves of the slide's budget for the steps after it (ENG-1346's second read). */
+        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, illustrated = false, keepMs = 0): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
           ? Promise.resolve({ reasonCodes: [], record: null })
           : checkPaintedPicture({
               slide,
               manifest: illustrated ? withoutContentReference(manifest) : manifest,
               png: slidePaint.png,
-              leftMs: slideLeftMs,
+              leftMs: keepMs ? () => slideLeftMs() - keepMs : slideLeftMs,
               ...(illustrated || photoWindowRecord?.mode === 'artwork' ? { made: 'artwork' as const } : {}),
               ...(illustrated ? { skipReference: true as const } : {}),
             })
@@ -2264,7 +2279,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           if (wordCheck.status === 'mismatch' || firstPhotoreal.length > 0) {
             const first = wordCheck
             const corrections = first.status === 'mismatch' ? paintedCopyCorrections(first, expectedLines) : null
-            const correctWords = corrections !== null && (corrections.linesToPaint.length > 0 || corrections.removeExtraText)
+            const correctWords = hasCopyCorrections(corrections)
             const illustrate = firstPhotoreal.length > 0
             const repaintFor = [...(correctWords ? ['words'] : []), ...(illustrate ? ['photoreal'] : [])]
             const leftMs = slideLeftMs()
@@ -2290,7 +2305,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 /** The lines the repaint got wrong, for the one after it. */
                 wordCorrections: CarouselPaintedCopyCorrections | null
               }
-              const repaintOnce = async (round: 1 | 2, roundCorrections: CarouselPaintedCopyCorrections | null = correctWords ? corrections : null): Promise<RepaintRound> => {
+              const repaintOnce = async (round: 1 | 2, roundCorrections: CarouselPaintedCopyCorrections | null = correctWords ? corrections : null, unreadMayShip = true): Promise<RepaintRound> => {
                 const repaintStartedAt = Date.now()
                 const roundLeftMs = round === 1 ? leftMs : slideLeftMs()
                 try {
@@ -2305,19 +2320,34 @@ export async function renderAiReferenceCarouselForRun(params: {
                     ...(round === 2 ? { simplifiedIllustration: true as const } : {}),
                   }), result)
                   const repaintNormalized = await normalizeSlide(repainted.bytes)
-                  const [repaintCheck, repaintPicture] = repaintNormalized.verdict?.status === 'outside_safe_area'
+                  const [repaintCheck, firstRead] = repaintNormalized.verdict?.status === 'outside_safe_area'
                     ? [null, null]
                     : await Promise.all([
                         checkWords(repaintNormalized),
                         // An illustrated repaint must read as made, and is read without the picture it dropped.
                         pictureCheckOf(repaintNormalized, illustrate),
                       ])
+                  let repaintPicture = firstRead
+                  // ENG-1346 (15 Oct: berita ks slides 3–5, A47 social posts slide 7) — an illustrated
+                  // repaint whose words passed was thrown away when its picture check went unread, and
+                  // the slide went text-only. Its picture is read once more while there is time; still
+                  // unread, it ships flagged for a person (`painted_picture_unchecked`), never text-only.
+                  // Not after a repaint that itself still read as a photo (review): that slide goes text-only.
+                  const wordsPassed = repaintCheck?.check.status === 'match'
+                  let pictureReads = 1
+                  // The second read leaves the slide one check's floor for what comes after it (review).
+                  if (illustrate && wordsPassed && repaintPicture?.unread && slideLeftMs() >= 2 * STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
+                    repaintPicture = await pictureCheckOf(repaintNormalized, illustrate, STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS)
+                    pictureReads = 2
+                  }
+                  const keptUnread = illustrate && unreadMayShip && wordsPassed && repaintPicture?.unread === true
                   // ENG-985 — a paint that reads as a fake photo never ships over one that does not; a
-                  // repaint of a flagged paint must be READ clean (unread is not clean). Between two clean
-                  // paints, ENG-889/891's choice: correct words first, then a usable window.
+                  // repaint of a flagged paint must be READ clean (unread is not clean, unless its words
+                  // passed: ENG-1346 above). Between two clean paints, ENG-889/891's choice: correct
+                  // words first, then a usable window.
                   const repaintClean = repaintCheck !== null && repaintPicture !== null
                     && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0
-                    && (!illustrate || !repaintPicture.unread)
+                    && (!repaintPicture.unread || !illustrate || keptUnread)
                   // An illustrated repaint that broke words the first paint had right is not kept either:
                   // the text-only template carries the exact copy (review, round 1).
                   repaintKept = repaintClean && (illustrate
@@ -2336,7 +2366,16 @@ export async function renderAiReferenceCarouselForRun(params: {
                     ms: Date.now() - repaintStartedAt,
                     for: repaintFor,
                     ...(illustrate
-                      ? { picture: repaintPicture ? { reason_codes: repaintPicture.reasonCodes, ...(repaintPicture.unread ? { unread: true } : {}) } : { not_read: 'text_outside_safe_area' } }
+                      ? {
+                          picture: repaintPicture
+                            ? {
+                                reason_codes: repaintPicture.reasonCodes,
+                                ...(repaintPicture.unread ? { unread: true } : {}),
+                                ...(pictureReads > 1 ? { reads: pictureReads } : {}),
+                                ...(repaintKept && keptUnread ? { kept_unread: true } : {}),
+                              }
+                            : { not_read: 'text_outside_safe_area' },
+                        }
                       : {}),
                   }
                   if (repaintKept && repaintCheck && repaintPicture) {
@@ -2344,7 +2383,9 @@ export async function renderAiReferenceCarouselForRun(params: {
                     normalized = repaintNormalized
                     painted = repainted
                     wordCheck = repaintCheck.check
-                    shippedPicture = repaintPicture
+                    shippedPicture = keptUnread
+                      ? { ...repaintPicture, reasonCodes: [...repaintPicture.reasonCodes, PAINTED_PICTURE_UNCHECKED_CODE] }
+                      : repaintPicture
                   }
                   const stillPhotoreal = !repaintKept && repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length > 0
                   const readAsMade = repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0 && !repaintPicture.unread
@@ -2378,13 +2419,12 @@ export async function renderAiReferenceCarouselForRun(params: {
                 const secondLeftMs = slideLeftMs()
                 const secondFor = firstRepaint.wordsFailed ? 'words' : 'photoreal'
                 // The words the first repaint got wrong are what the second is told to paint right.
-                const secondCorrections = firstRepaint.wordCorrections
-                  && (firstRepaint.wordCorrections.linesToPaint.length > 0 || firstRepaint.wordCorrections.removeExtraText)
+                const secondCorrections = hasCopyCorrections(firstRepaint.wordCorrections)
                   ? firstRepaint.wordCorrections
                   : correctWords ? corrections : null
                 const simplified: Record<string, unknown> = secondLeftMs < reserveMs
                   ? { status: 'skipped', reason: 'no_time_left', left_ms: secondLeftMs, reserve_ms: reserveMs, after: secondFor }
-                  : { ...(await repaintOnce(2, secondCorrections)).record, for: [secondFor], after: secondFor }
+                  : { ...(await repaintOnce(2, secondCorrections, !firstRepaint.stillPhotoreal)).record, for: [secondFor], after: secondFor }
                 repaintRecord = {
                   ...repaintRecord,
                   // The top-level `kept` names the paint that ships (review of PR 1489).
@@ -2420,8 +2460,10 @@ export async function renderAiReferenceCarouselForRun(params: {
           )
           if (index === 0 && anchorPlan.use && !windowAnchorLater) {
             coverAnchorTried = true
-            // ENG-985 — a cover going text-only is no anchor: its paint is not what ships.
-            if (wordCheck.status === 'match' && !photorealTextOnly) {
+            // ENG-985 — a cover going text-only is no anchor: its paint is not what ships. ENG-1346 —
+            // nor one whose picture went unchecked: slides 2..n must not copy a picture nobody read.
+            const pictureUnchecked = shippedPicture?.reasonCodes.includes(PAINTED_PICTURE_UNCHECKED_CODE) === true
+            if (wordCheck.status === 'match' && !photorealTextOnly && !pictureUnchecked) {
               const anchorFinish = windowPlan ? await windowFinishOf(normalized, result.model) : null
               const anchorPng = windowPlan ? anchorFinish?.png : normalized.png
               // ENG-983 — slides 2..n are shown the cover with its photo blurred out; the sharp cover is
@@ -2433,7 +2475,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             }
             // The anchor exists: slides 2..n go now, not after the cover's own checks and upload.
             if (anchorUrl) settleCoverAnchor()
-            else coverIsNoAnchor(photorealTextOnly ? 'cover_photoreal_text_only' : wordCheck.status === 'match' ? 'anchor_upload_failed' : wordCheck.status === 'unavailable' ? 'cover_word_check_unavailable' : 'cover_failed_word_check')
+            else coverIsNoAnchor(photorealTextOnly ? 'cover_photoreal_text_only' : pictureUnchecked ? 'cover_picture_unchecked' : wordCheck.status === 'match' ? 'anchor_upload_failed' : wordCheck.status === 'unavailable' ? 'cover_word_check_unavailable' : 'cover_failed_word_check')
           }
           wordCheckRecord = {
             expected_lines: expectedLines,
@@ -3216,6 +3258,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             windowShort: slidePositionsWith(slideMetadata, PHOTO_WINDOW_CODES.short),
             photorealTextOnly: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_TEXT_ONLY_CODE),
             photorealPeopleOrSigns: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE),
+            pictureUnchecked: slidePositionsWith(slideMetadata, PAINTED_PICTURE_UNCHECKED_CODE),
           }),
         ].filter(Boolean).join(' ') || undefined,
       ),

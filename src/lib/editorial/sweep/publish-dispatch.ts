@@ -1,5 +1,5 @@
 import { notifyRoutine } from '@/lib/editorial/notify'
-import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
+import { recordEvent, rejectedPieceIds, transitionItemExecution } from '@/lib/editorial/plan-store'
 import {
   FAILURE_REASONS,
   HELD_REASONS,
@@ -67,9 +67,11 @@ export interface PublishDispatchSummary {
   failed: number
   /** Left `publishing` for an observer to settle: in flight, ambiguous, or an unknown submission. */
   observing: number
+  /** ENG-1356 — taken off the schedule because a person rejected the piece. Nothing was sent. */
+  dropped: number
 }
 
-const EMPTY: PublishDispatchSummary = { due: 0, dispatched: 0, held: 0, failed: 0, observing: 0 }
+const EMPTY: PublishDispatchSummary = { due: 0, dispatched: 0, held: 0, failed: 0, observing: 0, dropped: 0 }
 
 /** The one platform this routine publishes to. D1: Instagram only. */
 const PLATFORM = 'instagram'
@@ -143,10 +145,14 @@ export async function runPublishDispatch(
     limit: MAX_DUE_SCANNED,
   })
   summary.due = due.length
+  const rejected = await rejectedPieces(ctx, due)
 
   for (const entry of due) {
     if (sliceSpent(ctx, 'publish')) break
-    const outcome = await dispatchOne(ctx, entry, publish, deps.videoCarouselFor ?? approvedVideoCarouselFor)
+    // Re-read for the one piece before dropping it: it may have been approved again while the tick ran.
+    const outcome = rejected.has(entry.item.content_output_id ?? '') && (await rejectedPieces(ctx, [entry])).size > 0
+      ? await dropRejected(ctx, entry, ['made'])
+      : await dispatchOne(ctx, entry, publish, deps.videoCarouselFor ?? approvedVideoCarouselFor)
     await ctx.ledger.note(
       {
         routineId: entry.routine.id,
@@ -162,12 +168,13 @@ export async function runPublishDispatch(
     else if (outcome === 'held') summary.held += 1
     else if (outcome === 'failed') summary.failed += 1
     else if (outcome === 'observing') summary.observing += 1
+    else if (outcome === 'dropped') summary.dropped += 1
   }
 
   return summary
 }
 
-type DispatchOutcome = 'dispatched' | 'held' | 'failed' | 'observing' | 'lost_claim'
+type DispatchOutcome = 'dispatched' | 'held' | 'failed' | 'observing' | 'dropped' | 'lost_claim'
 
 async function dispatchOne(
   ctx: SweepContext,
@@ -339,7 +346,57 @@ async function dispatchOne(
     })
   }
 
+  // ENG-1356 — rejected between the read before the loop and the send: the approval gate refused it
+  // for that, so it is dropped as rejected rather than failed. Nothing was sent.
+  if (result.refusal.code === 'approval_gate' && (await rejectedPieces(ctx, [entry])).size > 0) {
+    return dropRejected(ctx, entry, ['publishing'])
+  }
+
   return failItem(ctx, entry, action.code, result.refusal.reason, ['publishing'])
+}
+
+/**
+ * ENG-1356 — the due items' pieces a person REJECTED, in one read. Such a piece leaves the schedule at
+ * its slot, quietly: nothing is sent and the card says it was rejected. Sending it only to have the
+ * approval gate refuse it turned the client's own "no" into a red failure. The item's own piece
+ * decides (a video carousel never posts in place of a rejected carousel), and it is read at the slot,
+ * so a piece approved again before then still posts. A failed read says "none": the publish gate
+ * still refuses a rejected piece, so going on is safe.
+ */
+async function rejectedPieces(ctx: SweepContext, entries: readonly SweepItem[]): Promise<Set<string>> {
+  try {
+    return await rejectedPieceIds(ctx.service, entries.map((entry) => entry.item.content_output_id ?? ''))
+  } catch (error) {
+    console.error('[editorial-sweep] review status read failed; the publish gate decides', {
+      error: error instanceof Error ? error.message : 'unknown error',
+    })
+    return new Set()
+  }
+}
+
+async function dropRejected(
+  ctx: SweepContext,
+  entry: SweepItem,
+  from: Parameters<typeof transitionItemExecution>[1]['from'],
+): Promise<DispatchOutcome> {
+  const dropped = await transitionItemExecution(ctx.service, {
+    itemId: entry.item.id,
+    from,
+    to: 'cancelled',
+    patch: { failure_reason: failureReason(FAILURE_REASONS.rejected, 'The piece was rejected, so it was not posted.') },
+  })
+  if (!dropped) return 'lost_claim'
+
+  // No notification: the person who rejected it already knows.
+  await recordEvent(ctx.service, {
+    planId: entry.plan.id,
+    itemId: entry.item.id,
+    workspaceId: entry.plan.client_workspace_id,
+    eventType: 'cancelled',
+    actorKind: 'system',
+    payload: { from: from[0], reason: FAILURE_REASONS.rejected, headline: entry.item.headline },
+  })
+  return 'dropped'
 }
 
 async function holdItem(

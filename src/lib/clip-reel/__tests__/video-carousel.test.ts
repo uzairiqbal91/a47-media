@@ -171,7 +171,7 @@ describe('ENG-1198 — from the morning\'s paired clip', () => {
     cand.value = {
       id: 'cand-9', client_workspace_id: 'ws-1', account: '@lovindubai', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/',
       window_start: 4, window_end: 24, source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4',
-      analysis: { keepClear: [], ownLogoCorners: [], clutter: [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }] },
+      analysis: { keepClear: [{ top: 0.2, bottom: 0.5, kind: 'face' }, { top: 0.6, bottom: 0.7, kind: 'text' }], ownLogoCorners: [], clutter: [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }], ownText: [{ top: 0.3, bottom: 0.4, from_seconds: 5, to_seconds: 6 }, { top: 0.1, bottom: 0.2, from_seconds: 30, to_seconds: 35 }] },
     }
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
     try {
@@ -184,6 +184,9 @@ describe('ENG-1198 — from the morning\'s paired clip', () => {
       const page = (kitPage.mock.calls[0] as unknown[])[0] as Record<string, any>
       expect(page).toMatchObject({ format: 'carousel', text: { headline: 'Miracle Garden is back', page: { index: 1, total: 3 } } })
       expect(page.clips[0]).toMatchObject({ startSeconds: 4, endSeconds: 24, clean: { x: 0, y: 0, width: 1080, height: 1632 } })
+      // ENG-1338 — the clip's own words (not its face) go to the page, in its pixels, for our subtitles to stay above.
+      // and its own headline card showing in the window (one after it does not).
+      expect(page.clips[0].textBands).toEqual([{ top: expect.closeTo(1152, 3), bottom: expect.closeTo(1344, 3) }, { top: expect.closeTo(576, 3), bottom: expect.closeTo(768, 3), from: 4, to: 7 }])
       expect(billing.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55, kind: 'reel', dedupeKey: 'video-carousel:car-1:cand-9' }))
 
       // Its reel already paid for this clip: no gate, no charge.

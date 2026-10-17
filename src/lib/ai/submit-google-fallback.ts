@@ -13,6 +13,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { isIndeterminateSubmitError, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
@@ -76,6 +77,16 @@ export async function submitGoogleFallbackJobs(
       result.rendered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
+      if (isIndeterminateSubmitError(err)) {
+        // Google may have made and billed it: no reroute, no refund; the settle step alerts ops (ENG-1335).
+        await markSubmitIndeterminate(serviceClient, row.id, {
+          provider: 'google',
+          accountIndex: null,
+          reason: message,
+          fromStatuses: ['processing'],
+        })
+        continue
+      }
       // Stage 2 is the end of the chain — attemptModerationFallback returns false → genuine fail+refund.
       const rerouted = await attemptModerationFallback(serviceClient, row as unknown as FallbackRow, message)
       if (!rerouted) {

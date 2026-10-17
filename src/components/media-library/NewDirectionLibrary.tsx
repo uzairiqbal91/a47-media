@@ -150,7 +150,7 @@ function LibraryTile({ item, onOpen, download, onFavorite, paused, finishing, se
     startedAt={item.createdAt} estimateSeconds={itemEstimate(item)} finishing={finishing} onOpen={onOpen} selected={selected} className="library-tile" />
   return <MediaCard
     title={item.title}
-    detail={[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}
+    detail={[itemMeta(item), itemSpec(item), socialLabel(item)].filter(Boolean).join(' · ')}
     posterSrc={item.type === 'image' ? item.posterUrl ?? item.mediaUrl : item.type === 'voice' ? '/studio/voice-cover.jpg' : item.posterUrl || videoStillFromOptions(item.videoOptions)}
     fallbackPosterSrc={item.type === 'image' ? item.mediaUrl : undefined}
     videoSrc={item.type === 'video' && item.status === 'completed' ? item.mediaUrl : null}

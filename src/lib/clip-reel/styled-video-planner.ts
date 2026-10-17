@@ -39,7 +39,8 @@ import { interleave, watchListVideosForStory, type WatchListVideo } from './chat
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
-import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
+import { hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
+import { ownTextBandShares } from './morning-kit'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
@@ -748,19 +749,28 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     promo: operatorChose && Boolean(watched.promo),
     ...(operatorChose && watched.graphicsKept ? { graphics: true } : {}),
     ...(operatorChose && watched.offLimits ? { offLimits: watched.offLimits } : {}),
-    ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
+    ...withOwnSubtitles(watched.analysis as { subtitles?: SubtitleRows }, watched.window),
     ...withCleanEnds(cleanEndsOf(storedBreaksOf(watched.analysis), watched.window)),
-    ...withTextBands(watched.analysis.keepClear),
+    // ENG-1338 — the whole clip's own words with their seconds: a slide may be cut from any moment of it.
+    ...withTextBands(watched.analysis.keepClear, ownTextShowing(watched.analysis as { ownText?: SubtitleRows }, { startSeconds: 0, endSeconds: Number.POSITIVE_INFINITY })),
   }
 }
 
-/** The watch's text rows (not faces), kept for the subtitles to stay off (Andre, 15 Oct). PURE. */
-export function withTextBands(keepClear: unknown): Pick<StyledClip, 'textBands'> {
-  const bands = (Array.isArray(keepClear) ? keepClear : [])
-    .filter((b): b is { top: number; bottom: number; kind?: string } => typeof b?.top === 'number' && typeof b?.bottom === 'number' && b.kind !== 'face')
-    .map((b) => ({ top: Math.max(0, Math.min(1, b.top)), bottom: Math.max(0, Math.min(1, b.bottom)) }))
-    .filter((b) => b.bottom > b.top)
-    .slice(0, 8)
+type SubtitleRows = Array<TimedBand & { top?: number | null; bottom?: number | null }>
+
+/** ENG-1294 / ENG-1337 — the clip shows its own subtitles in the window, and where, when known. PURE. */
+export function withOwnSubtitles(analysis: { subtitles?: SubtitleRows | null }, window: { startSeconds: number; endSeconds: number }): Pick<StyledClip, 'ownSubtitles' | 'ownSubtitleRows'> {
+  if (!hasOwnSubtitles(analysis, window)) return {}
+  const rows = ownSubtitleRows(analysis, window)
+  return rows ? { ownSubtitles: true, ownSubtitleRows: rows } : { ownSubtitles: true }
+}
+
+/**
+ * The watch's text rows (not faces) and (ENG-1338) the clip's own headline cards and banners showing in
+ * its window, kept for the subtitles to stay off (Andre, 15 Oct). PURE.
+ */
+export function withTextBands(keepClear: unknown, showing: TimedRows = []): Pick<StyledClip, 'textBands'> {
+  const bands = ownTextBandShares(keepClear, showing)
   return bands.length ? { textBands: bands } : {}
 }
 
@@ -1172,7 +1182,10 @@ async function huntMoments(p: {
     // Videoclaw prompt box off all 7 slides, staging 15 Oct): the whole frame until then.
     const base = asClip(watched, wholeFrame(watched.probed.width, watched.probed.height), undefined, true)
     fresh.push(base)
-    const subtitles = ((watched.analysis as { subtitles?: TimedBand[] }).subtitles ?? []).map((band) => ({ from_seconds: band.from_seconds ?? null, to_seconds: band.to_seconds ?? null }))
+    const subtitles = ((watched.analysis as { subtitles?: SubtitleRows }).subtitles ?? []).map((band) => ({
+      from_seconds: band.from_seconds ?? null, to_seconds: band.to_seconds ?? null,
+      ...(typeof band.top === 'number' && typeof band.bottom === 'number' ? { top: band.top, bottom: band.bottom } : {}),
+    }))
     request = { ...request, moments: { ...m, base, subtitles, seconds } }
     local = { path: watched.local.path, bytes: (await stat(watched.local.path)).size }
     if (timeLeft() < STORYBOARD_NEEDS_MS) {
@@ -1214,7 +1227,7 @@ async function huntMoments(p: {
     ...(heard?.ok && heard.words.length ? { spoken: heard.words } : {}), costRefs, timeLeft,
   })
   if ('failed' in picked) return failStyled(service, row, `The video could not be cut into slides: ${picked.failed}.`, costRefs, request)
-  const { ownSubtitles: _whole, ...clip } = base
+  const { ownSubtitles: _whole, ownSubtitleRows: _wholeRows, ...clip } = base
   // ENG-1322 (Andre, 15 Oct) — each slide framed for what is on screen in its own moment, in parallel;
   // no time left: the whole frame (when unsure, nothing is cut).
   const videoPath = local.path
@@ -1239,7 +1252,7 @@ async function huntMoments(p: {
       body: moment.body,
       clipMoment: moment.shows,
       // Their own subtitles in this moment: ours stay off this slide (ENG-1294).
-      clip: { ...clip, ...framingOf(framed[i], base.width, base.height), window, shows: moment.shows, ...(hasOwnSubtitles({ subtitles: moments.subtitles }, window) ? { ownSubtitles: true } : {}) },
+      clip: { ...clip, ...framingOf(framed[i], base.width, base.height), window, shows: moment.shows, ...withOwnSubtitles({ subtitles: moments.subtitles }, window) },
       moreClips: [],
       alternates: [],
       useClipOfPage: undefined,
@@ -1346,6 +1359,24 @@ async function finishPlan(service: SupabaseClient, row: StyledRow, request: Styl
 export async function closeDraftPiece(service: SupabaseClient, pieceId: string, planStatus: 'failed' | 'expired' | 'rejected', reason: string): Promise<void> {
   await setDraftContent(service, pieceId, { plan_status: planStatus, plan_error: reason })
   await service.from('content_outputs').update({ review_status: 'rejected', rejection_reason: reason.slice(0, 500) }).eq('id', pieceId).eq('review_status', 'draft')
+  // ENG-1360 — nothing is being made any more: without this the piece read "processing 0%" for good.
+  await service.from('content_outputs').update({ video_status: 'failed' }).eq('id', pieceId).eq('video_status', 'processing')
+}
+
+/**
+ * ENG-1360 — a draft whose plan ended (expired, turned down, failed) but still reads "processing":
+ * those closed before `closeDraftPiece` cleared it, and plan failures that only mark the plan. Cheap:
+ * one filtered update over rows that are almost never there.
+ */
+export async function healClosedDraftPieces(service: SupabaseClient): Promise<number> {
+  const { data, error } = await service
+    .from('content_outputs')
+    .update({ video_status: 'failed' })
+    .eq('video_status', 'processing')
+    .in('content->>plan_status', ['expired', 'rejected', 'failed'])
+    .select('id')
+  if (error) throw new Error(`heal closed draft pieces: ${error.message}`)
+  return data?.length ?? 0
 }
 
 /**

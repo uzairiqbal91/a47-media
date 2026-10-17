@@ -305,6 +305,58 @@ export function readReferencePhotoSpot(
   return { box, ...(fade ? { fade } : {}), runOn: steps / H, panel: 'flat', ...(steps > 0 ? { stoppedAt } : {}) }
 }
 
+/** ENG-1358 — the far band (share of the slide at its edge) darker than the spot by at least this share. */
+const UNDER_TINT_MIN_DARKENING = 0.5
+const UNDER_TINT_FAR_BAND = 0.1
+const UNDER_TINT_MAX_OPACITY = 0.9
+
+/**
+ * ENG-1358 (A47 News, 14–15 Oct) — does the reference's photo run on UNDER the copy to the slide's edge,
+ * darkened by a tint, rather than end at a panel? The analysis put A47 News's photo at the top 64–69%
+ * of the slide (where it is still bright); below it the same photo goes on under a dark gradient with
+ * the headline and body set on it, and no flat panel follows (`readReferencePhotoSpot`: `panel: 'none'`).
+ * Read as a window there, the painter filled the caption area with a scene of its own ("disjointed
+ * backdrop", 3 rejections). Yes when: the spot spans the width and touches one slide edge, nothing
+ * beyond it is a flat panel, and the far band at the other edge is at most half as bright as the spot.
+ * The answer is the whole-slide spot and the tint as a scrim over the photo toward that edge (its
+ * opacity from how much darker the far band is), so the full-bleed composite (ENG-984) puts the photo
+ * under the copy as the reference does. Null otherwise. PURE.
+ */
+export function photoUnderTint(
+  image: { data: Buffer; width: number; height: number; channels: number },
+  spot: NormalizedBox,
+  reading: Pick<ReferenceSpotReading, 'panel'>,
+): { box: NormalizedBox; scrim: { side: 'top' | 'bottom'; extent: number; opacity: number } } | null {
+  if (reading.panel !== 'none' || spot.x > EDGE || spot.x + spot.width < 1 - EDGE) return null
+  const touchesTop = spot.y <= EDGE
+  const touchesBottom = spot.y + spot.height >= 1 - EDGE
+  if (touchesTop === touchesBottom) return null
+  const { data, width: W, height: H, channels: C } = image
+  const luminance = (fromShare: number, toShare: number) => {
+    let sum = 0, n = 0
+    for (let y = Math.max(0, Math.round(fromShare * H)); y < Math.min(H, Math.round(toShare * H)); y += 2) {
+      for (let x = 0; x < W; x += 2) {
+        const o = (y * W + x) * C
+        sum += 0.2126 * data[o] + 0.7152 * data[o + 1] + 0.0722 * data[o + 2]; n++
+      }
+    }
+    return n ? sum / n : 0
+  }
+  const inside = luminance(spot.y, spot.y + spot.height)
+  const far = touchesTop ? luminance(1 - UNDER_TINT_FAR_BAND, 1) : luminance(0, UNDER_TINT_FAR_BAND)
+  if (!(inside > 0) || far > (1 - UNDER_TINT_MIN_DARKENING) * inside) return null
+  const side = touchesTop ? 'bottom' : 'top'
+  // The tint covers what lay beyond the analysed spot, as a share of the analysed spot's height (how
+  // the composites read a scrim's extent: `bandPx` = extent × that height). Not capped at 1 (review): a
+  // short bright spot over a long tint needs a band longer than itself. The pixel reading is never
+  // stored, and every drawer clamps the band to the photo.
+  const beyond = touchesTop ? 1 - (spot.y + spot.height) : spot.y
+  return {
+    box: { x: 0, y: 0, width: 1, height: 1 },
+    scrim: { side, extent: Math.round((beyond / spot.height) * 1000) / 1000, opacity: Math.min(UNDER_TINT_MAX_OPACITY, Math.round((1 - far / inside) * 100) / 100) },
+  }
+}
+
 export function boxIou(a: PixelBox, b: PixelBox): number {
   const ix = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0))
   const iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0))

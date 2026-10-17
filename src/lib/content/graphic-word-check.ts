@@ -48,6 +48,7 @@ const replySchema = z.object({
   missing: stringList.optional(),
   unexpected_text: stringList.optional(),
   cut_at_edge: stringList.optional(),
+  repeated: stringList.optional(),
 })
 
 /**
@@ -60,7 +61,15 @@ const replySchema = z.object({
  */
 export type GraphicWordCheck =
   | { status: 'match'; cutAtEdge: string[] }
-  | { status: 'mismatch'; misspelled: string[]; missing: string[]; unexpectedText: string[]; cutAtEdge: string[] }
+  | {
+    status: 'mismatch'
+    misspelled: string[]
+    missing: string[]
+    unexpectedText: string[]
+    cutAtEdge: string[]
+    /** ENG-1366 — expected lines painted more than once, whole (a headline set twice). */
+    repeated?: string[]
+  }
   | { status: 'unavailable'; reason: string }
 
 const SYSTEM_PROMPT = `You proofread the text painted on one finished social graphic against the exact list of words it was supposed to carry.
@@ -68,9 +77,15 @@ Read every piece of text visible in the picture. Then answer:
 - "misspelled": expected lines that appear but with any wrong, garbled, doubled, missing or extra character (compare character by character; case and line breaks do not matter; a number must match exactly).
 - "missing": expected lines that do not appear at all.
 - "unexpected_text": readable text in the picture that is not on the expected list and is not the allowed brand mark — invented labels, stray letters, gibberish, watermarks.
+- "repeated": expected lines that appear MORE THAN ONCE in the picture as a whole line — the same headline or sentence set twice, in two places or two styles. A single word reused inside other text is not repeated.
 - "cut_at_edge": any line of text (expected or not) that touches an edge of the picture or is partly cut off by it — the top of the letters missing, a word running off the right edge, a line clipped at the bottom. Text that sits well inside the picture is not listed.
-The verdict is "match" only when every expected line appears spelled exactly and there is no unexpected text; a cut-off line does not change the verdict, it is reported in "cut_at_edge".
-Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...], "cut_at_edge": [...]}`
+The verdict is "match" only when every expected line appears exactly once, spelled exactly, and there is no unexpected text; a cut-off line does not change the verdict, it is reported in "cut_at_edge".
+Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...], "repeated": [...], "cut_at_edge": [...]}`
+
+/** A line compared as words: case, punctuation and spacing aside. PURE. */
+function normaliseLine(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
+}
 
 export async function checkGraphicWords(
   picture: Buffer,
@@ -135,11 +150,18 @@ export async function checkGraphicWords(
       return !expectedLower.some((line) => line.includes(lower))
     })
     const cutAtEdge = parsed.data.cut_at_edge ?? []
+    // ENG-1366 (staging, 16 Oct: Torchlight 10 slide 6 set "Public lot permits" twice, and the check
+    // said match) — a WHOLE expected line painted twice is a defect. Only whole lines of two or more
+    // words count, so a single word reused as a label (the 04a26a38 map) never does.
+    const repeated = (parsed.data.repeated ?? []).filter((text) => {
+      const lower = normaliseLine(text)
+      return lower.split(' ').length >= 2 && params.expected.some((line) => normaliseLine(line) === lower)
+    })
     // A "match" that still names a defect contradicts itself; the safe reading is mismatch.
-    if (parsed.data.verdict === 'match' && misspelled.length === 0 && missing.length === 0 && unexpectedText.length === 0) {
+    if (parsed.data.verdict === 'match' && misspelled.length === 0 && missing.length === 0 && unexpectedText.length === 0 && repeated.length === 0) {
       return { status: 'match', cutAtEdge }
     }
-    return { status: 'mismatch', misspelled, missing, unexpectedText, cutAtEdge }
+    return { status: 'mismatch', misspelled, missing, unexpectedText, cutAtEdge, ...(repeated.length ? { repeated } : {}) }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }
   }

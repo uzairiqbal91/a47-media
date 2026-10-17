@@ -64,7 +64,37 @@ export interface PhotoDeskSearchResult {
   measured: Map<string, MeasuredCandidate>
   /** The picture slides the web and Commons were searched for (the ones the cited photos left uncovered). */
   searchedFor: number[]
+  /** ENG-1358 — the one wider round for the slides the first search left without a photo. */
+  tryHarder?: TryHarderRecord
 }
+
+/**
+ * ENG-1358 (Andre, 16 Oct: "try harder for real photos") — what the second, wider round did. Bounded:
+ * one round only, for the slides still without a photo; at most {@link TRY_HARDER_MAX_CANDIDATES} more
+ * photos (the pool may then hold PHOTO_DESK_MAX_CANDIDATES + that many; the first round's photos its
+ * budget cut go first); it starts only with {@link TRY_HARDER_MIN_LEFT_MS} of the render's deadline left and is
+ * given at most {@link TRY_HARDER_MAX_MS} (its result is dropped after that). Its spend: one more web
+ * photo search, one library-query reading, two free library searches and at most two matcher calls.
+ */
+export interface TryHarderRecord {
+  status: 'searched' | 'skipped' | 'timed_out' | 'failed'
+  reason?: string
+  slides: number[]
+  added: number
+  /** The library queries it ran: an operator's later search-again runs others first. */
+  queries?: string[]
+  ms?: number
+}
+/** ENG-1358 — the most new photos the wider round adds. */
+export const TRY_HARDER_MAX_CANDIDATES = 8
+/**
+ * ENG-1358 — the wider round's own time limit. Staging, 16 Oct (Torchlight 10, a Gulf News parking
+ * story): the first round's three-angle web search took ~98 s, and a 40 s limit dropped every wider
+ * round unfinished.
+ */
+export const TRY_HARDER_MAX_MS = 90_000
+/** ENG-1358 — the render's deadline must be at least this far off for the wider round to start (the painter keeps ≥ 210 s). */
+export const TRY_HARDER_MIN_LEFT_MS = 300_000
 
 /** Two lists taken one from each in turn, the rest of the longer at the end. */
 function alternate<T>(first: T[], second: T[]): T[] {
@@ -161,6 +191,17 @@ export async function runPhotoDeskSearch(params: {
   again?: PhotoDeskSearchAgain
   /** ENG-977 fix-up — false: the operator ruled out outside material; the web and the libraries are not searched. */
   outsideSearch?: false
+  /**
+   * ENG-1358 — after the first search, the picture slides still without a photo get ONE wider round
+   * (the search-again widening, automatically: other library queries, more web photos, the pages
+   * already turned down left out). `coveredAfter` says which slides the whole pool covers, under the
+   * desk's own checks. Absent, or on an operator's search-again: no second round.
+   */
+  tryHarder?: {
+    coveredAfter: (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, MeasuredCandidate> }) => Set<number>
+    /** Epoch ms the render must end by. */
+    deadlineAt?: number
+  }
 }): Promise<PhotoDeskSearchResult> {
   const fetchOnce = async (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>): Promise<Buffer | null> => {
     if (params.isOperatorCandidate(candidate as CarouselImageCandidate)) {
@@ -307,7 +348,8 @@ export async function runPhotoDeskSearch(params: {
       : Promise.resolve(initialMatch),
     measurePhotoDeskCandidates({ candidates: newCandidates, fetchBytes, ...measureWindows }),
   ])
-  return {
+  const measured = new Map([...verifiedMeasured, ...webMeasured])
+  const first: PhotoDeskSearchResult = {
     initialMatch,
     imageMatch,
     visualSearch,
@@ -315,7 +357,95 @@ export async function runPhotoDeskSearch(params: {
     openverse,
     libraryQueries,
     candidates,
-    measured: new Map([...verifiedMeasured, ...webMeasured]),
+    measured,
     searchedFor: uncovered.map((slide) => slide.position),
+  }
+  if (!params.tryHarder || again) return first
+  // ENG-1358 — the slides the whole first pool still leaves without a photo.
+  const stillCovered = params.tryHarder.coveredAfter({ match: imageMatch, candidates, measured })
+  const bare = uncovered.filter((slide) => !stillCovered.has(slide.position))
+  const bareSlides = bare.map((slide) => slide.position)
+  if (bare.length === 0) return { ...first, tryHarder: { status: 'skipped', reason: 'every_slide_has_a_photo', slides: [], added: 0 } }
+  const leftMs = params.tryHarder.deadlineAt === undefined ? Number.POSITIVE_INFINITY : params.tryHarder.deadlineAt - Date.now()
+  if (leftMs < TRY_HARDER_MIN_LEFT_MS) return { ...first, tryHarder: { status: 'skipped', reason: 'no_time_left', slides: bareSlides, added: 0 } }
+  const startedAt = Date.now()
+  // The round's result is dropped after its time limit; its paid steps not yet started never start.
+  let late = false
+  // Photos the first round found but its budget cut (review): free, so they go first.
+  const leftOver = webCandidates.slice(room)
+  const wider = async () => {
+    const moreFallback = commonsQueriesFor({
+      requirements: params.requirements.filter((requirement) => bare.some((slide) => slide.position === requirement.position)),
+      articleTitle: params.articleTitle,
+    })
+    const tried = { excludePages: [], triedQueries: [...commons.queries, ...openverse.queries] }
+    const moreLimit = Math.max(4, Math.min(12, bare.length * 4))
+    // The web search and the libraries' reading run side by side (review), as in the first round.
+    const [moreVisual, moreLibraries] = await Promise.all([
+      discoverFocusedVisualSources({
+        articleTitle: params.articleTitle,
+        slides: bare,
+        // All three angles (event, named subjects, broader), each reading more pages, as a search-again.
+        requestedImages: Math.max(5, bare.length * 2),
+        protectedEntities,
+        eventLabel: params.requirements.find((requirement) => requirement.eventLabel)?.eventLabel,
+        ...(params.eventDate ? { eventDate: params.eventDate } : {}),
+        sourceOutlets: params.sourceOutlets,
+      }),
+      (async () => {
+        const moreQueries = await photoLibraryQueries({ articleTitle: params.articleTitle, slides: bare })
+        const widerQueries = (max: number) => searchAgainQueries(interleaveLibraryQueries(moreQueries.bySlide, moreFallback, max + 4), tried, max + 2)
+        const [moreCommons, moreOpenverse] = await Promise.all([
+          searchWikimediaCommonsPhotos({ queries: widerQueries(4), limit: moreLimit }).catch(failedLibrary),
+          searchOpenversePhotos({ queries: widerQueries(3), limit: moreLimit }).catch(failedLibrary),
+        ])
+        return { moreCommons, moreOpenverse }
+      })(),
+    ])
+    const { moreCommons, moreOpenverse } = moreLibraries
+    const queries = [...new Set([...moreCommons.queries, ...moreOpenverse.queries])]
+    const moreUsable = moreVisual.candidatePages.filter((page) => page.status === 'usable' && page.imageUrl)
+    const moreSpecific = moreUsable.filter((page) => page.focus !== 'broad').map(webRow).filter(keep)
+    const moreLibrary = alternate(moreCommons.photos.filter(keep), moreOpenverse.photos.filter(keep))
+    const moreBroad = moreUsable.filter((page) => page.focus === 'broad').map(webRow).filter(keep)
+    const more: CarouselImageCandidate[] = [
+      ...leftOver,
+      ...[...alternate(moreSpecific, moreLibrary), ...moreBroad].map((row, index) => ({ ...row, id: `${params.webIdPrefix}more-${index + 1}` })),
+    ].slice(0, TRY_HARDER_MAX_CANDIDATES)
+    if (more.length === 0 || late) return { added: [] as CarouselImageCandidate[], match: imageMatch, measuredMore: new Map<string, MeasuredCandidate>(), queries }
+    const [match, measuredMore] = await Promise.all([
+      extendCarouselImageMatch({
+        slides: params.slides,
+        previous: imageMatch,
+        previousCandidates: candidates,
+        newCandidates: more,
+        requirements: params.requirements,
+        fetchPhoto: fetchBytes,
+        batchSize: MATCHER_BATCH_SIZE,
+        representative: true,
+        ...(params.ownMaterial ? { ownMaterial: true } : {}),
+        attribution: params.attribution,
+      }),
+      measurePhotoDeskCandidates({ candidates: more, fetchBytes, ...measureWindows }),
+    ])
+    return { added: more, match, measuredMore, queries }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const outcome = await Promise.race([
+    wider().catch((error: unknown) => ({ error: error instanceof Error ? error.message.slice(0, 200) : String(error) })),
+    new Promise<'timed_out'>((resolve) => { timer = setTimeout(() => { late = true; resolve('timed_out') }, TRY_HARDER_MAX_MS) }),
+  ]).finally(() => clearTimeout(timer))
+  const ms = Date.now() - startedAt
+  if (outcome === 'timed_out') return { ...first, tryHarder: { status: 'timed_out', slides: bareSlides, added: 0, ms } }
+  if ('error' in outcome) return { ...first, tryHarder: { status: 'failed', reason: outcome.error, slides: bareSlides, added: 0, ms } }
+  if (outcome.added.length === 0) return { ...first, tryHarder: { status: 'searched', reason: 'nothing_new', slides: bareSlides, added: 0, queries: outcome.queries, ms } }
+  // A matcher that failed on the new photos keeps the first round's matches.
+  const matched = outcome.match.status === 'matched' || imageMatch.status !== 'matched' ? outcome.match : imageMatch
+  return {
+    ...first,
+    imageMatch: matched,
+    candidates: [...candidates, ...outcome.added],
+    measured: new Map([...measured, ...outcome.measuredMore]),
+    tryHarder: { status: 'searched', slides: bareSlides, added: outcome.added.length, queries: outcome.queries, ms },
   }
 }

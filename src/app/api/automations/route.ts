@@ -181,7 +181,8 @@ export async function POST(request: NextRequest) {
         schedule_time: body.schedule_time || null,
         schedule_days: body.schedule_type === 'weekly' ? body.schedule_days : null,
         timezone: body.timezone || 'UTC',
-        selection_criteria: { instruction },
+        // ENG-1359 — stored only when switched on, so every older row reads as off.
+        selection_criteria: { instruction, ...(body.evergreen_beat === true ? { evergreen_beat: true } : {}) },
         format_spec_id: null,
         lens_id: null,
       })

@@ -1,3 +1,4 @@
+import { currentOriginEnv } from '@/lib/agent/durable/origin-env'
 import { createServiceClient } from '@/lib/supabase/server'
 
 /**
@@ -41,6 +42,11 @@ export interface OpsAlertList {
    * screen, and the reassuring one is the wrong default.
    */
   partial: boolean
+  /**
+   * ENG-1321 — `VERCEL_ENV` of the deployment that read these alerts (`preview` on staging), so the
+   * panel can label staging alerts and they are never mistaken for production ones.
+   */
+  environment?: string | null
 }
 
 /** Per-status cap — the panel is a triage surface, not an archive browser. */
@@ -85,7 +91,7 @@ export async function listOpsAlerts(userId: string): Promise<OpsAlertList> {
   const failed = results.find((r) => r.error)
   if (failed?.error) {
     console.error('[ops-alerts] query failed (table missing pre-DDL?):', failed.error.message)
-    return { ...EMPTY, partial: true }
+    return { ...EMPTY, partial: true, environment: currentOriginEnv() }
   }
 
   const alerts: OpsAlert[] = results.flatMap((r) =>
@@ -106,6 +112,7 @@ export async function listOpsAlerts(userId: string): Promise<OpsAlertList> {
 
   return {
     partial: false,
+    environment: currentOriginEnv(),
     // Open-first (the Promise.all order), newest last_seen_at first inside each status.
     alerts,
     totals: {

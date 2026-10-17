@@ -52,6 +52,7 @@ export function WorldReachMap({
   legendCustomerNames,
   className,
   showLegend = true,
+  variant = 'default',
 }: {
   hubs: readonly GeoMarker[]
   customers: readonly GeoMarker[]
@@ -60,8 +61,10 @@ export function WorldReachMap({
   legendCustomerNames?: readonly string[]
   className?: string
   showLegend?: boolean
+  variant?: 'default' | 'compact'
 }) {
   const reduced = useReducedMotion()
+  const compact = variant === 'compact'
   const hubPts = hubs.map((h) => ({ ...h, ...project(h.lon, h.lat) }))
   const custPts = customers.map((c) => ({ ...c, ...project(c.lon, c.lat) }))
 
@@ -90,10 +93,10 @@ export function WorldReachMap({
   return (
     <figure className={cn('flex flex-col gap-4', className)}>
       <div
-        className="relative w-full overflow-hidden rounded-sm border border-editorial-rule bg-editorial-bg"
+        className={cn('relative w-full overflow-hidden', !compact && 'rounded-sm border border-editorial-rule bg-editorial-bg')}
         style={{ aspectRatio: `${LON_SPAN} / ${LAT_SPAN}` }}
         role="img"
-        aria-label={`World map of A47 hubs and customers: ${allLabels}`}
+        aria-label={`World map of A47 ${compact ? 'client countries' : 'hubs and customers'}: ${allLabels}`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
@@ -101,6 +104,7 @@ export function WorldReachMap({
           alt=""
           aria-hidden="true"
           className="absolute inset-0 h-full w-full select-none"
+          style={compact ? { opacity: 0.3 } : undefined}
           draggable={false}
         />
 
@@ -149,7 +153,9 @@ export function WorldReachMap({
             style={{ left: `${c.x}%`, top: `${c.y}%` }}
             aria-hidden="true"
           >
-            {reduced ? (
+            {compact ? (
+              <span className="block h-[3px] w-[3px] rounded-full bg-[var(--rust-hi,var(--editorial-rust))]" />
+            ) : reduced ? (
               <span className="block h-2.5 w-2.5 rounded-full bg-editorial-rust ring-[3px] ring-editorial-bg" />
             ) : (
               <motion.span

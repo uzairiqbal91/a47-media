@@ -47,12 +47,23 @@ describe('useLibraryLiveStatus', () => {
   })
 
   it('removes an item the check finds failed and reports it once (ENG-1308)', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ status: 'failed', credits_refunded: true }))))
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      status: 'failed',
+      credits_refunded: true,
+      credit_cost: 45,
+      error_message: 'The request failed because the output audio may be related to copyright restrictions. Request id: 021429secret',
+    }))))
     const onFailed = vi.fn()
     const { result } = renderHook(() => useLibrary([item({})], onFailed))
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
     expect(result.current).toEqual([])
-    expect(onFailed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'My title', status: 'failed', refunded: true }))
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: 'My title',
+      status: 'failed',
+      refunded: true,
+      creditsCharged: 45,
+      errorMessage: 'The request failed because the output audio may be related to copyright restrictions. Request id: 021429secret',
+    }))
   })
 
   it('splits image checks into groups of 50 and stops after a signed-out response', async () => {

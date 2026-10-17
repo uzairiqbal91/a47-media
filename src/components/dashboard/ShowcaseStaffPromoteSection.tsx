@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { StaffCompletedGeneration } from '@/lib/dashboard/showcase-manual-promote'
 import { suggestShowcaseTitle } from '@/lib/dashboard/showcase-intake'
+import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import { promoteToShowcaseAction, queueForShowcaseReviewAction } from '@/app/dashboard/showcase-review/actions'
 import { modelDisplayTitle } from '@/components/dashboard/CreatorNewDirectionHome'
 
@@ -361,22 +362,31 @@ function GenerationCard({
   onQueueForReview: (title: string) => void
 }) {
   const [title, setTitle] = useState(defaultTitle)
+  const [shownRatio, setShownRatio] = useState<string | null>(null)
   const is1080p = gen.resolution?.toLowerCase() === '1080p'
+  // ENG-1350: label the shape the video really has; "adaptive" or a missing setting says nothing useful.
+  const savedRatio = gen.aspectRatio && gen.aspectRatio !== 'adaptive' ? gen.aspectRatio : null
+  const ratioLabel = shownRatio ?? savedRatio
 
   return (
     <div className="flex flex-col justify-between overflow-hidden rounded-xl border border-border bg-background shadow-xs transition hover:border-foreground/20">
       <div className="p-4 space-y-3">
         {gen.videoUrl ? (
-          <div className="relative aspect-video overflow-hidden rounded-lg bg-black">
+          // ENG-1350: show the whole video in its own shape (no 16:9 crop), capped so tall videos don't stretch the row.
+          <div className="flex items-center justify-center overflow-hidden rounded-lg bg-black">
             <video
               src={gen.videoUrl}
               controls
               playsInline
-              className="h-full w-full object-cover"
+              preload="metadata"
+              onLoadedMetadata={(event) =>
+                setShownRatio(aspectRatioLabel(event.currentTarget.videoWidth, event.currentTarget.videoHeight))
+              }
+              className="block max-h-80 w-auto max-w-full object-contain"
             />
           </div>
         ) : (
-          <div className="flex aspect-video items-center justify-center rounded-lg bg-muted text-xs text-muted-foreground">
+          <div className="flex h-40 items-center justify-center rounded-lg bg-muted text-xs text-muted-foreground">
             No video playback
           </div>
         )}
@@ -389,7 +399,7 @@ function GenerationCard({
             {gen.resolution || '720p'}
           </Badge>
           <span className="text-xs text-muted-foreground">
-            {gen.duration}s · {gen.aspectRatio || '16:9'} · {gen.generateAudio ? 'sound on' : 'sound off'}
+            {[`${gen.duration}s`, ratioLabel, gen.generateAudio ? 'sound on' : 'sound off'].filter(Boolean).join(' · ')}
           </span>
         </div>
 

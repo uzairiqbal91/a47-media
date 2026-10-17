@@ -541,7 +541,13 @@ describe('ENG-995 — an end card\'s line painted twice', () => {
   it('names the line the two-card Ending carried twice (prod dca6e9d0)', () => {
     const painted = ['A47', 'Who\'s', 'watching', 'with', 'you?', 'Follow', 'A47', 'for', 'quick', 'updates', 'Who\'s', 'watching', 'with', 'you?', 'Follow', 'A47', 'for', 'quick', 'updates']
     expect(copyLinesPaintedTwice(painted, ['Who\'s watching with you?', 'Follow A47 for quick updates'], brand))
-      .toEqual(['Who\'s watching with you? (painted twice)', 'Follow A47 for quick updates (painted twice)'])
+      .toEqual(['Who\'s watching with you?', 'Follow A47 for quick updates'])
+  })
+
+  it('ENG-1366 — on a story slide, only a line of two or more long words counts (a one-word line reused as a label never does)', () => {
+    const painted = ['Public', 'lot', 'permits', 'Public', 'lot', 'permits', 'Lagos', 'Lagos', 'unauthorised', 'work']
+    expect(copyLinesPaintedTwice(painted, ['Public lot permits', 'Lagos', 'Unauthorised work'], brand, { minWords: 2 })).toEqual(['Public lot permits'])
+    expect(copyLinesPaintedTwice(painted, ['Public lot permits', 'Lagos', 'Unauthorised work'], brand)).toEqual(['Public lot permits', 'Lagos'])
   })
 
   it('passes the follow line painted once, with the brand\'s mark beside it', () => {

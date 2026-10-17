@@ -22,6 +22,8 @@ import {
   validateVideoModelMediaShape,
   type ModelId,
   type Provider,
+  SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE,
+  lastFrameWithoutFirst,
 } from '@/lib/ai/ai-video-models'
 import { genjutsuCreditCost, isGenjutsuModel, normalizeGenjutsuInput } from '@/lib/ai/genjutsu-video'
 import {
@@ -151,6 +153,10 @@ function normalizeSeedanceReferences(
   }
 
   if (!allowFramesWithReferences && hasFirstLastFrame && hasReferenceRoles) return invalid('invalid_media', 'First/last frame mode and multimodal reference mode cannot be combined')
+  // BytePlus refuses an end picture on its own, calling it "cannot be mixed" (ENG-1331).
+  if (lastFrameWithoutFirst(normalized)) {
+    return invalid('invalid_media', SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE)
+  }
   if (imageCount > limits.maxImages) return invalid('invalid_media', `Maximum ${limits.maxImages} reference images allowed`)
   if (videoCount > limits.maxVideos) return invalid('invalid_media', `Maximum ${limits.maxVideos} reference videos allowed`)
   if (audioCount > limits.maxAudio) return invalid('invalid_media', `Maximum ${limits.maxAudio} reference audio files allowed`)

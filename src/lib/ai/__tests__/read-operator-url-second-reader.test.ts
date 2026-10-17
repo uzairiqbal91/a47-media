@@ -380,3 +380,84 @@ describe('ENG-1131 — when Apify fails too, the free fallbacks are tried in ord
     expect(read).toMatchObject({ ok: false, reason: 'blocked_both_readers' })
   })
 })
+
+describe('ENG-1357 — a page that answers with no article text gets the free readers', () => {
+  const NST = 'https://www.nst.com.my/news/nation/2026/10/1554929/ali-baba-licences-gaza'
+  const SHELL = '<html><head><title>NST</title></head><body><div id="app"></div><script>window.boot()</script></body></html>'
+
+  function shellAnswers() {
+    safeFetchMock.mockImplementation(async (_url: string, _init: unknown, options?: { onFinalUrl?: (u: string) => void }) => {
+      options?.onFinalUrl?.(NST)
+      return respond(200, SHELL)
+    })
+  }
+
+  function readers(feed: ProxiedPageRead, jina: ProxiedPageRead = { kind: 'refused', httpStatus: null }) {
+    const paid = vi.fn(async (): Promise<ProxiedPageRead> => ({ kind: 'page', html: ARTICLE_HTML, finalUrl: NST }))
+    const feedRead = vi.fn(async () => feed)
+    const jinaRead = vi.fn(async () => jina)
+    const blocked: OperatorBlockedPageReader = {
+      read: paid,
+      fallbacks: [{ via: 'feed', read: feedRead, budgetMs: 8_000 }, { via: 'jina', read: jinaRead, budgetMs: 12_000 }],
+    }
+    return { blocked, paid, feedRead, jinaRead }
+  }
+
+  it('a JavaScript shell (New Straits Times) is read from the publisher feed copy, never the paid reader', async () => {
+    shellAnswers()
+    const { blocked, paid, feedRead } = readers({ kind: 'page', html: ARTICLE_HTML, finalUrl: NST })
+    const read = await readOperatorUrl(NST, { blockedPageReader: blocked, refuseBarrierPages: true })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.readVia).toBe('feed')
+    expect(read.source.excerpt).toContain('flydubai first officer')
+    expect(feedRead).toHaveBeenCalledWith(NST)
+    expect(paid).not.toHaveBeenCalled()
+  })
+
+  it('the same without the barrier check (an extraction that found nothing) also tries them', async () => {
+    shellAnswers()
+    const { blocked, jinaRead } = readers({ kind: 'unavailable' }, { kind: 'page', html: ARTICLE_HTML, finalUrl: NST })
+    const read = await readOperatorUrl(NST, { blockedPageReader: blocked })
+    expect(read.ok && read.source.readVia).toBe('jina')
+    expect(jinaRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('when none of them has it, the original empty_body refusal is reported unchanged', async () => {
+    shellAnswers()
+    const { blocked } = readers({ kind: 'refused', httpStatus: null })
+    const read = await readOperatorUrl(NST, { blockedPageReader: blocked, refuseBarrierPages: true })
+    expect(read).toMatchObject({ ok: false, reason: 'empty_body', httpStatus: 200 })
+  })
+
+  it.each([
+    ['a followed destination (search trust, no-follow)', { trust: 'search' as const, noFollow: true }],
+    ['a top-level search-class read (the UGC product link)', { trust: 'search' as const }],
+  ])('%s never reaches them: a backup read is stamped as the operator\'s', async (_label, options) => {
+    shellAnswers()
+    const { blocked, feedRead } = readers({ kind: 'page', html: ARTICLE_HTML, finalUrl: NST })
+    const read = await readOperatorUrl(NST, { blockedPageReader: blocked, refuseBarrierPages: true, ...options })
+    expect(read).toMatchObject({ ok: false, reason: 'empty_body' })
+    expect(feedRead).not.toHaveBeenCalled()
+  })
+
+  it('a redirect is read at the address the page answered from', async () => {
+    const SHORT = 'https://www.nst.com.my/s/abc'
+    safeFetchMock.mockImplementation(async (_url: string, _init: unknown, options?: { onFinalUrl?: (u: string) => void }) => {
+      options?.onFinalUrl?.(NST)
+      return respond(200, SHELL)
+    })
+    const { blocked, feedRead } = readers({ kind: 'page', html: ARTICLE_HTML, finalUrl: NST })
+    const read = await readOperatorUrl(SHORT, { blockedPageReader: blocked, refuseBarrierPages: true })
+    expect(read.ok).toBe(true)
+    expect(feedRead).toHaveBeenCalledWith(NST)
+  })
+
+  it('a reader with no free fallbacks keeps today\'s refusal', async () => {
+    shellAnswers()
+    const paid = vi.fn(async (): Promise<ProxiedPageRead> => ({ kind: 'page', html: ARTICLE_HTML, finalUrl: NST }))
+    const read = await readOperatorUrl(NST, { blockedPageReader: { read: paid }, refuseBarrierPages: true })
+    expect(read).toMatchObject({ ok: false, reason: 'empty_body' })
+    expect(paid).not.toHaveBeenCalled()
+  })
+})

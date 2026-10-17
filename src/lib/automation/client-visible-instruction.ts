@@ -6,6 +6,8 @@
  * `agent_tasks.input.message`. The orange bubble must not.
  */
 
+import { withoutEvergreenBeatNote } from './evergreen-beat'
+
 export const STARTED_BY_AUTOMATION_LABEL = 'Started by automation'
 
 /**
@@ -29,7 +31,9 @@ export function clientVisibleUserContent(
   content: string,
   metadata?: { fromAutomation?: unknown } | null,
 ): { content: string; fromAutomation: boolean } {
-  const stripped = stripHeadlessOperatorBlock(content)
+  // ENG-1359 — the Evergreen beat note is for the agent and the writers, not the client's bubble. It
+  // is removed here only: `stripHeadlessOperatorBlock` also builds the writers' brief, which keeps it.
+  const stripped = withoutEvergreenBeatNote(stripHeadlessOperatorBlock(content)).replace(/(?:\r?\n)+$/u, '')
   return {
     content: stripped,
     fromAutomation: stripped !== content || metadata?.fromAutomation === true,

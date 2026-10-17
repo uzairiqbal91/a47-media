@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs, pollHiggsfieldCustomerVideos, advanceHiggsfieldPublisherJobs, hasShowcaseRecreationWork, advanceShowcaseRecreations } =
+const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs, pollHiggsfieldCustomerVideos, advanceHiggsfieldPublisherJobs, hasShowcaseRecreationWork, advanceShowcaseRecreations, settleIndeterminateSubmits } =
   vi.hoisted(() => ({
     createServiceClient: vi.fn(),
     drainPendingJobs: vi.fn(),
@@ -12,6 +12,7 @@ const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recover
     advanceHiggsfieldPublisherJobs: vi.fn(async () => ({ polled: 0, completed: 0, failed: 0 })),
     hasShowcaseRecreationWork: vi.fn(async () => false),
     advanceShowcaseRecreations: vi.fn(async () => ({ published: 0, failed: 0 })),
+    settleIndeterminateSubmits: vi.fn(async () => ({ checked: 1, adopted: 1, refunded: 0, alerted: 0 })),
   }))
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient }))
@@ -29,6 +30,7 @@ vi.mock('@/lib/dashboard/showcase-recreation', () => ({
   hasShowcaseRecreationWork,
   advanceShowcaseRecreations,
 }))
+vi.mock('@/lib/ai/settle-indeterminate-submits', () => ({ settleIndeterminateSubmits }))
 
 import { GET } from './route'
 
@@ -50,6 +52,8 @@ function emptyClient() {
       b.in = chain
       b.not = chain
       b.is = chain
+      b.or = chain
+      b.gte = chain
       b.limit = (n: number) => {
         selects.push(`${columns}:${n}`)
         return Promise.resolve({ data: [], error: null })
@@ -93,6 +97,7 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(recoverStuckGoogleJobs).not.toHaveBeenCalled()
     expect(pollHiggsfieldCustomerVideos).not.toHaveBeenCalled()
     expect(advanceShowcaseRecreations).not.toHaveBeenCalled()
+    expect(settleIndeterminateSubmits).not.toHaveBeenCalled()
     expect(selects.every((s) => s.startsWith('id:1'))).toBe(true)
   })
 
@@ -113,6 +118,32 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(advanceShowcaseRecreations).toHaveBeenCalledTimes(1)
   })
 
+  it('settles a submit that got no answer even when nothing else is queued (ENG-1335)', async () => {
+    const client = {
+      from: () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const b: any = {}
+        let flaggedProbe = false
+        const chain = () => b
+        b.select = chain
+        b.eq = chain
+        b.in = chain
+        b.not = chain
+        b.is = chain
+        b.or = (filter: string) => { flaggedProbe = filter.includes('submitIndeterminate'); return b }
+        b.gte = chain
+        b.limit = () => Promise.resolve({ data: flaggedProbe ? [{ id: 'gen-1' }] : [], error: null })
+        return b
+      },
+    }
+    createServiceClient.mockResolvedValue(client)
+
+    const res = await GET(req())
+    await expect(res.json()).resolves.toMatchObject({ skipped_idle: false, indeterminateAdopted: 1 })
+    expect(settleIndeterminateSubmits).toHaveBeenCalledTimes(1)
+    expect(drainPendingJobs).not.toHaveBeenCalled()
+  })
+
   it('runs the drain when a pending row exists', async () => {
     const client = {
       from: () => {
@@ -124,6 +155,8 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
         b.in = chain
         b.not = chain
         b.is = chain
+        b.or = chain
+        b.gte = chain
         b.limit = () => Promise.resolve({ data: [{ id: 'gen-1' }], error: null })
         return b
       },

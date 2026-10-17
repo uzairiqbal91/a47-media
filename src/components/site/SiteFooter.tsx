@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { Wordmark } from '@/components/landing/LandingMarks'
+import { isPricingPageEnabled } from '@/lib/site/pricing-page'
 
 // The landing's dark masthead for the content pages. It stands on the footer clip's still
 // frame (no video, no newsletter: both need the landing runtime). Links go to real pages only,
@@ -22,6 +23,14 @@ export const FOOTER_COLUMNS: { heading: string; links: { label: string; href: st
   },
 ]
 
+// Pricing joins the Company column once /pricing is switched on (ENG-1301, Fish 13 Oct: footer only).
+export function footerColumns(pricing = isPricingPageEnabled()) {
+  if (!pricing) return FOOTER_COLUMNS
+  return FOOTER_COLUMNS.map((col) =>
+    col.heading === 'Company' ? { ...col, links: [...col.links, { label: 'Pricing', href: '/pricing' }] } : col,
+  )
+}
+
 export function SiteFooter() {
   return (
     <footer className="foot">
@@ -35,7 +44,7 @@ export function SiteFooter() {
           <Link className="wordmark" href="/"><Wordmark /></Link>
           <p className="cright">Copyright © 2026 A47 Media<br />All rights reserved.</p>
         </div>
-        {FOOTER_COLUMNS.map((col) => (
+        {footerColumns().map((col) => (
           <nav className="col" key={col.heading} aria-label={col.heading}>
             <h2>{col.heading}</h2>
             <ul>

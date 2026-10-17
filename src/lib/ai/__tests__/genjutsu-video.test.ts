@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import {
+  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   genjutsuBillableSeconds,
+  genjutsuClipTooLong,
   genjutsuCreditCost,
   genjutsuSubmitBody,
   normalizeGenjutsuInput,
@@ -27,6 +29,24 @@ describe('genjutsu billing', () => {
     expect(genjutsuCreditCost('1080p', 30)).toBe(11003)
     // Unknown resolution is priced at 720p.
     expect(genjutsuCreditCost('4k', 4)).toBe(613)
+  })
+})
+
+describe('genjutsu clip length (ENG-1331)', () => {
+  it('refuses clips Higgsfield would fail, with half a second of rounding slack', () => {
+    expect(genjutsuClipTooLong(16.049)).toBe(false)
+    expect(genjutsuClipTooLong(30.4)).toBe(false)
+    expect(genjutsuClipTooLong(30.6)).toBe(true)
+    expect(genjutsuClipTooLong(160.958)).toBe(true)
+  })
+
+  it('stops a 161-second Object Swap clip before it is charged or sent', () => {
+    const parsed = normalizeGenjutsuInput('genjutsu-object-swap', {
+      videoUrl: CLIP,
+      imageUrls: [PICTURE],
+      sourceDurationSec: 160.958,
+    }, '.')
+    expect(parsed).toEqual({ ok: false, message: GENJUTSU_CLIP_TOO_LONG_MESSAGE })
   })
 })
 

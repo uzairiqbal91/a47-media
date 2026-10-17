@@ -102,7 +102,7 @@ import { carouselAiSlidePlan, CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiProviderW
 import { PROPS_CARRY_NO_TEXT_RULE } from '@/lib/content/carousel-ai-reference-prompt'
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
-import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTOREAL_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_RULE, SIMPLIFIED_REPAINT_RULE } from '@/lib/content/carousel-photo-window'
 
 /** A slide-sized PNG, so the OCR boxes below are delivered-slide coordinates with no crop. */
@@ -318,6 +318,32 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
     releaseCoverUpload()
     const { completed } = await rendering
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, cover_ready: true, anchored_slides: 2 })
+  })
+
+  it('ENG-1366 — a slide whose headline was painted twice is repainted once, told to paint each line once; the clean repaint ships', async () => {
+    deck(1)
+    mocks.words
+      .mockResolvedValueOnce({ ...mismatch({}), repeated: [HEADLINE.toUpperCase()] })
+      .mockResolvedValue(CLEAN)
+    const { slides } = await render()
+    const calls = mocks.generate.mock.calls
+    expect(calls).toHaveLength(2)
+    expect(optionsOf(calls[1]).usageTag).toBe(CAROUSEL_COPY_REPAINT_USAGE_TAG)
+    expect(promptOf(calls[1])).toContain(`The last paint set this line twice: "${HEADLINE}". Paint each line of the copy ONCE, in one place only.`)
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint' } } })
+  })
+
+  it('ENG-1366 — OCR reading a story slide\'s headline twice fails the paint even when the judge says match; the repaint is told to paint it once', async () => {
+    deck(1)
+    mocks.recognize.mockResolvedValueOnce(reads(`${HEADLINE} ${HEADLINE} ${BODY}`)).mockResolvedValue(reads(`${HEADLINE} ${BODY}`))
+    const { slides } = await render()
+    const calls = mocks.generate.mock.calls
+    expect(calls).toHaveLength(2)
+    expect(promptOf(calls[1])).toContain(`The last paint set this line twice: "${HEADLINE}".`)
+    expect(promptOf(calls[1])).not.toContain('no logo, sign, placeholder word or stray lettering')
+    expect(slides[0]).toMatchObject({
+      word_check: { attempts: [{ attempt: 'first', verdict: 'mismatch', unexpected_text: [], repeated: [HEADLINE] }, expect.objectContaining({ attempt: 'repaint', verdict: 'match' })], repaint: { kept: 'repaint' } },
+    })
   })
 
   it('round 3 — a cover that fails its word check is never an anchor: its repaint is painted from the slide\'s own references, and anchors the deck once IT passes', async () => {
@@ -1003,15 +1029,64 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     expect(slides[0].word_check).not.toHaveProperty('repaint.simplified')
   })
 
-  it('a repaint whose picture could not be read is not known to be clean: text-only', async () => {
+  it('ENG-1346 — a repaint whose words passed and whose picture went unread is read once more, and kept when that read is clean', async () => {
     deck(1)
     mocks.probeAt.mockResolvedValue(photo)
     mocks.probe
       .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
+      .mockResolvedValueOnce(illustration)
     const { slides } = await render()
     expect(repaints()).toHaveLength(1)
+    expect(slides[0].model).not.toBe('html')
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint', picture: { reads: 2 } } }, picture_repaint: { outcome: 'repainted' } })
+    expect(slides[0].word_check).not.toHaveProperty('repaint.picture.unread')
+    expect(slides[0].reason_codes).not.toContain(PAINTED_PICTURE_UNCHECKED_CODE)
+  })
+
+  it('ENG-1346 — still unread on the second read, the repaint whose words passed ships flagged for a person, never text-only', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(1)
+    expect(slides[0].model).not.toBe('html')
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint', picture: { unread: true, reads: 2, kept_unread: true } } }, picture_repaint: { outcome: 'repainted' } })
+    expect(slides[0].reason_codes).toContain(PAINTED_PICTURE_UNCHECKED_CODE)
+    expect(slides[0].reason_codes).not.toContain('painted_photoreal_text_only')
+  })
+
+  it('ENG-1346 — after a repaint that still read as a photo, an unread one-object repaint is not kept: text-only', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(2)
+    expect(slides[0]).toMatchObject({ model: 'html', picture_repaint: { outcome: 'text_only' }, word_check: { repaint: { simplified: { kept: 'first', picture: { unread: true } } } } })
+  })
+
+  it('ENG-1346 — a second read that finds a photograph still sends the slide text-only', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
+      .mockResolvedValue({ ...photo, people: true })
+    const { slides } = await render()
+    expect(slides[0]).toMatchObject({ model: 'html', word_check: { repaint: { kept: 'first', picture: { reads: 2 } } }, picture_repaint: { outcome: 'text_only' } })
+  })
+
+  it('ENG-1346 — an unread repaint whose words did not pass is not kept: text-only', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.words.mockResolvedValueOnce(CLEAN).mockResolvedValue(mismatch({ missing: [BODY] }))
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    const { slides } = await render()
     expect(slides[0]).toMatchObject({ model: 'html', word_check: { repaint: { kept: 'first', picture: { unread: true } } } })
+    expect(slides[0].word_check).not.toHaveProperty('repaint.picture.reads')
   })
 
   it('words and picture both wrong: ONE repaint carries both corrections', async () => {

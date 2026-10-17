@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
+  appendPieceVersion,
   buildContentLog,
   creatorLabel,
   parseContentLog,
+  readPieceLogSnapshot,
+  recordVersionRejection,
   splitRejectionReason,
   versionsInWorkspace,
   versionVariantIds,
@@ -12,6 +16,44 @@ import {
   withRejection,
   type PieceLogSnapshot,
 } from './content-log'
+
+function memoryPiece(over: Record<string, unknown> = {}) {
+  const row: Record<string, unknown> = {
+    id: 'piece-1',
+    run_id: null,
+    client_workspace_id: 'ws-1',
+    version_number: 1,
+    created_at: '2026-10-13T09:00:00.000Z',
+    review_status: 'pending_review',
+    rejection_reason: null,
+    regeneration_feedback: null,
+    content_log: null,
+    ...over,
+  }
+  const from = (table: string) => {
+    const filters: Array<[string, unknown]> = []
+    let patch: Record<string, unknown> | null = null
+    const matches = () => (table === 'content_outputs' && filters.every(([column, value]) => row[column] === value) ? [row] : [])
+    const query = {
+      select: () => query,
+      eq: (column: string, value: unknown) => {
+        filters.push([column, value])
+        return query
+      },
+      update: (next: Record<string, unknown>) => {
+        patch = next
+        return query
+      },
+      maybeSingle: async () => ({ data: matches()[0] ?? null, error: null }),
+      then: (resolve: (value: { error: null }) => void) => {
+        if (patch && matches()[0]) Object.assign(row, patch)
+        resolve({ error: null })
+      },
+    }
+    return query
+  }
+  return { client: { from } as unknown as SupabaseClient, row }
+}
 
 const previous: PieceLogSnapshot = {
   id: 'piece-1',
@@ -130,6 +172,50 @@ describe('content log', () => {
     expect(creatorLabel({ isStaff: true })).toEqual({ createdBy: 'Staff', createdByKind: 'staff' })
     expect(creatorLabel({ name: 'Ada', isStaff: true })).toEqual({ createdBy: 'Ada', createdByKind: 'staff' })
     expect(creatorLabel({ name: 'Sam' })).toEqual({ createdBy: 'Sam', createdByKind: 'person' })
+  })
+
+  it('a reject writes the reason onto the stored content_log', async () => {
+    const { client, row } = memoryPiece()
+    await recordVersionRejection(client, 'piece-1', 'This is too long: cut the last line')
+    expect(row.content_log).toMatchObject([
+      {
+        version: 1,
+        createdBy: 'The agent',
+        rejection: { issue: 'Too long', feedback: 'cut the last line' },
+      },
+    ])
+  })
+
+  it('a change request keeps v1 and the next generation is v2', async () => {
+    const { client, row } = memoryPiece()
+    await recordVersionRejection(client, 'piece-1', 'This is too long: cut the last line')
+    const afterReject = await readPieceLogSnapshot(client, 'piece-1')
+    await appendPieceVersion(client, afterReject, {
+      createdBy: 'Ada',
+      createdByKind: 'staff',
+      changed: 'Cut the last line.',
+      key: 'variant:v-2',
+      generatedAt: '2026-10-14T09:00:00.000Z',
+    })
+    expect(row.content_log).toMatchObject([
+      {
+        version: 1,
+        createdBy: 'The agent',
+        rejection: { issue: 'Too long', feedback: 'cut the last line' },
+        nextVersion: 2,
+      },
+      {
+        version: 2,
+        createdBy: 'Ada',
+        createdByKind: 'staff',
+        rejection: null,
+        changed: 'Cut the last line.',
+        previousVersion: 1,
+        key: 'variant:v-2',
+      },
+    ])
+    expect(row.version_number).toBe(2)
+    expect(row.rejection_reason).toBeNull()
   })
 
   it('drops a version from another workspace or another run', () => {

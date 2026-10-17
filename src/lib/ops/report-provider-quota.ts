@@ -26,3 +26,28 @@ export async function reportProviderQuotaExhausted(
     context: { provider, detail: detail.slice(0, 300) },
   })
 }
+
+/**
+ * Video failures that mean one of OUR accounts is broken, not the user's job (ENG-1331):
+ * Kling out of balance (code 1102) or a BytePlus model never switched on (ModelNotOpen).
+ * One alert row per provider; repeats only bump its count.
+ */
+export async function reportBrokenVideoAccount(
+  serviceClient: SupabaseClient,
+  failure: string,
+): Promise<void> {
+  const provider = /code 1102|account balance not enough/i.test(failure)
+    ? 'kling'
+    : /ModelNotOpen|has not activated the model/i.test(failure)
+    ? 'byteplus'
+    : null
+  if (!provider) return
+  await reportOpsAlert(serviceClient, {
+    kind: PROVIDER_QUOTA_KIND,
+    dedupeKey: provider,
+    message: provider === 'kling'
+      ? 'Kling cannot be billed: the account balance is empty. Kling videos are failing.'
+      : 'A BytePlus account has a Seedance model that is not switched on. Those videos are failing.',
+    context: { provider, detail: failure.slice(0, 300) },
+  })
+}

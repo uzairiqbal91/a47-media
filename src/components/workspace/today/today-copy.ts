@@ -32,7 +32,7 @@
 import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
 import { morningRegionProfile } from '@/lib/editorial/morning-region'
 import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
-import { failureDetail, HELD_REASONS, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
+import { FAILURE_REASONS, failureCode, failureDetail, HELD_REASONS, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
 // component can import it; `morning-pack-loader.ts` is the half that never may.
@@ -527,8 +527,13 @@ export function executionSentence(
     'execution_status' | 'held_reason' | 'failure_reason' | 'slot_time' | 'published_at' | 'format_delivered' | 'format'
   > & Partial<Pick<DailyPlanItemRow, 'material'>>,
   timezone: string,
+  /** ENG-1356 — a person rejected the piece; its slot will drop it rather than post it. */
+  pieceRejected = false,
 ): string | null {
   const slot = shortTime(item.slot_time)
+  if (pieceRejected && item.execution_status === 'made') {
+    return 'Rejected — it will not be posted.'
+  }
   switch (item.execution_status) {
     case 'pending':
       return null
@@ -565,6 +570,8 @@ export function executionSentence(
       return why ? `Did not go out: ${why}` : 'Did not go out. Nothing was posted.'
     }
     case 'cancelled': {
+      // ENG-1356 — dropped at its slot because a person rejected it: their decision, not a failure.
+      if (failureCode(item.failure_reason) === FAILURE_REASONS.rejected) return 'Not posted — this piece was rejected.'
       const why = failureDetail(item.failure_reason)
       return why ? `Dropped: ${why}` : 'Dropped — this one is not being made.'
     }

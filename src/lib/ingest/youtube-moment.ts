@@ -213,25 +213,88 @@ const execFileAsync = promisify(execFile)
 
 export type Shrunk = { ok: true; bytes: number } | { ok: false; reason: string }
 
-export async function shrinkSection(path: string, timeoutMs: number): Promise<Shrunk> {
+/** `force` (ENG-1340): converted whatever it is, e.g. a copy that came in another container (MKV). */
+export async function shrinkSection(path: string, timeoutMs: number, options: { force?: boolean } = {}): Promise<Shrunk> {
   const probed = await probeMedia(path).catch(() => null)
-  if (!probed || !needsShrink(probed)) return { ok: true, bytes: (await stat(path)).size }
+  // A copy that must change container is never passed on unread (ENG-1340 review).
+  if (!probed && options.force) return { ok: false, reason: 'its copy could not be read to convert it' }
+  if (!probed || (!options.force && !needsShrink(probed))) return { ok: true, bytes: (await stat(path)).size }
   const binary = ffmpegBinaryPath()
   if (!binary) return { ok: false, reason: 'ffmpeg is not available to convert it' }
   const out = `${path}.1080.mp4`
-  try {
-    await execFileAsync(binary, shrinkArgs(path, out), { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 })
+  // Only the container is wrong (H.264 at 1080p or less): copied into an MP4, not encoded again.
+  const remux = !needsShrink(probed) && probed.videoCodec === 'h264'
+  const args = remux ? ['-hide_banner', '-loglevel', 'error', '-y', '-i', path, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out] : shrinkArgs(path, out)
+  const startedAt = Date.now()
+  const run = async (argv: string[], ms: number) => {
+    await execFileAsync(binary, argv, { timeout: ms, maxBuffer: 4 * 1024 * 1024 })
     await rename(out, path)
-    return { ok: true, bytes: (await stat(path)).size }
+    return { ok: true as const, bytes: (await stat(path)).size }
+  }
+  try {
+    return await run(args, timeoutMs)
   } catch (error) {
     await rm(out, { force: true }).catch(() => undefined)
     const failed = error as { killed?: boolean; stderr?: string }
-    console.error('[youtube-moment] shrink failed', { probed, killed: failed.killed, stderr: failed.stderr?.slice(-300) })
-    return { ok: false, reason: failed.killed ? 'converting its 4K copy took too long' : 'its copy could not be converted' }
+    console.error('[youtube-moment] shrink failed', { probed, remux, killed: failed.killed, stderr: failed.stderr?.slice(-1500) })
+    const big = Math.max(probed.width ?? 0, probed.height ?? 0) > 1920
+    if (failed.killed) return { ok: false, reason: `converting its ${big ? '4K ' : ''}copy took too long` }
+    // ENG-1340 (staging, 16 Oct) — a VP9 MKV section failed in x264 with "Invalid argument" on the
+    // functions' build: once more with every frame made plain 8-bit 4:2:0 at a constant rate, its
+    // timestamps rebuilt, while the time allows.
+    const leftMs = timeoutMs - (Date.now() - startedAt)
+    if (leftMs < 20_000) return { ok: false, reason: 'its copy could not be converted' }
+    try {
+      return await run(safeShrinkArgs(path, out), leftMs)
+    } catch (again) {
+      await rm(out, { force: true }).catch(() => undefined)
+      const second = again as { killed?: boolean; stderr?: string }
+      console.error('[youtube-moment] shrink failed again', { killed: second.killed, stderr: second.stderr?.slice(-1500) })
+      return { ok: false, reason: second.killed ? `converting its ${big ? '4K ' : ''}copy took too long` : 'its copy could not be converted' }
+    }
   }
 }
 
-type Deps = { runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null; hasAudio?: boolean } | null> }
+/**
+ * ENG-1340 — the second, plainest conversion: timestamps rebuilt, 8-bit 4:2:0 frames at a constant
+ * rate, a deep muxing queue, the sound resampled to stay in step. An HDR copy loses its 10 bits here;
+ * the later steps tone-map what they get. PURE.
+ */
+export function safeShrinkArgs(input: string, output: string): string[] {
+  const fit = "scale=w='if(gte(iw,ih),min(1920,iw),min(1080,iw))':h='if(gte(iw,ih),min(1080,ih),min(1920,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,format=yuv420p"
+  return ['-hide_banner', '-loglevel', 'error', '-y', '-fflags', '+genpts', '-i', input, '-vf', fit, '-fps_mode', 'cfr', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-af', 'aresample=async=1', '-c:a', 'aac', '-b:a', '160k', '-max_muxing_queue_size', '4096', '-movflags', '+faststart', output]
+}
+
+/** ENG-1340 — does one frame of the copy's video actually decode? False on any doubt. */
+export async function decodesPicture(path: string): Promise<boolean> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) return false
+  try {
+    const { stderr } = await execFileAsync(binary, ['-hide_banner', '-v', 'error', '-i', path, '-map', '0:v:0', '-frames:v', '1', '-f', 'null', '-'], { timeout: 20_000, maxBuffer: 1024 * 1024 })
+    return !/after EOF|Invalid data|could not find codec/i.test(String(stderr ?? ''))
+  } catch {
+    return false
+  }
+}
+
+type Deps = { decodesPicture?: (path: string) => Promise<boolean>; runActor?: typeof runActorBounded; readDataset?: typeof fetchDatasetItems; call?: typeof callOpenRouterWithFinishReason; download?: typeof downloadBoundedVideo; shrink?: (path: string, timeoutMs: number, options?: { force?: boolean }) => Promise<Shrunk>; probe?: (path: string) => Promise<{ width: number | null; height: number | null; hasAudio?: boolean } | null> }
+
+/**
+ * ENG-1340 — how each section request is asked. "best" as MP4 first; once a copy comes back with SOUND
+ * ONLY (staging, 16 Oct: an AsiaOne video, three "best" copies, each 52 s of audio and no picture) the
+ * same request is not repeated: the second way asks for the copy in MKV, which keeps whatever video
+ * stream YouTube gave beside the sound (an MP4 cannot hold every one), then in WebM. Never a set
+ * quality (15 Oct: every one came back with no file). `triesSinceSoundOnly` counts from that copy. PURE.
+ */
+export function sectionRequests(triesSinceSoundOnly: number | null): { videoQuality: 'best'; outputFormat: 'mp4' | 'mkv' | 'webm' } {
+  if (triesSinceSoundOnly === null) return { videoQuality: 'best', outputFormat: 'mp4' }
+  return { videoQuality: 'best', outputFormat: triesSinceSoundOnly <= 1 ? 'mkv' : 'webm' }
+}
+
+/** ENG-1340 — the operator's words when YouTube gave only sound: what came back, and what was tried. */
+export const SOUND_ONLY_REASON = 'YouTube gave us only the sound for that part of the video, with no picture, from two ways of downloading it'
+/** ENG-1340 — sound only, and the second way brought nothing usable at all. */
+export const SOUND_ONLY_THEN_NOTHING_REASON = 'YouTube gave us only the sound for that part of the video, with no picture, and a second way of downloading it brought nothing usable'
 
 /** The least the transcript step is given (and the most it waits). */
 export const YOUTUBE_TRANSCRIPT_WAIT_MS = { min: TRANSCRIPT_MIN_WAIT_MS, max: 60_000 } as const
@@ -344,12 +407,19 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
   // Why a section could not be had, said plainly (staging, 13 Oct: a start that failed was swallowed).
   let why = left() < SECTION_NEEDS_MS ? 'there was no time left to download it' : ''
   const probe = options.deps?.probe ?? ((path: string) => probeMedia(path).catch(() => null))
-  let kept: { path: string; shortEdge: number; runId: string; costUsd: number | null } | null = null
+  let kept: { path: string; shortEdge: number; runId: string; costUsd: number | null; outputFormat: 'mp4' | 'mkv' | 'webm' } | null = null
   // Never a set quality: on 15 Oct every one (1080 to 360) came back with no file, on every video tried.
-  for (const [attempt, quality] of (['best', 'best', 'best'] as const).entries()) {
+  /** ENG-1340 — the attempt that first came back with sound only, and whether another way did too. */
+  let soundOnlyAt: number | null = null
+  let soundOnlyAgain = false
+  let triedAnotherWay = false
+  for (let attempt = 0; attempt < 3; attempt++) {
     if (left() < SECTION_NEEDS_MS) { why ||= 'there was no time left to download it'; break }
+    const asked = sectionRequests(soundOnlyAt === null ? null : attempt - soundOnlyAt)
+    const quality = asked.videoQuality
+    if (asked.outputFormat !== 'mp4') triedAnotherWay = true
     const run = await runActor(YOUTUBE_SECTION_ACTOR, {
-      url: watchUrl, videoQuality: quality, outputFormat: 'mp4', timeframe: sectionTimeframe(window),
+      url: watchUrl, videoQuality: quality, outputFormat: asked.outputFormat, timeframe: sectionTimeframe(window),
       proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'US' },
     }, { timeoutSecs: 100, waitMs: Math.min(90_000, left() - DOWNLOAD_NEEDS_MS - SHRINK_NEEDS_MS), maxChargeUsd: 0.25, memoryMbytes: 1024, build: YOUTUBE_SECTION_BUILD }).catch((error: unknown) => {
       why = `the download could not start (${error instanceof Error ? error.message.slice(0, 160) : 'unknown error'})`
@@ -360,13 +430,13 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
     await recordApifyCost(options.sink, run, YOUTUBE_SECTION_OPERATION)
     // An unknown end is escalated, never retried blindly (critical invariants).
     if (run.indeterminate) return escalate(options.sink, run, 'section')
-    const label = 'best-quality'
+    const label = asked.outputFormat === 'mp4' ? 'best-quality' : `best-quality ${asked.outputFormat.toUpperCase()}`
     if (run.status !== 'SUCCEEDED' || !run.datasetId) { why = `the ${label} download ${run.status.toLowerCase()}`; continue }
     const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
     const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
     if (!fileUrl) { why = `YouTube had no ${label} copy of that part`; continue }
     const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
-    const tryPath = `${options.destPath}.try${attempt}.mp4`
+    const tryPath = `${options.destPath}.try${attempt}.${asked.outputFormat}`
     const download = await (options.deps?.download ?? downloadBoundedVideo)(fileUrl, {
       destPath: tryPath,
       maxBytes: options.maxBytes,
@@ -374,24 +444,37 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
       connectTimeIpCheck: true,
       timeoutMs: Math.max(10_000, Math.min(60_000, left() - SHRINK_NEEDS_MS)),
       ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+      // An MKV or WebM record may be served as Matroska, WebM or plain bytes; the probe below decides.
+      ...(asked.outputFormat === 'mp4' ? {} : { acceptTypes: ['video/', 'application/octet-stream', 'application/x-matroska', 'audio/webm', 'audio/x-matroska'] }),
     })
     if (!download.ok) {
       if (kept) break
       return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, runId: run.runId, costUsd: run.costUsd }
     }
-    const probed = await probe(tryPath)
+    const probedRaw = await probe(tryPath)
+    // ENG-1340 (staging, 16 Oct) — an MKV copy can carry an EMPTY video track: its header says
+    // 1920x1080 VP9, but not one frame decodes ("Cannot determine format of input 0:0 after EOF"). That
+    // is sound only too: one frame is decoded before the copy counts as having a picture.
+    const probed = probedRaw?.width && asked.outputFormat !== 'mp4' && !(await (options.deps?.decodesPicture ?? decodesPicture)(tryPath))
+      ? { ...probedRaw, width: null, height: null }
+      : probedRaw
     // Staging, 15 Oct — a run can end SUCCEEDED with a cut-off file (no moov atom: its ffmpeg died), and
     // a copy with no sound is no clip either: both are no copy, tried again.
     if (!probed?.width || !probed?.height || probed.hasAudio === false) {
       await rm(tryPath, { force: true }).catch(() => undefined)
-      why = probed?.width ? `the ${label} copy came back with no sound` : `the ${label} copy came back broken`
-      console.warn('[youtube-moment] unusable copy, trying again', { url: watchUrl, attempt, probed })
+      // ENG-1340 — sound and no picture is not "broken": said as it is, and asked for another way.
+      const noPicture = probed !== null && !probed.width && probed.hasAudio !== false
+      if (noPicture && soundOnlyAt !== null) soundOnlyAgain = true
+      if (noPicture && soundOnlyAt === null) soundOnlyAt = attempt
+      why = noPicture ? 'YouTube gave us only the sound for that part of the video, with no picture'
+        : probed?.width ? `the ${label} copy came back with no sound` : `the ${label} copy came back broken`
+      console.warn('[youtube-moment] unusable copy, trying again', { url: watchUrl, attempt, asked, probed, soundOnly: noPicture })
       continue
     }
     const shortEdge = Math.min(probed.width, probed.height)
     if (!kept || shortEdge > kept.shortEdge) {
       if (kept) await rm(kept.path, { force: true }).catch(() => undefined)
-      kept = { path: tryPath, shortEdge, runId: run.runId, costUsd: run.costUsd }
+      kept = { path: tryPath, shortEdge, runId: run.runId, costUsd: run.costUsd, outputFormat: asked.outputFormat }
     } else await rm(tryPath, { force: true }).catch(() => undefined)
     if (kept.shortEdge >= GOOD_SHORT_EDGE) break
     why = `only a ${kept.shortEdge}p copy came back`
@@ -400,10 +483,18 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
   if (kept) {
     await rename(kept.path, options.destPath)
     // Bounded by the caller's slot: a 4K copy that cannot be converted in time is "no clip", said plainly.
-    const shrunk = await (options.deps?.shrink ?? shrinkSection)(options.destPath, Math.max(30_000, Math.min(150_000, left())))
+    // An MKV or WebM copy (ENG-1340) is always made an MP4 for the later steps and the bucket.
+    const shrinkMs = Math.max(30_000, Math.min(150_000, left()))
+    const shrink = options.deps?.shrink ?? shrinkSection
+    const shrunk = kept.outputFormat === 'mp4' ? await shrink(options.destPath, shrinkMs) : await shrink(options.destPath, shrinkMs, { force: true })
     if (!shrunk.ok) return { ok: false, code: 'vendor_error', reason: `Its moment could not be used: ${shrunk.reason}.`, runId: kept.runId, costUsd: kept.costUsd }
     const seconds = window.endSeconds - sectionStartSeconds(window) + SECTION_MARGIN_SECONDS
     return { ok: true, path: options.destPath, bytes: shrunk.bytes, durationSeconds: seconds, runId: kept.runId, costUsd: kept.costUsd }
+  }
+  // ENG-1340 — sound only is what the operator hears, whatever a later way then did.
+  if (soundOnlyAt !== null) {
+    why = soundOnlyAgain ? SOUND_ONLY_REASON : triedAnotherWay ? SOUND_ONLY_THEN_NOTHING_REASON
+      : 'YouTube gave us only the sound for that part of the video, with no picture, and there was no time to try another way'
   }
   console.error('[youtube-moment] no section', { url: watchUrl, window, why })
   return { ok: false, code: 'vendor_error', reason: `Its moment could not be downloaded: ${why || 'no copy came back'}.` }

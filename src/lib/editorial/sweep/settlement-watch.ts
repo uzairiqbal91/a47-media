@@ -23,7 +23,7 @@ import {
   type SweepItem,
 } from './sweep-context'
 import { heldLine, heldMessage, madeFailedMessage } from './sweep-copy'
-import { replaceUnreadablePick } from './unreadable-swap'
+import { hostOf, replaceUnreadablePick, unreadablePlannedSources } from './unreadable-swap'
 import { startAcceptedMorningExtras } from '@/lib/editorial/morning-slideshow'
 
 /**
@@ -161,6 +161,12 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
   return summary
 }
 
+/** "nst.com.my", "a.com and b.com" — the sites of the links a run could not read. */
+function unreadableSites(urls: readonly string[]): string {
+  const hosts = [...new Set(urls.map(hostOf).filter((host): host is string => Boolean(host)))]
+  return hosts.length <= 1 ? hosts.join('') : `${hosts.slice(0, -1).join(', ')} and ${hosts[hosts.length - 1]}`
+}
+
 type SettleOutcome = 'made' | 'failed' | 'format_mismatch' | 'stale' | 'waiting' | 'held'
 
 /**
@@ -239,14 +245,21 @@ async function settleOne(
     // The turn finished and made nothing. That is what the execution directive ASKS for when the
     // named format cannot be produced ("stop and say why"), so it is a real outcome and not an
     // internal error — recorded as a failure with the run's own last word.
+    // ENG-1357 — when the run stopped because a planned source could not be opened, the card says
+    // which site, rather than "the run finished without producing a piece".
+    // Read once, for this sentence and the swap below. A failed read only costs the sentence.
+    const unreadable = await unreadablePlannedSources(ctx.service, item, task.id).catch(() => null)
+    const sites = unreadable ? unreadableSites(unreadable) : ''
     const outcome = await failItem(
       ctx,
       entry,
       FAILURE_REASONS.outputMissing,
-      task.status_reason || 'the run finished without producing a piece',
+      task.status_reason || (sites
+        ? `the source link could not be read (${sites}), so nothing was made from it`
+        : 'the run finished without producing a piece'),
     )
     // ENG-1131 — a pick that died on an unreadable source gets a backup waiting for Approve.
-    if (outcome === 'failed') await replaceUnreadablePick(ctx, entry, task.id)
+    if (outcome === 'failed') await replaceUnreadablePick(ctx, entry, task.id, unreadable ?? undefined)
     return outcome
   }
 

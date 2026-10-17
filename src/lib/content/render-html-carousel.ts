@@ -2532,6 +2532,24 @@ export async function loadHtmlCarouselContext(
       : []
     return { deskAssignment, otherAssignments }
   }
+  /**
+   * The picture slides a pool covers under the desk's own checks: the operator's photos, the desk's
+   * assignments and the other picture slides' (one rule for before and after the search, ENG-1358).
+   */
+  const slidesCoveredBy = (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: CandidatePhotoMeasurement }> }) => {
+    const operatorPlaced = operatorPhotoAssignments({ match: pool.match, slides: matchSlides, candidates: pool.candidates.filter(notKept), pinned: pinnedOperatorPhotos })
+    const planned = assignForDesk({
+      match: pool.match,
+      candidates: pool.candidates,
+      measurements: new Map([...pool.measured].map(([id, entry]) => [id, entry.measurement])),
+      operatorAssignments: operatorPlaced,
+    })
+    return new Set([
+      ...operatorPlaced.map((assignment) => assignment.slidePosition),
+      ...(planned.deskAssignment?.assignments ?? []).map((assignment) => assignment.slidePosition),
+      ...planned.otherAssignments.map((assignment) => assignment.slidePosition),
+    ])
+  }
   // ENG-1141 — the photo matcher's calls are spent on this run.
   const matcherAttribution = runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null)
   const photoDesk = photoDeskOn && deskWindows
@@ -2557,20 +2575,16 @@ export async function loadHtmlCarouselContext(
         ...(outsidePhotosOff ? { outsideSearch: false as const } : {}),
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
-        coveredSlides: ({ match, measured }) => {
-          const operatorPlaced = operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates.filter(notKept), pinned: pinnedOperatorPhotos })
-          const planned = assignForDesk({
-            match,
-            candidates: verifiedCandidates,
-            measurements: new Map([...measured].map(([id, entry]) => [id, entry.measurement])),
-            operatorAssignments: operatorPlaced,
-          })
-          return new Set([
-            ...operatorPlaced.map((assignment) => assignment.slidePosition),
-            ...(planned.deskAssignment?.assignments ?? []).map((assignment) => assignment.slidePosition),
-            ...planned.otherAssignments.map((assignment) => assignment.slidePosition),
-          ])
-        },
+        coveredSlides: ({ match, measured }) => slidesCoveredBy({ match, candidates: verifiedCandidates, measured }),
+        // ENG-1358 (Andre, 16 Oct) — "try harder for real photos": the slides the whole first pool
+        // leaves without a photo get one wider, bounded round before any of them goes to artwork or
+        // to the operator's choice (ENG-917). Same desk checks decide what covers a slide.
+        ...(searchAgain ? {} : {
+          tryHarder: {
+            deadlineAt: options.deadlineAt,
+            coveredAfter: slidesCoveredBy,
+          },
+        }),
       })
     : undefined
   const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { attribution: matcherAttribution })
@@ -3065,6 +3079,8 @@ export async function loadHtmlCarouselContext(
             ...(searchAgain
               ? { search_again: { slides: searchAgain.slides, ...(searchAgain.subject ? { subject: searchAgain.subject } : {}), excluded_pages: searchAgain.excludePages.length } }
               : {}),
+            // ENG-1358 — the wider round for the slides the first search left without a photo.
+            ...(photoDesk?.tryHarder ? { try_harder: photoDesk.tryHarder } : {}),
           },
         }
       : {}),

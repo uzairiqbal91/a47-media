@@ -785,6 +785,18 @@ export async function readOperatorUrl(
     return readThroughSecondReader(url, fetched.rejected.finalUrl, fetched.rejected.httpStatus, opts.blockedPageReader, opts)
   }
 
+  // ENG-1357 — a pasted page that answered but held no article text (New Straits Times and Harian
+  // Metro serve a JavaScript shell) gets the free backup readers too: the publisher's own feed copy,
+  // then Jina. Not the paid reader: a residential connection fetches the same empty shell. Operator
+  // trust only: a backup read is stamped as the operator's pinned source.
+  const tryFreeReaders = trust === 'operator' && opts.blockedPageReader?.fallbacks?.length
+    ? opts.blockedPageReader
+    : null
+  if (!fetched.ok && tryFreeReaders && fetched.rejected.reason === 'empty_body') {
+    const backup = await readThroughFreeReaders(url, fetched.rejected.finalUrl, tryFreeReaders, opts)
+    if (backup) return backup
+  }
+
   if (!fetched.ok) {
     const bytes = rejectionByteFields(fetched.rejected)
     // ENG-592 — the ONE log line on the pinned path. `logRejection` belongs to `verifySources` and
@@ -812,6 +824,11 @@ export async function readOperatorUrl(
     const barrier = barrierPageKind(fetched.page)
     if (barrier) {
       console.warn('[read-operator-url] pinned read is a barrier page, not the article', { url, finalUrl: fetched.page.finalUrl, barrier })
+      // ENG-1357 — the same free readers, for a page that is too short to be the article.
+      const backup = barrier === 'too_short' && tryFreeReaders
+        ? await readThroughFreeReaders(url, fetched.page.finalUrl, tryFreeReaders, opts)
+        : null
+      if (backup) return backup
       return {
         ok: false,
         url,
@@ -876,6 +893,36 @@ async function readThroughSecondReader(
     if (next.final) return next.read
   }
   return first.read
+}
+
+/**
+ * ENG-1357 — the free backup readers ({@link OperatorBlockedPageReader.fallbacks}) for a page that
+ * answered 200 with no article text. The read the caller already has stays the one reported when
+ * none of them gets the article, so this returns only a success. A paywalled publisher the catalogue
+ * knows is never asked about.
+ */
+async function readThroughFreeReaders(
+  url: string,
+  landedAt: string,
+  reader: OperatorBlockedPageReader,
+  opts: ReadOperatorUrlOptions,
+): Promise<OperatorReadSuccess | null> {
+  if (unreadableArticlePublisher(url) || unreadableArticlePublisher(landedAt)) return null
+  const fail = (reason: OperatorReadFailureReason, finalUrl = landedAt, status: number | null = 200): OperatorReadFailure => {
+    console.warn('[read-operator-url] a free backup reader did not read the empty page', { url, finalUrl, reason })
+    return { ok: false, url, finalUrl, reason, httpStatus: status }
+  }
+  for (const fallback of reader.fallbacks ?? []) {
+    if (opts.deadlineAt !== undefined && Date.now() + fallback.budgetMs > opts.deadlineAt) {
+      console.warn('[read-operator-url] no time left for a backup reader', { url, via: fallback.via })
+      break
+    }
+    // Read at the address the page actually answered from: a redirect's target is the article.
+    const next = await readOnceThrough(url, landedAt, fallback.via, fallback.read, opts, fail)
+    if (next.ok) return next.read as OperatorReadSuccess
+    if (next.final) return null
+  }
+  return null
 }
 
 type ReaderAttempt =

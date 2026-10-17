@@ -12,6 +12,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   backgroundWorkGate: vi.fn(async () => usage.gate),
 }))
 
+import { EVERGREEN_BEAT_NOTE } from '@/lib/automation/evergreen-beat'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
   HEADLESS_DIRECTIVE,
@@ -206,6 +207,23 @@ describe('runWorkspaceAgentTurn', () => {
       const sent = await dispatchedInstruction(brief)
       expect(sent.startsWith(brief)).toBe(true)
       expect(sent).toBe(`${brief}\n\n${HEADLESS_DIRECTIVE}`)
+    })
+
+    it('ENG-1359 — an Evergreen beat automation carries the background-not-news note after the brief; off adds nothing', async () => {
+      const brief = 'One prompt pattern that works for non-technical staff.'
+      actorOk()
+      const c = client()
+      await runWorkspaceAgentTurn({
+        workspaceId: WS,
+        ownerUserId: OWNER,
+        instruction: brief,
+        serviceClient: c.value,
+        evergreenBeat: true,
+        dispatchTask: vi.fn().mockResolvedValue({ taskId: TASK, started: true, won: true }),
+      })
+      const [, args] = c.rpc.mock.calls[0] as [string, { p_instruction: string }]
+      expect(args.p_instruction).toBe(`${brief}\n\n${EVERGREEN_BEAT_NOTE}\n\n${HEADLESS_DIRECTIVE}`)
+      expect(await dispatchedInstruction(brief)).toBe(`${brief}\n\n${HEADLESS_DIRECTIVE}`)
     })
 
     it('persists only the client brief on the user bubble, keeping the standing order on the task', async () => {

@@ -24,6 +24,8 @@ import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, typ
 import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob, type FalKlingEndpointId } from '@/lib/ai/fal-kling-video-provider'
 import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
+import { reportBrokenVideoAccount } from '@/lib/ops/report-provider-quota'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { existingPortraitAccount, portraitAssetIds, prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
@@ -36,7 +38,6 @@ import { higgsfieldCustomerCallbackUrl, submitHiggsfieldSeedanceFace } from '@/l
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { HiggsfieldError, isAmbiguousSubmitFailure } from '@/lib/studio/higgsfield-client'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
-import { studioDurableValue } from '@/lib/storage/studio-signed-playback'
 
 export interface DrainResult {
   submitted: number
@@ -65,7 +66,7 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
   const cutoff = new Date(Date.now() - GOOGLE_STALE_MS).toISOString()
   const { data: stuck } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, credit_cost')
+    .select('id, publisher_id, credit_cost, options')
     .eq('provider', 'google')
     .in('status', ['pending', 'processing', 'downloading'])
     // Age the CURRENT attempt from processing_started_at, not created_at. A stage-2 moderation-fallback
@@ -83,6 +84,8 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
 
   let recovered = 0
   for (const row of stuck) {
+    // An unanswered Gemini request may still have been billed; ops decide it, never this timer (ENG-1335).
+    if (isSubmitIndeterminate(row.options)) continue
     // CAS: only act on a row still non-terminal, so a late completion write (or a second cron)
     // can't be double-processed. maybeSingle() returns null when another writer already claimed it.
     const { data: claimed } = await serviceClient
@@ -463,7 +466,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           if (!modelConfig) {
             throw new Error(`Unknown Seedance 2.0 model slug: ${row.model}`)
           }
-          const callbackUrl = typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined
+          const callbackUrl = callbackUrlForRow(typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined, row.id)
           if (draftRole === 'final') {
             const draftTaskId = (row as { seedance_draft_task_id?: string | null }).seedance_draft_task_id
             if (!draftTaskId) throw new Error('Seedance 2.5 draft final is missing its preview task id')
@@ -504,6 +507,15 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         console.log(`[drain] Submitted Seedance job ${row.id} → task ${taskId} (account ${accountIndex})`)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
+        if (isIndeterminateSubmitError(err)) {
+          // BytePlus may have the job: it holds its slot, keeps its charge and is never resent or
+          // re-routed. The settle step adopts it, refunds it once it provably doesn't exist, or alerts (ENG-1335).
+          await markSubmitIndeterminate(client, row.id, { provider: 'byteplus', accountIndex, reason: message })
+          accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
+          remaining.set('byteplus', (remaining.get('byteplus') ?? 1) - 1)
+          result.skipped++
+          continue
+        }
         const is429 = message.includes('429')
 
         if (is429) {
@@ -557,6 +569,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           console.log(`[drain] moderation fallback re-routed job ${row.id} (was ${row.model})`)
           continue
         }
+        await reportBrokenVideoAccount(client, message)
         await client
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })
@@ -726,10 +739,12 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         remaining.set('higgsfield', (remaining.get('higgsfield') ?? 1) - 1)
       } catch (err) {
         if (isAmbiguousSubmitFailure(err)) {
-          await client.from('ai_video_generations').update({
-            options: studioDurableValue({ ...opts, higgsfieldSubmissionIndeterminate: true }),
-          }).eq('id', row.id)
-          console.error(`[drain] Higgsfield submit for ${row.id} is indeterminate; not refunding or sending it again`)
+          await markSubmitIndeterminate(client, row.id, {
+            provider: 'higgsfield',
+            accountIndex: null,
+            reason: err instanceof Error ? err.message : String(err),
+            fromStatuses: ['processing'],
+          })
           result.skipped++
           continue
         }
@@ -748,6 +763,13 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             result.submitted++
           } catch (falErr) {
             const message = falErr instanceof Error ? falErr.message : String(falErr)
+            if (falErr instanceof FalKlingApiError && falErr.failureClass === 'indeterminate') {
+              await client.from('ai_video_generations').update({ provider: 'fal' }).eq('id', row.id)
+              await markSubmitIndeterminate(client, row.id, { provider: 'fal', accountIndex: null, reason: message, fromStatuses: ['processing'] })
+              remaining.set('fal-kling', falRoom - 1)
+              result.skipped++
+              continue
+            }
             await client.from('ai_video_generations').update({
               status: 'failed',
               provider: 'fal',
@@ -794,6 +816,12 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         remaining.set('fal-kling', (remaining.get('fal-kling') ?? 1) - 1)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
+        if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
+          await markSubmitIndeterminate(client, row.id, { provider: 'fal', accountIndex: null, reason: message, fromStatuses: ['processing'] })
+          remaining.set('fal-kling', (remaining.get('fal-kling') ?? 1) - 1)
+          result.skipped++
+          continue
+        }
         await client.from('ai_video_generations').update({ status: 'failed', error_message: message.slice(0, 200) }).eq('id', row.id)
         await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
         result.failed++
@@ -875,17 +903,9 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
-          await client
-            .from('ai_video_generations')
-            .update({
-              status: 'processing',
-              error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
-              options: studioDurableValue({ ...opts, falSubmissionIndeterminate: true }),
-            })
-            .eq('id', row.id)
+          await markSubmitIndeterminate(client, row.id, { provider: 'fal', accountIndex: null, reason: message })
           remaining.set(slotKey, 0)
           result.skipped++
-          console.error(`[drain] FAL submission outcome indeterminate for ${row.id}; resubmission disabled`)
           continue
         }
         const failureClass = err instanceof FalKlingApiError ? err.failureClass : classifyKlingFailure({
@@ -907,6 +927,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           continue
         }
 
+        await reportBrokenVideoAccount(client, message)
         const errMsg = failureClass === 'moderation'
           ? contentBlockedMessage(row.model, message)
           : `Queue submission failed: ${message.slice(0, 200)}`

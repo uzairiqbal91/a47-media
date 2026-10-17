@@ -59,7 +59,7 @@ vi.mock('@/lib/net/safe-fetch', () => ({
 }))
 vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn(async () => undefined) }))
 
-import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, rejectStyledPlan, photosLine, styledCaption, videoCredits } from '../styled-video-maker'
+import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, rejectStyledPlan, photosLine, styledCaption, videoCredits, videoPageNeedsMs } from '../styled-video-maker'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
 import { videoPreset } from '../video-kit-presets'
 
@@ -124,6 +124,14 @@ const request = (over: Partial<StyledRequest> = {}): StyledRequest => ({
 })
 
 beforeEach(() => vi.clearAllMocks())
+
+describe('ENG-1344 — a long video page waits for a slot with room for its cut', () => {
+  it('keeps the 150 s floor for short pages and grows 4 s a second for long ones', () => {
+    expect(videoPageNeedsMs(10)).toBe(150_000)
+    expect(videoPageNeedsMs(40)).toBe(220_000)
+    expect(videoPageNeedsMs(60)).toBe(300_000)
+  })
+})
 
 describe('pages and caption', () => {
   it('the cover borrows its story page\'s clip; a photo or text page shows none', () => {

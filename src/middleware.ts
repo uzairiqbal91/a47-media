@@ -1,6 +1,7 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
+import { unusableAuthCookieNames } from '@/lib/auth/session-cookie'
 import { getRequestHost } from '@/lib/net/request-host'
 
 /**
@@ -48,53 +49,49 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url, 308)
   }
 
+  // Every cookie Supabase asked to write this request, latest value per name: a second `setAll`
+  // (a code verifier, then the session) must not drop the first one's cookies.
+  const written = new Map<string, { name: string; value: string; options: CookieOptions }>()
+
+  // ENG-1355 — a damaged session cookie (a lone chunk, a bare string) crashed auth-js and kept the
+  // browser looping back to login. Clear it before Supabase reads anything: the user reads as
+  // signed out once, the browser drops the cookie, and they can sign in again.
+  const unusable = unusableAuthCookieNames(request.cookies.getAll())
+  if (unusable.length > 0) {
+    console.warn('[middleware] cleared unreadable session cookies', unusable)
+    for (const name of unusable) {
+      request.cookies.delete(name)
+      written.set(name, { name, value: '', options: { path: '/', maxAge: 0 } })
+    }
+  }
+
   let response = NextResponse.next({
     request: {
       headers: request.headers,
     },
   })
+  for (const { name, value, options } of written.values()) response.cookies.set(name, value, options)
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
       cookies: {
-        get(name: string) {
-          return request.cookies.get(name)?.value
+        // ENG-1352 — all cookies in one write. A refreshed session is split into chunks
+        // (`…auth-token.0`, `.1`); the old per-cookie `set` rebuilt `response` on each call, so
+        // only the LAST chunk reached the browser and a two-chunk (Google) session signed out.
+        getAll() {
+          return request.cookies.getAll()
         },
-        set(name: string, value: string, options: CookieOptions) {
-          request.cookies.set({
-            name,
-            value,
-            ...options,
-          })
-          response = NextResponse.next({
-            request: {
-              headers: request.headers,
-            },
-          })
-          response.cookies.set({
-            name,
-            value,
-            ...options,
-          })
-        },
-        remove(name: string, options: CookieOptions) {
-          request.cookies.set({
-            name,
-            value: '',
-            ...options,
-          })
-          response = NextResponse.next({
-            request: {
-              headers: request.headers,
-            },
-          })
-          response.cookies.set({
-            name,
-            value: '',
-            ...options,
-          })
+        setAll(cookiesToSet) {
+          for (const cookie of cookiesToSet) {
+            written.set(cookie.name, cookie)
+            // A removal is written as an empty value: later readers on this request see it gone.
+            if (cookie.value) request.cookies.set(cookie.name, cookie.value)
+            else request.cookies.delete(cookie.name)
+          }
+          response = NextResponse.next({ request })
+          for (const { name, value, options } of written.values()) response.cookies.set(name, value, options)
         },
       },
     }

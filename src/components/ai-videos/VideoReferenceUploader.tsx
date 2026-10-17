@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Film, Loader2, Music, Upload, X as XIcon } from 'lucide-react'
+import { Film, Loader2, Music, RotateCcw, Upload, X as XIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
@@ -61,6 +61,63 @@ export interface UploadedReferenceFile {
   height?: number
 }
 
+export async function completeReferenceImageUpload(
+  url: string,
+  model: 'seedance' | 'happyhorse-1.1-r2v' = 'seedance',
+  isActive: () => boolean = () => true,
+): Promise<string> {
+  if (!isActive()) throw new Error('Upload cancelled')
+  const res = await fetch('/api/v1/ai-videos/upload-frame', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'complete', model, url }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!isActive()) throw new Error('Upload cancelled')
+  if (!res.ok || typeof data.url !== 'string' || !data.url) {
+    throw new Error(data.error || 'Image preview could not be prepared')
+  }
+  return data.url
+}
+
+/** Retry only the read URL; the selected attachment and its identity stay intact. */
+export function ReferenceImagePreview({ url, alt, className, disabled, compact = false }: {
+  url: string; alt: string; className: string; disabled?: boolean; compact?: boolean
+}) {
+  const [previewUrl, setPreviewUrl] = useState(url)
+  const [failed, setFailed] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  async function retry() {
+    if (disabled || retrying) return
+    setRetrying(true)
+    try {
+      const next = await completeReferenceImageUpload(url, 'seedance', () => mounted.current)
+      if (mounted.current) { setPreviewUrl(next); setFailed(false) }
+    } catch (error) {
+      if (mounted.current) toast.error(error instanceof Error ? error.message : 'Could not reload preview')
+    } finally {
+      if (mounted.current) setRetrying(false)
+    }
+  }
+
+  if (failed) return (
+    <button type="button" disabled={disabled || retrying} aria-label={`Retry preview for ${alt}`}
+      title={`Retry preview for ${alt}`} onClick={event => { event.stopPropagation(); void retry() }}
+      className={cn(className, 'flex flex-col items-center justify-center gap-1 bg-muted text-xs text-muted-foreground')}>
+      {retrying ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+      {!compact && <span>{retrying ? 'Loading preview…' : 'Retry preview'}</span>}
+    </button>
+  )
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={previewUrl} alt={alt} className={className} onError={() => setFailed(true)} />
+}
+
 /** Shared with Manual's first/last frame slots; endpoints remain the authority on file content. */
 export async function uploadVideoReferenceFile(
   file: File,
@@ -81,7 +138,7 @@ export async function uploadVideoReferenceFile(
     if (!isActive()) throw new Error('Upload cancelled')
     const uploadRes = await fetch(signedUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
     if (!uploadRes.ok) throw new Error('Direct image upload failed')
-    return { url: publicUrl }
+    return { url: await completeReferenceImageUpload(publicUrl, 'seedance', isActive) }
   }
 
   if (type === 'video') {
@@ -318,8 +375,7 @@ export function VideoReferenceUploader({
             return (
               <div key={ref.id} className="relative aspect-square overflow-hidden rounded-xl border border-border bg-muted">
                 {ref.type === 'image' ? (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img src={ref.url} alt="" className="h-full w-full object-cover" />
+                  <ReferenceImagePreview key={ref.url} url={ref.url} alt={ref.fileName} disabled={locked} className="h-full w-full object-cover" />
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center">
                     <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -387,9 +443,11 @@ export function VideoReferenceUploader({
           <div className="flex flex-wrap gap-2">
             {references.map(ref => (
               <div key={ref.id} className="relative group flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 pl-1 pr-2 py-1 text-xs">
-                {ref.type === 'image' || ref.routerThumbnail ? (
+                {ref.type === 'image' ? (
+                  <ReferenceImagePreview key={ref.url} url={ref.url} alt={ref.fileName} disabled={locked} compact className="h-6 w-6 rounded object-cover shrink-0" />
+                ) : ref.routerThumbnail ? (
                   /* eslint-disable-next-line @next/next/no-img-element */
-                  <img src={ref.type === 'image' ? ref.url : ref.routerThumbnail} alt={ref.fileName} className="h-6 w-6 rounded object-cover shrink-0" />
+                  <img src={ref.routerThumbnail} alt={ref.fileName} className="h-6 w-6 rounded object-cover shrink-0" />
                 ) : (
                   <div className="h-6 w-6 rounded bg-muted flex items-center justify-center shrink-0">
                     {ref.type === 'video' ? <Film className="h-3.5 w-3.5" /> : <Music className="h-3.5 w-3.5" />}

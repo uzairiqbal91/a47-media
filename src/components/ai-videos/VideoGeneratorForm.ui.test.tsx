@@ -7,7 +7,7 @@ vi.mock('sonner', () => ({ toast: toastMocks }))
 
 import { VideoGeneratorForm } from './VideoGeneratorForm'
 import { submitAccepted } from '@/lib/dashboard/submit-result'
-import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE, type ModelId } from '@/lib/ai/ai-video-models'
 
 describe('VideoGeneratorForm settings hierarchy', () => {
   it.each(
@@ -517,7 +517,7 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     }))
   })
 
-  it('omits references when Frames is empty and allows a last frame on its own', async () => {
+  it('omits references when Frames is empty and stops a last frame on its own (ENG-1331)', async () => {
     const user = userEvent.setup()
     const onSubmit = renderNew({ model: 'seedance-2-5', prompt: 'A quiet street' })
     expect(await screen.findByDisplayValue('A quiet street')).toBeInTheDocument()
@@ -536,13 +536,9 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     expect(await screen.findByRole('img', { name: 'Last frame' })).toBeInTheDocument()
     expect(screen.queryByText('Follows the uploaded frame')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^Generate/ }))
-    expect(lastOnly).toHaveBeenCalledWith(expect.objectContaining({
-      model: 'seedance-2-0',
-      options: expect.objectContaining({
-        ratio: '16:9',
-        references: [expect.objectContaining({ role: 'last_frame', fileName: 'end.jpg' })],
-      }),
-    }))
+    // BytePlus failed every end-picture-only job (12 of 12), so the form stops it before charging.
+    expect(toastMocks.error).toHaveBeenCalledWith(SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE)
+    expect(lastOnly).not.toHaveBeenCalled()
   })
 
   it('clears the other tab when Frames and References switch', async () => {

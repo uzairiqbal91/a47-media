@@ -212,8 +212,8 @@ describe("VideoPreviewDialog states", () => {
       },
     });
 
-    expect(screen.getByText(/Generation timed out/)).toBeInTheDocument();
-    expect(screen.getByText(/shorter duration/)).toBeInTheDocument();
+    expect(screen.getByText(/There was a problem making your video/)).toBeInTheDocument();
+    expect(screen.getByText(/Please try again/)).toBeInTheDocument();
     expect(
       within(screen.getByTestId("video-preview-actions"))
         .getAllByRole("button")
@@ -517,6 +517,47 @@ describe("VideoPreviewDialog interactions", () => {
     expect(onPromoteToShowcase).toHaveBeenCalledWith(completedVideo);
     expect(await screen.findByRole("button", { name: "In Showcase ✓" })).toBeInTheDocument();
     expect(screen.getByText("Added to showcase! Logo branded and published.")).toBeInTheDocument();
+  });
+});
+
+describe("VideoPreviewDialog · New Direction · Put into Showcase (ENG-1350)", () => {
+  it("offers Put into Showcase to staff and publishes once", async () => {
+    const user = userEvent.setup();
+    const onPromoteToShowcase = vi.fn().mockResolvedValue(undefined);
+    renderDialog({ appearance: "new-direction", canShowcase: true, onPromoteToShowcase });
+
+    await user.click(screen.getByRole("button", { name: "Put into Showcase" }));
+
+    expect(onPromoteToShowcase).toHaveBeenCalledTimes(1);
+    expect(onPromoteToShowcase).toHaveBeenCalledWith(completedVideo);
+    const done = await screen.findByRole("button", { name: "In Showcase ✓" });
+    expect(done).toBeDisabled();
+    expect(screen.getByText("Added to showcase! Logo branded and published.")).toBeInTheDocument();
+  });
+
+  it("hides Put into Showcase from people who can't publish to the showcase", () => {
+    renderDialog({ appearance: "new-direction", canShowcase: false });
+    expect(screen.queryByRole("button", { name: "Put into Showcase" })).not.toBeInTheDocument();
+  });
+
+  it("hides Put into Showcase until the video is finished", () => {
+    renderDialog({
+      appearance: "new-direction",
+      canShowcase: true,
+      item: { ...completedVideo, status: "processing", mediaUrl: null },
+    });
+    expect(screen.queryByRole("button", { name: "Put into Showcase" })).not.toBeInTheDocument();
+  });
+
+  it("shows the error and lets staff try again when publishing fails", async () => {
+    const user = userEvent.setup();
+    const onPromoteToShowcase = vi.fn().mockRejectedValue(new Error("Logo burn failed"));
+    renderDialog({ appearance: "new-direction", canShowcase: true, onPromoteToShowcase });
+
+    await user.click(screen.getByRole("button", { name: "Put into Showcase" }));
+
+    expect(await screen.findByText("Logo burn failed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put into Showcase" })).toBeEnabled();
   });
 });
 

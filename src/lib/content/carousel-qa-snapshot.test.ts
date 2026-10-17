@@ -660,6 +660,10 @@ describe('ENG-889 — the painted slides a reviewer must look at, by name', () =
     )
     expect(paintedSlideReviewNote({ styleTextOnly: [1], paintedTextMismatch: [] })).toBe('Slide 1 came out text-only where the style set shows a picture.')
     expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [] })).toBeUndefined()
+    // ENG-1346 — a repaint kept with its picture unchecked is named.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], pictureUnchecked: [5, 3] })).toBe(
+      'Slides 3 and 5 were repainted as an illustration, but the check for a real-photo look could not run; make sure they cannot pass for a real photo before approving.',
+    )
     // Staging, 29 Sep — artwork that looks like a real photograph is named too.
     expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], artworkReadsAsPhoto: [3] })).toBe(
       'Slide 3 was meant to be painted artwork, not a photo, but it looks like a real photograph; replace or approve knowingly.',

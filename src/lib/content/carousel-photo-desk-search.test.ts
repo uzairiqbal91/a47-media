@@ -234,3 +234,56 @@ describe('ENG-921 — search again, asked for in chat', () => {
     expect(mocks.commons.mock.calls[0][0]).toEqual({ queries: ['Dubai Metro train', 'railway construction site', 'metro station platform', 'Blue Line opens'], limit: 2 })
   })
 })
+
+describe('ENG-1358 — try harder for real photos (Andre, 16 Oct)', () => {
+  const firstPages = () => ({
+    provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3,
+    candidatePages: [page('https://news.example/event', 'event'), page('https://blog.example/broad', 'broad')],
+  })
+  const morePages = { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 5, candidatePages: [page('https://more.example/a', 'event'), page('https://news.example/event', 'event'), page('https://more.example/b', 'broad')] }
+
+  it('slides the first pool leaves bare get ONE wider round: more photos, pages already seen left out, the new photos matched and measured', async () => {
+    const coveredAfter = vi.fn(({ candidates }: { candidates: CarouselImageCandidate[] }) => new Set(candidates.some((c) => c.id.includes('more-')) ? [2, 3] : [2]))
+    mocks.focused.mockResolvedValueOnce(firstPages()).mockResolvedValueOnce(morePages)
+    const got = await runPhotoDeskSearch({ ...runParams(), tryHarder: { coveredAfter, deadlineAt: Date.now() + 600_000 } })
+    expect(got.tryHarder).toMatchObject({ status: 'searched', slides: [1, 3] })
+    // The second web search is for the bare slides only, asking for more.
+    expect(mocks.focused).toHaveBeenCalledTimes(2)
+    expect(mocks.focused.mock.calls[1][0].slides.map((s: { position: number }) => s.position)).toEqual([1, 3])
+    expect(mocks.focused.mock.calls[1][0].requestedImages).toBe(5)
+    // A page the first round already had is not a candidate again; the new ones are matched and measured.
+    const added = got.candidates.filter((c) => c.id.includes('more-'))
+    expect(added.map((c) => c.sourceUrl)).toEqual(expect.arrayContaining(['https://more.example/a', 'https://more.example/b']))
+    expect(added.map((c) => c.sourceUrl)).not.toContain('https://news.example/event')
+    expect(got.tryHarder?.added).toBe(added.length)
+    expect(mocks.extend).toHaveBeenLastCalledWith(expect.objectContaining({ newCandidates: added }))
+    expect(added.every((c) => got.measured.has(c.id))).toBe(true)
+    // The libraries are asked again.
+    expect(mocks.commons).toHaveBeenCalledTimes(2)
+  })
+
+  it('bounded: no second round when every slide has a photo, near the deadline, or on an operator\'s search-again', async () => {
+    const all = await runPhotoDeskSearch({ ...runParams(), tryHarder: { coveredAfter: () => new Set([1, 2, 3]) } })
+    expect(all.tryHarder).toMatchObject({ status: 'skipped', reason: 'every_slide_has_a_photo' })
+    mocks.focused.mockClear()
+    const late = await runPhotoDeskSearch({ ...runParams(), tryHarder: { coveredAfter: () => new Set(), deadlineAt: Date.now() + 60_000 } })
+    expect(late.tryHarder).toMatchObject({ status: 'skipped', reason: 'no_time_left', slides: [1, 2, 3] })
+    expect(mocks.focused).toHaveBeenCalledTimes(1)
+    mocks.focused.mockClear()
+    const again = await runPhotoDeskSearch({ ...runParams(), again: { excludePages: [], triedQueries: [] }, tryHarder: { coveredAfter: () => new Set() } })
+    expect(again.tryHarder).toBeUndefined()
+    expect(mocks.focused).toHaveBeenCalledTimes(1)
+  })
+
+  it('at most eight new photos; a wider round that finds nothing new says so', async () => {
+    const many = { ...morePages, candidatePages: Array.from({ length: 12 }, (_, i) => page(`https://many.example/${i}`, 'event')) }
+    mocks.focused.mockResolvedValueOnce(firstPages()).mockResolvedValueOnce(many)
+    const capped = await runPhotoDeskSearch({ ...runParams(), tryHarder: { coveredAfter: () => new Set() } })
+    expect(capped.tryHarder?.added).toBe(8)
+    mocks.focused.mockResolvedValueOnce(firstPages()).mockResolvedValueOnce(firstPages())
+    mocks.commons.mockResolvedValue({ status: 'completed', queries: [], photos: [] })
+    mocks.openverse.mockResolvedValue({ status: 'completed', queries: [], photos: [] })
+    const nothing = await runPhotoDeskSearch({ ...runParams(), tryHarder: { coveredAfter: () => new Set() } })
+    expect(nothing.tryHarder).toMatchObject({ status: 'searched', reason: 'nothing_new', added: 0 })
+  })
+})

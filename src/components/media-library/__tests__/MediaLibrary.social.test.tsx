@@ -35,7 +35,8 @@ describe('creator social library integration', () => {
     await act(async () => finishFirst(response(summary())))
     expect(secondSignal?.aborted).toBe(false)
     await act(async () => finishSecond(response(summary())))
-    expect(screen.getAllByText('Posted', { selector: 'span' })).toHaveLength(2)
+    // ENG-1312: posting status is the last part of each card's detail line ("… · Posted"), in grid and list.
+    expect(screen.getAllByText(/(^|· )Posted$/, { selector: 'span' })).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Open video: First page' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open video: Second page' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))

@@ -650,23 +650,27 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
   }
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const studioOnly = new URL(request.url).searchParams.get('scope') === 'studio'
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { data: images, error: imagesError } = await supabase
+    const history = supabase
       .from('ai_image_generations')
       .select('*')
       .eq('publisher_id', user.id)
       .neq('status', 'failed')
       .is('deleted_at', null)
+    const { data: images, error: imagesError } = await (studioOnly
+      // Image Studio first paint is `source is null`. This keeps that window, including the 50-row cap.
+      ? history.is('source', null)
       // Exclude Story Studio keyframes/references (own project view). Keep NULL
       // legacy rows AND any future non-story-studio source — IS DISTINCT FROM.
-      .or('source.is.null,source.neq.story-studio')
+      : history.or('source.is.null,source.neq.story-studio'))
       .order('created_at', { ascending: false })
       .limit(50)
 

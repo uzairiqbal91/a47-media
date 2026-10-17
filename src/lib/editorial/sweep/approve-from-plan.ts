@@ -53,9 +53,9 @@ import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/type
  * slot (`own_copy_claims_need_review`) until a person approves it.
  *
  * ── The CAS is on the review status ──
- * Only `draft` and `pending_review` are stamped. A piece a person REJECTED must stay rejected — it
- * then fails the approval gate at publish time and the client is told the piece was refused, which
- * is the truth. A piece already `approved` or `published` is left alone so a re-run cannot rewrite
+ * Only `draft` and `pending_review` are stamped. A piece a person REJECTED must stay rejected — its
+ * slot then drops it without sending anything (ENG-1356, `publish-dispatch.ts`), and the card says it
+ * was rejected. A piece already `approved` or `published` is left alone so a re-run cannot rewrite
  * whose approval it was.
  *
  * ── ENG-892: the stamp is not a review ──

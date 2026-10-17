@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
-import { calculateVideoCreditCost, HIDDEN_VIDEO_MODEL_UNAVAILABLE } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost, HIDDEN_VIDEO_MODEL_UNAVAILABLE, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 
 const OWN = (name: string) => `https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/${name}`
@@ -36,6 +36,16 @@ describe('normalizeVideoSubmission', () => {
     })
     expect(withClip).toMatchObject({ ok: true, value: { perVideoCost: calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15) } })
     expect(imageOnly).toMatchObject({ ok: true, value: { perVideoCost: calculateVideoCreditCost('wan3.0-r2v', 5, '720P') } })
+  })
+
+  it('refuses a Seedance end picture without a start picture before charging (ENG-1331)', () => {
+    const run = (roles: string[]) => normalize({
+      prompt: 'A slow push in',
+      model: 'seedance-2-5',
+      options: { duration: 5, resolution: '720p', references: roles.map((role, i) => ({ type: 'image', url: OWN(`${i}.jpg`), role })) },
+    })
+    expect(run(['last_frame'])).toMatchObject({ ok: false, message: SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE })
+    expect(run(['first_frame', 'last_frame'])).toMatchObject({ ok: true })
   })
 
   it('normalizes Seedance prompt-only requests and resolution casing', () => {

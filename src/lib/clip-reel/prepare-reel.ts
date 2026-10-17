@@ -47,7 +47,7 @@ import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, ownSubtitleRows, ownTextShowing, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
@@ -62,7 +62,7 @@ import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { renderKitVideoPage } from './kit-video-page'
-import { cleanFromBands, morningKitFor, morningReelCents } from './morning-kit'
+import { cleanFromBands, morningKitFor, morningReelCents, ownTextRows } from './morning-kit'
 import { kitPageFor } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
 import type { ResolvedVideoKit } from './video-kit-store'
@@ -157,6 +157,12 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   clutter: readonly ClutterItem[]
   brandName: string
   timeoutMs: () => number
+  /** ENG-1337 — the clip shows its own subtitles in the window; where (fractions of the height), when known. */
+  ownSubtitles?: { rows: Array<{ top: number; bottom: number }> | null }
+  /** ENG-1338 — the reel is one clip (not a montage): its keep-clear rows are that clip's own. */
+  oneClip?: boolean
+  /** ENG-1338 — that clip's own words showing in the window (`ownTextShowing`: fractions of the height, this file's seconds). */
+  ownText?: TimedRows
 }) {
   const words = params.spokenWords
   const end = params.startSeconds + params.durationSeconds
@@ -177,7 +183,11 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
       startSeconds: params.startSeconds,
       endSeconds: params.startSeconds + params.durationSeconds,
       hasAudio: true,
+      ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
       ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? []),
+      // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
+      // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
+      ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
     }],
     subtitles: subtitled && words ? { kit: kit.kit.subtitles, colours: params.branding.colors, wordsFor: async () => words } : null,
     outPath: params.outPath,
@@ -194,6 +204,17 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
     subtitles: subtitled && words ? { cues: words.length, spans: wordSpans(words) } : null,
     layout: null,
   }
+}
+
+/**
+ * ENG-1337 — a subtitle band's rows moved into a top/bottom crop's frame, kept even when the crop took
+ * them all (then empty: top = bottom). PURE.
+ */
+export function cropRows(band: { top: number; bottom: number }, crop: { top: number; bottom: number }): { top: number; bottom: number } {
+  const keep = 1 - crop.top - crop.bottom
+  if (!(keep > 0)) return { top: band.top, bottom: band.bottom }
+  const top = Math.min(1, Math.max(0, (band.top - crop.top) / keep))
+  return { top, bottom: Math.max(top, Math.min(1, Math.max(0, (band.bottom - crop.top) / keep))) }
 }
 
 /** The stretches of the reel with words on screen (words less than a second apart run together). PURE. */
@@ -524,8 +545,12 @@ export async function prepareReel(
             sentence_end_seconds: (analysis.sentence_end_seconds ?? []).map((t) => t - spanStart).filter((t) => t > 0),
             // ENG-1317 — the breaks stay in the source's time: dropped on the cropped file's timeline.
             breaks: undefined,
-            // ENG-1294 — the clip's own subtitles move into the cropped file's time with the window.
-            ...(analysis.subtitles ? { subtitles: analysis.subtitles.map((band) => ({ ...band, from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
+            // ENG-1294 — the clip's own subtitles move into the cropped file's time with the window;
+            // ENG-1337 — and their rows into its frame (a row the crop took off stays, empty: still
+            // their subtitles for ours to stay off, but nothing left to show).
+            ...(analysis.subtitles ? { subtitles: analysis.subtitles.map((band) => ({ ...band, ...cropRows(band, crop), from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
+            // ENG-1338 — and the clip's own headline cards and banners, the same way.
+            ...(analysis.ownText ? { ownText: analysis.ownText.map((band) => ({ ...band, ...cropRows(band, crop), from_seconds: band.from_seconds == null ? null : band.from_seconds - spanStart, to_seconds: band.to_seconds == null ? null : band.to_seconds - spanStart })) } : {}),
           }
           captionsLeft = shiftBands(withoutPatched(analysis.clutter ?? [], patches), crop).map((item) => ({
             ...item,
@@ -839,7 +864,14 @@ export async function prepareReel(
       const startedAt = Date.now()
       try {
         return context.kit
-          ? await renderKitReel(context.kit, { ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter })
+          ? await renderKitReel(context.kit, {
+            ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter,
+            oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
+            ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
+            // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
+            ...(!montage && (reel.montage_clips ?? []).length <= 1 && hasOwnSubtitles(analysis, window)
+              ? { ownSubtitles: { rows: ownSubtitleRows(analysis, window) } } : {}),
+          })
           : await renderBrandReel({ ...renderParams, timeoutMs: renderLimitMs(renderSeconds, timeLeft()) })
       } finally {
         costRefs.push(await recordComposeCost(service, {

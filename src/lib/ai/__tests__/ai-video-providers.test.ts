@@ -11,6 +11,7 @@ import {
   byteplusFailureMessage,
   classifySeedance25InputTier,
   isAllowedVideoUrl,
+  listSeedanceTasks,
   seedance2OptionsFromStored,
   seedance25DraftFinalRequest,
   submitSeedance2Job,
@@ -21,6 +22,7 @@ import {
 } from '@/lib/ai/ai-video-providers'
 import { AI_VIDEO_MODELS, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
 import { SEEDANCE_EDIT_REFUSAL_MESSAGE } from '@/lib/power-studio/video-extend'
+import { SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 
 const seedanceReference = (role: Seedance2Reference['role']): Seedance2Reference => ({
   type: role === 'reference_video' ? 'video' : role === 'reference_audio' ? 'audio' : 'image',
@@ -220,6 +222,82 @@ describe('Seedance edit (ENG-1155)', () => {
     expect(stored.length).toBeLessThanOrEqual(200)
     expect(byteplusFailureMessage('x'.repeat(300))).toHaveLength(200)
     expect(byteplusFailureMessage('Content blocked')).toBe('Content blocked')
+  })
+})
+
+describe('Seedance submit with no answer (ENG-1335)', () => {
+  const submit = () => submitSeedance2Job(
+    SEEDANCE_2_5_MODEL_ID,
+    'A street at night',
+    seedanceOptions([], '16:9'),
+    'test-api-key',
+  )
+
+  it('reports a timeout as an unknown outcome, waiting 60 s before giving up', async () => {
+    const timeout = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    const fetchMock = vi.fn().mockRejectedValue(timeout)
+    vi.stubGlobal('fetch', fetchMock)
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+    await expect(submit()).rejects.toBeInstanceOf(SubmitOutcomeUnknownError)
+    expect(timeoutSpy).toHaveBeenCalledWith(60_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    timeoutSpy.mockRestore()
+  })
+
+  it('reports a dropped connection as an unknown outcome', async () => {
+    const reset = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(reset))
+    await expect(submit()).rejects.toBeInstanceOf(SubmitOutcomeUnknownError)
+  })
+
+  it('reports a success with no task id as an unknown outcome', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Response('{}', { status: 200 })))
+    await expect(submit()).rejects.toBeInstanceOf(SubmitOutcomeUnknownError)
+  })
+
+  it('keeps a refusal BytePlus returned as a definite failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Response('InvalidParameter', { status: 400 })))
+    const err = await submit().catch(e => e)
+    expect(err).not.toBeInstanceOf(SubmitOutcomeUnknownError)
+    expect(String(err.message)).toContain('400')
+  })
+
+  it('keeps a connection that was never made as a definite failure', async () => {
+    const refused = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(refused))
+    await expect(submit()).rejects.not.toBeInstanceOf(SubmitOutcomeUnknownError)
+  })
+})
+
+describe('listSeedanceTasks (ENG-1335)', () => {
+  const page = (ids: Array<[string, number]>) => new Response(JSON.stringify({
+    total: 999,
+    items: ids.map(([id, createdAt]) => ({ id, model: 'm', status: 'running', created_at: createdAt, safety_identifier: 'abc' })),
+  }), { status: 200 })
+
+  it('reads newest first back to the window start and filters by model', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => page([['cgt-new', 2000], ['cgt-old', 900]]))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await listSeedanceTasks('key', 'dreamina-seedance-2-5-260628', 1_000_000)
+    expect(result).toEqual({ complete: true, tasks: [{ id: 'cgt-new', model: 'm', status: 'running', createdAtMs: 2_000_000, safetyIdentifier: 'abc' }] })
+    const url = new URL(String(fetchMock.mock.calls[0][0]))
+    expect(url.searchParams.get('filter.model')).toBe('dreamina-seedance-2-5-260628')
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ headers: { Authorization: 'Bearer key' } })
+    expect(fetchMock.mock.calls[0][1].method).toBeUndefined()
+  })
+
+  it('never reports a list it had to cut short as complete', async () => {
+    const full = Array.from({ length: 100 }, (_, i) => [`cgt-${i}`, 5000] as [string, number])
+    const fetchMock = vi.fn().mockImplementation(() => page(full))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await listSeedanceTasks('key', 'm', 1_000)
+    expect(result.complete).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+  })
+
+  it('throws when BytePlus refuses the read', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Response('', { status: 503 })))
+    await expect(listSeedanceTasks('key', 'm', 0)).rejects.toThrow('503')
   })
 })
 

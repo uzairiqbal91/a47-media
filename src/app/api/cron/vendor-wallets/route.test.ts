@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const reportOpsAlertMock = vi.fn()
 vi.mock('@/lib/ops/report-ops-alert', () => ({
@@ -11,6 +11,7 @@ const readFalWalletMock = vi.fn()
 const readOpenRouterWalletMock = vi.fn()
 const readApifyWalletMock = vi.fn()
 const readMonidWalletMock = vi.fn()
+const readTopazWalletMock = vi.fn()
 const probeVendorAuthMock = vi.fn()
 vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ops/vendor-wallets')>()
@@ -20,20 +21,50 @@ vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
     readOpenRouterWallet: (...args: unknown[]) => readOpenRouterWalletMock(...args),
     readApifyWallet: (...args: unknown[]) => readApifyWalletMock(...args),
     readMonidWallet: (...args: unknown[]) => readMonidWalletMock(...args),
+    readTopazWallet: (...args: unknown[]) => readTopazWalletMock(...args),
     probeVendorAuth: (...args: unknown[]) => probeVendorAuthMock(...args),
   }
 })
 
+const sendUrgentRemindersMock = vi.fn()
+vi.mock('@/lib/ops/notify-urgent-alert', () => ({
+  sendUrgentReminders: (...args: unknown[]) => sendUrgentRemindersMock(...args),
+}))
+
 const alertUpdates: Record<string, unknown>[] = []
+/** Rows the fake `ops_alerts` read returns, filtered by the `.in()` / `.eq()` calls made on it. */
+const opsAlertRows: Record<string, unknown>[] = []
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: async () => ({
     from(table: string) {
-      return {
+      const filters: Array<(row: Record<string, unknown>) => boolean> = []
+      let updating = false
+      const query = {
+        select: () => query,
+        order: () => query,
+        limit: () => query,
+        gte: () => query,
+        eq: (column: string, value: unknown) => {
+          filters.push((row) => !(column in row) || row[column] === value)
+          return query
+        },
+        in: (column: string, values: unknown[]) => {
+          filters.push((row) => !(column in row) || values.includes(row[column]))
+          return query
+        },
         update: (patch: Record<string, unknown>) => {
+          updating = true
           if (table === 'ops_alerts') alertUpdates.push(patch)
-          return { eq: () => Promise.resolve({ error: null }) }
+          return query
+        },
+        then: (resolve: (value: unknown) => unknown) => {
+          const rows = table === 'ops_alerts' && !updating
+            ? opsAlertRows.filter((row) => filters.every((keep) => keep(row)))
+            : []
+          return Promise.resolve({ data: rows, error: null }).then(resolve)
         },
       }
+      return query
     },
   }),
 }))
@@ -55,11 +86,17 @@ function alertMessages(): string[] {
 beforeEach(() => {
   process.env.CRON_SECRET = SECRET
   alertUpdates.length = 0
+  opsAlertRows.length = 0
+  sendUrgentRemindersMock.mockReset()
+  sendUrgentRemindersMock.mockResolvedValue({ due: 0, sent: 0 })
   reportOpsAlertMock.mockReset()
   readApifyWalletMock.mockReset()
   readApifyWalletMock.mockResolvedValue({ ok: true, provider: 'apify', remaining: 150, lastTopup: 199, dailyBurn: 1, source: 'test' })
   readMonidWalletMock.mockReset()
   readMonidWalletMock.mockResolvedValue({ ok: true, provider: 'monid', remaining: 50, lastTopup: 100, dailyBurn: 1, source: 'test' })
+  // ENG-1250 added Topaz to the cron; healthy by default so it can't raise an alarm a test didn't ask for.
+  readTopazWalletMock.mockReset()
+  readTopazWalletMock.mockResolvedValue({ ok: true, provider: 'topaz', remaining: 50, lastTopup: 100, dailyBurn: 1, source: 'test' })
   reportOpsAlertMock.mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
   readFalWalletMock.mockReset()
   readOpenRouterWalletMock.mockReset()
@@ -208,12 +245,67 @@ describe('alarms', () => {
     expect(body.alarms.join(',')).not.toMatch(/byteplus:(warn|critical)/)
   })
 
-  it('runs at 12:00 Malaysia (04:00 UTC)', () => {
+  it('runs every 6 hours, starting 12:00 Malaysia (04:00 UTC) — ENG-1321', () => {
     const vercelJson = JSON.parse(readFileSync(join(process.cwd(), 'vercel.json'), 'utf8')) as {
       crons: { path: string; schedule: string }[]
     }
     const cron = vercelJson.crons.find((c) => c.path === '/api/cron/vendor-wallets')
-    expect(cron?.schedule).toBe('0 4 * * *')
+    expect(cron?.schedule).toBe('0 4,10,16,22 * * *')
+  })
+})
+
+describe('ENG-1321 — says why, closes fixed alerts, reminds at 04:00 UTC', () => {
+  function healthyFal() {
+    readFalWalletMock.mockResolvedValue({ ok: true, provider: 'fal', remaining: 500, dailyBurn: 10, lastTopup: null, source: 'billing' })
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('puts the failure reason in the "cannot be read" alert', async () => {
+    await GET(request())
+    expect(alertMessages()).toContain(
+      'Vendor wallet fal remaining cannot be read: Fal billing requires an Admin-scope FAL_BILLING_KEY',
+    )
+  })
+
+  it('closes a vendor\'s critical alert once a check reads it fine, without anyone pressing a button', async () => {
+    healthyFal()
+    opsAlertRows.push({ id: 'a1', kind: 'vendor_wallet', dedupe_key: 'vendor_wallet:fal:critical', status: 'open', context: { provider: 'fal' } })
+    const body = await (await GET(request())).json()
+    expect(body.autoResolved).toContain('vendor_wallet:fal:critical')
+    expect(alertUpdates).toContainEqual(expect.objectContaining({
+      status: 'resolved',
+      context: expect.objectContaining({ provider: 'fal', autoResolved: 'Resolved automatically: fal $500.00 remaining (50.0 days)' }),
+    }))
+    expect(body.alarms.join(',')).not.toMatch(/^fal:/)
+  })
+
+  it('leaves a vendor\'s alerts open while the check still cannot read it', async () => {
+    opsAlertRows.push({ id: 'a1', kind: 'vendor_wallet', dedupe_key: 'vendor_wallet:fal:could_not_measure', status: 'open', context: {} })
+    const body = await (await GET(request())).json()
+    expect(body.autoResolved).not.toContain('vendor_wallet:fal:could_not_measure')
+  })
+
+  it('closes an auth alert once the key is accepted again', async () => {
+    healthyFal()
+    probeVendorAuthMock.mockResolvedValue([{ provider: 'byteplus', status: 'ok', httpStatus: 200 }])
+    opsAlertRows.push({ id: 'a2', kind: 'vendor_wallet', dedupe_key: 'vendor_wallet:byteplus:auth', status: 'acked', context: {} })
+    const body = await (await GET(request())).json()
+    expect(body.autoResolved).toContain('vendor_wallet:byteplus:auth')
+  })
+
+  it('sends reminders on the 04:00 UTC run only', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-16T04:00:30Z'))
+    await GET(request())
+    expect(sendUrgentRemindersMock).toHaveBeenCalledTimes(1)
+
+    vi.setSystemTime(new Date('2026-10-16T10:00:30Z'))
+    const body = await (await GET(request())).json()
+    expect(sendUrgentRemindersMock).toHaveBeenCalledTimes(1)
+    expect(body.reminders).toBeNull()
   })
 })
 

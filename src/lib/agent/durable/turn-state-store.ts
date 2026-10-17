@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { marksEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { z } from 'zod'
 
 import {
@@ -74,6 +75,8 @@ const persistedTurnStateSchema = z.strictObject({
     // ENG-848 — declared HERE in the change that first writes them (see `articleId` above for why
     // an undeclared key is an outage). Optional so a row persisted before them still loads.
     olderCoverageAsked: z.boolean().optional(),
+    // ENG-1359 — optional for the same reason; re-derived below when absent.
+    evergreenBeat: z.boolean().optional(),
     thinSearchSeen: z.boolean().optional(),
   }).optional(),
 })
@@ -97,6 +100,10 @@ export type PersistedAgentTurnState = Readonly<{
   research: TurnResearchState
   recency: TurnRecencyState
 }>
+
+function messageMarksEvergreenBeat(input: TaskInput): boolean {
+  return marksEvergreenBeat(typeof input.message === 'string' ? input.message : '')
+}
 
 function initialState(input: TaskInput): PersistedAgentTurnState {
   const message = typeof input.message === 'string' ? input.message : ''
@@ -122,7 +129,18 @@ function parseState(input: TaskInput): PersistedAgentTurnState {
   if (parsed.data.recency.olderCoverageAsked === undefined) {
     return {
       ...parsed.data,
-      recency: { ...parsed.data.recency, olderCoverageAsked: initialState(input).recency.olderCoverageAsked },
+      recency: {
+        ...parsed.data.recency,
+        olderCoverageAsked: initialState(input).recency.olderCoverageAsked,
+        ...(parsed.data.recency.evergreenBeat === undefined ? { evergreenBeat: messageMarksEvergreenBeat(input) } : {}),
+      },
+    } as PersistedAgentTurnState
+  }
+  // ENG-1359 — a turn saved before `evergreenBeat` existed: read the one flag from the stamped message.
+  if (parsed.data.recency.evergreenBeat === undefined) {
+    return {
+      ...parsed.data,
+      recency: { ...parsed.data.recency, evergreenBeat: messageMarksEvergreenBeat(input) },
     } as PersistedAgentTurnState
   }
   return parsed.data as PersistedAgentTurnState

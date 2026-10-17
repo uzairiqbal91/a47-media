@@ -16,7 +16,7 @@ import sharp from 'sharp'
 
 import { blurGroundSteps } from './blur-ground'
 import { BITRATE_CEILING, LONG_WINDOW_SECONDS } from './compose-brand-reel'
-import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath } from './compose-seventy-thirty'
+import { ComposeError, FFMPEG_TIMEOUT_MS, OUTPUT_FPS, ffmpegBinaryPath, redactUrls } from './compose-seventy-thirty'
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { PixelBox } from './render-kit-page'
 import { REEL_MAX_OUTPUT_BYTES } from './reel-geometry'
@@ -67,9 +67,21 @@ export interface KitClipSegment {
   fit?: 'fill' | 'blur'
   /** ENG-1322 — clutter blurred where it is, in source pixels. */
   patches?: SourceRect[]
-  /** Rows (source pixels) where the clip shows its own words: our subtitles stay off them (Andre, 15 Oct). */
-  textBands?: Array<{ top: number; bottom: number }>
+  /**
+   * Rows (source pixels) where the clip shows its own words: our subtitles stay off them (Andre, 15 Oct).
+   * ENG-1338 — with `from`/`to` (the clip's seconds), only while they show; none: all the time.
+   */
+  textBands?: ClipTextBand[]
+  /**
+   * ENG-1337 — the part of the box (box pixels, from its top left) the picture goes in, the rest a
+   * blurred copy of it: a clip showing its own subtitles is kept clear of the page's dark fade.
+   * Absent: the whole box.
+   */
+  inner?: PixelBox
 }
+
+/** A row of a clip's own words, and (ENG-1338) the seconds it shows for when known. */
+export type ClipTextBand = { top: number; bottom: number; from?: number | null; to?: number | null }
 
 /** How much of what matters a crop may lose at an edge before the whole picture is shown instead. */
 const CONTENT_SLACK = 0.03
@@ -113,7 +125,7 @@ export function framingForBox(
  * One clip's picture filter, from its input to `[v<i>]`: blurred patches, then the crop, then either
  * filling the box or fitted over a blurred copy of itself. PURE.
  */
-export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches'>, i: number, box: { width: number; height: number }): string[] {
+export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'patches' | 'inner'>, i: number, box: { width: number; height: number }): string[] {
   const steps: string[] = []
   let from = `[${i}:v]`
   for (const [k, p] of (s.patches ?? []).entries()) {
@@ -126,13 +138,14 @@ export function segmentVideoFilter(s: Pick<KitClipSegment, 'crop' | 'fit' | 'pat
   }
   const c = s.crop
   const tail = `setsar=1,fps=${OUTPUT_FPS},format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
-  if (s.fit !== 'blur') {
+  if (s.fit !== 'blur' && !s.inner) {
     steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},scale=${box.width}:${box.height}:flags=lanczos,${tail}`)
     return steps
   }
-  // The ground: the same picture filling the box, blurred and dimmed a little, then the picture whole on top.
+  // The ground: the same picture filling the box, blurred and dimmed a little, then the picture whole on
+  // top (in its part of the box, filling it when the crop has that part's shape).
   steps.push(`${from}crop=${c.width}:${c.height}:${c.x}:${c.y},setsar=1[s${i}c]`)
-  steps.push(...blurGroundSteps(`[s${i}c]`, box.width, box.height, `s${i}`, `[s${i}o]`))
+  steps.push(...blurGroundSteps(`[s${i}c]`, box.width, box.height, `s${i}`, `[s${i}o]`, s.inner ? { ...s.inner, fill: s.fit !== 'blur' } : undefined))
   steps.push(`[s${i}o]${tail}`)
   return steps
 }
@@ -227,13 +240,36 @@ export function kitSubtitleRecipe(subs: VideoKit['subtitles']): ReelStyleRecipe[
  * Where a clip's own words (a name banner, a lower third) land on the canvas: through its crop, filling
  * the box or fitted in its middle on the blurred copy. PURE.
  */
-export function textBandsOnCanvas(s: Pick<KitClipSegment, 'crop' | 'fit' | 'textBands'>, mediaBox: PixelBox): Array<{ top: number; bottom: number }> {
+export function textBandsOnCanvas(s: Pick<KitClipSegment, 'crop' | 'fit' | 'textBands' | 'inner'>, mediaBox: PixelBox): ClipTextBand[] {
   const c = s.crop
-  const scale = s.fit === 'blur' ? Math.min(mediaBox.width / c.width, mediaBox.height / c.height) : mediaBox.height / c.height
-  const top = mediaBox.y + (s.fit === 'blur' ? (mediaBox.height - c.height * scale) / 2 : 0)
+  // The picture's own part of the box (ENG-1337), on the canvas.
+  const area = s.inner ? { y: mediaBox.y + s.inner.y, width: s.inner.width, height: s.inner.height } : mediaBox
+  const scale = s.fit === 'blur' ? Math.min(area.width / c.width, area.height / c.height) : area.height / c.height
+  const top = area.y + (s.fit === 'blur' ? (area.height - c.height * scale) / 2 : 0)
+  // Only what the picture shows: a row the crop left out is nowhere on the page.
+  const bottom = top + c.height * scale
   return (s.textBands ?? [])
-    .map((b) => ({ top: Math.max(mediaBox.y, top + (b.top - c.y) * scale), bottom: Math.min(mediaBox.y + mediaBox.height, top + (b.bottom - c.y) * scale) }))
+    .map((b) => ({ ...b, top: Math.max(top, top + (b.top - c.y) * scale), bottom: Math.min(bottom, top + (b.bottom - c.y) * scale) }))
     .filter((b) => b.bottom > b.top)
+}
+
+/**
+ * ENG-1338 — every clip's own words on the canvas, a timed one moved onto the joined video's clock
+ * (and kept inside its own clip's stretch of it). PURE.
+ */
+export function clipBandsOnTimeline(segments: readonly KitClipSegment[], mediaBox: PixelBox): ClipTextBand[] {
+  let offset = 0
+  return segments.flatMap((s) => {
+    const at = offset
+    const length = s.endSeconds - s.startSeconds
+    offset += length
+    return textBandsOnCanvas(s, mediaBox).map((b) => (b.from == null && b.to == null ? { top: b.top, bottom: b.bottom } : {
+      top: b.top,
+      bottom: b.bottom,
+      from: Math.max(at, b.from == null ? at : at + b.from - s.startSeconds),
+      to: Math.min(at + length, b.to == null ? at + length : at + b.to - s.startSeconds),
+    })).filter((b) => b.from == null || b.to! > b.from)
+  })
 }
 
 /**
@@ -262,23 +298,31 @@ export async function kitSubtitleTrack(params: {
   mediaBox: PixelBox
   canvasHeight: number
   textBoxes: readonly PixelBox[]
-  /** The clips' own words on the canvas (`textBandsOnCanvas`). */
-  clipBands?: ReadonlyArray<{ top: number; bottom: number }>
+  /** The clips' own words on the canvas (`clipBandsOnTimeline`): timed ones only while they show. */
+  clipBands?: readonly ClipTextBand[]
   durationSeconds: number
   workDir: string
 }): Promise<{ listPath: string; y: number } | null> {
   if (!params.subtitles.show || !params.words.length) return null
-  const track = await buildSubtitleTrack({
+  const build = (clipBands: readonly ClipTextBand[]) => buildSubtitleTrack({
     words: params.words,
     sentenceEnds: params.sentenceEnds,
     recipe: kitSubtitleRecipe(params.subtitles),
     colors: params.colours,
-    avoid: kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, params.clipBands),
+    avoid: {
+      ...kitSubtitleAvoid(params.mediaBox, params.canvasHeight, params.textBoxes, clipBands.filter((b) => b.from == null && b.to == null)),
+      // ENG-1338 — words shown for a while (a headline card): ours move off them only while they show.
+      timed: clipBands.flatMap((b) => (b.from == null && b.to == null ? [] : [{ top: b.top, bottom: b.bottom, from: b.from ?? 0, to: b.to ?? Number.POSITIVE_INFINITY }])),
+    },
     durationSeconds: params.durationSeconds,
     workDir: params.workDir,
     // ENG-1280 — the style's own size and words per cue (canvas px; every canvas is 1080 wide like the reel frame).
     metrics: { fontPx: params.subtitles.sizePx, maxCueWords: params.subtitles.wordsPerCue },
   })
+  let track = await build(params.clipBands ?? [])
+  // ENG-1338 review — the clip's own words left no band for ours (a full-frame text card): ours are
+  // placed as before rather than lost, still clear of the page's words.
+  if (!track.listPath && params.clipBands?.length) track = await build([])
   return track.listPath ? { listPath: track.listPath, y: track.y } : null
 }
 
@@ -307,6 +351,23 @@ export async function fillBox(image: Buffer, box: { width: number; height: numbe
   return sharp(upright.data).extract({ left: crop.x, top: crop.y, width: Math.min(crop.width, w - crop.x), height: Math.min(crop.height, h - crop.y) }).resize(box.width, box.height).png().toBuffer()
 }
 
+/** The last lines of ffmpeg's output that are not progress (`frame= … speed=`), links redacted. */
+export function ffmpegReason(stderr: string): string {
+  return redactUrls(stderr.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line && !/^frame=|^size=/.test(line)).slice(-3).join(' '))
+}
+
+type ExecError = Error & { killed?: boolean; code?: unknown; stderr?: string }
+
+/**
+ * ENG-1344 — why a cut failed, in words a person can use. A cut stopped by its limit says it
+ * "timed out" (prepare-reel retries a render once on exactly that); a stderr flood also sets
+ * `killed`, so only a kill that is not the buffer limit counts as the clock.
+ */
+export function composeFailureMessage(error: ExecError, timeoutMs: number): string {
+  if (error.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return `The video timed out after ${Math.round(timeoutMs / 1000)} s and was stopped.`
+  return `The video could not be made: ${ffmpegReason(error.stderr ?? '') || error.message}`
+}
+
 /** Make a video page or reel. Throws ComposeError when ffmpeg fails or the file is over the size cap. */
 export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ seconds: number; bytes: number }> {
   const ffmpeg = ffmpegBinaryPath()
@@ -321,14 +382,14 @@ export async function composeKitVideo(params: ComposeKitVideoParams): Promise<{ 
   }
   const seconds = segmentsSeconds(params.segments)
   const subtitles = params.subtitles
-    ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], clipBands: params.segments.flatMap((s) => textBandsOnCanvas(s, params.mediaBox)), durationSeconds: seconds, workDir: params.workDir })
+    ? await kitSubtitleTrack({ words: params.subtitles.words, sentenceEnds: params.subtitles.sentenceEnds, subtitles: params.subtitles.kit, colours: params.subtitles.colours, mediaBox: params.mediaBox, canvasHeight: params.canvas.height, textBoxes: params.textBoxes ?? [], clipBands: clipBandsOnTimeline(params.segments, params.mediaBox), durationSeconds: seconds, workDir: params.workDir })
     : null
   const args = buildKitVideoArgs({ canvas: params.canvas, mediaBox: params.mediaBox, segments: params.segments, pagePath, still, subtitles, outPath: params.outPath })
+  const timeout = params.timeoutMs ?? FFMPEG_TIMEOUT_MS
   try {
-    await execFileAsync(ffmpeg, args, { timeout: params.timeoutMs ?? FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })
+    await execFileAsync(ffmpeg, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 })
   } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr ?? ''
-    throw new ComposeError(`The video page could not be made: ${stderr.split('\n').filter(Boolean).slice(-3).join(' ') || (error as Error).message}`)
+    throw new ComposeError(composeFailureMessage(error as ExecError, timeout))
   }
   const { size } = await stat(params.outPath)
   if (size > REEL_MAX_OUTPUT_BYTES) throw new ComposeError(`The video page is ${(size / 1e6).toFixed(1)} MB, over the ${(REEL_MAX_OUTPUT_BYTES / 1e6).toFixed(0)} MB limit.`)

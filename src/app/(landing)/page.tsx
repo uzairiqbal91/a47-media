@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { Landing } from '@/components/landing/Landing'
+import { isPricingPageEnabled } from '@/lib/site/pricing-page'
 
 const title = 'A47 Media: Create any video, image or voiceover you can imagine'
 const description =
@@ -15,5 +16,5 @@ export const metadata: Metadata = {
 }
 
 export default function HomePage() {
-  return <Landing />
+  return <Landing showPricing={isPricingPageEnabled()} />
 }

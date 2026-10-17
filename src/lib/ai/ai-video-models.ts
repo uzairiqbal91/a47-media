@@ -1824,6 +1824,14 @@ export function isSeedance2(modelId: string): boolean {
 // mode-based client copy alongside the role-based server one, and they already disagreed for a
 // first/last-frame request with no frames uploaded.
 
+/** BytePlus refuses an end picture without a start picture (ENG-1331). Checked in the form and on the server. */
+export const SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE = 'An end picture needs a start picture. Add a start picture, or remove the end picture.'
+
+export function lastFrameWithoutFirst(references: ReadonlyArray<{ role?: string }> | undefined): boolean {
+  const roles = (references ?? []).map(reference => reference.role)
+  return roles.includes('last_frame') && !roles.includes('first_frame')
+}
+
 /** Reference roles that pin a frame, and so lock the output's aspect ratio at the provider. */
 const STRICT_FRAME_ROLES: readonly string[] = ['first_frame', 'last_frame']
 

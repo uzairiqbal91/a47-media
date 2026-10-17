@@ -1,14 +1,14 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { ChevronDown, Sparkles } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
-import { AI_IMAGE_MODELS, type ChoosableImageModelId, type ImageModelId, type ImageModelSelection } from '@/lib/ai/ai-image-models'
+import { AI_IMAGE_MODELS, type ChoosableImageModelId, type ImageModelId } from '@/lib/ai/ai-image-models'
 
 interface Props {
-  selectedModel: ImageModelSelection
-  onSelect: (model: ImageModelSelection) => void
+  selectedModel: ImageModelId
+  onSelect: (model: ImageModelId) => void
 }
 
 const PROVIDER_GROUPS: { provider: string; ids: ChoosableImageModelId[] }[] = [
@@ -21,22 +21,8 @@ const GPT_IMAGE_25_SELECTOR_ID = 'gpt-image-2.5-flare'
 const GPT_IMAGE_25_LABEL = 'GPT Image 2.5'
 const GPT_IMAGE_25_DESCRIPTION = 'Choose the variant in Advanced settings.'
 
-const AUTO_MODEL = {
-  label: 'Auto',
-  provider: '',
-  description: 'Chooses the model and settings for you.',
-}
-
-function isGptImage25Selection(model: ImageModelSelection): boolean {
+function isGptImage25Selection(model: ImageModelId): boolean {
   return model === 'gpt-image-2.5-flare' || model === 'gpt-image-2.5-sunburst'
-}
-
-function AutoMark() {
-  return (
-    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card">
-      <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
-    </span>
-  )
 }
 
 export function ImageModelSelector({ selectedModel, onSelect }: Props) {
@@ -44,9 +30,7 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
 
   const isSelectedGptImage25 = isGptImage25Selection(selectedModel)
-  const selected = selectedModel === 'auto'
-    ? AUTO_MODEL
-    : AI_IMAGE_MODELS[isSelectedGptImage25 ? GPT_IMAGE_25_SELECTOR_ID : selectedModel]
+  const selected = AI_IMAGE_MODELS[isSelectedGptImage25 ? GPT_IMAGE_25_SELECTOR_ID : selectedModel]
   const selectedLabel = isSelectedGptImage25 ? GPT_IMAGE_25_LABEL : selected.label
 
   useEffect(() => {
@@ -90,9 +74,7 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
-          {selectedModel === 'auto'
-            ? <AutoMark />
-            : <ProviderMark provider={selected.provider} />}
+          <ProviderMark provider={selected.provider} />
           <span className="text-sm font-medium text-foreground truncate">
             {selectedLabel}
           </span>
@@ -109,18 +91,9 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
           aria-label="Image models"
           className="absolute z-50 mt-1 w-full overflow-hidden rounded-2xl border border-border bg-card lg:rounded-lg"
         >
-          <ModelOption
-            label={AUTO_MODEL.label}
-            description={AUTO_MODEL.description}
-            isActive={selectedModel === 'auto'}
-            onClick={() => {
-              onSelect('auto')
-              setOpen(false)
-            }}
-          />
-          {PROVIDER_GROUPS.map(group => (
+          {PROVIDER_GROUPS.map((group, index) => (
             <div key={group.provider} role="group" aria-label={group.provider}>
-              <div className="flex items-center gap-2 border-t border-border px-3 pb-1 pt-2.5">
+              <div className={cn('flex items-center gap-2 px-3 pb-1 pt-2.5', index > 0 && 'border-t border-border')}>
                 <ProviderMark provider={group.provider} />
                 <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                   {group.provider}
@@ -157,7 +130,7 @@ function ModelOption({
 }: {
   label: string
   description: string
-  provider?: string
+  provider: string
   isActive: boolean
   onClick: () => void
 }) {
@@ -179,7 +152,7 @@ function ModelOption({
           isActive ? 'bg-primary' : 'bg-transparent',
         )} />
       </div>
-      {provider ? <ProviderMark provider={provider} /> : <AutoMark />}
+      <ProviderMark provider={provider} />
       <div className="min-w-0 flex-1">
         <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
           {label}

@@ -15,6 +15,7 @@ import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
 
 interface PlanClip { account: string; platform: string; postUrl: string; shows: string; sourceKind: 'official' | 'news' | 'fan'; startSeconds: number; endSeconds: number; previewUrl: string | null }
 interface PlanAlternate { postUrl: string; account: string; platform: string; caption: string }
@@ -139,15 +140,18 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
   }, [pieceId])
 
   useEffect(() => { void load() }, [load])
-  // The video is made: the piece is read again and the card shows the finished video.
-  // Once: the panel hands a fresh callback on every render.
+  // The video is made: the piece is read again, every few seconds until it says so too (ENG-1349:
+  // the maker writes the reel before the piece, and the panel no longer polls a styled video), and
+  // this card gives way to the finished video. The panel hands a fresh callback on every render.
   const made = plan?.stage === 'made'
-  const toldMade = useRef(false)
+  const onDecidedRef = useRef(onDecided)
+  onDecidedRef.current = onDecided
   useEffect(() => {
-    if (!made || toldMade.current) return
-    toldMade.current = true
-    onDecided()
-  }, [made, onDecided])
+    if (!made) return
+    onDecidedRef.current()
+    const timer = setInterval(() => onDecidedRef.current(), 5_000)
+    return () => clearInterval(timer)
+  }, [made])
   // While a picked clip is checked, or the video is being made, the card looks again every few seconds.
   const waiting = plan != null && !loadError && !plan.editable && plan.stage !== 'failed' && plan.stage !== 'made' && content.plan_status !== 'rejected'
   useEffect(() => {
@@ -486,10 +490,10 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
       </div>
       <div className={cn('grid gap-2', content.format === 'reel' ? 'grid-cols-1 justify-items-center' : 'grid-cols-2 sm:grid-cols-3')}>
         {pages.map((page, i) => (
-          <figure key={page.url ?? i} className={cn('space-y-1', content.format === 'reel' && 'w-[280px]')}>
+          <figure key={i} className={cn('space-y-1', content.format === 'reel' && 'w-[280px]')}>
             <div className={cn('overflow-hidden rounded-lg border bg-black', content.format === 'reel' ? 'aspect-[9/16]' : 'aspect-[4/5]')}>
               {page.kind === 'video' && page.url
-                ? <video src={page.url} poster={page.posterUrl} className="h-full w-full object-contain" controls playsInline preload="metadata" />
+                ? <ShowcaseStableVideo src={page.url} poster={page.posterUrl} className="h-full w-full object-contain" playsInline />
                 // eslint-disable-next-line @next/next/no-img-element
                 : page.url ? <img src={page.url} alt={page.headline ?? `Page ${i + 1}`} className="h-full w-full object-cover" /> : null}
             </div>

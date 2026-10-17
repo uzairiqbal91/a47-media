@@ -4,18 +4,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { ImageModelSelector } from './ImageModelSelector'
 
 describe('ImageModelSelector', () => {
-  it('offers Auto first and selects it as the recommended default', async () => {
+  it('opens on the selected model and offers no Auto option', async () => {
     const user = userEvent.setup()
-    const onSelect = vi.fn()
-    render(<ImageModelSelector selectedModel="auto" onSelect={onSelect} />)
+    render(<ImageModelSelector selectedModel="gpt-image-2.5-flare" onSelect={vi.fn()} />)
 
-    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('Auto')
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2.5')
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
 
     const options = screen.getAllByRole('option')
-    expect(options[0]).toHaveTextContent('Auto')
-    expect(options[0]).toHaveTextContent('Chooses the model and settings for you')
-    expect(options).toHaveLength(6)
+    expect(options).toHaveLength(5)
+    expect(screen.queryByRole('option', { name: 'Auto' })).not.toBeInTheDocument()
   })
 
   it('shows monochrome provider marks beside the selected model and menu options', () => {
@@ -89,7 +87,6 @@ describe('ImageModelSelector', () => {
 
     const options = screen.getAllByRole('option')
     expect(options.map(option => option.getAttribute('aria-label'))).toEqual([
-      'Auto',
       'Seedream 5.0',
       'Seedream 5.0 Pro',
       'GPT Image 2.5',

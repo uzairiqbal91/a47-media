@@ -15,6 +15,12 @@ describe('safeNextPath', () => {
     expect(safeNextPath('/mission-control/demo?lead=close')).toBe('/mission-control/demo?lead=close')
   })
 
+  it('keeps the Video Studio path from the About us page, without its query', () => {
+    expect(safeNextPath('/dashboard/ai-videos')).toBe('/dashboard/ai-videos')
+    expect(safeNextPath('/dashboard/ai-videos?x=1')).toBe('/dashboard/ai-videos')
+    expect(safeNextPath('/dashboard/ai-videos/other')).toBe('/dashboard')
+  })
+
   it('keeps the MCP OAuth authorize path and query', () => {
     const next = '/oauth/mcp/authorize?client_id=abc&redirect_uri=https://claude.ai/api/mcp/auth_callback'
     expect(safeNextPath(next)).toBe(next)

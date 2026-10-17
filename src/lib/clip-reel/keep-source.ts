@@ -159,6 +159,8 @@ export function rebaseOntoCut<W extends { startSeconds: number; endSeconds: numb
   }
   if (Array.isArray(source.clutter)) moved.clutter = (source.clutter as ClutterItem[]).flatMap(moveBand)
   if (Array.isArray(source.subtitles)) moved.subtitles = (source.subtitles as SubtitleBand[]).flatMap(moveBand)
+  // ENG-1338 — the clip's own headline cards and banners.
+  if (Array.isArray(source.ownText)) moved.ownText = (source.ownText as SubtitleBand[]).flatMap(moveBand)
   const plan = source.clean_plan as { kind?: unknown; startSeconds?: unknown } | undefined
   if (plan?.kind === 'trim' && typeof plan.startSeconds === 'number') {
     moved.clean_plan = { ...plan, startSeconds: Math.max(0, shift(plan.startSeconds)) }

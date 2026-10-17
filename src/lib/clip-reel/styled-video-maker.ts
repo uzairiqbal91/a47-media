@@ -48,13 +48,26 @@ import { ensureVideoKitFonts } from './video-kit-fonts'
 import { resolveVideoKit } from './video-kit-store'
 
 const execFileAsync = promisify(execFile)
-const STEP_BUDGET_MS = 270_000
+/**
+ * ENG-1344 — the make step runs right after its own dispatch, in a function allowed 450 s: it keeps
+ * 75 s back for the request before the claim, the hand-on and the row writes. A 40 s page cut at
+ * production's ~0.3× speed needs ~130 s of ffmpeg alone; 270 s with a 120 s cap could not make one.
+ */
+const STEP_BUDGET_MS = 375_000
+/** What a page still does after its cut (upload, poster, saving the row) inside the slot. */
+const AFTER_CUT_MS = 45_000
 /**
  * What a video page needs, all in (download, subtitles, ffmpeg, poster, upload); an image page far
  * less. Inside a page each step is held to what is left, so a page started with this much never runs
  * past the slot.
  */
 const VIDEO_PAGE_NEEDS_MS = 150_000
+/** A long page needs room for its cut too: ~4 s of slot per second of video on top of the fetches. */
+const VIDEO_PAGE_MS_PER_SECOND = 4_000
+const VIDEO_PAGE_FIXED_MS = 60_000
+export function videoPageNeedsMs(pageSeconds: number): number {
+  return Math.max(VIDEO_PAGE_NEEDS_MS, VIDEO_PAGE_FIXED_MS + Math.ceil(pageSeconds * VIDEO_PAGE_MS_PER_SECOND))
+}
 const IMAGE_PAGE_NEEDS_MS = 20_000
 /**
  * The cover shows a story page's clip: a few seconds of it, not the whole clip again, ending on a
@@ -169,6 +182,14 @@ export function clipsOfPage(pages: readonly StyledPage[], index: number): Styled
   const owner = page.useClipOfPage ? pages[page.useClipOfPage - 1] : page
   if (!owner?.clip) return []
   return page.role === 'reel' ? [owner.clip, ...owner.moreClips] : [owner.clip]
+}
+
+/** A video page's length: what its clip windows add up to. */
+function videoPageSeconds(ctx: MakeContext, index: number): number {
+  const pages = ctx.request.plan.pages
+  const page = pages[index]
+  return clipWindows(clipsOfPage(pages, index), page.role, ctx.kit, Boolean(page.useClipOfPage))
+    .reduce((sum, w) => sum + Math.max(0, w.endSeconds - w.startSeconds), 0)
 }
 
 /**
@@ -383,7 +404,9 @@ export async function makeStyledVideo(service: SupabaseClient, reelId: string, d
     const make = deps.makePage ?? makePage
     for (const [index, page] of pages.entries()) {
       if (request.made.some((m) => m.index === index)) continue
-      const needs = page.kind === 'video' ? VIDEO_PAGE_NEEDS_MS : IMAGE_PAGE_NEEDS_MS
+      // The slot's first page always gets the floor: a slow start never fails a video a later slot could make.
+      const firstOfSlot = request.made.length === claimed.request.made.length
+      const needs = page.kind !== 'video' ? IMAGE_PAGE_NEEDS_MS : firstOfSlot ? VIDEO_PAGE_NEEDS_MS : videoPageNeedsMs(videoPageSeconds(ctx, index))
       if (ctx.timeLeft() < needs) break
       const made = await make(ctx, index)
       request = { ...request, made: [...request.made, made] }
@@ -503,10 +526,11 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
       focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
       ...(clip.content ? { content: pixels(clip.content, clip.width, clip.height) } : {}),
-      ...(clip.textBands?.length ? { textBands: clip.textBands.map((b) => ({ top: b.top * clip.height, bottom: b.bottom * clip.height })) } : {}),
+      ...(clip.textBands?.length ? { textBands: clip.textBands.map((b) => ({ ...b, top: b.top * clip.height, bottom: b.bottom * clip.height })) } : {}),
       ...(clip.patches?.length ? { patches: clip.patches.map((r) => pixels(r, clip.width, clip.height)) } : {}),
       hasAudio: clip.hasAudio,
       ...(clip.ownSubtitles ? { ownSubtitles: true } : {}),
+      ...(clip.ownSubtitles && clip.ownSubtitleRows ? { ownSubtitleRows: clip.ownSubtitleRows.map((b) => ({ top: b.top * clip.height, bottom: b.bottom * clip.height })) } : {}),
     })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)
@@ -543,7 +567,8 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     } : null,
     outPath,
     workDir: ctx.workDir,
-    timeoutMs: () => Math.max(30_000, Math.min(120_000, ctx.timeLeft() - 30_000)),
+    // ENG-1344 — the slot's deadline is the bound (upload, poster and save after it), not a fixed 2 minutes.
+    timeoutMs: () => Math.max(30_000, ctx.timeLeft() - AFTER_CUT_MS),
     label: `page ${index + 1}`,
   })
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)

@@ -5,6 +5,15 @@ import type { CarouselRenderVariant } from '@/lib/content/carousel-render-varian
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
+const nav = vi.hoisted(() => ({ search: null as string | null }))
+
+// Default stays null so these tests still crash if the panel reads search params unguarded.
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/w/ws-1',
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  useSearchParams: () => (nav.search == null ? null : new URLSearchParams(nav.search)),
+}))
+
 /**
  * U1 (ENG-32): the detail panel's text branch renders the article body as rich text via
  * RichText — no literal markdown syntax — for every `content` shape a text row can take.
@@ -159,7 +168,10 @@ function mockDetailFetch(content: unknown) {
   global.fetch = vi.fn(async () => new Response(JSON.stringify(detailResponse(content)), { status: 200 })) as unknown as typeof fetch
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  nav.search = null
+  vi.clearAllMocks()
+})
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -1470,5 +1482,50 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
 
     expect(await screen.findByText('Render details')).toBeTruthy()
     expect(screen.queryByText('What needs attention')).toBeNull()
+  })
+})
+
+describe('ContentDetailPanel version log links', () => {
+  it('keeps the current piece query when opening a version', async () => {
+    nav.search = 'piece=abc'
+    const base = carouselDetailResponse()
+    const variant: CarouselRenderVariant = {
+      id: 'variant-selected',
+      contentOutputId: 'co-1',
+      runId: 'run-1',
+      clientWorkspaceId: 'ws-1',
+      method: 'html_css',
+      status: 'pass',
+      attemptNumber: 1,
+      isSelected: true,
+      imageUrls: base.generatedImageUrls,
+      qaSnapshot: base.carouselQa,
+      renderMetadata: { expected_count: 2 },
+      model: null,
+      promptVersion: 'v1',
+      createdAt: '2026-08-04T00:00:00Z',
+      updatedAt: '2026-08-04T00:00:00Z',
+    }
+    const detail = {
+      ...base,
+      renderVariants: [variant],
+      contentLog: [
+        {
+          version: 1,
+          generatedAt: '2026-10-13T09:00:00.000Z',
+          createdBy: 'The agent',
+          createdByKind: 'agent',
+          rejection: null,
+          changed: null,
+          variantId: 'variant-selected',
+        },
+      ],
+    }
+    global.fetch = vi.fn(async () => new Response(JSON.stringify(detail), { status: 200 })) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    const link = await screen.findByRole('link', { name: 'Open this version' })
+    expect(link).toHaveAttribute('href', '/w/ws-1?piece=abc&variant=variant-selected')
   })
 })

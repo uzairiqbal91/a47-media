@@ -321,7 +321,8 @@ export async function renderGraphicForRun(params: {
     // (so every candidate did), told the kept picture's misspellings, with no fallback model.
     if (firstPass.kept.check.status === 'mismatch' && GRAPHIC_MAX_PAINT_ATTEMPTS > 1) {
       const kept = firstPass.kept.check
-      const misspelled = [...kept.misspelled, ...kept.missing, ...kept.unexpectedText].slice(0, 12)
+      // ENG-1366 — a line painted twice is named to the redraw too.
+      const misspelled = [...kept.misspelled, ...kept.missing, ...kept.unexpectedText, ...(kept.repeated ?? []).map((line) => `${line} (painted twice; paint it once)`)].slice(0, 12)
       const elapsed = Date.now() - startedAt
       const remaining = windowMs === undefined ? undefined : Math.max(0, windowMs - elapsed)
       const budgetMs = Math.min(plan.firstBudgetMs, Math.max(0, (remaining ?? plan.firstBudgetMs) - WORD_CHECK_TIMEOUT_MS))
@@ -515,10 +516,14 @@ function safeSummaryFor(check: GraphicWordCheck, outsideSafeArea: boolean, brief
   const parts: string[] = []
   if (check.status === 'mismatch') {
     const named = [...check.misspelled, ...check.missing, ...check.unexpectedText].slice(0, 4)
+    // ENG-1366 — a line set twice says so.
+    const twice = (check.repeated ?? []).slice(0, 2)
     parts.push(
       brief.wordless
         ? `The picture carries words it should not (${named.map((w) => `"${w}"`).join(', ')}) — check it before approving.`
-        : `The words on the picture need a check: ${named.map((w) => `"${w}"`).join(', ')} did not come out as written, even after a redraw.`,
+        : named.length
+          ? `The words on the picture need a check: ${named.map((w) => `"${w}"`).join(', ')} did not come out as written, even after a redraw.`
+          : `The words on the picture need a check: ${twice.map((w) => `"${w}"`).join(', ')} ${twice.length === 1 ? 'was' : 'were'} painted twice, even after a redraw.`,
     )
   } else if (check.status === 'unavailable') {
     parts.push(`The words on the picture were not checked (${check.reason}) — read them before approving.`)

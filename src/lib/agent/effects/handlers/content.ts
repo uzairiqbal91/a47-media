@@ -44,6 +44,7 @@ import {
   unattendedStrictWindowDays,
   type WidenToken,
 } from '@/lib/ai/recency-window'
+import { evergreenBeatWindowDays } from '@/lib/automation/evergreen-beat'
 import {
   parseRecencyWindowReport,
   recencyWindowFields,
@@ -2094,7 +2095,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // coverage) can make it evergreen.
       const explicitPosture = unattended
         && input.explicitPosture === 'evergreen'
-        && turnState.recency.olderCoverageAsked !== true
+        // ENG-1359 — nor on an Evergreen beat run: its window is the switch's year, never none.
+        && (turnState.recency.olderCoverageAsked !== true || turnState.recency.evergreenBeat === true)
         ? undefined
         : input.explicitPosture
       const resolvedPosture = await resolveResearchPosture(
@@ -2108,21 +2110,37 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // asked for. The same override runs in the inline executor, from the same turn state.
       const detection = turnRecencyDetection(turnState.recency)
       const researchPosture = effectiveResearchPosture(detection, resolvedPosture)
-      const requestedWindowDays = resolveWindowDays(detection, researchPosture)
+      // ENG-1359 — an automation switched to "Evergreen beat" searches the past year, still strictly and
+      // still for dated sources; its message tells the agent and the writers it is background, not news.
+      const requestedWindowDays = evergreenBeatWindowDays({
+        unattended,
+        evergreenBeat: turnState.recency.evergreenBeat,
+        timeWordsPresent: turnState.recency.timeWordsPresent,
+        pinsLinks: input.sourceUrls.length > 0,
+        resolvedDays: resolveWindowDays(detection, researchPosture),
+      })
       // ENG-991 — a scheduled run (any trigger but chat, the same "unattended" as the guards above)
       // never looks past the window it resolved: the ladder's ceiling IS the window and no model widen
       // lifts it. Chat keeps the ENG-848 ladder, which discloses its climb to a person who reads it.
       // The inline producer has no trigger type and is never the live path, so it keeps chat's rule.
+      // ENG-1359 — an evergreen run's year is always strict: an "older coverage" word in its brief must
+      // not turn it into a ladder that climbs to no window at all.
+      const evergreenRun = unattended && turnState.recency.evergreenBeat === true
       const strictWindowDays = unattendedStrictWindowDays({
         unattended,
         requestedDays: requestedWindowDays,
-        olderCoverageAsked: turnState.recency.olderCoverageAsked === true,
+        olderCoverageAsked: turnState.recency.olderCoverageAsked === true && !evergreenRun,
         pinsLinks: input.sourceUrls.length > 0,
       })
       // ENG-848 — the model only PROPOSES `widen_search`; the server decides from the turn's own
       // record (did the operator ask for older coverage, did an earlier search come back thin). The
       // same guard runs in the inline producer. Every ignored widen is recorded, so it can be counted.
-      const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency, strictWindowDays !== null)
+      const widenGuard = guardTurnWidenSearch(
+        input.widenSearch,
+        // ENG-1359 — an evergreen run's "older coverage" words never lift its strict year either.
+        evergreenRun ? { ...turnState.recency, olderCoverageAsked: false } : turnState.recency,
+        strictWindowDays !== null,
+      )
       await recordIgnoredWiden(widenGuard, {
         taskId: input.context.task.id,
         workspaceId: input.context.workspaceId,

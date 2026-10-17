@@ -8,7 +8,7 @@ import { Segmented } from '@/components/creation/segmented'
 import type { Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 import {
-  VideoReferenceUploader, uploadVideoReferenceFile, REFERENCE_IMAGE_TYPES, MAX_REFERENCE_IMAGE_BYTES,
+  VideoReferenceUploader, ReferenceImagePreview, uploadVideoReferenceFile, REFERENCE_IMAGE_TYPES, MAX_REFERENCE_IMAGE_BYTES,
   type ClientVideoReference, type VideoReferenceMetadata,
 } from './VideoReferenceUploader'
 
@@ -124,7 +124,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
     frameUploadBusy.current = true
     setIsUploading(true)
     try {
-      const uploaded = await uploadVideoReferenceFile(file, 'image')
+      const uploaded = await uploadVideoReferenceFile(file, 'image', () => mounted.current)
       if (mounted.current) {
         if (tabs && mode !== 'first_last_frame') onModeChange('first_last_frame')
         onChange([...references.filter(ref => ref.role !== slot), { type: 'image', url: uploaded.url, role: slot, fileName: file.name }])
@@ -289,8 +289,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             />
             {firstFrame ? (
               <>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={firstFrame.url} alt="First frame" className="w-full h-full object-cover rounded-lg" />
+                <ReferenceImagePreview key={firstFrame.url} url={firstFrame.url} alt="First frame" disabled={disabled || isUploading} className="w-full h-full object-cover rounded-lg" />
                 <button type="button" disabled={disabled || isUploading} onClick={(e) => { e.stopPropagation(); onChange(references.filter(r => r.role !== 'first_frame')) }} aria-label="Remove first frame"
                   className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive">
                   <XIcon className="h-2.5 w-2.5" />
@@ -325,8 +324,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             />
             {lastFrame ? (
               <>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={lastFrame.url} alt="Last frame" className="w-full h-full object-cover rounded-lg" />
+                <ReferenceImagePreview key={lastFrame.url} url={lastFrame.url} alt="Last frame" disabled={disabled || isUploading} className="w-full h-full object-cover rounded-lg" />
                 <button type="button" disabled={disabled || isUploading} onClick={(e) => { e.stopPropagation(); onChange(references.filter(r => r.role !== 'last_frame')) }} aria-label="Remove last frame"
                   className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive">
                   <XIcon className="h-2.5 w-2.5" />
@@ -409,8 +407,7 @@ function FrameCard({
       />
       {url ? (
         <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={url} alt={alt} className="h-16 w-full rounded-lg object-cover" />
+          <ReferenceImagePreview key={url} url={url} alt={alt} disabled={disabled} className="h-16 w-full rounded-lg object-cover" />
           {fileName && <span className="max-w-full truncate text-[11px] text-foreground">{fileName}</span>}
           <button
             type="button"

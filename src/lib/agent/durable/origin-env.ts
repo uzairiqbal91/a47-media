@@ -21,6 +21,11 @@
  * treating it as own-environment keeps production behaviour byte-identical to what it was before the
  * stamp existed. The guard is therefore additive: it can only ever REMOVE a foreign row from a
  * candidate set, never add one.
+ *
+ * ── The one exception (ENG-1360) ──
+ * A foreign task that has not been written for a DAY is closed by `loadAbandonedForeignTasks` in the
+ * reconciler, on time alone and without asking any run store: a local dev server that stopped left
+ * clients' conversations blocked for weeks. A day is far past any live turn; `waiting` is never aged.
  */
 
 /**

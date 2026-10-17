@@ -11,6 +11,8 @@ export function safeNextPath(value: string | null | undefined): string {
     if (path === '/oauth/mcp/authorize') return `${path}${parsed.search}`
     // The public Mission Control demo: sign-up / log-in from its popup come back with the popup open.
     if (path === '/mission-control/demo') return `${path}${parsed.search}`
+    // About us "Create Video": sign up, then straight into Video Studio. Exact path, no query.
+    if (path === '/dashboard/ai-videos') return path
     if (path !== '/mission-control/preview' && !path.startsWith('/mission-control/preview/')) {
       return DEFAULT_DASHBOARD_ROUTE
     }

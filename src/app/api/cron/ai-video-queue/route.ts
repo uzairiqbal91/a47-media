@@ -15,7 +15,8 @@ import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending
 import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
 import { pollHiggsfieldCustomerVideos } from '@/lib/ai/higgsfield-customer-settle'
 import { advanceHiggsfieldPublisherJobs, hasHiggsfieldPublisherWork } from '@/lib/ai/power-studio-seedance-higgsfield'
-import { hasGoogleNonterminalJobs, hasHiggsfieldCopyInFlight, hasPendingUnsubmittedJobs, hasProviderProcessingPolls } from '@/lib/ai/video-generation-idle'
+import { hasGoogleNonterminalJobs, hasHiggsfieldCopyInFlight, hasPendingUnsubmittedJobs, hasProviderProcessingPolls, hasSubmitIndeterminateWork } from '@/lib/ai/video-generation-idle'
+import { settleIndeterminateSubmits } from '@/lib/ai/settle-indeterminate-submits'
 import { advanceShowcaseRecreations, hasShowcaseRecreationWork } from '@/lib/dashboard/showcase-recreation'
 
 // 300s (was 120): the stage-2 Gemini Omni fallback renders synchronously in-request (~generate +
@@ -41,7 +42,8 @@ export async function GET(request: NextRequest) {
   const hasCustomerHiggsfield = (await hasProviderProcessingPolls(client, ['higgsfield']))
     || (await hasHiggsfieldCopyInFlight(client))
   const showcaseDue = await hasShowcaseRecreationWork(client)
-  if (!hasPending && !hasGoogle && !hasPublisherHiggsfield && !hasCustomerHiggsfield && !showcaseDue) {
+  const hasIndeterminate = await hasSubmitIndeterminateWork(client)
+  if (!hasPending && !hasGoogle && !hasPublisherHiggsfield && !hasCustomerHiggsfield && !showcaseDue && !hasIndeterminate) {
     console.log('[ai-video-queue] skipped_idle')
     return NextResponse.json({
       success: true,
@@ -56,6 +58,10 @@ export async function GET(request: NextRequest) {
       higgsfieldChecked: 0,
       higgsfieldCompleted: 0,
       higgsfieldFailed: 0,
+      indeterminateChecked: 0,
+      indeterminateAdopted: 0,
+      indeterminateRefunded: 0,
+      indeterminateAlerted: 0,
     })
   }
 
@@ -87,6 +93,11 @@ export async function GET(request: NextRequest) {
   const showcase = showcaseDue
     ? await advanceShowcaseRecreations(client)
     : { published: 0, failed: 0, preview: 0, held: 0 }
+  // Submits that got no answer (ENG-1335): adopt the provider's job, refund once it provably
+  // doesn't exist, or alert ops. Never resends, never refunds on a timer.
+  const indeterminate = hasIndeterminate
+    ? await settleIndeterminateSubmits(client)
+    : { checked: 0, adopted: 0, refunded: 0, alerted: 0 }
 
   console.log('[ai-video-queue] Cron drain complete:', {
     ...result,
@@ -95,6 +106,7 @@ export async function GET(request: NextRequest) {
     publisherHiggsfield,
     customerHiggsfield,
     showcase,
+    indeterminate,
   })
 
   return NextResponse.json({
@@ -112,5 +124,9 @@ export async function GET(request: NextRequest) {
     showcaseFailed: showcase.failed,
     showcasePreview: showcase.preview ?? 0,
     showcaseHeld: showcase.held ?? 0,
+    indeterminateChecked: indeterminate.checked,
+    indeterminateAdopted: indeterminate.adopted,
+    indeterminateRefunded: indeterminate.refunded,
+    indeterminateAlerted: indeterminate.alerted,
   })
 }

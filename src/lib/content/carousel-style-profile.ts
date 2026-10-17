@@ -472,6 +472,8 @@ export const carouselReferenceLayoutSchema = z.object({
        * `fade` (or confirms it), never replaces it: a mid-slide spot can fade at its top and its foot.
        */
       fade: z.enum(['top', 'bottom']).optional(),
+      /** ENG-1358 — the photo ran on under a dark tint to the slide's edge: the spot became the whole slide. */
+      underTint: z.boolean().optional(),
     }).optional(),
   })).max(4).optional(),
   headlineSlot: textSlotContractSchema.optional(),

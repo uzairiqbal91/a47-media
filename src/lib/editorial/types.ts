@@ -473,6 +473,8 @@ export const HELD_REASONS = {
   wordCheckUnavailable: 'word_check_unavailable',
   /** ENG-889 — words painted on a slide run off its edge. */
   paintedWordsCut: 'painted_words_cut',
+  /** ENG-1346 — a slide repainted as an illustration shipped with its picture unchecked for a photo look. */
+  paintedPictureUnchecked: 'painted_picture_unchecked',
   /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
@@ -550,6 +552,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.textOnlySlideNeedsReview,
   HELD_REASONS.wordCheckUnavailable,
   HELD_REASONS.paintedWordsCut,
+  HELD_REASONS.paintedPictureUnchecked,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const
@@ -602,6 +605,11 @@ export const FAILURE_REASONS = {
   clipReelFailed: 'clip_reel_failed',
   /** ENG-1144. Its slot passed while the client's weekly usage was used up, so it was never made. */
   clientOutOfUsage: 'client_out_of_usage',
+  /**
+   * ENG-1356. A person rejected the piece, so its slot dropped it (`cancelled`) and sent nothing.
+   * Not a failure: the client's own decision, said as such on the card.
+   */
+  rejected: 'rejected',
 } as const
 export type FailureReasonCode = (typeof FAILURE_REASONS)[keyof typeof FAILURE_REASONS]
 
@@ -618,6 +626,18 @@ export function failureReason(code: FailureReasonCode, detail: string): string {
 }
 
 const FAILURE_CODE_VALUES: readonly string[] = Object.freeze(Object.values(FAILURE_REASONS))
+
+/**
+ * The code half of {@link failureReason} (ENG-1356), or null. Only a `<code>: <detail>` spelling
+ * counts: a plain reason that happens to be one word (the pause path writes plain English) is not a code.
+ */
+export function failureCode(raw: string | null | undefined): FailureReasonCode | null {
+  const trimmed = (raw ?? '').trim()
+  const separator = trimmed.indexOf(': ')
+  if (separator <= 0) return null
+  const code = trimmed.slice(0, separator)
+  return FAILURE_CODE_VALUES.includes(code) ? (code as FailureReasonCode) : null
+}
 
 /**
  * The half of {@link failureReason} a PERSON reads: the sentence, with the code taken off.

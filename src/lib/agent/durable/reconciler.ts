@@ -6,7 +6,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 
 import type { AgentTaskStatus, AgentWaitReason } from './contracts'
 import { dispatchAgentTask } from './dispatcher'
-import { ownEnvironmentFilter } from './origin-env'
+import { currentOriginEnv, ownEnvironmentFilter } from './origin-env'
 import { settleTaskCancellation } from './cancellation'
 import { closeRunsOfStoppedTask } from './stopped-task-runs'
 
@@ -55,10 +55,18 @@ export type WorkflowRunStatus =
 export interface ReconcilerDeps {
   now(): Date
   loadCandidates(batchSize: number): Promise<ReconciliationTask[]>
+  /**
+   * ENG-1360 — tasks ANOTHER environment started (a local dev server, a preview) that have not moved
+   * for {@link ABANDONED_TURN_AFTER_MS}. Never candidates (see `origin-env.ts`), so without this they
+   * hold their conversation forever once that environment stops. Empty when this environment is unknown.
+   */
+  loadAbandonedForeignTasks(limit: number, olderThan: Date): Promise<ReconciliationTask[]>
   dispatchTask(taskId: string): Promise<unknown>
   repairBinding(taskId: string): Promise<unknown>
   cancelDuplicateRun(taskId: string): Promise<unknown>
   getWorkflowRunStatus(runId: string): Promise<WorkflowRunStatus>
+  /** ENG-1360 — best effort: stop the run behind a turn closed as abandoned, so it cannot write later. */
+  cancelWorkflowRun(runId: string): Promise<unknown>
   mirrorWorkflowTerminal(taskId: string, status: WorkflowRunStatus): Promise<unknown>
   /**
    * Operator-facing chat row for a turn the reconciler just marked failed. Required (not optional):
@@ -115,6 +123,74 @@ export const OBSERVE_EFFECTS_RPC = 'list_agent_task_effects_to_observe'
  * Local `next dev` restart after bind orphans the run until this fires (or Stop).
  */
 export const DISPATCH_STUCK_AFTER_MS = 2 * 60 * 1000
+
+/**
+ * ENG-1360 — a turn with no write for this long is over, whatever its Workflow run says. A healthy
+ * turn writes every step and runs about an hour at most (ENG-427 measured 52–64 minutes), so a day is
+ * a wide margin. `waiting` is never aged: a question to the operator can rightly wait for days.
+ */
+export const ABANDONED_TURN_AFTER_MS = 24 * 60 * 60 * 1000
+
+/** Foreign abandoned tasks closed per tick. Small: they are leftovers, not a queue. */
+const ABANDONED_FOREIGN_BATCH = 10
+
+/**
+ * Mid-effect stages (`effect_claimed`, `effect_submitted`, `effect_reclaimed`): an effect may be out or
+ * still claimed in the ledger, which the observe read cannot see, so time alone never closes the turn.
+ */
+function inEffectStage(task: ReconciliationTask): boolean {
+  return (task.currentStage ?? '').startsWith('effect_')
+}
+
+/** Mission Control preview tasks are repaired without paging anyone (as in the main loop). */
+function depsFor(task: ReconciliationTask, deps: ReconcilerDeps): ReconcilerDeps {
+  if (task.executionProfile !== 'mission_control_preview') return deps
+  return {
+    ...deps,
+    reportAlert: async (report: Parameters<ReconcilerDeps['reportAlert']>[0]) => {
+      console.info('[agent.preview.reconciliation]', report)
+    },
+  }
+}
+
+/**
+ * ENG-1360 — close a turn that stopped moving a day ago, so its conversation takes messages again.
+ * A stopped turn settles through the cancellation rules. Any other turn is closed `failed` only when
+ * it is between effects and nothing it sent is waiting to be observed; otherwise a person is asked
+ * (escalated), because an unknown external effect is never treated as failed.
+ */
+async function closeAbandonedTurn(
+  task: ReconciliationTask,
+  deps: ReconcilerDeps,
+  origin: 'own' | 'foreign',
+): Promise<ReconciliationResult> {
+  if (task.status === 'cancelling') {
+    const settled = await deps.settleCancellation(task.id) as { status?: string } | undefined
+    // Still cancelling: an effect is in flight and the database keeps the stop open. Unchanged.
+    const outcome = settled?.status === 'cancelling' ? 'unchanged' : 'repaired'
+    return { taskId: task.id, action: 'settle_cancellation', outcome }
+  }
+  const observed = inEffectStage(task) ? null : await deps.observeSubmittedEffects(task.id)
+  if (!observed || observed.observed > 0 || observed.indeterminate.length > 0) {
+    const errorId = await deps.escalate(task, 'agent_effect_indeterminate')
+    await deps.reportAlert({ taskId: task.id, action: 'escalate', errorId, workflowRunId: task.externalRunId })
+    return { taskId: task.id, action: 'escalate', outcome: 'escalated', errorId }
+  }
+  await deps.mirrorWorkflowTerminal(task.id, {
+    status: 'failed',
+    errorCode: 'agent_turn_abandoned',
+    errorMessage: 'The turn made no progress for a day; it was closed so the conversation can continue.',
+  })
+  // Only our own store holds our runs; a foreign run is not ours to reach.
+  if (origin === 'own' && task.externalRunId) await deps.cancelWorkflowRun(task.externalRunId).catch(() => undefined)
+  await deps.recordDeadTurnNotice(task, 'agent_turn_abandoned').catch(() => undefined)
+  await deps.reportAlert({
+    taskId: task.id,
+    action: 'mirror_workflow_terminal',
+    workflowRunId: task.externalRunId,
+  }).catch(() => undefined)
+  return { taskId: task.id, action: 'mirror_workflow_terminal', outcome: 'repaired' }
+}
 
 export function deadTurnNotice(errorCode: string): string {
   if (errorCode === 'agent_dispatch_stuck') {
@@ -249,6 +325,13 @@ async function reconcileOne(
     return { taskId: task.id, action: 'settle_cancellation', outcome: 'repaired' }
   }
 
+  // ENG-1360 — after the effect branches above: a running turn that wrote nothing for a day is dead
+  // even when its Workflow run still reads running (one left `running` since 16 Sep held a client's
+  // conversation).
+  if (task.status === 'running' && isOlderThan(task.updatedAt, now, ABANDONED_TURN_AFTER_MS)) {
+    return closeAbandonedTurn(task, deps, 'own')
+  }
+
   if (task.computeClaimOwner && isExpired(task.computeLeaseExpiresAt, now)) {
     await deps.releaseCapacity(task.id, task.computeClaimOwner)
     return { taskId: task.id, action: 'release_capacity', outcome: 'repaired' }
@@ -273,12 +356,7 @@ export async function reconcileAgentTasks(
   const results: ReconciliationResult[] = []
 
   for (const task of tasks) {
-    const taskDeps = task.executionProfile === 'mission_control_preview' ? {
-      ...deps,
-      reportAlert: async (report: Parameters<ReconcilerDeps['reportAlert']>[0]) => {
-        console.info('[agent.preview.reconciliation]', report)
-      },
-    } : deps
+    const taskDeps = depsFor(task, deps)
     try {
       results.push(await reconcileOne(task, taskDeps))
     } catch (error) {
@@ -298,6 +376,31 @@ export async function reconcileAgentTasks(
       // reach the tasks behind it, whether or not this one was repaired.
       await deps.markReconciliationAttempted(task.id, errorId).catch(() => undefined)
       results.push({ taskId: task.id, action: 'escalate', outcome: 'escalated', errorId })
+    }
+  }
+
+  // ENG-1360 — leftovers another environment started and abandoned. Their run lives in a store this
+  // environment cannot read, so only time decides, and only after a day without a single write.
+  const olderThan = new Date(deps.now().getTime() - ABANDONED_TURN_AFTER_MS)
+  const foreign = await deps.loadAbandonedForeignTasks(ABANDONED_FOREIGN_BATCH, olderThan).catch((error: unknown) => {
+    console.error('[agent-reconcile] abandoned foreign task load failed:', error instanceof Error ? error.message : error)
+    return [] as ReconciliationTask[]
+  })
+  for (const task of foreign) {
+    let result: ReconciliationResult | null = null
+    try {
+      result = await closeAbandonedTurn(task, depsFor(task, deps), 'foreign')
+      results.push(result)
+    } catch (error) {
+      console.error('[agent-reconcile] closing an abandoned foreign task failed', {
+        taskId: task.id,
+        error: error instanceof Error ? error.message : error,
+      })
+    }
+    // Not closed this tick (still stopping, or it threw): stamp it, so it leaves the head of the
+    // oldest-first batch for a day instead of holding every slot (the main loop's ENG-296 lesson).
+    if (!result || result.outcome === 'unchanged') {
+      await deps.markReconciliationAttempted(task.id, randomUUID()).catch(() => undefined)
     }
   }
 
@@ -361,7 +464,57 @@ export async function hasReconcilerCandidates(): Promise<boolean> {
     console.error('[agent-reconcile] idle probe failed:', error.message)
     return true
   }
-  return (data?.length ?? 0) > 0
+  if ((data?.length ?? 0) > 0) return true
+  // ENG-1360 — nothing of our own to do, but another environment's leftovers still need closing.
+  const foreign = await abandonedForeignQuery(service, 1, new Date(Date.now() - ABANDONED_TURN_AFTER_MS), 'id')
+  if (!foreign) return false
+  const { data: leftovers, error: foreignError } = await foreign
+  if (foreignError) {
+    console.error('[agent-reconcile] idle probe (foreign) failed:', foreignError.message)
+    return true
+  }
+  return (leftovers?.length ?? 0) > 0
+}
+
+/** Columns a reconciliation task is read with (the candidate load and the foreign-leftovers load). */
+const TASK_COLUMNS = [
+  'id',
+  'execution_profile',
+  'workspace_id',
+  'conversation_id',
+  'status',
+  'status_reason',
+  'external_run_id',
+  'reconciliation_reason',
+  'current_stage',
+  'wait_sequence',
+  'cancel_requested_at',
+  'updated_at',
+  'created_at',
+].join(', ')
+
+/**
+ * ENG-1360 — another environment's tasks with no write since `olderThan`, oldest first. Null when this
+ * environment is unknown (then every task is treated as our own and the main loop owns them).
+ */
+function abandonedForeignQuery(
+  service: Awaited<ReturnType<typeof createServiceClient>>,
+  limit: number,
+  olderThan: Date,
+  columns: string,
+) {
+  const current = currentOriginEnv()
+  if (!current) return null
+  return service
+    .from('agent_tasks')
+    .select(columns)
+    // Never `waiting` (a question may rightly wait) or `needs_reconciliation` (a person decides).
+    .in('status', ['queued', 'dispatching', 'running', 'cancelling'])
+    .not('origin_env', 'is', null)
+    .neq('origin_env', current)
+    .lt('updated_at', olderThan.toISOString())
+    .order('updated_at', { ascending: true })
+    .limit(limit)
 }
 
 async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
@@ -378,21 +531,7 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
       const ownEnvironment = ownEnvironmentFilter()
       const statusScoped = service
         .from('agent_tasks')
-        .select([
-          'id',
-          'execution_profile',
-          'workspace_id',
-          'conversation_id',
-          'status',
-          'status_reason',
-          'external_run_id',
-          'reconciliation_reason',
-          'current_stage',
-          'wait_sequence',
-          'cancel_requested_at',
-          'updated_at',
-          'created_at',
-        ].join(', '))
+        .select(TASK_COLUMNS)
         .in('status', RECONCILER_CANDIDATE_STATUSES as unknown as string[])
       const { data, error } = await (ownEnvironment ? statusScoped.or(ownEnvironment) : statusScoped)
         .order('updated_at', { ascending: true })
@@ -423,6 +562,30 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
           compute_lease_expires_at: slot?.lease_expires_at ?? null,
         })
       })
+    },
+    async loadAbandonedForeignTasks(limit, olderThan) {
+      const query = abandonedForeignQuery(service, limit, olderThan, TASK_COLUMNS)
+      if (!query) return []
+      const { data, error } = await query
+      if (error) throw new Error(`load abandoned foreign tasks: ${error.message}`)
+      return ((data ?? []) as unknown as Record<string, unknown>[]).map((row) => mapTaskRow(row))
+    },
+    async cancelWorkflowRun(runId) {
+      const run = getRun(runId) as unknown as { cancel?: () => Promise<void> | void }
+      if (!run.cancel) return
+      // The timer is cleared either way: a timeout promise left to reject later with nobody listening
+      // is an unhandled rejection, which ends the whole invocation (see `getWorkflowRunStatus`).
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          Promise.resolve(run.cancel()),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Workflow cancellation timed out')), 2000)
+          }),
+        ])
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
     },
     dispatchTask: dispatchAgentTask,
     async repairBinding(taskId) {

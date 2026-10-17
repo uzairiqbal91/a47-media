@@ -66,7 +66,6 @@ export default async function AiVideosPage({ searchParams }: { searchParams?: Pr
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
       {recreationError && <p role="alert" className="p-4 text-sm text-destructive">{recreationError}</p>}
       <AiVideoStudio
-        autoRouterEnabled={process.env.AI_VIDEO_AUTO_ROUTER_ENABLED === 'true'}
         galleryPromise={galleryPromise}
         initialRecreation={recreation?.kind === 'video' ? recreation : undefined}
         maxConcurrent={maxConcurrent}

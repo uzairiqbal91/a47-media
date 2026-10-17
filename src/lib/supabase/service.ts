@@ -6,9 +6,8 @@ export async function createServiceClient() {
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
     {
       cookies: {
-        get() { return null },
-        set() {},
-        remove() {},
+        getAll() { return [] },
+        setAll() {},
       },
     },
   )

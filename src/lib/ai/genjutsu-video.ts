@@ -10,6 +10,7 @@ import {
   type GenjutsuTool,
 } from '@/lib/ai/genjutsu-rules'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
@@ -21,10 +22,12 @@ import {
 
 export {
   GENJUTSU_BILLING_POLICY,
+  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   GENJUTSU_CREDITS_PER_SECOND,
   GENJUTSU_MAX_SOURCE_SECONDS,
   GENJUTSU_MIN_SOURCE_SECONDS,
   genjutsuBillableSeconds,
+  genjutsuClipTooLong,
   genjutsuCreditCost,
   genjutsuImageBounds,
   genjutsuSubmitBody,
@@ -120,16 +123,13 @@ export async function submitGenjutsuJobs(
       if (error) console.error('[ai-videos] Genjutsu accepted', submitted.requestId, 'but the row write failed', rowId, error)
     } catch (err) {
       if (isAmbiguousSubmitFailure(err)) {
-        console.error('[ai-videos] Genjutsu submit outcome unknown; not re-sending', rowId, err)
-        await client
-          .from('ai_video_generations')
-          .update({
-            status: 'processing',
-            processing_started_at: new Date().toISOString(),
-            error_message: 'Genjutsu submission outcome is uncertain; automatic resubmission disabled',
-          })
-          .eq('id', rowId)
-          .eq('status', 'pending')
+        // Higgsfield may have the job: keep the charge, never resend, let the settle step decide (ENG-1335).
+        await markSubmitIndeterminate(client, rowId, {
+          provider: 'higgsfield',
+          accountIndex: null,
+          reason: err instanceof Error ? err.message : String(err),
+          fromStatuses: ['pending'],
+        })
         return
       }
       const message = err instanceof Error ? err.message : 'Unknown error'

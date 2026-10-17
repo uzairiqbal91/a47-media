@@ -22,6 +22,7 @@ import {
 } from '@/lib/ai/ai-image-models'
 import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { ImageModelSelector } from './ImageModelSelector'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { ImagePromptBar } from './ImagePromptBar'
 import type { ImagePromptBarHandle } from './ImagePromptBar'
 import { AutoImagePlanPreview } from './AutoImagePlanPreview'
@@ -92,6 +93,17 @@ function countActiveImages(images: AiImageGeneration[]) {
   return images.filter(image => image.status === 'pending' || image.status === 'processing').length
 }
 
+function hasLocalImagePlaceholders(images: AiImageGeneration[]) {
+  return images.some(image => image.id.startsWith('placeholder-'))
+}
+
+/** Same window as the Image Studio page: `source is null`, so Power Studio jobs cannot take a slot. */
+const IMAGE_STUDIO_HISTORY_URL = '/api/v1/ai-images?scope=studio'
+
+function isImageStudioHistoryRow(image: AiImageGeneration) {
+  return image.source == null
+}
+
 export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft, initialRecreation, maxConcurrent = 4, newDirection = false }: Props) {
   const router = useRouter()
   const isPhone = useIsPhoneViewport()
@@ -106,13 +118,75 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
     setImages(merged)
     setGalleryReady(true)
   }, [])
+  const lightboxOpenRef = useRef(false)
+  const pendingHistoryRefreshRef = useRef(false)
+  const refreshAfterPreviewRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    if (!galleryReady) return
+    let cancelled = false
+    let inFlight = false
+    const refreshHistory = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return
+      if (lightboxOpenRef.current || hasLocalImagePlaceholders(imagesRef.current)) {
+        pendingHistoryRefreshRef.current = true
+        return
+      }
+      if (inFlight) return
+      pendingHistoryRefreshRef.current = false
+      inFlight = true
+      const beforeRefresh = new Map(imagesRef.current.map(image => [image.id, image]))
+      try {
+        const response = await fetch(IMAGE_STUDIO_HISTORY_URL)
+        if (!response.ok) return
+        const body = await response.json() as { images?: AiImageGeneration[] }
+        if (cancelled) return
+        if (lightboxOpenRef.current || hasLocalImagePlaceholders(imagesRef.current)) {
+          pendingHistoryRefreshRef.current = true
+          return
+        }
+        if (!Array.isArray(body.images)) return
+        pendingHistoryRefreshRef.current = false
+        const incoming = body.images.filter(isImageStudioHistoryRow)
+        setImages(current => {
+          const currentIds = new Set(current.map(image => image.id))
+          // Keep local generations/edits made during the request and do not resurrect local deletions.
+          const localChanges = current.filter(image => image.id.startsWith('placeholder-') || beforeRefresh.get(image.id) !== image)
+          const merged = mergeGalleryRows(localChanges, incoming.filter(image => !beforeRefresh.has(image.id) || currentIds.has(image.id)))
+          imagesRef.current = merged
+          return merged
+        })
+      } catch {
+        // Keep the loaded history while offline; returning to the tab will try again.
+      } finally {
+        inFlight = false
+        if (!cancelled && pendingHistoryRefreshRef.current && !lightboxOpenRef.current && !hasLocalImagePlaceholders(imagesRef.current)) void refreshHistory()
+      }
+    }
+    const onVisible = () => { void refreshHistory() }
+    refreshAfterPreviewRef.current = onVisible
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      refreshAfterPreviewRef.current = null
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [galleryReady])
+
   const [isImportingReference, setIsImportingReference] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  lightboxOpenRef.current = lightboxIndex !== null
+  const localGenerationPending = hasLocalImagePlaceholders(images)
+  useEffect(() => {
+    if (galleryReady && lightboxIndex === null && !localGenerationPending && pendingHistoryRefreshRef.current) refreshAfterPreviewRef.current?.()
+  }, [galleryReady, lightboxIndex, localGenerationPending])
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
-  const [modelSelection, setModelSelection] = useState<ImageModelSelection>(initialRecreation?.model ?? 'auto')
-  const [manualModel, setManualModel] = useState<ImageModelId>(initialRecreation?.model ?? 'seedream')
+  // ENG-1315: the studio opens on a real model. Auto stays available to the dashboard home box and MCP.
+  const [modelSelection, setModelSelection] = useState<ImageModelSelection>(initialRecreation?.model ?? DEFAULT_GPT_IMAGE_MODEL)
+  const [manualModel, setManualModel] = useState<ImageModelId>(initialRecreation?.model ?? DEFAULT_GPT_IMAGE_MODEL)
   const [autoPlan, setAutoPlan] = useState<AutoImagePlan | null>(null)
   const [isConfiguring, setIsConfiguring] = useState(false)
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
@@ -332,12 +406,13 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       const generationResults = generationData.images ?? []
       const generationFailure = failedGenerationResult(generationResults)
       if (generationResults.length === placeholders.length) {
+        const generationIds = new Set(generationResults.map(result => result.id))
         const completed = generationResults.flatMap((result, index) => {
           if (result.status !== 'completed') return []
           const placeholder = placeholders[index]
           return placeholder ? [{ ...placeholder, id: result.id, status: 'completed' as const, image_url: result.image_url }] : []
         })
-        setImages(prev => [...completed, ...prev.filter(image => !placeholderIds.has(image.id))])
+        setImages(prev => [...completed, ...prev.filter(image => !placeholderIds.has(image.id) && !generationIds.has(image.id))])
       } else {
         // Some providers acknowledge accepted asynchronous jobs before any row is returned.
         const refreshRes = await fetch('/api/v1/ai-images')
@@ -503,12 +578,12 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
   // prop list is how the phone sheet and the desktop panel drift apart.
   const modelSelector = (
     <ImageModelSelector
-      selectedModel={modelSelection}
+      selectedModel={manualModel}
       onSelect={(selection) => {
         if (isConfiguring) return
         setAutoPlan(null)
         setModelSelection(selection)
-        if (selection !== 'auto') setManualModel(selection)
+        setManualModel(selection)
       }}
     />
   )

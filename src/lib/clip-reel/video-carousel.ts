@@ -40,9 +40,9 @@ import { deleteStoredReel, storeClipReel } from './store-reel'
 import { backgroundWorkGate, chargeBackgroundWork, type WorkspaceBilling } from '@/lib/usage/workspace-billing'
 import { PIECE_CENTS } from '@/lib/usage/prices'
 import { renderKitVideoPage } from './kit-video-page'
-import { cleanFromBands, morningVideoKitsEnabled } from './morning-kit'
+import { cleanFromBands, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
-import { hasOwnSubtitles, type ClutterItem, type TimedBand } from './reel-watch'
+import { hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -366,6 +366,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
     let keepClear = analysis.keepClear ?? []
     /** ENG-1290 — the watch's clutter bands, in the frame and timeline of the file drawn from. */
     let clutter = ((analysis as { clutter?: ClutterItem[] }).clutter ?? [])
+    /** ENG-1338 — the clip's own headline cards and banners showing in the window, in the frame drawn from. */
+    let ownText = ownTextShowing(analysis as { ownText?: SubtitleBand[] }, { startSeconds: start, endSeconds: end })
     // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel; and
     // (ENG-1322) clutter it planned to blur is blurred where it sits.
     const patches = planPatches(analysis.clean_plan)
@@ -380,6 +382,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       keepClear = shiftBands(keepClear, crop)
       // What the crop left is still cropped around, moved into the cropped file's frame and time.
       const from = Number(candidate.window_start)
+      ownText = shiftBands(ownText, crop).map((b) => ({ ...b, from: b.from == null ? null : b.from - from, to: b.to == null ? null : b.to - from }))
       clutter = shiftBands(withoutPatched(clutter, patches), crop).map((c) => ({ ...c, from_seconds: c.from_seconds == null ? null : c.from_seconds - from, to_seconds: c.to_seconds == null ? null : c.to_seconds - from }))
     }
     const probed = await probeMedia(clipPath)
@@ -410,11 +413,14 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       // ENG-1317 (Andre, 14 Oct) — the story sets a slide's length, not the style: the watched window
       // (its edges on clean breaks), up to Instagram's 60 s per slide.
       const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)
-      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: TimedBand[] }
+      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>> }
       let words: SpokenWord[] | null = null
       // ENG-1294 — a clip with its own subtitles keeps them; ours only come on for clips with none.
       // On the watch's timeline: a cropped copy starts at 0, the watch's times do not.
-      const ownSubtitles = hasOwnSubtitles(watched, { startSeconds: Number(candidate.window_start), endSeconds: Number(candidate.window_start) + seconds })
+      const watchedWindow = { startSeconds: Number(candidate.window_start), endSeconds: Number(candidate.window_start) + seconds }
+      const ownSubtitles = hasOwnSubtitles(watched, watchedWindow)
+      // ENG-1337 — where they sit (fractions of the frame; null: not known), kept clear of the cover's fade.
+      const ownRows = ownSubtitles ? ownSubtitleRows(watched, watchedWindow) : null
       if (kit.kit.subtitles.show && !ownSubtitles && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
         const heard = await transcribeReelWindow(service, {
           clipPath,
@@ -449,8 +455,12 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
             startSeconds: start,
             endSeconds: start + seconds,
             hasAudio: probed.hasAudio !== false,
+            // ENG-1337 — its own subtitles are kept clear of the cover's dark fade.
+            ...(ownSubtitles ? { ownSubtitles: true, ...(ownRows ? { ownSubtitleRows: ownRows.map((r) => ({ top: r.top * probed.height!, bottom: r.bottom * probed.height! })) } : {}) } : {}),
             // The watch's bands showing inside the window are cropped around.
             ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear),
+            // ENG-1338 — its own words (a headline card, a name banner): our subtitles stay above them.
+            ...ownTextRows(probed.height!, keepClear, ownText),
           }],
           subtitles: heardWords?.length ? { kit: kit.kit.subtitles, colours: branding.colors, wordsFor: async () => heardWords } : null,
           outPath: reelPath,

@@ -14,6 +14,7 @@ import { NextRequest, NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
+import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import { CLIENT_OUT_OF_USAGE_QUESTION, OUT_OF_USAGE_NOTICE } from '@/lib/agent/client/chat-send-errors'
@@ -151,6 +152,7 @@ export async function POST(
           instruction,
           serviceClient,
           ...(runOnA47ConfirmedBy ? { runOnA47ConfirmedBy } : {}),
+          evergreenBeat: isEvergreenBeat(automation?.selection_criteria),
         })
         // Owner-facing signal (best-effort) so a background run that fails isn't invisible.
         await notifyAutomationOutcome(serviceClient, {

@@ -1288,6 +1288,20 @@ async function patchPendingItem(
   return (data as DailyPlanItemRow | null) ?? null
 }
 
+// ─── Rejected pieces (ENG-1356) ──────────────────────────────────────────────────────────────────
+
+/**
+ * Which of these pieces a person REJECTED. The one read behind both the slot dropping a rejected
+ * piece (publish dispatch) and the Today card saying so, so the two cannot disagree.
+ */
+export async function rejectedPieceIds(client: SupabaseClient, contentOutputIds: readonly string[]): Promise<Set<string>> {
+  const ids = [...new Set(contentOutputIds.filter(Boolean))]
+  if (ids.length === 0) return new Set()
+  const { data, error } = await client.from('content_outputs').select('id').in('id', ids).eq('review_status', 'rejected')
+  if (error) throw new Error(`content_outputs review status read failed: ${error.message}`)
+  return new Set(((data ?? []) as Array<{ id: string }>).map((row) => row.id))
+}
+
 // ─── Execution transitions ───────────────────────────────────────────────────────────────────────
 
 /**

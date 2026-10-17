@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { Switch } from '@/components/ui/switch'
 import {
   Dialog,
   DialogContent,
@@ -23,6 +24,7 @@ import {
 import { Loader2 } from 'lucide-react'
 import { GuidedQuestionFlow } from '@/components/workspace/GuidedQuestionFlow'
 import type { AutomationWithRelations } from '@/types/database'
+import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 
 /**
  * In-workspace automation create/edit flow (dashboard-consolidation Phase 2, U11 / R12, R13).
@@ -99,6 +101,8 @@ export function WorkspaceAutomationCreateDialog({
   const [scheduleTime, setScheduleTime] = useState('09:00')
   const [scheduleDays, setScheduleDays] = useState<number[]>([1, 2, 3, 4, 5])
   const [timezone, setTimezone] = useState(detectTimezone())
+  /** ENG-1359 — "Evergreen beat": older dated sources allowed, and the piece is background, never news. */
+  const [evergreenBeat, setEvergreenBeat] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [instructionError, setInstructionError] = useState<string | null>(null)
@@ -125,6 +129,7 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleTime((automation.schedule_time ?? '09:00:00').slice(0, 5))
       setScheduleDays(automation.schedule_days?.length ? automation.schedule_days : [1, 2, 3, 4, 5])
       setTimezone(automation.timezone ?? detectTimezone())
+      setEvergreenBeat(isEvergreenBeat(automation.selection_criteria))
     } else {
       setName('')
       setInstruction('')
@@ -132,6 +137,7 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleTime('09:00')
       setScheduleDays([1, 2, 3, 4, 5])
       setTimezone(detectTimezone())
+      setEvergreenBeat(false)
     }
     setError(null)
     setInstructionError(null)
@@ -179,7 +185,7 @@ export function WorkspaceAutomationCreateDialog({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               name: name.trim() || 'Untitled automation',
-              selection_criteria: { instruction: trimmedInstruction },
+              selection_criteria: { instruction: trimmedInstruction, ...(evergreenBeat ? { evergreen_beat: true } : {}) },
               ...schedule,
             }),
           })
@@ -189,6 +195,7 @@ export function WorkspaceAutomationCreateDialog({
             body: JSON.stringify({
               name: name.trim() || 'Untitled automation',
               instruction: trimmedInstruction,
+              ...(evergreenBeat ? { evergreen_beat: true } : {}),
               ...schedule,
               client_workspace_id: workspaceId,
             }),
@@ -282,6 +289,17 @@ export function WorkspaceAutomationCreateDialog({
                 {instruction.trim().length}/{MAX_INSTRUCTION_LENGTH.toLocaleString()}
               </span>
             </div>
+          </div>
+
+          <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
+            <div className="space-y-1">
+              <Label htmlFor="auto-evergreen">Evergreen beat (not daily news)</Label>
+              <p className="text-xs text-muted-foreground">
+                On: each run may use sources from the past year, and the piece is written as background or an
+                explainer, never as today&apos;s news. Off: only this week&apos;s news.
+              </p>
+            </div>
+            <Switch id="auto-evergreen" checked={evergreenBeat} onCheckedChange={setEvergreenBeat} />
           </div>
 
           <div className="grid grid-cols-2 gap-4">
