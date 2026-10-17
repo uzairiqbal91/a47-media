@@ -78,7 +78,7 @@ export function showcaseLogoOverlay(corner: ShowcaseLogoCorner, widthRatio: numb
 export async function showcaseVideoSize(
   videoPath: string,
   binary: string,
-): Promise<{ width: number; height: number }> {
+): Promise<{ width: number; height: number; durationSeconds: number | null }> {
   let stderr = ''
   try {
     const result = await execFileAsync(binary, ['-hide_banner', '-nostdin', '-i', videoPath], { timeout: 30_000 })
@@ -89,7 +89,11 @@ export async function showcaseVideoSize(
   const line = stderr.split('\n').find((row) => /Stream #\d+:\d+.*: Video:/.test(row) && !/\(attached pic\)/.test(row)) ?? ''
   const size = /, (\d+)x(\d+)/.exec(line)
   if (!size) throw new Error('Could not read the showcase video width')
-  return { width: Number(size[1]), height: Number(size[2]) }
+  const duration = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr)
+  const durationSeconds = duration
+    ? Number(duration[1]) * 3600 + Number(duration[2]) * 60 + Number(duration[3])
+    : null
+  return { width: Number(size[1]), height: Number(size[2]), durationSeconds }
 }
 
 async function videoWidth(videoPath: string, binary: string): Promise<number> {

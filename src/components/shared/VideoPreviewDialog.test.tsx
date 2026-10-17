@@ -14,7 +14,10 @@ const videoUtils = vi.hoisted(() => ({
   formatElapsed: vi.fn(() => "1m 5s"),
 }));
 
+const showcaseActions = vi.hoisted(() => ({ promoteToShowcaseAction: vi.fn() }));
+
 vi.mock("@/components/ai-videos/utils", () => videoUtils);
+vi.mock("@/app/dashboard/showcase-review/actions", () => showcaseActions);
 vi.mock("@/components/shared/CreatorVideoPostDialog", () => ({
   CreatorVideoPostDialog: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => <div role="dialog" aria-label="Post video"><button onClick={() => onOpenChange(false)}>Close post journey</button></div>,
 }));
@@ -558,6 +561,35 @@ describe("VideoPreviewDialog · New Direction · Put into Showcase (ENG-1350)", 
 
     expect(await screen.findByText("Logo burn failed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Put into Showcase" })).toBeEnabled();
+  });
+
+  it("from the Library, shows the server's readable reason instead of the generic render error", async () => {
+    const user = userEvent.setup();
+    showcaseActions.promoteToShowcaseAction.mockReset().mockResolvedValue({
+      ok: false,
+      error: "Could not put this video into the showcase: Video generation is not completed",
+    });
+    renderDialog({ appearance: "new-direction", canShowcase: true });
+
+    await user.click(screen.getByRole("button", { name: "Put into Showcase" }));
+
+    expect(showcaseActions.promoteToShowcaseAction).toHaveBeenCalledTimes(1);
+    const formData = showcaseActions.promoteToShowcaseAction.mock.calls[0][0] as FormData;
+    expect(formData.get("generationId")).toBe(completedVideo.id);
+    expect(
+      await screen.findByText("Could not put this video into the showcase: Video generation is not completed"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put into Showcase" })).toBeEnabled();
+  });
+
+  it("from the Library, shows In Showcase once the server action publishes", async () => {
+    const user = userEvent.setup();
+    showcaseActions.promoteToShowcaseAction.mockReset().mockResolvedValue({ ok: true, id: "showcase-1", title: "Ocean Passage" });
+    renderDialog({ appearance: "new-direction", canShowcase: true });
+
+    await user.click(screen.getByRole("button", { name: "Put into Showcase" }));
+
+    expect(await screen.findByRole("button", { name: "In Showcase ✓" })).toBeDisabled();
   });
 });
 
