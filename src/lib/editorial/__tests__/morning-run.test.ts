@@ -4,7 +4,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 
 import type { MorningPack } from '../morning-pack'
 import { morningWillRetry, runMorningPlan } from '../morning-run'
-import { MORNING_MODEL, MORNING_SYSTEM_PROMPT } from '../morning-prompt'
+import { MORNING_MODEL, MORNING_SYSTEM_PROMPT, MORNING_USER_PROMPT_MAX_CHARS } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 // ENG-1032 — the reels table write is the one store call replaced here (the fake has no upsert).
@@ -226,6 +226,40 @@ describe('runMorningPlan — the happy path', () => {
     expect(run.finished_at).not.toBeNull()
     expect(run.cost).toMatchObject({ credits: 1 })
     expect(run.summary).toMatchObject({ outcome: 'proposed', picks: 1, backups: 1 })
+    // ENG-1375 — a prompt under the size budget is sent whole, and nothing is recorded as cut.
+    expect(run.summary).not.toHaveProperty('prompt_trim')
+  })
+
+  it('ENG-1375 — an over-budget prompt is trimmed before the call, and the run summary says by how much', async () => {
+    const base = pack()
+    const filler = Array.from({ length: 90 }, (_, index) => ({
+      ...base.candidates[1],
+      id: `c${index + 3}`,
+      url: `https://gulfnews.com/filler-${index}`,
+      summary: 'A long summary of a story nobody will pick today. '.repeat(6),
+    }))
+    let sent = ''
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({
+        pack: pack({ candidates: [...base.candidates, ...filler] }),
+        model: async (_system, user) => {
+          sent = user
+          return GOOD_RESPONSE
+        },
+      }),
+    })
+
+    const trim = (db.rows('editorial_routine_runs')[0].summary as Record<string, unknown>).prompt_trim as Record<string, number>
+    expect(trim).toMatchObject({ budget_chars: MORNING_USER_PROMPT_MAX_CHARS, candidates_dropped: expect.any(Number) })
+    expect(trim.candidates_dropped).toBeGreaterThan(0)
+    expect(trim.candidates_shown + trim.candidates_dropped).toBe(92)
+    expect(trim.final_chars).toBe(sent.length)
+    expect(sent.length).toBeLessThanOrEqual(MORNING_USER_PROMPT_MAX_CHARS)
+    // The best-ranked stay: the two at the front are the pick and the backup.
+    expect(sent).toContain('[c1]')
+    expect(sent).toContain('[c2]')
   })
 
   it('ENG-1144 — charges the workspace 198 cents for the morning, once, keyed on the day\'s plan', async () => {

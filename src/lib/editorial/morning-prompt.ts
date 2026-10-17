@@ -184,6 +184,26 @@ export const FOOTAGE_BLOCK_MAX_CHARS = 6_000
 export const CHATTER_BLOCK_MAX_CHARS = 8_000
 
 /**
+ * ENG-1375 — the user message's size budget. Over it, the prompt is trimmed; under it, unchanged.
+ *
+ * berita ks's planning call timed out at 90 s four times on 17–18 Oct. Its prompt was ~23k tokens
+ * (production `ai_call_usage`, 8–18 Oct): ~80 candidates at up to 48,000 chars, chatter at up to
+ * 8,000, against a 6,240-char system prompt. Measured ≈ 2.1–2.3 chars a token for berita's Malay and
+ * ≈ 2.5 for English, so 16,000 chars is ≈ 7k tokens and berita's whole call ≈ 10k, down from ~23k.
+ *
+ * Trimmed in this order, stopping as soon as it fits: summaries cut to
+ * {@link TRIMMED_SUMMARY_CHARS} and chatter to {@link TRIMMED_CHATTER_MAX_CHARS}; then the
+ * LOWEST-RANKED candidates (the end of the pack's list — watch list first, then newest feeds) go,
+ * never below {@link MIN_CANDIDATES_SHOWN}.
+ */
+export const MORNING_USER_PROMPT_MAX_CHARS = 16_000
+export const TRIMMED_SUMMARY_CHARS = 160
+export const TRIMMED_CHATTER_MAX_CHARS = 3_000
+/** Picks (≤5) + backups (≤5) + room to reject: a prompt a little over budget beats an empty day. */
+export const MIN_CANDIDATES_SHOWN = 20
+const DROPPED_NOTE_SLACK_CHARS = 120
+
+/**
  * Carousel slides (ENG-1024). The cover, one slide per separate sourced fact, and the closer: 5 to 10.
  * The floor is enforced by `morning-validate.ts`, not just asked for — before ENG-1024 it was 2 and
  * 72% of production pieces were 2-slide single cards while no carousel ever reached 8.
@@ -457,7 +477,93 @@ export const MORNING_SYSTEM_PROMPT = morningSystemPrompt(UAE_REGION_PROFILE)
  * computed would only teach the model to distrust the instruction it is part of.
  */
 export function buildMorningUserPrompt(pack: MorningPack, options?: { retryErrors?: string[] }): string {
+  return renderMorningUserPrompt(pack, options).text
+}
+
+/** ENG-1375 — what the size budget cut from this morning's prompt. Null when nothing was cut. */
+export interface MorningPromptTrim {
+  budget_chars: number
+  full_chars: number
+  final_chars: number
+  summary_chars: number
+  candidates_shown: number
+  candidates_dropped: number
+  chatter_shown: number
+  chatter_dropped: number
+}
+
+interface PromptLimits {
+  summaryChars: number
+  candidatesMaxChars: number
+  chatterMaxChars: number
+}
+
+interface RenderedPrompt {
+  text: string
+  candidates: { shown: number; dropped: number; chars: number }
+  chatter: { shown: number; dropped: number }
+}
+
+/**
+ * ENG-1375 — the user message under {@link MORNING_USER_PROMPT_MAX_CHARS}, and what was cut to fit.
+ *
+ * The budget is measured WITHOUT the retry's error list, so a repair attempt shows the model the same
+ * candidates its first answer was about.
+ */
+export function renderMorningUserPrompt(
+  pack: MorningPack,
+  options?: { retryErrors?: string[] },
+): { text: string; trim: MorningPromptTrim | null } {
+  const full = renderPackSections(pack, {
+    summaryChars: CANDIDATE_SUMMARY_CHARS,
+    candidatesMaxChars: CANDIDATES_BLOCK_MAX_CHARS,
+    chatterMaxChars: CHATTER_BLOCK_MAX_CHARS,
+  })
+  // Measured as the first attempt sends it: the sections plus the closing line.
+  const closing = retrySection(undefined).length
+  const budget = MORNING_USER_PROMPT_MAX_CHARS - closing
+  let chosen = full
+  if (full.text.length > budget) {
+    const shortened: PromptLimits = {
+      summaryChars: TRIMMED_SUMMARY_CHARS,
+      candidatesMaxChars: CANDIDATES_BLOCK_MAX_CHARS,
+      chatterMaxChars: TRIMMED_CHATTER_MAX_CHARS,
+    }
+    chosen = renderPackSections(pack, shortened)
+    // A few passes, not one: `wrapUserContent` folds each entry's indented line breaks, so cutting N
+    // characters from the raw entries shortens the prompt by less than N. The slack pays for the
+    // "N not shown" line the first cut adds; the render never goes below MIN_CANDIDATES_SHOWN.
+    for (
+      let pass = 0;
+      pass < 4 && chosen.text.length > budget && chosen.candidates.shown > MIN_CANDIDATES_SHOWN;
+      pass += 1
+    ) {
+      const overflow = chosen.text.length - budget
+      chosen = renderPackSections(pack, {
+        ...shortened,
+        candidatesMaxChars: chosen.candidates.chars - overflow - DROPPED_NOTE_SLACK_CHARS,
+      })
+    }
+  }
+  const trim: MorningPromptTrim | null = chosen === full
+    ? null
+    : {
+      budget_chars: MORNING_USER_PROMPT_MAX_CHARS,
+      full_chars: full.text.length + closing,
+      final_chars: chosen.text.length + closing,
+      summary_chars: TRIMMED_SUMMARY_CHARS,
+      candidates_shown: chosen.candidates.shown,
+      candidates_dropped: chosen.candidates.dropped,
+      chatter_shown: chosen.chatter.shown,
+      chatter_dropped: chosen.chatter.dropped,
+    }
+  return { text: chosen.text + retrySection(options?.retryErrors), trim }
+}
+
+function renderPackSections(pack: MorningPack, limits: PromptLimits): RenderedPrompt {
   const lines: string[] = []
+  const candidates = { shown: 0, dropped: 0, chars: 0 }
+  const chatter = { shown: 0, dropped: 0 }
 
   lines.push('## Today')
   lines.push(
@@ -574,7 +680,7 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
           ...(candidate.alsoTrending?.length ? [`    also trending on: ${candidate.alsoTrending.join(', ')}`] : []),
           `    published: ${candidate.publishedAt ?? 'unknown'}`,
           candidate.summary
-            ? `    summary: ${candidate.summary.slice(0, CANDIDATE_SUMMARY_CHARS)}`
+            ? `    summary: ${candidate.summary.slice(0, limits.summaryChars)}`
             : '    summary: (none)',
           // ENG-601 — why it ranked where it did, when watched accounts backed it.
           ...(agreement ? [`    watched accounts: ${agreement}`] : []),
@@ -594,7 +700,8 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
            */
         ].join('\n')
       }),
-      CANDIDATES_BLOCK_MAX_CHARS,
+      limits.candidatesMaxChars,
+      MIN_CANDIDATES_SHOWN,
     )
     lines.push(wrapUserContent('candidates', rendered.text, CANDIDATES_BLOCK_MAX_CHARS))
     if (rendered.dropped > 0) {
@@ -602,6 +709,10 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
         `(${rendered.dropped} older candidate(s) are not shown — the newest ${rendered.shown} are above.)`,
       )
     }
+    candidates.shown = rendered.shown
+    candidates.dropped = rendered.dropped
+    // `renderUnderBudget`'s own measure: every entry plus its newline.
+    candidates.chars = rendered.text.length + 1
   }
   lines.push('')
 
@@ -616,12 +727,14 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       pack.leads.map(
         (lead) => `${lead.platform} #${lead.rank}: ${lead.topic} — ${lead.whyTrending} (${lead.traction})`,
       ),
-      CHATTER_BLOCK_MAX_CHARS,
+      limits.chatterMaxChars,
     )
-    lines.push(wrapUserContent('chatter', rendered.text, CHATTER_BLOCK_MAX_CHARS))
+    lines.push(wrapUserContent('chatter', rendered.text, limits.chatterMaxChars))
     if (rendered.dropped > 0) {
       lines.push(`(${rendered.dropped} further piece(s) of chatter are not shown.)`)
     }
+    chatter.shown = rendered.shown
+    chatter.dropped = rendered.dropped
     lines.push(
       'Use these only to judge how much people care about a candidate above. A pick must still be '
       + 'one of the numbered candidates.',
@@ -681,7 +794,12 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
   )
   lines.push('')
 
-  if (options?.retryErrors && options.retryErrors.length > 0) {
+  return { text: lines.join('\n'), candidates, chatter }
+}
+
+function retrySection(retryErrors: readonly string[] | undefined): string {
+  const lines: string[] = []
+  if (retryErrors && retryErrors.length > 0) {
     /**
      * The retry's only difference. The errors are OUR OWN validator's messages, appended verbatim —
      * a paraphrase would describe a different failure, and the model cannot fix what it is told
@@ -690,12 +808,12 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
      */
     lines.push('## YOUR PREVIOUS ANSWER WAS REJECTED')
     lines.push('Fix exactly these and answer again in the same JSON shape:')
-    for (const error of options.retryErrors.slice(0, 20)) lines.push(`- ${error}`)
+    for (const error of retryErrors.slice(0, 20)) lines.push(`- ${error}`)
     lines.push('')
   }
 
   lines.push('Produce the plan now. JSON only.')
-  return lines.join('\n')
+  return `\n${lines.join('\n')}`
 }
 
 /**
@@ -708,12 +826,14 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
 export function renderUnderBudget(
   entries: readonly string[],
   maxChars: number,
+  /** ENG-1375 — kept whatever the budget says. */
+  minEntries = 0,
 ): { text: string; shown: number; dropped: number } {
   const kept: string[] = []
   let used = 0
   for (const entry of entries) {
     const cost = entry.length + 1
-    if (used + cost > maxChars) break
+    if (used + cost > maxChars && kept.length >= minEntries) break
     kept.push(entry)
     used += cost
   }

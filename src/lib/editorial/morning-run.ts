@@ -25,6 +25,7 @@ import {
   MORNING_TIMEOUT_MS,
   MORNING_VENDOR_RETRIES,
   buildMorningUserPrompt,
+  renderMorningUserPrompt,
   morningResponseSchema,
   morningSystemPrompt,
   type MorningResponse,
@@ -458,6 +459,9 @@ async function planTheDay(
     }
   }
 
+  // ENG-1375 — what the prompt's size budget cut today, on every summary the model's answer reaches.
+  const promptTrim = renderMorningUserPrompt(pack).trim
+  const trimSummary = promptTrim ? { prompt_trim: promptTrim } : {}
   const asked = await askTheModel(pack, deps, attribution)
   if (!asked.ok) {
     await markPlanFailed(client, plan.id, asked.reason)
@@ -474,6 +478,7 @@ async function planTheDay(
         attempts: asked.attempts,
         model_refusals: asked.refusals,
         scan_summaries: pack.scanSummaries,
+        ...trimSummary,
       },
       cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts, vendor_cost_usd: vendorCostUsd() },
     })
@@ -538,6 +543,7 @@ async function planTheDay(
         thin_reason: 'model_declined',
         validator_notes: validated.notes,
         scan_summaries: pack.scanSummaries,
+        ...trimSummary,
       },
       cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts, vendor_cost_usd: vendorCostUsd() },
     })
@@ -629,6 +635,7 @@ async function planTheDay(
       validator_notes: validated.notes,
       scan_summaries: pack.scanSummaries,
       ...(contenders.length > 0 ? { video_contenders: contenders.length } : {}),
+      ...trimSummary,
     },
     // The video check is one more model call when it ran (its cost is in the ledger as `reel_pick`).
     cost: {
