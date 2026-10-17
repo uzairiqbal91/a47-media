@@ -13,7 +13,7 @@ import {
   type PublishRefusalCode,
 } from '@/lib/social/publish-headless'
 
-import { approvedVideoCarouselFor, fallsBackToCarousel, isCarouselStory, writePostedPiece } from '@/lib/editorial/video-carousel-swap'
+import { approvedVideoCarouselFor, fallsBackToCarousel, isCarouselStory, reelCarouselAtSlot, writePostedPiece } from '@/lib/editorial/video-carousel-swap'
 import { approverFor, checksHoldAtSlot } from './approve-from-plan'
 import {
   loadSweepItems,
@@ -58,6 +58,8 @@ export interface PublishDispatchDeps {
   publish?: typeof publishContentOutputHeadless
   /** ENG-1234 — the approved video carousel that replaces a carousel at its slot. Test seam. */
   videoCarouselFor?: typeof approvedVideoCarouselFor
+  /** ENG-1373 — the approved video carousel of a reel story's own clip that replaces the reel. Test seam. */
+  reelCarouselFor?: typeof reelCarouselAtSlot
 }
 
 export interface PublishDispatchSummary {
@@ -146,13 +148,17 @@ export async function runPublishDispatch(
   })
   summary.due = due.length
   const rejected = await rejectedPieces(ctx, due)
+  const reelCarouselFor = deps.reelCarouselFor ?? reelCarouselAtSlot
 
   for (const entry of due) {
     if (sliceSpent(ctx, 'publish')) break
     // Re-read for the one piece before dropping it: it may have been approved again while the tick ran.
-    const outcome = rejected.has(entry.item.content_output_id ?? '') && (await rejectedPieces(ctx, [entry])).size > 0
+    // ENG-1373 — a reel and the video carousel of its clip are alternatives: a person who rejected the
+    // reel and approved the video carousel gets the video carousel at the slot.
+    const ownRejected = rejected.has(entry.item.content_output_id ?? '') && (await rejectedPieces(ctx, [entry])).size > 0
+    const outcome = ownRejected && !(await reelCarouselFor(ctx.service, entry.plan.client_workspace_id, entry.item)).replacement
       ? await dropRejected(ctx, entry, ['made'])
-      : await dispatchOne(ctx, entry, publish, deps.videoCarouselFor ?? approvedVideoCarouselFor)
+      : await dispatchOne(ctx, entry, publish, deps.videoCarouselFor ?? approvedVideoCarouselFor, reelCarouselFor)
     await ctx.ledger.note(
       {
         routineId: entry.routine.id,
@@ -181,6 +187,7 @@ async function dispatchOne(
   entry: SweepItem,
   publish: typeof publishContentOutputHeadless,
   videoCarouselFor: typeof approvedVideoCarouselFor,
+  reelCarouselFor: typeof reelCarouselAtSlot,
 ): Promise<DispatchOutcome> {
   const { item, plan, routine } = entry
 
@@ -223,9 +230,20 @@ async function dispatchOne(
 
   // ENG-1234 — a video carousel a person approved for this carousel story posts INSTEAD of it, at its
   // slot (never both). Not approved by now, or stale: the plain carousel posts on time.
+  // ENG-1373 — likewise a video carousel of a reel story's own clip, approved by a person, posts
+  // instead of the reel. Chosen but not approved by now: the reel posts only if a person approved it.
+  const reelSlot = isCarouselStory(item) ? null : await reelCarouselFor(ctx.service, plan.client_workspace_id, item)
+  if (reelSlot && !reelSlot.replacement && !reelSlot.ownApproved) {
+    return holdItem(ctx, entry, HELD_REASONS.videoNotWatched, ['made'], {
+      reason: 'the video carousel chosen for this slot is not approved, and the reel was not approved either',
+    })
+  }
   const replacement = isCarouselStory(item)
     ? await videoCarouselFor(ctx.service, plan.client_workspace_id, item.content_output_id)
-    : null
+    : reelSlot?.replacement ?? null
+  // A video carousel is a carousel wherever it posts; only the item's own reel goes to reels.
+  const placementOf = (contentOutputId: string): 'reels' | 'timeline' =>
+    contentOutputId === item.content_output_id && item.format_delivered === 'clip_reel' ? 'reels' : 'timeline'
   const claimed = await transitionItemExecution(ctx.service, {
     itemId: item.id,
     from: ['made'],
@@ -251,7 +269,7 @@ async function dispatchOne(
     // The account the post is BOOKED to. Always the routine owner: a client who confirms someone
     // else's plan must not become the publisher of record.
     publisherUserId: routine.owner_user_id,
-    placement: item.format_delivered === 'clip_reel' ? 'reels' : 'timeline',
+    placement: placementOf(contentOutputId),
     reason: {
       kind: 'daily_routine',
       planId: plan.id,
@@ -265,7 +283,9 @@ async function dispatchOne(
   let replacementRefused: string | null = null
   try {
     result = await publishPiece(replacement ?? item.content_output_id)
-    if (replacement && !result.ok && fallsBackToCarousel(result.refusal.code, result.submitted)) {
+    // ENG-1373 — a reel never posts in place of its video carousel unless a person approved the reel:
+    // the video carousel's own refusal then stands (the card says why), never a reel nobody watched.
+    if (replacement && !result.ok && fallsBackToCarousel(result.refusal.code, result.submitted) && (reelSlot?.ownApproved ?? true)) {
       // ENG-1234 — the video carousel itself was refused before anything was sent: the plain carousel
       // posts. Only if the record is cleared first (else the item waits as refused below).
       replacementRefused = result.refusal.code
@@ -305,7 +325,7 @@ async function dispatchOne(
       payload: {
         post_id: result.postRowId,
         external_id: result.externalId,
-        placement: item.format_delivered === 'clip_reel' ? 'reels' : 'timeline',
+        placement: placementOf(replacement && !replacementRefused ? replacement : item.content_output_id),
         decision_kind: plan.confirmation_kind,
         sources_omitted: result.sourcesOmitted,
         headline: item.headline,

@@ -43,6 +43,7 @@ import type {
   EditorialRoutineRow,
 } from '@/types/database'
 import { OWNER_REFRESHES_PER_DAY, isRefreshing, refreshRecordOf } from '@/lib/editorial/refresh-state'
+import type { TodayReelCarousel } from '@/lib/editorial/today-view'
 
 // ─── Chips and labels ────────────────────────────────────────────────────────────────────────────
 
@@ -1278,5 +1279,21 @@ export function refreshButtonState(
     show: true,
     disabled: running || remaining === 0,
     left: remaining === 0 ? 'No refreshes left today' : `${remaining} ${remaining === 1 ? 'refresh' : 'refreshes'} left today`,
+  }
+}
+
+/** ENG-1373 — what a chosen video carousel's story card says, stage by stage. PURE. */
+export function reelCarouselLine(progress: TodayReelCarousel | null): { text: string; link: string | null } {
+  switch (progress?.stage) {
+    case 'plan_ready':
+      return { text: 'The plan for your video carousel is ready.', link: 'Check and approve the plan' }
+    case 'making':
+      return { text: 'Plan approved. The video carousel is being made; it appears in your library in a few minutes for a last look.', link: null }
+    case 'made':
+      return { text: 'The video carousel is made. Once you approve it, it posts in this slot instead of the reel.', link: 'Watch and approve it' }
+    case 'failed':
+      return { text: `The video carousel could not be made. ${progress.error ?? ''}`.trim(), link: null }
+    default:
+      return { text: 'Video carousel chosen. Its plan is being made and appears in your library in a few minutes for you to check and approve.', link: null }
   }
 }

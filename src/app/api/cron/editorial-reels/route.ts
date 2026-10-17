@@ -15,6 +15,7 @@ import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource } from '@/lib/ed
 import { createServiceClient } from '@/lib/supabase/service'
 import { reelRouteBodySchema } from '@/lib/clip-reel/reel-route-body'
 import { noteMorningExtraFailed, postApprovedMorningSlideshows } from '@/lib/editorial/morning-slideshow'
+import { releaseApprovedReelCarousels } from '@/lib/editorial/morning-reel-carousel'
 
 /**
  * ENG-1032 — make the morning's videos, one per request, each in its own 5-minute slot.
@@ -398,7 +399,10 @@ export async function GET(request: Request) {
   // 4 — ENG-1224: an approved morning slideshow whose approval left it without a slot (a lost
   //     hand-off, or approved on a surface with no hook) gets the next free video slot.
   const slideshowsScheduled = await postApprovedMorningSlideshows(service, now)
-  return NextResponse.json({ failedStale, made, announced, rehanded: lost.length, huntsAdvanced: advanced, slideshowsScheduled })
+  // 5 — ENG-1373: an approved video carousel of a reel's own clip whose approval never released its
+  //     reel's slot (a lost hand-off, or approved on a surface with no hook).
+  const reelCarouselsReleased = await releaseApprovedReelCarousels(service, now)
+  return NextResponse.json({ failedStale, made, announced, rehanded: lost.length, huntsAdvanced: advanced, slideshowsScheduled, reelCarouselsReleased })
 }
 
 async function settlePlanOf(service: Awaited<ReturnType<typeof createServiceClient>>, reelId: string): Promise<void> {

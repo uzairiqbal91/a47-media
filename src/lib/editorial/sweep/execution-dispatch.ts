@@ -2,6 +2,7 @@ import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
 import { notifyRoutine } from '@/lib/editorial/notify'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
 import { FAILURE_REASONS, HELD_REASONS, failureReason } from '@/lib/editorial/types'
+import { approvedReelCarouselFor } from '@/lib/editorial/video-carousel-swap'
 import { backgroundWorkGate } from '@/lib/usage/workspace-billing'
 
 import {
@@ -296,7 +297,7 @@ async function holdForVideoBrief(ctx: SweepContext, entry: SweepItem): Promise<D
  */
 async function releasePreparedVideo(ctx: SweepContext, entry: SweepItem): Promise<DispatchOutcome> {
   const { item } = entry
-  if (!(await videoIsReleasable(ctx, item))) {
+  if (!(await videoIsReleasable(ctx, item, entry.plan.client_workspace_id))) {
     const held = await transitionItemExecution(ctx.service, {
       itemId: item.id,
       from: ['making'],
@@ -349,8 +350,11 @@ async function releasePreparedVideo(ctx: SweepContext, entry: SweepItem): Promis
  * piece itself is approved. Anything less is held for a person — never marked made and then refused
  * at its slot as "failed".
  */
-async function videoIsReleasable(ctx: SweepContext, item: SweepItem['item']): Promise<boolean> {
+async function videoIsReleasable(ctx: SweepContext, item: SweepItem['item'], workspaceId: string): Promise<boolean> {
   if (!item.content_output_id || !item.video_approved_at) return false
+  // ENG-1373 — a person approved the video carousel of this reel's own clip: that is the video that
+  // posts in this slot (in place of the reel), so the reel itself need not be approved.
+  if (await approvedReelCarouselFor(ctx.service, workspaceId, item)) return true
   const [{ data: reel }, { data: output }] = await Promise.all([
     ctx.service.from('editorial_reels').select('status, content_output_id, video_url').eq('plan_item_id', item.id).maybeSingle(),
     ctx.service.from('content_outputs').select('review_status, video_url').eq('id', item.content_output_id).maybeSingle(),

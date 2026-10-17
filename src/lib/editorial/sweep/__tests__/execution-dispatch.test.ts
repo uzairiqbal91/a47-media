@@ -6,6 +6,7 @@ import { FAILURE_REASONS, HELD_REASONS } from '@/lib/editorial/types'
 import { runExecutionDispatch } from '../execution-dispatch'
 import { EXECUTION_DIRECTIVE, executionClientRequestId } from '../execution-directive'
 import {
+  CLIENT,
   OWNER,
   WS,
   buildContext,
@@ -160,6 +161,24 @@ describe('the execution run (ENG-534)', () => {
     })
     await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn) })
     expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched })
+  })
+
+  it('ENG-1373 — released by a person approving the video carousel of its clip: made for the slot, the reel itself never approved', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [queued({
+        format: 'clip_reel', content_output_id: 'out-1', video_approved_at: '2026-09-06T06:00:00.000Z', video_approved_by: CLIENT,
+        material: { video_carousel: { accepted_by: CLIENT, accepted_at: 'x', candidate_id: 'cand-1', started_at: 'y', styled_reel_id: 'req-1' } },
+      })],
+      contentOutputs: [
+        { id: 'out-1', run_id: 'run-1', client_workspace_id: WS, review_status: 'pending_review', is_current: true, video_url: 'https://cdn/v1.mp4' },
+        { id: 'vc-1', client_workspace_id: WS, review_status: 'approved', reviewed_by: CLIENT, video_status: 'completed', created_at: '2026-09-06T05:00:00.000Z', content: { kind: 'styled_video', format: 'carousel', plan_status: 'made', styled_reel_id: 'req-1' } },
+      ],
+      reels: [{ id: 'reel-1', plan_item_id: 'item-1', status: 'ready', content_output_id: 'out-1', video_url: 'https://cdn/v1.mp4' }],
+    })
+    await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn) })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'made', format_delivered: 'clip_reel' })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
   })
 
   it('records a fallback when the plan named no format at all', async () => {
