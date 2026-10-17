@@ -73,7 +73,11 @@ export function VisibleCardVideo({ src, poster, paused = false, className }: {
     if (!video) return
     if (!allowed || !loaded) { video.pause(); return }
     const attempt = video.play()
-    attempt?.then(() => { if (!allowedRef.current) video.pause() }).catch(() => setReady(false))
+    // ENG-1376 — a refused or interrupted play() (scrolled away, a menu opened, Low Power Mode) is not a
+    // broken clip: keep the first frame `loadeddata`/`seeked` already painted, or the tile falls back to
+    // the grey placeholder and nothing repaints it while the video stays paused.
+    attempt?.then(() => { if (!allowedRef.current) video.pause() })
+      .catch(() => setReady(video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && cardVideoHasFrame(video)))
     return () => video.pause()
   }, [allowed, loaded, src])
 

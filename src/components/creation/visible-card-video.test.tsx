@@ -128,6 +128,29 @@ describe('VisibleCardVideo lifecycle', () => {
     expect(container.querySelector('img')).toHaveAttribute('src', '/poster.jpg')
   })
 
+  it('ENG-1376: keeps a posterless first frame when play() is refused or interrupted', async () => {
+    let rejectPlay!: (error: unknown) => void
+    play.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectPlay = reject }))
+    const { container } = render(<MediaCard title="Clip" kind="video" videoSrc="/clip.mp4" />)
+    const video = videoIn(container)
+    intersect(video, true)
+    setFrame(video, 1280, 720)
+    Object.defineProperty(video, 'readyState', { value: HTMLMediaElement.HAVE_CURRENT_DATA, configurable: true })
+    fireEvent.loadedData(video)
+    expect(video).toHaveClass('opacity-100')
+    await act(async () => { rejectPlay(new DOMException('Interrupted by pause()', 'AbortError')) })
+    expect(video).toHaveClass('opacity-100')
+  })
+
+  it('ENG-1376: a refused play() before any frame still shows the placeholder', async () => {
+    play.mockRejectedValueOnce(new DOMException('Autoplay blocked', 'NotAllowedError'))
+    const { container } = render(<MediaCard title="Clip" kind="video" videoSrc="/clip.mp4" />)
+    const video = videoIn(container)
+    await act(async () => { intersect(video, true) })
+    expect(video).toHaveClass('opacity-0')
+    expect(container.querySelector('[data-cover="placeholder"]')).toBeTruthy()
+  })
+
   it('reloads a changed card source and resets its visible frame', () => {
     const { container, rerender } = render(<MediaCard title="Clip" kind="video" videoSrc="/first.mp4" />)
     const first = videoIn(container)
