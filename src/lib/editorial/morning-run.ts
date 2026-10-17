@@ -46,13 +46,14 @@ import { dispatchCandidateVets } from '@/lib/clip-reel/reel-dispatch'
 import { chooseMorningVideos, dropAlreadyReposted, type ChooseVideosDeps, type ChooseVideosResult, VIDEO_PICK_LATEST_START_MS } from './morning-videos'
 import { HUNT_CONTENDERS, startVideoHunt } from './video-hunt'
 import {
+  MAX_PLAN_ATTEMPTS,
   claimPlanForDate,
   markPlanEmpty,
   markPlanFailed,
   writeProposedPlan,
 } from './plan-store'
 import { finishRoutineRun, startRoutineRun } from './run-store'
-import { deadlineAtFor, localDateFor } from './time'
+import { deadlineAtFor, isMorningWindow, localDateFor } from './time'
 import type { PlanContext } from './types'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
@@ -140,6 +141,7 @@ export async function runMorningPlan(
   input: RunMorningPlanInput,
 ): Promise<MorningRunResult> {
   const { routine, now, deps } = input
+  const startedMs = Date.now()
 
   // A routine paused or archived between `listActiveRoutines` and this call must not plan a day.
   // The list is read once per sweep and a client may pause at 08:30:20; re-reading the status the
@@ -245,22 +247,62 @@ export async function runMorningPlan(
         error: markError instanceof Error ? markError.message : String(markError),
       })
     })
-    await finishRoutineRun(client, runId, { status: 'failed', error: message })
-    await notifyRoutine(client, {
-      ownerUserId: routine.owner_user_id,
-      // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
-      // small lie that teaches a client to stop reading the bell.
-      type: 'system',
-      title: 'Today\'s plan could not be prepared',
-      message:
-        'Something went wrong putting this morning\'s card together, so there is nothing to '
-        + 'approve yet. We will try again tomorrow morning.',
-      href: hrefFor(routine),
-      planId: plan.id,
+    const willRetry = morningWillRetry(routine, { date: planDate, attempt: plan.attempt }, elapsedFrom(now, startedMs))
+    await finishRoutineRun(client, runId, {
+      status: 'failed',
+      error: message,
+      summary: { plan_date: planDate, attempt: plan.attempt, reclaimed: claim.reclaimed, outcome: 'failed', reason: message, will_retry: willRetry },
     })
+    // ENG-1374 — only once the day is really lost. A retry minutes later may still plan it.
+    if (!willRetry) {
+      await notifyRoutine(client, {
+        ownerUserId: routine.owner_user_id,
+        // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
+        // small lie that teaches a client to stop reading the bell.
+        type: 'system',
+        title: 'Today\'s plan could not be prepared',
+        message:
+          'Something went wrong putting this morning\'s card together, so there is nothing to '
+          + 'approve yet. We will try again tomorrow morning.',
+        href: hrefFor(routine),
+        planId: plan.id,
+      })
+    }
 
-    return { outcome: 'failed', planId: plan.id, planDate, summary: { error: message } }
+    return { outcome: 'failed', planId: plan.id, planDate, summary: { error: message, will_retry: willRetry } }
   }
+}
+
+/**
+ * ENG-1374 — will the morning sweep claim this day again after this failed attempt?
+ *
+ * A failed plan that never proposed is reclaimed by the next sweep (every minute) up to
+ * {@link MAX_PLAN_ATTEMPTS}, but only while the routine is still in its morning window and before
+ * the deadline. On 18 Oct berita ks was told twice "today's plan could not be prepared" by attempts
+ * that were each retried minutes later, and the third one planned the day. So the client hears it
+ * only from the attempt after which no retry will come.
+ *
+ * `at` is when this attempt ended; the next sweep is a minute later. Leaning towards "no retry" is
+ * the safe direction: a doubtful case tells the client, as every failure did before.
+ */
+export function morningWillRetry(
+  routine: EditorialRoutineRow,
+  plan: { date: string; attempt: number },
+  at: Date,
+): boolean {
+  if (plan.attempt >= MAX_PLAN_ATTEMPTS) return false
+  const nextSweep = new Date(at.getTime() + NEXT_SWEEP_MS)
+  const deadline = deadlineAtFor(routine, plan.date)
+  if (!deadline || nextSweep.getTime() >= deadline.getTime()) return false
+  return localDateFor(routine, nextSweep) === plan.date && isMorningWindow(routine, nextSweep)
+}
+
+/** The morning cron runs every minute; a failed attempt's retry is at least that far away. */
+const NEXT_SWEEP_MS = 60 * 1000
+
+/** The run's own clock (`now`) moved on by the time this attempt has really taken. */
+function elapsedFrom(now: Date, startedMs: number): Date {
+  return new Date(now.getTime() + Math.max(0, Date.now() - startedMs))
 }
 
 /** ENG-1144 — the billing for a morning staff chose to run on A47. Never the client, even if unreadable. */
@@ -419,34 +461,42 @@ async function planTheDay(
   const asked = await askTheModel(pack, deps, attribution)
   if (!asked.ok) {
     await markPlanFailed(client, plan.id, asked.reason)
+    const willRetry = morningWillRetry(routine, plan, elapsedFrom(now, startedAt))
     await finishRoutineRun(client, runId, {
       status: 'failed',
       error: asked.reason,
       summary: {
         outcome: 'failed',
+        // ENG-1374 — why, on the summary too: the `error` column alone was missed on 18 Oct.
+        reason: asked.reason,
+        attempt: plan.attempt,
+        will_retry: willRetry,
         attempts: asked.attempts,
         model_refusals: asked.refusals,
         scan_summaries: pack.scanSummaries,
       },
       cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts, vendor_cost_usd: vendorCostUsd() },
     })
-    await notifyRoutine(client, {
-      ownerUserId: routine.owner_user_id,
-      // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
-      // small lie that teaches a client to stop reading the bell.
-      type: 'system',
-      title: 'Today\'s plan could not be prepared',
-      message:
-        'We read your sources this morning but could not turn them into a plan you could approve. '
-        + 'Nothing was posted, and we will try again tomorrow.',
-      href: hrefFor(routine),
-      planId: plan.id,
-    })
+    // ENG-1374 — only once the day is really lost. A retry minutes later may still plan it.
+    if (!willRetry) {
+      await notifyRoutine(client, {
+        ownerUserId: routine.owner_user_id,
+        // `system`, not `morning_card_ready`: there is no card, and saying there is would be a
+        // small lie that teaches a client to stop reading the bell.
+        type: 'system',
+        title: 'Today\'s plan could not be prepared',
+        message:
+          'We read your sources this morning but could not turn them into a plan you could approve. '
+          + 'Nothing was posted, and we will try again tomorrow.',
+        href: hrefFor(routine),
+        planId: plan.id,
+      })
+    }
     return {
       outcome: 'failed',
       planId: plan.id,
       planDate: plan.date,
-      summary: { reason: asked.reason, attempts: asked.attempts },
+      summary: { reason: asked.reason, attempts: asked.attempts, will_retry: willRetry },
     }
   }
 
