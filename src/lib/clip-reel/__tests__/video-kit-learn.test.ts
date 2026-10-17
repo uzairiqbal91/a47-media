@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
-import { formatOfPicture, groundColourOf, kitFromPicture, withRoom } from '../video-kit-learn'
+import { formatOfPicture, groundColourOf, kitFromPages, kitFromPicture, textsClearOfVideo, withRoom } from '../video-kit-learn'
 import { videoPreset } from '../video-kit-presets'
 
 const ev = { source: 'vision_classification' as const, confidence: 0.9 }
@@ -121,5 +121,94 @@ describe('room never takes what the ready-made look keeps (review of #1644)', ()
     const texts = learned.kit.pages.inside!.texts
     const [h, b] = [texts.find((t) => t.content === 'headline')!.box, texts.find((t) => t.content === 'body')!.box]
     expect(h.x < b.x + b.width && b.x < h.x + h.width && h.y < b.y + b.height && b.y < h.y + h.height).toBe(false)
+  })
+})
+
+type Box = { x: number; y: number; width: number; height: number }
+const over = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+const type = (family: 'sans' | 'monospace', sizePx: number, weight: number, color: string) => ({ family, sizePx, weight, lineHeight: 1.2, letterSpacingEm: 0, color })
+
+// The vision model's reads of two @evolving.ai inside pages (18 Oct production test, re-read locally):
+// a Winamp screenshot filling the page, its own green track list read as "headline" and "body"; and
+// a designed page with a white bold headline and text above two photos.
+const winamp = analysis([
+  { role: 'screenshot', box: { x: 0, y: 0, width: 1, height: 1 }, evidence: ev },
+  { role: 'headline', box: { x: 0.148, y: 0.078, width: 0.844, height: 0.046 }, evidence: ev, uppercase: true, typography: type('monospace', 28, 700, '#a8d836') },
+  { role: 'body', box: { x: 0.016, y: 0.776, width: 0.922, height: 0.165 }, evidence: ev, typography: type('monospace', 24, 500, '#9bcf33') },
+])
+const studio = analysis([
+  { role: 'logo', box: { x: 0.722, y: 0.007, width: 0.076, height: 0.061 }, evidence: ev },
+  { role: 'headline', box: { x: 0.806, y: 0.015, width: 0.181, height: 0.041 }, evidence: ev, typography: type('sans', 24, 700, '#ffffff') },
+  { role: 'headline', box: { x: 0.038, y: 0.144, width: 0.407, height: 0.054 }, evidence: ev, typography: type('sans', 58, 800, '#ffffff') },
+  { role: 'body', box: { x: 0.038, y: 0.231, width: 0.825, height: 0.063 }, evidence: ev, typography: type('sans', 34, 400, '#ffffff') },
+  { role: 'media', box: { x: 0.034, y: 0.312, width: 0.464, height: 0.542 }, evidence: ev },
+  { role: 'media', box: { x: 0.504, y: 0.312, width: 0.464, height: 0.542 }, evidence: ev },
+])
+
+describe('the examples\' headline, not a screenshot\'s own words (production, 18 Oct)', () => {
+  it('a page that is all picture is not a layout: its words inside the picture are never the headline', () => {
+    expect(kitFromPicture(winamp, 'carousel', '#53482c')).toMatchObject({ ok: false })
+    const learned = kitFromPages({ format: 'carousel', ground: '#050505', inside: [winamp, studio] })
+    if (!learned.ok) throw new Error(learned.reason)
+    const inside = learned.kit.pages.inside!
+    expect(inside.texts.find((t) => t.content === 'headline')).toMatchObject({ family: 'sans', weight: 800, colour: '#ffffff' })
+    expect(inside.texts.some((t) => t.family === 'monospace')).toBe(false)
+  })
+
+  it('the words\' look comes from the examples\' most common headline family, not the first page', () => {
+    const mono = analysis([
+      { role: 'media', box: { x: 0.05, y: 0.4, width: 0.9, height: 0.45 }, evidence: ev },
+      { role: 'headline', box: { x: 0.05, y: 0.1, width: 0.9, height: 0.05 }, evidence: ev, typography: type('monospace', 30, 500, '#00ff00') },
+    ])
+    const learned = kitFromPages({ format: 'carousel', ground: '#050505', inside: [mono, studio, studio] })
+    if (!learned.ok) throw new Error(learned.reason)
+    expect(learned.kit.pages.inside!.texts.find((t) => t.content === 'headline')).toMatchObject({ family: 'sans', colour: '#ffffff' })
+  })
+
+  it('no words sit over the video once the box moves to where the pages agree', () => {
+    // The lead page's text ends at 0.294; the other pages put the video higher, at 0.2.
+    const higher = analysis([
+      { role: 'media', box: { x: 0.03, y: 0.2, width: 0.94, height: 0.6 }, evidence: ev },
+      { role: 'headline', box: { x: 0.04, y: 0.05, width: 0.6, height: 0.05 }, evidence: ev, typography: type('sans', 50, 800, '#ffffff') },
+    ])
+    const learned = kitFromPages({ format: 'carousel', ground: '#050505', inside: [studio, higher, higher] })
+    if (!learned.ok) throw new Error(learned.reason)
+    const inside = learned.kit.pages.inside!
+    for (const t of inside.texts) expect(over(t.box, inside.media!.box)).toBe(false)
+    expect(inside.texts.find((t) => t.content === 'headline')).toBeTruthy()
+  })
+})
+
+describe('words moved clear of the video box (textsClearOfVideo)', () => {
+  type Slot = Parameters<typeof textsClearOfVideo>[0][number]
+  const slot = (content: 'headline' | 'body', box: Box, sizePx = 30, maxLines = 4): Slot => ({ content, box, align: 'left', verticalAlign: 'top', family: 'sans', weight: 400, sizePx, lineHeight: 1.2, letterSpacingEm: 0, case: 'as_written', italic: false, skewDeg: 0, colour: '#ffffff', prefix: 'none', maxLines, shadow: false })
+  const media = { x: 0.03, y: 0.31, width: 0.78, height: 0.54 }
+
+  it('the production kit: text over the bottom of the video moves below it and keeps the lines that fit', () => {
+    const headline = slot('headline', { x: 0.145, y: 0.078, width: 0.84, height: 0.04 }, 24, 2)
+    const body = slot('body', { x: 0.018, y: 0.775, width: 0.935, height: 0.17 }, 28, 5)
+    const out = textsClearOfVideo([headline, body], media, 1350, 'headline')!
+    expect(out[0]).toBe(headline) // already clear: untouched
+    expect(out[1].box.y).toBeCloseTo(0.86, 3)
+    expect(out[1].box.y + out[1].box.height).toBeLessThanOrEqual(1)
+    expect(out[1].maxLines).toBe(Math.floor((1 - 0.86) / ((28 * 1.2) / 1350)))
+    expect(over(out[1].box, media)).toBe(false)
+  })
+
+  it('text over the top of the video shrinks to the room above it, never over the words above', () => {
+    const headline = slot('headline', { x: 0.04, y: 0.05, width: 0.9, height: 0.06 }, 50, 2)
+    const body = slot('body', { x: 0.04, y: 0.25, width: 0.9, height: 0.1 })
+    const [h, b] = textsClearOfVideo([headline, body], media, 1350, 'headline')!
+    expect(h).toBe(headline)
+    expect(b.box.y).toBeGreaterThanOrEqual(0.25)
+    expect(b.box.y + b.box.height).toBeLessThanOrEqual(media.y)
+    expect(over(b.box, h.box)).toBe(false)
+  })
+
+  it('words with no room either side are dropped; a title with no room fails the page', () => {
+    const full = { x: 0, y: 0, width: 1, height: 1 }
+    expect(textsClearOfVideo([slot('headline', { x: 0.1, y: 0.05, width: 0.8, height: 0.05 }), slot('body', { x: 0.1, y: 0.5, width: 0.8, height: 0.1 })], { x: 0, y: 0.12, width: 1, height: 0.88 }, 1350, 'headline'))
+      .toMatchObject([{ content: 'headline' }])
+    expect(textsClearOfVideo([slot('headline', { x: 0.1, y: 0.5, width: 0.8, height: 0.1 })], full, 1350, 'headline')).toBeNull()
   })
 })

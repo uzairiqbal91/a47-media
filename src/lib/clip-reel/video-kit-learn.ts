@@ -86,6 +86,61 @@ export function withRoom(slot: KitTextSlot, others: readonly Box[], canvasHeight
   return { ...slot, box: clampBox({ ...box, height }) }
 }
 
+/** A box mostly (half or more) inside another. PURE. */
+function mostlyInside(a: Box, b: Box): boolean {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  return w > 0 && h > 0 && w * h >= area(a) / 2
+}
+
+const VIDEO_GAP = 0.01
+/** The smallest words a slot squeezed beside the video may be drawn at. */
+const MIN_CLEAR_TEXT_PX = 16
+
+/** One slot moved above or below the video box, or shrunk to the room there; null when neither side has room. PURE. */
+function placedClear(slot: KitTextSlot, media: Box, others: readonly Box[], canvasHeight: number): KitTextSlot | null {
+  const b = slot.box
+  if (!overlaps(b, media)) return slot
+  const line = (slot.sizePx * slot.lineHeight) / canvasHeight
+  const sidesMeet = (o: Box) => o.x < b.x + b.width && b.x < o.x + o.width
+  const top = media.y - VIDEO_GAP
+  const bottom = media.y + media.height + VIDEO_GAP
+  const above = { side: 'above', lo: b.y < top ? b.y : Math.max(0, ...others.filter((o) => sidesMeet(o) && o.y + o.height <= top).map((o) => o.y + o.height + VIDEO_GAP)), hi: top }
+  const below = { side: 'below', lo: bottom, hi: Math.min(1, ...others.filter((o) => sidesMeet(o) && o.y >= bottom).map((o) => o.y - VIDEO_GAP)) }
+  const centreAbove = b.y + b.height / 2 < media.y + media.height / 2
+  for (const band of centreAbove ? [above, below] : [below, above]) {
+    const height = Math.min(b.height, band.hi - band.lo)
+    if (height < 0.02) continue
+    const box = { ...b, y: band.side === 'above' ? band.hi - height : band.lo, height }
+    const lines = Math.floor(height / line + 1e-6)
+    if (lines >= 1) return { ...slot, box, maxLines: Math.min(slot.maxLines, lines) }
+    const sizePx = Math.floor((height * canvasHeight) / slot.lineHeight)
+    if (sizePx >= MIN_CLEAR_TEXT_PX) return { ...slot, box, sizePx, maxLines: 1 }
+  }
+  return null
+}
+
+/**
+ * Words never sit over the video (production, 18 Oct: the learned body ran over the bottom of the
+ * video box once the box moved to where the examples agreed). Each slot over it moves above or below
+ * it, toward the side its middle was on, and shrinks to the room there; one with no room either side
+ * is dropped. Null when the page's title has no room. The title is placed first. PURE.
+ */
+export function textsClearOfVideo(texts: readonly KitTextSlot[], media: Box, canvasHeight: number, title: KitTextSlot['content']): KitTextSlot[] | null {
+  const order = [...texts].sort((a, b) => Number(b.content === title) - Number(a.content === title))
+  const placed = new Map<KitTextSlot, KitTextSlot | null>()
+  for (const slot of order) {
+    const others = order
+      .filter((o) => o !== slot && placed.get(o) !== null)
+      .map((o) => (placed.get(o) ?? o).box)
+      .filter((o) => !overlaps(o, media))
+    const next = placedClear(slot, media, others, canvasHeight)
+    if (!next && slot.content === title) return null
+    placed.set(slot, next)
+  }
+  return texts.flatMap((t) => placed.get(t) ?? [])
+}
+
 function largest(components: readonly Component[], roles: readonly Component['role'][]): Component | null {
   return components.filter((c) => roles.includes(c.role)).sort((a, b) => area(b.box) - area(a.box))[0] ?? null
 }
@@ -141,9 +196,13 @@ export function learnedPage(analysis: ReferenceSlideAnalysis, role: PageRole, ba
     return { ok: false, reason: 'No box for the video was found in this picture. Use a picture with a clear empty or photo box where the video should play.' }
   }
   const mediaBox = hasMedia ? clampBox(media!.box) : null
-  const headline = largest(analysis.components, ['headline'])
-  const body = largest(analysis.components.filter((c) => c !== headline), ['body'])
-  const logo = largest(analysis.components, ['logo'])
+  // On an inside page, words inside the video box are the picture's own (a screenshot's text, an
+  // app's display), not the page's (production, 18 Oct: a Winamp screenshot's green monospace
+  // track list became the learned headline and text). A page that is all picture has no headline.
+  const onPage = role === 'inside' && mediaBox ? analysis.components.filter((c) => !mostlyInside(c.box, mediaBox)) : analysis.components
+  const headline = largest(onPage, ['headline'])
+  const body = largest(onPage.filter((c) => c !== headline), ['body'])
+  const logo = largest(onPage, ['logo'])
   const [titleRole, lineRole] = role === 'end' ? (['cta_title', 'cta_body'] as const) : role === 'cover' ? (['headline', 'dek'] as const) : (['headline', 'body'] as const)
   // Words that sit on the page (not over the video) must read against it: a colour taken from text
   // over a photo can be white on a light page (staging, 13 Oct). Those take the page's ink instead.
@@ -176,6 +235,8 @@ export function learnedPage(analysis: ReferenceSlideAnalysis, role: PageRole, ba
   }
   // The ready-made look's other words (a page count, the brand's name) stay where nothing learned sits.
   const kept = template.texts.filter((t) => !learnedTexts.some((l) => l.content === t.content) && !taken.some((b) => overlaps(b, t.box)))
+  const texts = role === 'inside' && mediaBox ? textsClearOfVideo([...learnedTexts, ...kept], mediaBox, canvasHeight, titleRole) : [...learnedTexts, ...kept]
+  if (!texts) return { ok: false, reason: 'The headline in this picture sits over the video box. Use a page with the headline clear of the video.' }
   const page = kitPageSchema.safeParse({
     background: { kind: 'solid', colours: [ground] },
     ...(mediaBox ? { media: { box: mediaBox, radiusPx: Math.min(80, Math.round(media!.cornerRadiusPx ?? 0)) } } : {}),
@@ -183,7 +244,7 @@ export function learnedPage(analysis: ReferenceSlideAnalysis, role: PageRole, ba
     scrims: [],
     rules: [],
     ...(logo ? { logo: { box: clampBox(logo.box), shape: 'none' } } : template.logo && !taken.some((b) => overlaps(b, template.logo!.box)) ? { logo: template.logo } : {}),
-    texts: [...learnedTexts, ...kept].slice(0, 12),
+    texts: texts.slice(0, 12),
   })
   return page.success ? { ok: true, page: page.data } : { ok: false, reason: 'The picture\'s layout could not be turned into a style.' }
 }
@@ -203,8 +264,16 @@ export function kitFromPages(input: { format: VideoFormat; ground: string; insid
   const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
   const boxes = good.map((p) => p.page.media!.box)
   const agreed = clampBox({ x: median(boxes.map((b) => b.x)), y: median(boxes.map((b) => b.y)), width: median(boxes.map((b) => b.width)), height: median(boxes.map((b) => b.height)) })
-  // The first readable page's words keep their places; only the video box moves to where the pages agree.
-  const inside: KitPage = { ...good[0].page, media: { ...good[0].page.media!, box: agreed } }
+  // The words' look comes from the first page whose headline is in the examples' most common font
+  // family, so one odd page cannot set it. Its words keep their places; the video box moves to where
+  // the pages agree, and words that would then sit over it move clear (else that page's own box stays).
+  const familyOf = (p: KitPage) => p.texts.find((t) => t.content === 'headline')?.family
+  const counts = new Map<string, number>()
+  for (const p of good) { const f = familyOf(p.page); if (f) counts.set(f, (counts.get(f) ?? 0) + 1) }
+  const common = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+  const lead = (good.find((p) => familyOf(p.page) === common) ?? good[0]).page
+  const moved = role === 'inside' ? textsClearOfVideo(lead.texts, agreed, VIDEO_CANVAS[input.format].height, 'headline') : lead.texts
+  const inside: KitPage = moved ? { ...lead, media: { ...lead.media!, box: agreed }, texts: moved } : lead
   const notes = [`Started from ${base.replace(/_/g, ' ')}: the parts the examples do not show come from it.`, `Learned from ${good.length} page${good.length === 1 ? '' : 's'}.`]
   const pages: VideoKit['pages'] = { ...preset.pages, [role]: inside }
   if (input.format === 'carousel') {
