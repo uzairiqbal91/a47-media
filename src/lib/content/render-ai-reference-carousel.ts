@@ -449,6 +449,8 @@ export interface PaintedTextGeometry {
   provider_px: { width: number; height: number }
   measured_ms: number
   error?: string
+  /** ENG-1379 — read off the slide that shipped (its composite), the paint having read no words. */
+  read_from?: 'shipped_slide'
 }
 
 export interface NormalizedPaintedSlide {
@@ -572,6 +574,48 @@ export async function normalizePaintedSlide(params: {
       measured_ms: Date.now() - startedAt,
       ...(error ? { error } : {}),
     },
+  }
+}
+
+/**
+ * ENG-1379 — the slide that ships (a photo-window composite), read again when its paint read no
+ * words: the painter's key fade behind the copy can leave tesseract nothing at its confidence floor
+ * while the composite reads cleanly. Only words of the slide's copy (and the brand's) count: the
+ * photo now under it carries texture tesseract reads as words (prod 4d9c9ad9 slide 5: "il", "Za)",
+ * "150"). The crop stays the paint's (it is already applied). Null when OCR is missing, fails, or
+ * reads none of the copy here either: the paint's geometry stands.
+ */
+export async function remeasureShippedSlide(params: {
+  png: Buffer
+  ocr: CarouselOcrWorker | null
+  contract: PaintedTextBoundary
+  brandTokens: Set<string>
+  /** The slide's copy as handed to the painter. */
+  copy: string
+  geometry: PaintedTextGeometry
+}): Promise<PaintedTextGeometry | null> {
+  if (!params.ocr) return null
+  const startedAt = Date.now()
+  const tokenOf = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  const copyTokens = new Set(params.copy.split(/\s+/).map(tokenOf).filter(Boolean))
+  try {
+    const words = collectPaintedWords(await params.ocr.recognize(params.png, {}, { blocks: true }))
+      .filter((word) => copyTokens.has(tokenOf(word.text)) || params.brandTokens.has(tokenOf(word.text)))
+    const { width = WIDTH, height = HEIGHT } = await sharp(params.png).metadata()
+    const verdict = auditPaintedText({ words, canvas: { width, height }, contract: params.contract, brandTokens: params.brandTokens })
+    if (verdict.status === 'no_text_detected') return null
+    return {
+      ...params.geometry,
+      status: verdict.status,
+      words: verdict.wordCount,
+      brand_words: verdict.brandWordCount,
+      gaps_px: verdict.gapsPx,
+      offenders: verdict.offenders,
+      measured_ms: params.geometry.measured_ms + (Date.now() - startedAt),
+      read_from: 'shipped_slide',
+    }
+  } catch {
+    return null
   }
 }
 
@@ -2051,20 +2095,21 @@ export async function renderAiReferenceCarouselForRun(params: {
       // ENG-711 — the prompt was built for the provider's real canvas. ENG-712 — the model does
       // not follow those margins anyway, so the slide is measured: OCR on the full provider image,
       // the kept rows chosen from the word boxes, then the verdict.
+      // The 5% floor with the slide's protected regions — NOT the reference's composition
+      // inset (see `paintedTextSafeArea`; held to that, 10 of 10 slides went to the template).
+      const textContract = paintedTextSafeArea(resolveCarouselSafeAreaContract({
+        profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slide,
+        canvas: { width: WIDTH, height: HEIGHT },
+        // A slide whose style reference shows no mark has no brand-mark region (review, round 2).
+        hasBrandMark: hasBrandMark && slideShowsBrandMark(context.input.theme, manifest),
+        logoPlacement: context.input.theme.logoPlacement,
+        copySample: `${slide.headline} ${slide.body ?? ''}`,
+      }))
       const normalizeSlide = (bytes: Buffer) => normalizePaintedSlide({
         bytes,
         ocr: ocr?.worker ?? null,
-        // The 5% floor with the slide's protected regions — NOT the reference's composition
-        // inset (see `paintedTextSafeArea`; held to that, 10 of 10 slides went to the template).
-        contract: paintedTextSafeArea(resolveCarouselSafeAreaContract({
-          profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
-          slide,
-          canvas: { width: WIDTH, height: HEIGHT },
-          // A slide whose style reference shows no mark has no brand-mark region (review, round 2).
-          hasBrandMark: hasBrandMark && slideShowsBrandMark(context.input.theme, manifest),
-          logoPlacement: context.input.theme.logoPlacement,
-          copySample: `${slide.headline} ${slide.body ?? ''}`,
-        })),
+        contract: textContract,
         brandTokens,
         // ENG-993 — the painted logo's box, as the prompt named it (`logoPlacementRule`): kept by the crop.
         // ENG-979 — and the box an attached logo is stamped in, which the painter left clear: the crop
@@ -2919,6 +2964,12 @@ export async function renderAiReferenceCarouselForRun(params: {
         }
         // ENG-891 — a window slide ships the composite: the painted slide with the photo in it.
         const slidePng = windowFinish?.png ?? normalized.png
+        // ENG-1379 — the paint read no words (prod 4d9c9ad9 slide 5: white serif type over the painter's
+        // key fade, 0 words at the confidence floor), so its geometry and exact-copy check stayed
+        // pending although the slide that ships reads cleanly. A composited slide is read once more.
+        const textGeometry = windowFinish && normalized.geometry.status === 'no_text_detected'
+          ? await remeasureShippedSlide({ png: slidePng, ocr: ocr?.worker ?? null, contract: textContract, brandTokens, copy: `${slide.headline} ${slide.body ?? ''}`, geometry: normalized.geometry }) ?? normalized.geometry
+          : normalized.geometry
         // ENG-891 — a window cover whose first paint had no usable window anchors the deck once the
         // window chain has shipped it: with the composite (never the keyed paint), and, as ENG-889
         // holds every anchor, only when the paint that shipped passed its word check.
@@ -2979,7 +3030,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             // ENG-616 — painted by the availability fallback, not the requested model: never
             // silent. The QA surface reads reason codes, not `fell_back_from`.
             ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
-            ...paintedTextReasonCodes(normalized.geometry),
+            ...paintedTextReasonCodes(textGeometry),
             // ENG-889 — what the word check said of the paint that shipped (after its one repaint).
             ...(wordCheck ? paintedWordCheckReasonCodes(wordCheck) : []),
             ...styleMedia.reasonCodes,
@@ -3009,6 +3060,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
           reference_mode: referenceMode,
           ...paintedGeometry,
+          text_geometry: textGeometry,
           ...(stamped.logoStamp ? { logo_stamp: stamped.logoStamp } : {}),
           // ENG-889 — the word check (every verdict, and the repaint it asked for) and the picture check.
           ...(wordCheckRecord ? { word_check: wordCheckRecord } : {}),

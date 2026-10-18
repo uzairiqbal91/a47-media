@@ -67,8 +67,11 @@ import {
   CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
   keptSlidePhotoUrls,
   materializeResolvedContentReferences,
+  remeasureShippedSlide,
   renderAiReferenceCarouselForRun,
+  type PaintedTextGeometry,
 } from '@/lib/content/render-ai-reference-carousel'
+import { paintedTextSafeArea } from '@/lib/content/carousel-painted-text'
 import { CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiPerSlideBudgetMs } from '@/lib/content/carousel-ai-models'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
@@ -1404,5 +1407,32 @@ describe('ENG-983 — a repaint knows the photos its kept slides show', () => {
       // A real photo placed off the desk on kept slide 4 (no desk record), and the repainted slide 2's.
       photoUrls: [{ position: 4, imageUrl: 'https://cdn.example/inset.jpg' }, { position: 2, imageUrl: 'https://cdn.example/repainted.jpg' }],
     })).toEqual(['https://cdn.example/cover.jpg', 'https://cdn.example/older.jpg', 'https://cdn.example/inset.jpg'])
+  })
+})
+
+describe('ENG-1379 — the slide that ships is read again when its paint read no words', () => {
+  const contract = paintedTextSafeArea({ protectedRegions: [] })
+  const painted: PaintedTextGeometry = {
+    status: 'no_text_detected', words: 0, brand_words: 1, gaps_px: null, offenders: [],
+    crop_offset_px: 45, crop_range_px: 90, crop_slack_px: 0, provider_px: { width: 1080, height: 1440 }, measured_ms: 698,
+  }
+  const words = (list: Array<[string, number, number, number, number]>) => ({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1350 }, lines: [{ text: '', words: list.map(([text, x0, y0, x1, y1]) => ({ text, confidence: 92, bbox: { x0, y0, x1, y1 } })) }] }] }] } })
+  const slide = async () => sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#202020' } }).png().toBuffer()
+
+  it('measures the composite, keeping the paint\'s crop', async () => {
+    // The photo's texture read as words ("il", "Za)", "150" on the delivered slide) is not the copy.
+    const ocr = { recognize: vi.fn().mockResolvedValue(words([['il', 2, 2, 30, 30], ['“More', 100, 1080, 300, 1160], ['landmarks', 320, 1080, 700, 1160], ['150', 1040, 1300, 1078, 1348]])) }
+    const geometry = await remeasureShippedSlide({ png: await slide(), ocr: ocr as never, contract, brandTokens: new Set(['a47']), copy: 'More than landmarks', geometry: painted })
+    expect(geometry).toMatchObject({ status: 'inside_safe_area', words: 2, crop_offset_px: 45, crop_range_px: 90, provider_px: { width: 1080, height: 1440 }, read_from: 'shipped_slide' })
+    expect(geometry!.measured_ms).toBeGreaterThanOrEqual(698)
+  })
+
+  it('leaves the paint\'s geometry standing when the composite reads none of the copy, OCR fails, or there is no OCR', async () => {
+    const png = await slide()
+    const copy = 'More than landmarks'
+    expect(await remeasureShippedSlide({ png, ocr: { recognize: vi.fn().mockResolvedValue(words([['il', 2, 2, 30, 30]])) } as never, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
+    expect(await remeasureShippedSlide({ png, ocr: { recognize: vi.fn().mockResolvedValue({ data: { blocks: null } }) } as never, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
+    expect(await remeasureShippedSlide({ png, ocr: { recognize: vi.fn().mockRejectedValue(new Error('ocr down')) } as never, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
+    expect(await remeasureShippedSlide({ png, ocr: null, contract, brandTokens: new Set(), copy, geometry: painted })).toBeNull()
   })
 })
