@@ -53,7 +53,8 @@ export function ShowcaseStaffPromoteSection({
         formData.set('generateAudio', gen.generateAudio ? 'true' : 'false')
         if (gen.referenceImageUrl) formData.set('referenceImageUrl', gen.referenceImageUrl)
 
-        await promoteToShowcaseAction(formData)
+        const result = await promoteToShowcaseAction(formData)
+        if (!result.ok) throw new Error(result.error)
         setStatusMessage({ text: `Published "${customTitle.trim() || 'Showcase Item'}" to showcase successfully!` })
         router.refresh()
       } catch (err) {
@@ -130,7 +131,8 @@ export function ShowcaseStaffPromoteSection({
           formData.set('referenceImageUrl', manualRefUrl.trim())
         }
 
-        await promoteToShowcaseAction(formData)
+        const result = await promoteToShowcaseAction(formData)
+        if (!result.ok) throw new Error(result.error)
         setStatusMessage({ text: 'Manual video burned with A47 logo and published to showcase!' })
         // Clear manual inputs
         setManualTitle('')

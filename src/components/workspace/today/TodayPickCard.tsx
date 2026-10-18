@@ -28,11 +28,12 @@ import {
 import { TodaySources } from './TodaySources'
 import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, readSlideshowPiece, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
-import type { TodayReel } from '@/lib/editorial/today-view'
+import type { TodayReel, TodayReelCarousel } from '@/lib/editorial/today-view'
+import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
 
 /** A video can be watched, changed and approved only while its story is still to come. */
 const VIDEO_EDITABLE_STATUSES = new Set(['pending', 'queued', 'held'])
-import { alsoTrendingLine, headStartLine, postedByLine, storyFromTag } from './today-copy'
+import { alsoTrendingLine, headStartLine, postedByLine, reelCarouselLine, storyFromTag } from './today-copy'
 
 /**
  * ENG-533 (ENG-529 U3) — one pick on the morning card.
@@ -197,7 +198,8 @@ export function TodayPickCard({
   /** ENG-1197 — accept the offer. Absent on a past day's card. */
   onAcceptSlideshow?: () => Promise<{ ok: boolean; error?: string; note?: string }>
   /** ENG-1198 — a fit video of this same story, kept to open this carousel as slide 1. */
-  videoCarouselOffer?: { account: string; postUrl: string } | null
+  /** ENG-1373 — `slides` set: a reel's offer, a video carousel of its own clip instead of the reel. */
+  videoCarouselOffer?: { account: string; postUrl: string; slides?: number } | null
   onAcceptVideoCarousel?: () => Promise<{ ok: boolean; error?: string; note?: string }>
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
@@ -458,8 +460,18 @@ export function TodayPickCard({
       {slideshowOffered && (
         <SlideshowOffer accepted={readAcceptedSlideshow(item.material)} onAccept={onAcceptSlideshow} />
       )}
+      {/* ENG-1373 — the reel's own clip as a video carousel of its moments, posted in this slot instead of the reel. */}
+      {videoCarouselOffer && typeof videoCarouselOffer.slides === 'number' && (
+        <ReelCarouselOffer
+          offer={{ ...videoCarouselOffer, slides: videoCarouselOffer.slides }}
+          material={item.material}
+          progress={reel?.videoCarousel ?? null}
+          pieceHref={reel?.videoCarousel?.pieceId ? workspaceLibraryPieceHref(workspaceId, reel.videoCarousel.pieceId) : null}
+          onAccept={onAcceptVideoCarousel}
+        />
+      )}
       {/* ENG-1198 — a video of this same story, to open the carousel as its first slide. */}
-      {videoCarouselOffer && (
+      {videoCarouselOffer && typeof videoCarouselOffer.slides !== 'number' && (
         <MorningOffer
           accepted={readAcceptedVideoCarousel(item.material)}
           offer={(
@@ -730,6 +742,49 @@ function SlideshowOffer({ accepted, onAccept }: { accepted: AcceptedSlideshow | 
         </>
       )}
     </div>
+  )
+}
+
+/** ENG-1373 — what the reel story's card offers, and says once the person chose it. */
+function ReelCarouselOffer({ offer, material, progress, pieceHref, onAccept }: {
+  offer: { account: string; postUrl: string; slides: number }
+  material: unknown
+  progress: TodayReelCarousel | null
+  pieceHref: string | null
+  onAccept?: () => Promise<{ ok: boolean; error?: string; note?: string }>
+}) {
+  const chosen = readAcceptedVideoCarousel(material)
+  const price = `$${((offer.slides * STYLED_VIDEO_PAGE_CENTS) / 100).toFixed(2)}`
+  if (chosen?.started_at) {
+    const line = reelCarouselLine(progress)
+    return (
+      <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+        {line.text}
+        {line.link && pieceHref && (
+          <>
+            {' '}
+            <a href={pieceHref} className="font-semibold text-foreground underline underline-offset-2">{line.link}</a>
+          </>
+        )}
+      </p>
+    )
+  }
+  return (
+    <MorningOffer
+      // Chosen but never started (a charge that was refused, a slip): offered again, to try once more.
+      accepted={null}
+      offer={(
+        <>
+          Or make it a video carousel instead: {offer.slides} slides, each a different moment of this clip by{' '}
+          <a href={offer.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">{offer.account}</a>.
+          {' '}It costs {price}. You check its plan first, and it posts in this video&apos;s slot instead of the reel (never both).
+        </>
+      )}
+      button="Make it a video carousel"
+      acceptedLine=""
+      startedLine=""
+      onAccept={onAccept}
+    />
   )
 }
 

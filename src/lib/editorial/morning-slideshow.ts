@@ -21,6 +21,7 @@ import { MORNING_SLIDESHOW_MIN_PHOTOS, slidesFromCarousel, tooFewPhotosReason } 
 import { CAN_TAKE_VIDEO } from '@/lib/clip-reel/video-carousel-source'
 import { carouselQaHasHardBlocker, carouselRequiresQaEvidence, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow, type AcceptedVideoCarousel } from './morning-slideshow-state'
+import { releaseReelSlotForVideoCarousel, startReelVideoCarousel } from './morning-reel-carousel'
 import { recentApprovedMorningSlideshows, scheduleApprovedMorningSlideshow, type ScheduleSlideshowOutcome } from './morning-slideshow-slot'
 import { addDaysToPlanDate } from './time'
 
@@ -201,12 +202,14 @@ export async function startAcceptedSlideshow(service: SupabaseClient, contentOut
 
 /**
  * Every accepted morning extra of an approved piece: an approved carousel's slideshow (ENG-1197) and
- * video carousel (ENG-1198), and an approved morning slideshow's slot (ENG-1224). Never throws.
+ * video carousel (ENG-1198), an approved morning slideshow's slot (ENG-1224), and an approved video
+ * carousel of a reel's own clip taking that reel's slot (ENG-1373). Never throws.
  */
 export async function startAcceptedMorningExtras(service: SupabaseClient, contentOutputId: string): Promise<void> {
   await startAcceptedSlideshow(service, contentOutputId)
   await startAcceptedVideoCarousel(service, contentOutputId)
   await postApprovedMorningSlideshow(service, contentOutputId)
+  await releaseReelSlotForVideoCarousel(service, contentOutputId)
 }
 
 /** What the carousel story's card says once its slideshow was approved. PURE. */
@@ -271,25 +274,39 @@ export function startAcceptedSlideshowAfterResponse(service: SupabaseClient, con
   }
 }
 
-/** ENG-1198 — a person accepts the morning's video carousel offer on a carousel story. Started at once when that carousel is already made. */
+/**
+ * ENG-1198 — a person accepts the morning's video carousel offer on a carousel story. Started at once when that carousel is already made.
+ * ENG-1373 — on a reel story, the offer is a video carousel of the reel's own clip, made instead of
+ * the reel (`startReelVideoCarousel`).
+ */
 export async function acceptVideoCarouselOffer(service: SupabaseClient, params: { workspaceId: string; itemId: string; actorUserId: string }): Promise<AcceptOutcome> {
   const { data: itemRow, error } = await service
     .from('daily_plan_items')
-    .select('id, plan_id, format, content_output_id, daily_plans!inner (client_workspace_id, routine_id, plan_date)')
+    .select('id, plan_id, headline, format, material, execution_status, content_output_id, daily_plans!inner (client_workspace_id, routine_id, plan_date)')
     .eq('id', params.itemId)
     .eq('daily_plans.client_workspace_id', params.workspaceId)
     .maybeSingle()
   if (error) return { ok: false, status: 503, error: 'The story could not be read. Try again.' }
-  const item = itemRow as { id: string; plan_id: string; format: string | null; content_output_id: string | null; daily_plans: { routine_id: string; plan_date: string } | Array<{ routine_id: string; plan_date: string }> } | null
+  const item = itemRow as { id: string; plan_id: string; headline?: string | null; format: string | null; material?: unknown; execution_status?: string | null; content_output_id: string | null; daily_plans: { routine_id: string; plan_date: string } | Array<{ routine_id: string; plan_date: string }> } | null
   if (!item) return { ok: false, status: 404, error: 'That story is not on this card.' }
-  if (item.format !== 'carousel') return { ok: false, status: 409, error: 'Only a carousel story can open with a video.' }
+  if (item.format !== 'carousel' && item.format !== 'clip_reel') return { ok: false, status: 409, error: 'Only a carousel story can open with a video.' }
   const plan = Array.isArray(item.daily_plans) ? item.daily_plans[0] : item.daily_plans
   const { data: latest } = await service.from('daily_plans').select('plan_date').eq('routine_id', plan?.routine_id ?? '').order('plan_date', { ascending: false }).limit(1).maybeSingle()
   if (!plan || (latest as { plan_date?: string } | null)?.plan_date !== plan.plan_date) return { ok: false, status: 409, error: 'Only today\'s card can take up a video carousel offer.' }
   const { data: hunt } = await service.from('editorial_video_hunts').select('outcome').eq('plan_id', item.plan_id).maybeSingle()
-  const offer = ((hunt as { outcome?: { video_carousel_offers?: Array<{ item_id: string; candidate_id: string }> } } | null)?.outcome?.video_carousel_offers ?? [])
+  const offer = ((hunt as { outcome?: { video_carousel_offers?: Array<{ item_id: string; candidate_id: string; account?: string; post_url?: string; slides?: number }> } } | null)?.outcome?.video_carousel_offers ?? [])
     .find((o) => o.item_id === item.id)
   if (!offer) return { ok: false, status: 409, error: 'No video carousel is offered for this story today.' }
+  // ENG-1373 — a reel story's offer (the hunt wrote it with its slides) is made from the reel's own clip.
+  if (item.format === 'clip_reel') {
+    if (typeof offer.slides !== 'number' || !offer.post_url) return { ok: false, status: 409, error: 'No video carousel is offered for this story today.' }
+    return startReelVideoCarousel(service, {
+      workspaceId: params.workspaceId,
+      item: { id: item.id, headline: item.headline ?? null, execution_status: item.execution_status ?? null, material: item.material ?? null },
+      actorUserId: params.actorUserId,
+      offer: { candidate_id: offer.candidate_id, post_url: offer.post_url, account: offer.account ?? '', slides: offer.slides },
+    })
+  }
 
   const now = new Date().toISOString()
   const written = await updateMaterialKey<AcceptedVideoCarousel>(service, item.id, 'video_carousel', (material) => (readAcceptedVideoCarousel(material)

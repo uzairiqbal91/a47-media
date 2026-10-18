@@ -1780,6 +1780,8 @@ function ProductSizeFields({
   )
 }
 
+const UPLOAD_PRODUCT_PHOTO_INSTEAD = 'Upload a product photo instead.'
+
 function UgcFillPanel({
   nodes,
   onPatch,
@@ -1838,6 +1840,14 @@ function UgcFillPanel({
     if (legacyVideo) onPatch(legacyVideo.id, { previewUrl: UGC_SAMPLE_PERSON_URL, status: 'done' })
   }
 
+  // ENG-1376 — a link that cannot be read is a new product too: the last product's photo must not stay
+  // and be made into this ad. Same rule as a read page with no photo (ENG-1194).
+  function failRead(message: string) {
+    if (productNode?.data.previewUrl) onPatch(productNode.id, { previewUrl: null, status: 'idle' })
+    // The reader's own "blocked" reason already ends with the same advice; never say it twice.
+    setPageError(message.includes(UPLOAD_PRODUCT_PHOTO_INSTEAD) ? message : `${message} ${UPLOAD_PRODUCT_PHOTO_INSTEAD}`)
+  }
+
   async function readPage() {
     setReading(true)
     setPageError(null)
@@ -1855,7 +1865,7 @@ function UgcFillPanel({
         productSize?: ProductSize | null
       } | null
       if (!response.ok || !body?.brief) {
-        setPageError(body?.error || 'That page could not be read.')
+        failRead(body?.error || 'That page could not be read.')
         return
       }
       const productSize = body.productSize ?? null
@@ -1881,7 +1891,7 @@ function UgcFillPanel({
       }
       if (prompt && body.brief.prompt) onPatch(prompt.id, { text: body.brief.prompt })
     } catch {
-      setPageError('That page could not be read.')
+      failRead('That page could not be read.')
     } finally {
       setReading(false)
     }

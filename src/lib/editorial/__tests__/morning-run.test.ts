@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EditorialRoutineRow } from '@/types/database'
 
 import type { MorningPack } from '../morning-pack'
-import { runMorningPlan } from '../morning-run'
-import { MORNING_MODEL, MORNING_SYSTEM_PROMPT } from '../morning-prompt'
+import { morningWillRetry, runMorningPlan } from '../morning-run'
+import { MORNING_MODEL, MORNING_SYSTEM_PROMPT, MORNING_USER_PROMPT_MAX_CHARS } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 // ENG-1032 — the reels table write is the one store call replaced here (the fake has no upsert).
@@ -40,6 +40,8 @@ const WS = 'ws-1'
 const OWNER = '11111111-1111-4111-8111-111111111111'
 /** 08:35 Monday in Dubai — inside the morning window, well before the 11:00 deadline. */
 const NOW = new Date('2026-09-07T04:35:00.000Z')
+/** 08:59:30 in Dubai — the window's last minute, so a failure now has no retry coming (ENG-1374). */
+const LAST_MINUTE = new Date('2026-09-07T04:59:30.000Z')
 const PLAN_DATE = '2026-09-07'
 
 function routine(over: Partial<EditorialRoutineRow> = {}): EditorialRoutineRow {
@@ -224,6 +226,40 @@ describe('runMorningPlan — the happy path', () => {
     expect(run.finished_at).not.toBeNull()
     expect(run.cost).toMatchObject({ credits: 1 })
     expect(run.summary).toMatchObject({ outcome: 'proposed', picks: 1, backups: 1 })
+    // ENG-1375 — a prompt under the size budget is sent whole, and nothing is recorded as cut.
+    expect(run.summary).not.toHaveProperty('prompt_trim')
+  })
+
+  it('ENG-1375 — an over-budget prompt is trimmed before the call, and the run summary says by how much', async () => {
+    const base = pack()
+    const filler = Array.from({ length: 90 }, (_, index) => ({
+      ...base.candidates[1],
+      id: `c${index + 3}`,
+      url: `https://gulfnews.com/filler-${index}`,
+      summary: 'A long summary of a story nobody will pick today. '.repeat(6),
+    }))
+    let sent = ''
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({
+        pack: pack({ candidates: [...base.candidates, ...filler] }),
+        model: async (_system, user) => {
+          sent = user
+          return GOOD_RESPONSE
+        },
+      }),
+    })
+
+    const trim = (db.rows('editorial_routine_runs')[0].summary as Record<string, unknown>).prompt_trim as Record<string, number>
+    expect(trim).toMatchObject({ budget_chars: MORNING_USER_PROMPT_MAX_CHARS, candidates_dropped: expect.any(Number) })
+    expect(trim.candidates_dropped).toBeGreaterThan(0)
+    expect(trim.candidates_shown + trim.candidates_dropped).toBe(92)
+    expect(trim.final_chars).toBe(sent.length)
+    expect(sent.length).toBeLessThanOrEqual(MORNING_USER_PROMPT_MAX_CHARS)
+    // The best-ranked stay: the two at the front are the pick and the backup.
+    expect(sent).toContain('[c1]')
+    expect(sent).toContain('[c2]')
   })
 
   it('ENG-1144 — charges the workspace 198 cents for the morning, once, keyed on the day\'s plan', async () => {
@@ -670,7 +706,8 @@ describe('runMorningPlan — the model misbehaves', () => {
 
     const result = await runMorningPlan(fakeClient(db), {
       routine: routine(),
-      now: NOW,
+      // The window's last minute: no retry is coming, so the client is told (ENG-1374).
+      now: LAST_MINUTE,
       deps: deps({ model }),
     })
 
@@ -724,7 +761,7 @@ describe('runMorningPlan — the model misbehaves', () => {
   it('an unexpected throw leaves the plan FAILED, never in planning', async () => {
     const result = await runMorningPlan(fakeClient(db), {
       routine: routine(),
-      now: NOW,
+      now: LAST_MINUTE,
       deps: {
         assemblePack: async () => {
           throw new Error('the feed reader exploded')
@@ -768,6 +805,94 @@ describe('runMorningPlan — the model misbehaves', () => {
     // call it makes rather than being deduplicated against the crashed one.
     expect(seen).toEqual([2])
     expect(db.rows('daily_plans')).toHaveLength(1)
+  })
+})
+
+/**
+ * ENG-1374 — berita ks, 18 Oct: two attempts timed out at the model and each told the client
+ * "today's plan could not be prepared"; the third, minutes later, planned the day. The client hears
+ * it only once no retry is coming, and every failed run says why.
+ */
+describe('runMorningPlan — a failed attempt that will be retried (ENG-1374)', () => {
+  const timedOut = () => vi.fn(async (): Promise<string> => {
+    throw new Error('Failed API after 1 attempts. OpenRouter API timed out')
+  })
+  const systemNotices = () => db.rows('notifications').filter((row) => row.type === 'system')
+
+  it('a model timeout inside the window sends no notice and records the reason on the run', async () => {
+    const result = await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model: timedOut() }) })
+
+    expect(result.outcome).toBe('failed')
+    expect(result.summary).toMatchObject({ will_retry: true })
+    expect(systemNotices()).toHaveLength(0)
+    const run = db.rows('editorial_routine_runs')[0]
+    expect(run.status).toBe('failed')
+    expect(run.summary).toMatchObject({
+      outcome: 'failed',
+      reason: expect.stringMatching(/OpenRouter API timed out/),
+      attempt: 1,
+      will_retry: true,
+    })
+  })
+
+  it('an unexpected throw inside the window sends no notice and records the reason on the run', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { assemblePack: async () => { throw new Error('the feed reader exploded') } },
+    })
+
+    expect(systemNotices()).toHaveLength(0)
+    expect(db.rows('editorial_routine_runs')[0].summary).toMatchObject({
+      plan_date: PLAN_DATE,
+      attempt: 1,
+      outcome: 'failed',
+      reason: 'the feed reader exploded',
+      will_retry: true,
+    })
+  })
+
+  it('the LAST attempt tells the client, once', async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model: timedOut() }) })
+    }
+
+    expect(db.rows('daily_plans')[0].attempt).toBe(3)
+    expect(systemNotices()).toHaveLength(1)
+    expect(systemNotices()[0].title).toBe('Today\'s plan could not be prepared')
+    const runs = db.rows('editorial_routine_runs')
+    expect(runs.map((run) => (run.summary as Record<string, unknown>).will_retry)).toEqual([true, true, false])
+    // A fourth sweep is refused at the claim: no fourth run, no second notice.
+    const fourth = await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model: timedOut() }) })
+    expect(fourth.outcome).toBe('already_planned')
+    expect(systemNotices()).toHaveLength(1)
+  })
+
+  it('a success after a failure sends no failure notice and charges the day once', async () => {
+    usageMocks.charge.mockClear()
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model: timedOut() }) })
+    const second = await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
+    // A later sweep on the planned day charges nothing more.
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
+
+    expect(second.outcome).toBe('proposed')
+    expect(systemNotices()).toHaveLength(0)
+    expect(db.rows('notifications').map((row) => row.type)).toEqual(['morning_card_ready'])
+    expect(usageMocks.charge).toHaveBeenCalledTimes(1)
+    expect(usageMocks.charge).toHaveBeenCalledWith(expect.objectContaining({
+      cents: 198,
+      dedupeKey: `morning:${db.rows('daily_plans')[0].id}`,
+    }))
+  })
+
+  it('morningWillRetry — no retry past the attempts, the window, or the deadline', () => {
+    const day = { date: PLAN_DATE, attempt: 1 }
+    expect(morningWillRetry(routine(), day, NOW)).toBe(true)
+    expect(morningWillRetry(routine(), { ...day, attempt: 3 }, NOW)).toBe(false)
+    // The next sweep would fall outside the 30-minute window.
+    expect(morningWillRetry(routine(), day, LAST_MINUTE)).toBe(false)
+    // A deadline inside the window: the day is decided before any retry.
+    expect(morningWillRetry(routine({ deadline_time: '08:35:30' }), day, NOW)).toBe(false)
   })
 })
 

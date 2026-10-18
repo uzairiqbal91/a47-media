@@ -1,8 +1,9 @@
 // @vitest-environment node
 /** ENG-1234 — the approved video carousel that replaces a morning carousel at its slot. */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { approvedVideoCarouselFor, isCarouselStory, materialWithPostedPiece, postedPieceOf } from '../video-carousel-swap'
+import { FakeSupabase, fakeClient } from './fake-supabase'
+import { approvedReelCarouselFor, approvedVideoCarouselFor, isCarouselStory, isReelStory, materialWithPostedPiece, postedPieceOf, reelCarouselAtSlot, reelCarouselRequestOf } from '../video-carousel-swap'
 
 describe('the pure parts', () => {
   it('postedPieceOf: the recorded video carousel, else the item\'s own piece', () => {
@@ -46,5 +47,50 @@ describe('approvedVideoCarouselFor', () => {
     expect(await approvedVideoCarouselFor(service({ ...vc, video_status: 'processing' }, { review_status: 'approved', generated_image_urls: ['a', 'b'] }), 'ws-1', 'car-1')).toBeNull()
     expect(await approvedVideoCarouselFor(service(vc, { review_status: 'approved', generated_image_urls: ['a', 'c'] }), 'ws-1', 'car-1')).toBeNull()
     expect(await approvedVideoCarouselFor(service(vc, { review_status: 'rejected', generated_image_urls: ['a', 'b'] }), 'ws-1', 'car-1')).toBeNull()
+  })
+})
+
+/** ENG-1373 — the video carousel of a reel story's own clip, approved by a person, takes the reel's slot. */
+describe('reelCarouselAtSlot', () => {
+  const chosen = { video_carousel: { accepted_by: 'p', accepted_at: 'x', candidate_id: 'c', styled_reel_id: 'req-1' } }
+  const reelItem = (material: unknown = chosen) => ({ content_output_id: 'reel-out', format: 'clip_reel', format_delivered: 'clip_reel', material })
+  const piece = (overrides: Record<string, unknown> = {}) => ({
+    id: 'vc-1', client_workspace_id: 'ws-1', review_status: 'approved', reviewed_by: 'person', video_status: 'completed', created_at: '2026-10-18T05:00:00.000Z',
+    content: { kind: 'styled_video', format: 'carousel', plan_status: 'made', styled_reel_id: 'req-1' },
+    ...overrides,
+  })
+  const db = (outputs: Array<Record<string, unknown>>) => fakeClient(new FakeSupabase({ content_outputs: outputs }))
+
+  it('the pure parts: a reel story, and the request it chose', () => {
+    expect(isReelStory({ format: 'clip_reel', format_delivered: null })).toBe(true)
+    expect(isReelStory({ format: 'clip_reel', format_delivered: 'carousel' })).toBe(false)
+    expect(reelCarouselRequestOf(chosen)).toBe('req-1')
+    expect(reelCarouselRequestOf({ video_carousel: { candidate_id: 'c' } })).toBeNull()
+    expect(reelCarouselRequestOf(null)).toBeNull()
+  })
+
+  it('a person-approved, finished video carousel of its clip replaces the reel', async () => {
+    expect(await reelCarouselAtSlot(db([piece(), { id: 'reel-out', review_status: 'approved' }]), 'ws-1', reelItem())).toEqual({ replacement: 'vc-1', ownApproved: true })
+    // The reel itself never approved: it may not stand in for the video carousel.
+    expect(await reelCarouselAtSlot(db([piece(), { id: 'reel-out', review_status: 'pending_review' }]), 'ws-1', reelItem())).toEqual({ replacement: 'vc-1', ownApproved: false })
+    expect(await approvedReelCarouselFor(db([piece()]), 'ws-1', reelItem())).toBe('vc-1')
+  })
+
+  it('none chosen, or a carousel story: untouched, with nothing read', async () => {
+    const from = vi.fn()
+    expect(await reelCarouselAtSlot({ from } as never, 'ws-1', reelItem({}))).toEqual({ replacement: null, ownApproved: true })
+    expect(await reelCarouselAtSlot({ from } as never, 'ws-1', { ...reelItem(), format: 'carousel', format_delivered: 'carousel' })).toEqual({ replacement: null, ownApproved: true })
+    expect(from).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['approved by the plan, not a person', { reviewed_by: null }],
+    ['still being made', { video_status: 'processing' }],
+    ['waiting for review', { review_status: 'pending_review' }],
+    ['in another workspace', { client_workspace_id: 'ws-2' }],
+    ['made from another request', { content: { kind: 'styled_video', format: 'carousel', plan_status: 'made', styled_reel_id: 'req-2' } }],
+  ])('no replacement when the video carousel is %s; the reel posts only if a person approved it', async (_why, overrides) => {
+    expect(await reelCarouselAtSlot(db([piece(overrides), { id: 'reel-out', review_status: 'pending_review' }]), 'ws-1', reelItem())).toEqual({ replacement: null, ownApproved: false })
+    expect(await reelCarouselAtSlot(db([piece(overrides), { id: 'reel-out', review_status: 'approved' }]), 'ws-1', reelItem())).toEqual({ replacement: null, ownApproved: true })
   })
 })

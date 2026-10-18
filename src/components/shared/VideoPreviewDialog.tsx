@@ -609,7 +609,8 @@ export function VideoPreviewDialog({
               : null;
         if (ratio) formData.set("aspectRatio", ratio);
 
-        await promoteToShowcaseAction(formData);
+        const result = await promoteToShowcaseAction(formData);
+        if (!result.ok) throw new Error(result.error);
       }
       setShowcaseState("success");
       setShowcaseMessage("Added to showcase! Logo branded and published.");

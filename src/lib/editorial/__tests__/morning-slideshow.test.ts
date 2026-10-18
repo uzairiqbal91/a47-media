@@ -9,9 +9,12 @@ const m = vi.hoisted(() => ({
   dispatch: vi.fn(async (..._a: unknown[]) => ({ started: ['car-1'], failed: [] as string[] })),
   dispatchPair: vi.fn(async (..._a: unknown[]) => ({ started: ['car-1'], failed: [] as string[] })),
   spend: vi.fn(async () => ({ totalUsd: 0.4 })),
+  startReel: vi.fn(async (..._a: unknown[]) => ({ ok: true, started: true, note: 'Making the plan.' })),
+  releaseReel: vi.fn(async (..._a: unknown[]) => false),
 }))
 vi.mock('@/lib/clip-reel/reel-dispatch', () => ({ dispatchSlideshow: m.dispatch, dispatchVideoCarouselFromCandidate: m.dispatchPair }))
 vi.mock('@/lib/clip-reel/video-budget', () => ({ videoSpendForDay: m.spend, overVideoBudget: (s: { totalUsd: number }) => s.totalUsd >= 2 }))
+vi.mock('../morning-reel-carousel', () => ({ startReelVideoCarousel: m.startReel, releaseReelSlotForVideoCarousel: m.releaseReel }))
 
 import { noteMorningExtraFailed, acceptSlideshowOffer, acceptVideoCarouselOffer, readAcceptedSlideshow, readAcceptedVideoCarousel, slideshowOffersForPlan, slidesFinal, startAcceptedSlideshow, startAcceptedVideoCarousel } from '../morning-slideshow'
 
@@ -164,6 +167,30 @@ describe('ENG-1198 — the morning video carousel', () => {
     expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(true)
     expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(false)
     expect(m.dispatchPair).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ENG-1373 — a reel story\'s offer: a video carousel of the reel\'s own clip', () => {
+  it('goes to the one-video maker with the offered clip and slides; never the pair path', async () => {
+    s.item = { ...s.item!, format: 'clip_reel', headline: 'Rain in Dubai', execution_status: 'held', content_output_id: 'reel-out-1' }
+    s.hunt = { outcome: { video_carousel_offers: [{ item_id: 'item-1', candidate_id: 'cand-1', account: '@lovindubai', post_url: 'https://www.instagram.com/reel/abc/', slides: 7 }] } }
+    expect(await acceptVideoCarouselOffer(service(), { workspaceId: 'ws-1', itemId: 'item-1', actorUserId: 'u-1' })).toMatchObject({ ok: true, started: true })
+    expect(m.startReel).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      workspaceId: 'ws-1',
+      actorUserId: 'u-1',
+      item: expect.objectContaining({ id: 'item-1', execution_status: 'held' }),
+      offer: { candidate_id: 'cand-1', post_url: 'https://www.instagram.com/reel/abc/', account: '@lovindubai', slides: 7 },
+    }))
+    expect(m.dispatchPair).not.toHaveBeenCalled()
+  })
+
+  it('a reel story with no reel offer (none, or a pair-style offer without slides) is refused', async () => {
+    s.item = { ...s.item!, format: 'clip_reel' }
+    s.hunt = { outcome: { video_carousel_offers: [{ item_id: 'item-1', candidate_id: 'cand-1', account: '@a', post_url: 'u' }] } }
+    expect(await acceptVideoCarouselOffer(service(), { workspaceId: 'ws-1', itemId: 'item-1', actorUserId: 'u-1' })).toMatchObject({ ok: false, status: 409 })
+    s.hunt = { outcome: { video_carousel_offers: [] } }
+    expect(await acceptVideoCarouselOffer(service(), { workspaceId: 'ws-1', itemId: 'item-1', actorUserId: 'u-1' })).toMatchObject({ ok: false, status: 409 })
+    expect(m.startReel).not.toHaveBeenCalled()
   })
 })
 

@@ -18,13 +18,19 @@ export function readAcceptedSlideshow(material: unknown): AcceptedSlideshow | nu
   return parsed.success ? parsed.data : null
 }
 
-/** ENG-1198 — what `material.video_carousel` records: the morning's paired clip a person accepted. */
+/**
+ * ENG-1198 — what `material.video_carousel` records: the morning's paired clip a person accepted.
+ * ENG-1373 — on a REEL story, the video carousel of that reel's own clip a person chose instead: the
+ * one-video request it made (`styled_reel_id`) and its slides.
+ */
 const acceptedVideoCarouselSchema = z.object({
   accepted_by: z.string(),
   accepted_at: z.string(),
   candidate_id: z.string(),
   started_at: z.string().nullable().optional(),
   note: z.string().nullable().optional(),
+  styled_reel_id: z.string().optional(),
+  slides: z.number().optional(),
 }).loose()
 
 export type AcceptedVideoCarousel = z.infer<typeof acceptedVideoCarouselSchema>

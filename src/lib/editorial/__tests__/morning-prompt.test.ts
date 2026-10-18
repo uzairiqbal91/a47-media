@@ -10,10 +10,14 @@ import { morningRegionProfile, UAE_REGION_PROFILE } from '../morning-region'
 import { CAROUSEL_ONLY_SPRINT } from '../types'
 import {
   CANDIDATES_BLOCK_MAX_CHARS,
+  MIN_CANDIDATES_SHOWN,
   MORNING_SYSTEM_PROMPT,
+  MORNING_USER_PROMPT_MAX_CHARS,
+  TRIMMED_SUMMARY_CHARS,
   buildMorningUserPrompt,
   morningResponseSchema,
   morningSystemPrompt,
+  renderMorningUserPrompt,
   renderUnderBudget,
 } from '../morning-prompt'
 
@@ -94,15 +98,18 @@ describe('renderUnderBudget', () => {
 })
 
 describe('buildMorningUserPrompt — nothing is silently truncated', () => {
-  it('a FULL pack of candidates reaches the prompt intact', () => {
+  it('a FULL pack of candidates reaches the prompt whole, or says how many it left out', () => {
     const candidates = Array.from({ length: MAX_CANDIDATES }, (_, index) => fatCandidate(index + 1))
     const prompt = buildMorningUserPrompt(pack({ candidates }))
 
-    // Every id survives. With `wrapUserContent`'s 10,000-character default this failed at c24.
-    for (const candidate of candidates) {
-      expect(prompt).toContain(`[${candidate.id}]`)
-    }
-    expect(prompt).not.toContain('candidate(s) are not shown')
+    // Every id shown is whole, and the rest are counted. With `wrapUserContent`'s 10,000-character
+    // default this failed at c24; since ENG-1375 the size budget may drop the lowest-ranked.
+    const shown = candidates.filter((candidate) => prompt.includes(`[${candidate.id}]`)).length
+    const note = prompt.match(/\((\d+) older candidate\(s\) are not shown — the newest (\d+) are above\.\)/)
+    expect(note).not.toBeNull()
+    expect(Number(note![2])).toBe(shown)
+    expect(Number(note![1]) + shown).toBe(MAX_CANDIDATES)
+    expect(candidates.slice(0, shown).every((candidate) => prompt.includes(`[${candidate.id}]`))).toBe(true)
   })
 
   it('the worst-case block still fits the budget it is given', () => {
@@ -122,6 +129,111 @@ describe('buildMorningUserPrompt — nothing is silently truncated', () => {
     const prompt = buildMorningUserPrompt(pack({ candidates }))
 
     expect(prompt).toMatch(/\d+ older candidate\(s\) are not shown/)
+  })
+})
+
+/**
+ * ENG-1375 — the size budget. berita ks's planning call (~23k tokens) timed out at 90 s four times on
+ * 17–18 Oct; Andre's call was to shrink the prompt, keeping the best-ranked stories.
+ */
+describe('renderMorningUserPrompt — the size budget', () => {
+  /** berita ks's real shape (production, 17 Oct): ~85 candidates, ~43 leads, 40 recent picks. */
+  function beritaPack(): MorningPack {
+    const watchList = Array.from({ length: 5 }, (_, index) => ({
+      ...fatCandidate(index + 1),
+      title: `Isu panas dibincang ramai di media sosial hari ini nombor ${index + 1}`,
+      origin: 'watch_list' as const,
+      sources: [
+        { url: `https://www.bharian.com.my/${index}`, title: 't', publisher: 'Berita Harian', publishedAt: null },
+        { url: `https://www.sinarharian.com.my/${index}`, title: 't', publisher: 'Sinar Harian', publishedAt: null },
+      ],
+    }))
+    const feeds = Array.from({ length: 80 }, (_, index) => ({
+      ...fatCandidate(index + 6),
+      title: `Kerajaan umum langkah baharu bantu rakyat negeri nombor ${index + 6}`,
+      publisher: 'Sinar Harian',
+      tier: 'tier2',
+      summary: 'Ringkasan berita yang agak panjang tentang perkara yang berlaku. '.repeat(5).slice(0, 214 + (index % 4) * 25),
+    }))
+    return pack({
+      sourceMode: 'social_first',
+      maxPieces: 5,
+      candidates: [...watchList, ...feeds],
+      leads: Array.from({ length: 43 }, (_, index) => ({
+        platform: 'instagram_watch',
+        rank: index + 1,
+        topic: `Hantaran akaun yang diikuti tentang isu semasa di Malaysia nombor ${index + 1}`,
+        whyTrending: 'Ramai pengikut memberi komen dan berkongsi hantaran ini sepanjang pagi tadi',
+        traction: '12,400 likes, 830 comments',
+      })),
+      recentPicks: Array.from({ length: 40 }, (_, index) => `Tajuk pilihan minggu lalu yang sudah dicadangkan ${index}`),
+      recentOutput: Array.from({ length: 10 }, (_, index) => `Karusel yang sudah diterbitkan minggu ini ${index}`),
+    })
+  }
+
+  it('a prompt under the budget is unchanged, and nothing is recorded as cut', () => {
+    const small = pack({ candidates: Array.from({ length: 10 }, (_, index) => fatCandidate(index + 1)) })
+    const { text, trim } = renderMorningUserPrompt(small)
+
+    expect(text.length).toBeLessThan(MORNING_USER_PROMPT_MAX_CHARS)
+    expect(trim).toBeNull()
+    expect(text).toBe(buildMorningUserPrompt(small))
+    expect(text).toContain('x'.repeat(300))
+    expect(text).not.toContain('are not shown')
+  })
+
+  it('a berita-sized pack ends under the budget, keeping the best-ranked candidates whole', () => {
+    const big = beritaPack()
+    const { text, trim } = renderMorningUserPrompt(big)
+
+    expect(trim).not.toBeNull()
+    expect(trim!.full_chars).toBeGreaterThan(MORNING_USER_PROMPT_MAX_CHARS * 2)
+    expect(text.length).toBeLessThanOrEqual(MORNING_USER_PROMPT_MAX_CHARS)
+    expect(trim!.final_chars).toBe(text.length)
+    expect(trim!.candidates_shown + trim!.candidates_dropped).toBe(big.candidates.length)
+    expect(trim!.candidates_shown).toBeGreaterThanOrEqual(MIN_CANDIDATES_SHOWN)
+    expect(trim!.chatter_dropped).toBeGreaterThan(0)
+
+    // Lowest-ranked go first: the shown ones are exactly the front of the list, watch list included.
+    const shownIds = big.candidates.slice(0, trim!.candidates_shown).map((candidate) => candidate.id)
+    const droppedIds = big.candidates.slice(trim!.candidates_shown).map((candidate) => candidate.id)
+    for (const id of shownIds) expect(text).toContain(`[${id}]`)
+    for (const id of droppedIds) expect(text).not.toContain(`[${id}]`)
+    expect(text).toContain('[c1] [watch list]')
+    expect(text).toMatch(new RegExp(`\\(${trim!.candidates_dropped} older candidate\\(s\\) are not shown`))
+  })
+
+  it('a trimmed candidate keeps its headline, source, date and a short summary', () => {
+    const big = beritaPack()
+    const { text } = renderMorningUserPrompt(big)
+    const first = big.candidates[5]
+
+    // `wrapUserContent` folds each line break and its indent into two spaces.
+    expect(text).toContain(
+      `[${first.id}] ${first.title}  publisher: ${first.publisher} (${first.tier})  published: ${first.publishedAt}`
+      + `  summary: ${first.summary.slice(0, TRIMMED_SUMMARY_CHARS)}\n`,
+    )
+    expect(text).toContain('reported by: Berita Harian and Sinar Harian')
+  })
+
+  it('a retry shows the same candidates as the first attempt', () => {
+    const big = beritaPack()
+    const first = renderMorningUserPrompt(big)
+    const retry = renderMorningUserPrompt(big, { retryErrors: ['picks.0.bucket: Invalid enum value'] })
+
+    expect(retry.trim).toEqual(first.trim)
+    expect(retry.text.startsWith(first.text.replace(/Produce the plan now\. JSON only\.$/, ''))).toBe(true)
+  })
+
+  it('never shows fewer than the floor, even when other blocks fill the budget', () => {
+    const crowded = pack({
+      candidates: Array.from({ length: 60 }, (_, index) => fatCandidate(index + 1)),
+      recentPicks: Array.from({ length: 400 }, (_, index) => `A very long previously proposed headline ${index}`),
+      recentOutput: Array.from({ length: 400 }, (_, index) => `A very long previously published headline ${index}`),
+    })
+    const { trim } = renderMorningUserPrompt(crowded)
+
+    expect(trim!.candidates_shown).toBe(MIN_CANDIDATES_SHOWN)
   })
 })
 

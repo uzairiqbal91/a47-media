@@ -332,7 +332,7 @@ describe('ENG-1234 — the approved video carousel replaces its carousel at the 
     expect(item.material?.posted_piece).toBeUndefined()
   })
 
-  it('a reel story is never replaced', async () => {
+  it('a reel story is never replaced by a carousel\'s video carousel', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made({ format: 'clip_reel', format_delivered: 'clip_reel' })] })
     const videoCarouselFor = vi.fn(async () => 'vc-1')
     const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
@@ -367,6 +367,78 @@ describe('ENG-1234 — the approved video carousel replaces its carousel at the 
     const material = (db.row('daily_plan_items', 'item-1') as { material: Record<string, unknown> }).material
     expect(material.posted_piece).toBeUndefined()
     expect(material.slideshow).toEqual({ accepted_by: 'u' })
+  })
+})
+
+/**
+ * ENG-1373 (Andre, 18 Oct) — a reel story whose clip a person chose to make a video carousel of: the
+ * approved video carousel takes the reel's slot (one post, never both); with none chosen the reel
+ * posts as before.
+ */
+describe('ENG-1373 — the approved video carousel of a reel\'s clip replaces the reel at its slot', () => {
+  const reelStory = (overrides: Record<string, unknown> = {}) => made({ format: 'clip_reel', format_delivered: 'clip_reel', ...overrides })
+
+  it('posts the video carousel instead of the reel, to the timeline, and records it as the piece posted', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const reelCarouselFor = vi.fn(async () => ({ replacement: 'vc-r', ownApproved: true }))
+    const summary = await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor })
+    expect(summary).toMatchObject({ dispatched: 1 })
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'vc-r', placement: 'timeline' })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing', content_output_id: 'out-1', material: expect.objectContaining({ posted_piece: 'vc-r' }) })
+    expect(eventsOfType(db, 'publish_dispatched')[0].payload).toMatchObject({ posted_piece: 'vc-r', placement: 'timeline' })
+  })
+
+  it('no video carousel chosen: the reel posts to reels exactly as before (and nothing is read for it)', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    await runPublishDispatch(await buildContext(db), { publish })
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(publish.mock.calls[0][1]).toMatchObject({ contentOutputId: 'out-1', placement: 'reels' })
+  })
+
+  it('chosen but not approved by the slot, and the reel never approved: held for a person, nothing sent', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const summary = await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor: vi.fn(async () => ({ replacement: null, ownApproved: false })) })
+    expect(publish).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ held: 1 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched })
+  })
+
+  it('the reel rejected and its video carousel approved: the video carousel still posts (they are alternatives)', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()], contentOutputs: [{ id: 'out-1', review_status: 'rejected' }] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const summary = await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor: vi.fn(async () => ({ replacement: 'vc-r', ownApproved: true })) })
+    expect(summary).toMatchObject({ dispatched: 1, dropped: 0 })
+    expect(publish.mock.calls.map((call) => call[1].contentOutputId)).toEqual(['vc-r'])
+  })
+
+  it('the reel rejected and no video carousel approved: dropped as rejected, as before', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()], contentOutputs: [{ id: 'out-1', review_status: 'rejected' }] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => ok)
+    const summary = await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor: vi.fn(async () => ({ replacement: null, ownApproved: false })) })
+    expect(publish).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ dropped: 1 })
+  })
+
+  it('the video carousel refused before anything was sent, and the reel never approved: its refusal stands, the reel is not sent', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()] })
+    const publish = vi.fn(async (_service: SupabaseClient, input: PublishHeadlessInput) =>
+      input.contentOutputId === 'vc-r' ? refusal('sources_required', 'No source could be verified.') : ok)
+    const summary = await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor: vi.fn(async () => ({ replacement: 'vc-r', ownApproved: false })) })
+    expect(publish.mock.calls.map((call) => call[1].contentOutputId)).toEqual(['vc-r'])
+    expect(summary).toMatchObject({ failed: 1 })
+  })
+
+  it('the video carousel refused before anything was sent: the reel posts instead, to reels, once', async () => {
+    const db = buildDb({ plans: [confirmed()], items: [reelStory()] })
+    const publish = vi.fn(async (_service: SupabaseClient, input: PublishHeadlessInput) =>
+      input.contentOutputId === 'vc-r' ? refusal('not_postable', 'A page of this video carousel is not made.') : ok)
+    await runPublishDispatch(await buildContext(db), { publish, reelCarouselFor: vi.fn(async () => ({ replacement: 'vc-r', ownApproved: true })) })
+    expect(publish.mock.calls.map((call) => [call[1].contentOutputId, call[1].placement])).toEqual([['vc-r', 'timeline'], ['out-1', 'reels']])
+    expect((db.row('daily_plan_items', 'item-1') as { material?: Record<string, unknown> }).material?.posted_piece).toBeUndefined()
   })
 })
 

@@ -291,6 +291,29 @@ describe('advanceVideoHunt', () => {
     expect(outcome.outcome.passed.map((p) => p.post_url)).not.toContain('https://www.instagram.com/reel/a/')
   })
 
+  it('ENG-1373: a chosen reel\'s own clip is offered as a video carousel of its moments, naming its story; a short clip is not', async () => {
+    vi.stubEnv('CHAT_REELS_ENABLED', 'true')
+    vi.stubEnv('STYLED_VIDEO_ENABLED', 'true')
+    try {
+      m.candidates = [candidate('a', 'fit', { source_seconds: 50 }), candidate('b', 'fit', { source_seconds: 14 })]
+      const callModel = answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'Rain', bucket: 'daily_brief', reason: 'r' }, { id: 'c2', headline: 'Sun', bucket: 'daily_brief', reason: 'r' }], passed: [] }))
+      expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+      // Both are still made as reels: the offer is a choice, nothing is made until a person accepts.
+      expect(m.insertReels).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ candidateId: 'a' }), expect.objectContaining({ candidateId: 'b' })])
+      const outcome = (m.updateHunt.mock.calls.at(-1) as unknown[])[2] as { outcome: { video_carousel_offers?: unknown[] } }
+      expect(outcome.outcome.video_carousel_offers).toEqual([{ item_id: 'item-0', candidate_id: 'a', account: '@acct_a', post_url: 'https://www.instagram.com/reel/a/', slides: 7 }])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('ENG-1373: with the one-video maker switched off, no reel is offered as a video carousel', async () => {
+    m.candidates = [candidate('a', 'fit', { source_seconds: 50 })]
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'Rain', bucket: 'daily_brief', reason: 'r' }], passed: [] })) as never })
+    const outcome = (m.updateHunt.mock.calls.at(-1) as unknown[])[2] as { outcome: { video_carousel_offers?: unknown[] } }
+    expect(outcome.outcome.video_carousel_offers).toBeUndefined()
+  })
+
   it('ENG-1198 review: our pairs never stand with ANOTHER slot\'s recorded choice', async () => {
     m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
     // Another slot recorded 'a' as the pick; ours paired 'a' with the carousel.

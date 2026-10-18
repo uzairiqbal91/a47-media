@@ -40,7 +40,8 @@ export interface HuntOutcome {
   /** ENG-1197 — carousel stories offered a photo slideshow (the day's video places left unused). */
   slideshow_offers?: Array<{ item_id: string; headline: string }>
   /** ENG-1198 — carousel stories offered a video carousel: a fit clip of the same story, kept to open it. */
-  video_carousel_offers?: Array<{ item_id: string; candidate_id: string; account: string; post_url: string }>
+  /** ENG-1373 — or a chosen reel's own clip, as a video carousel of its moments (`slides` set) instead of the reel. */
+  video_carousel_offers?: Array<{ item_id: string; candidate_id: string; account: string; post_url: string; slides?: number }>
 }
 
 export interface VideoHuntRow {

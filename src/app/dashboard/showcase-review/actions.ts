@@ -290,12 +290,33 @@ export async function saveShowcaseTitle(formData: FormData) {
   revalidatePath('/dashboard')
 }
 
-export async function promoteToShowcaseAction(formData: FormData) {
+export type PromoteToShowcaseResult =
+  | { ok: true; id: string; title: string }
+  | { ok: false; error: string }
+
+/**
+ * Returns the failure instead of throwing it. Next hides a thrown server action message in
+ * production behind "An error occurred in the Server Components render", so the button could
+ * not say what went wrong (ENG-1350).
+ */
+export async function promoteToShowcaseAction(formData: FormData): Promise<PromoteToShowcaseResult> {
   const actor = await showcaseActor()
   if (!actor || !canOpenShowcaseReview(actor)) {
-    throw new Error('Showcase reviewer authorization required')
+    return { ok: false, error: 'Only showcase reviewers can put videos into the showcase.' }
   }
+  try {
+    return await promoteToShowcase(actor, formData)
+  } catch (error) {
+    console.error('[showcase] Put into Showcase failed', error)
+    const reason = error instanceof Error && error.message ? error.message : 'Unknown error'
+    return { ok: false, error: `Could not put this video into the showcase: ${reason}` }
+  }
+}
 
+async function promoteToShowcase(
+  actor: { id: string; email: string | undefined; isStaff: boolean },
+  formData: FormData,
+): Promise<PromoteToShowcaseResult> {
   const generationId = formData.get('generationId')
   const modelKey = formData.get('modelKey')
   const title = formData.get('title')
@@ -319,7 +340,7 @@ export async function promoteToShowcaseAction(formData: FormData) {
   }
 
   const { promoteToPublishedShowcase } = await import('@/lib/dashboard/showcase-manual-promote')
-  await promoteToPublishedShowcase({
+  const published = await promoteToPublishedShowcase({
     actorId: actor.id,
     actorEmail: actor.email ?? '',
     actorIsStaff: actor.isStaff,
@@ -339,6 +360,7 @@ export async function promoteToShowcaseAction(formData: FormData) {
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   revalidatePath('/dashboard')
+  return { ok: true, id: published.id, title: published.title }
 }
 
 type CanvasRow = {

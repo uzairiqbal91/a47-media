@@ -13,7 +13,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
-import { VIDEO_CAROUSEL_KIND } from '@/lib/content/agent-media-kinds'
+import { STYLED_VIDEO_KIND, VIDEO_CAROUSEL_KIND } from '@/lib/content/agent-media-kinds'
 
 /** The `material` key naming the piece the slot posted, when it is not the item's own. */
 export const POSTED_PIECE_KEY = 'posted_piece'
@@ -52,6 +52,77 @@ export async function approvedVideoCarouselFor(service: SupabaseClient, workspac
     return (await staleVideoCarouselReason(service, piece)) === null ? piece.id : null
   } catch {
     return null
+  }
+}
+
+/** ENG-1373 — whether this item is a reel story (what was made decides): a video carousel of its own clip may take its slot. PURE. */
+export function isReelStory(item: { format: string | null; format_delivered?: string | null }): boolean {
+  return (item.format_delivered ?? item.format) === 'clip_reel'
+}
+
+/** ENG-1373 — the one-video request a person chose for this reel story (`material.video_carousel.styled_reel_id`), or null. PURE. */
+export function reelCarouselRequestOf(material: unknown): string | null {
+  const chosen = (material as { video_carousel?: { styled_reel_id?: unknown } } | null | undefined)?.video_carousel
+  return typeof chosen?.styled_reel_id === 'string' && chosen.styled_reel_id ? chosen.styled_reel_id : null
+}
+
+/**
+ * ENG-1373 — the video carousel of a reel story's own clip that replaces the reel at its slot, or
+ * null: the piece its recorded request made, in this workspace, finished as a carousel and approved
+ * by a PERSON (`reviewed_by` set). Never throws: a read that fails leaves the reel to post.
+ */
+export async function approvedReelCarouselFor(service: SupabaseClient, workspaceId: string, item: { material?: unknown }): Promise<string | null> {
+  const requestId = reelCarouselRequestOf(item.material)
+  if (!requestId) return null
+  try {
+    const { data, error } = await service
+      .from('content_outputs')
+      .select('id, video_status, content')
+      .eq('client_workspace_id', workspaceId)
+      .eq('content->>styled_reel_id', requestId)
+      .eq('content->>kind', STYLED_VIDEO_KIND)
+      .eq('review_status', 'approved')
+      .not('reviewed_by', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(1)
+    if (error || !Array.isArray(data) || data.length === 0) return null
+    const piece = data[0] as { id: string; video_status: string | null; content: { format?: unknown; plan_status?: unknown } | null }
+    if (piece.video_status !== 'completed' || piece.content?.format !== 'carousel' || piece.content?.plan_status !== 'made') return null
+    return piece.id
+  } catch {
+    return null
+  }
+}
+
+/** ENG-1373 — what a reel story's slot posts: its approved video carousel, and whether its own reel may post instead. */
+export interface ReelSlot {
+  replacement: string | null
+  /** False only on a story with a video carousel chosen whose own reel no person approved: it never posts in its place. */
+  ownApproved: boolean
+}
+
+/**
+ * ENG-1373 — a reel story whose video carousel a person approved posts that INSTEAD (never both).
+ * When one was chosen but is not approved by the slot, the reel posts only if a person approved the
+ * reel itself (the story was released by the video carousel's approval, which may since have been
+ * taken back). A story with no video carousel chosen is untouched, with no read. Never throws.
+ */
+export async function reelCarouselAtSlot(
+  service: SupabaseClient,
+  workspaceId: string,
+  item: { content_output_id: string | null; format: string | null; format_delivered?: string | null; material?: unknown },
+): Promise<ReelSlot> {
+  if (!isReelStory(item) || !reelCarouselRequestOf(item.material)) return { replacement: null, ownApproved: true }
+  const replacement = await approvedReelCarouselFor(service, workspaceId, item)
+  if (!item.content_output_id) return { replacement, ownApproved: true }
+  try {
+    const { data, error } = await service.from('content_outputs').select('review_status').eq('id', item.content_output_id).maybeSingle()
+    // A failed read is not a "no": the publish gate still refuses a reel nobody approved.
+    if (error) return { replacement, ownApproved: true }
+    const status = (data as { review_status?: string } | null)?.review_status
+    return { replacement, ownApproved: status === 'approved' || status === 'published' }
+  } catch {
+    return { replacement, ownApproved: true }
   }
 }
 

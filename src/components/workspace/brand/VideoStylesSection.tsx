@@ -39,7 +39,8 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
   const [styles, setStyles] = useState<Styles | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const [learning, setLearning] = useState(false)
+  // Which way a look is being learned: the picture button says so only for a picture (production, 18 Oct).
+  const [learning, setLearning] = useState<'picture' | 'links' | null>(null)
   const [linksOpen, setLinksOpen] = useState(false)
   // ENG-1332 — the two ways to learn a look sit behind one "Learn a look" action.
   const [learnOpen, setLearnOpen] = useState(false)
@@ -49,7 +50,7 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
   // ENG-1274 part 2 — 2 to 6 example posts, learned in the background.
   async function learnFromLinks() {
     const links = linksText.split(/\s+/).map((l) => l.trim()).filter(Boolean)
-    setLearning(true)
+    setLearning('links')
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/video-styles/learn`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format: linkFormat, links }) })
       const json = await res.json().catch(() => ({}))
@@ -61,14 +62,14 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
     } catch {
       toast.error('The examples could not be sent. Check your connection and try again.')
     } finally {
-      setLearning(false)
+      setLearning(null)
     }
   }
 
   // ENG-1274 — a template picture becomes a style waiting for the person's check.
   async function learnFromPicture(file: File) {
     if (file.size > 4 * 1024 * 1024) { toast.error('The picture is over 4 MB. Save it smaller and try again.'); return }
-    setLearning(true)
+    setLearning('picture')
     try {
       const form = new FormData()
       form.set('file', file)
@@ -80,7 +81,7 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
     } catch {
       toast.error('The picture could not be sent. Check your connection and try again.')
     } finally {
-      setLearning(false)
+      setLearning(null)
     }
   }
 
@@ -140,9 +141,9 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
       <div className="space-y-3 rounded-md border border-dashed border-border p-3" data-testid="learn-a-look">
       {canEdit && (
         <label className="flex w-fit cursor-pointer items-center gap-2 rounded border border-dashed border-foreground/30 px-3 py-2 text-sm hover:border-foreground">
-          {learning ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Film className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
-          <span>{learning ? 'Reading your picture…' : 'Learn a look from a picture (4:5 page or 9:16 reel)'}</span>
-          <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={learning}
+          {learning === 'picture' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Film className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}
+          <span>{learning === 'picture' ? 'Reading your picture…' : learning === 'links' ? 'Reading your example links…' : 'Learn a look from a picture (4:5 page or 9:16 reel)'}</span>
+          <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" disabled={learning !== null}
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void learnFromPicture(f) }} />
         </label>
       )}
@@ -162,8 +163,8 @@ export function VideoStylesSection({ workspaceId, canEdit }: { workspaceId: stri
                 ))}
               </div>
               <textarea id="video-style-links" className="w-full rounded border px-2 py-1 text-sm" rows={4} placeholder="Paste links, one per line" value={linksText} onChange={(e) => setLinksText(e.target.value)} aria-label="Example links" />
-              <button type="button" disabled={learning || !linksText.trim()} onClick={() => void learnFromLinks()} className="rounded bg-foreground px-3 py-1.5 text-xs font-medium text-background disabled:opacity-50">
-                {learning ? 'Starting…' : 'Learn this look'}
+              <button type="button" disabled={learning !== null || !linksText.trim()} onClick={() => void learnFromLinks()} className="rounded bg-foreground px-3 py-1.5 text-xs font-medium text-background disabled:opacity-50">
+                {learning === 'links' ? 'Reading your example links…' : 'Learn this look'}
               </button>
             </div>
           )}

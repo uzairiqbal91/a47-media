@@ -63,6 +63,7 @@ import { ITEM_BUCKETS, type ItemBucket } from './types'
 import type { MorningVideoCandidate } from './video-candidates'
 import { TOP_UP_MIN_TIME_LEFT_MS, nextTopUpTier, topUpHunt, type TopUpDeps } from './video-topup'
 import { slideshowOffersForPlan } from './morning-slideshow'
+import { reelCarouselOffers } from './morning-reel-carousel'
 
 /** How many contenders the morning watches: twice the day's videos, so a weak fit can be passed over. */
 export const HUNT_CONTENDERS = 6
@@ -332,7 +333,8 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
       .filter((c): c is VideoCandidateRow => Boolean(c) && (c!.status === 'fit' || c!.status === 'chosen'))
     if (members.length > 0) montageOf.set(lead.id, members.slice(0, MONTAGE_MAX_CLIPS - 1))
   }
-  const reelIds = await materialize(service, claimed, picked, choices, montageOf)
+  const made = await materialize(service, claimed, picked, choices, montageOf)
+  const reelIds = made?.reelIds ?? null
   // A stopped day takes no video: what was picked is let go like any other fit.
   const chosen = reelIds === null ? [] : picked
   const inMontage = reelIds === null ? [] : [...montageOf.values()].flat()
@@ -378,12 +380,15 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     if (offers.length > 0) outcome.slideshow_offers = offers
   }
   // ENG-1198 — a carousel story with a fit clip of its own story is offered as a video carousel.
-  if (paired.length > 0) {
-    outcome.video_carousel_offers = paired.map((p) => {
+  // ENG-1373 — and every chosen reel's own clip, as a video carousel of its moments instead of the reel.
+  const videoCarouselOffers = [
+    ...paired.map((p) => {
       const c = candidates.find((x) => x.id === p.candidateId)!
       return { item_id: p.itemId, candidate_id: c.id, account: c.account, post_url: c.post_url }
-    })
-  }
+    }),
+    ...(made ? reelCarouselOffers(chosen, made.itemByCandidate) : []),
+  ]
+  if (videoCarouselOffers.length > 0) outcome.video_carousel_offers = videoCarouselOffers
   await updateHunt(service, planId, { stage: 'done', outcome, claimed_at: null })
 
   if (reelIds && reelIds.length > 0) {
@@ -430,7 +435,8 @@ async function livePieces(service: SupabaseClient, planId: string): Promise<Toda
 
 /**
  * The chosen candidates as plan items and reels. Idempotent: an item already written for a candidate
- * is reused; a reel is one per item. Null when the day was stopped (nothing is added).
+ * is reused; a reel is one per item. Null when the day was stopped (nothing is added). With the reels
+ * to make, each candidate's plan item (ENG-1373: a reel's offer names its story).
  */
 async function materialize(
   service: SupabaseClient,
@@ -438,7 +444,7 @@ async function materialize(
   chosen: readonly VideoCandidateRow[],
   choices: ReadonlyMap<string, { headline: string; bucket: ItemBucket; reason: string }>,
   montageOf: ReadonlyMap<string, readonly VideoCandidateRow[]> = new Map(),
-): Promise<string[] | null> {
+): Promise<{ reelIds: string[]; itemByCandidate: Map<string, string> } | null> {
   const { data: existingRows, error } = await service
     .from('daily_plan_items')
     .select('id, material')
@@ -478,7 +484,7 @@ async function materialize(
     }] : []
   }))
   // `insertReels` skips an item that already has its reel; those are already on their way.
-  return reels.map((reel) => reel.id)
+  return { reelIds: reels.map((reel) => reel.id), itemByCandidate }
 }
 
 function toChoice(c: VideoCandidateRow, choice?: { headline: string; bucket: ItemBucket; reason: string }): VideoChoice {

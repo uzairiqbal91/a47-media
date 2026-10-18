@@ -359,6 +359,46 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
+  it('clears the last product photo when the next link cannot be read, and asks for an upload (ENG-1376)', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ brief: { prompt: 'A short clip' }, productPhotoUrl: 'https://signed.test/goal.jpg', productPhotoError: null, productSize: null }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ error: 'That shop blocks page reads. Nothing else was searched, and nothing was charged.' }),
+      })
+      .mockRejectedValueOnce(new Error('offline')))
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    const { container } = render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+    const productPhoto = () => container.querySelector('[data-node-id="uploadImage-product"] img[src="https://signed.test/goal.jpg"]')
+
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://shop.example/goal' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    await waitFor(() => expect(productPhoto()).not.toBeNull())
+
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://walled.example/bottle' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText('That shop blocks page reads. Nothing else was searched, and nothing was charged. Upload a product photo instead.')).toBeInTheDocument()
+    expect(productPhoto()).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText('That page could not be read. Upload a product photo instead.')).toBeInTheDocument()
+    vi.unstubAllGlobals()
+  })
+
+  it('does not repeat the upload advice when the reader\'s own reason already gives it (ENG-1376)', async () => {
+    const blocked = 'That shop blocks our reader, and the backup reader could not open it either. Upload a product photo instead. Nothing else was searched, and nothing was charged.'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: false, json: async () => ({ error: blocked }) }))
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />)
+    fireEvent.change(screen.getByLabelText('Product page link'), { target: { value: 'https://walled.example/bottle' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }))
+    expect(await screen.findByText(blocked)).toBeInTheDocument()
+    vi.unstubAllGlobals()
+  })
+
   it('keeps the product name from the page on the Scale chart so a backpack is worn (ENG-1191)', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,

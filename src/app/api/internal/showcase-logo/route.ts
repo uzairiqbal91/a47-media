@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import type { ShowcaseLogoJob } from '@/lib/dashboard/showcase-logo-dispatch'
 import { publishHeldShowcaseInline, publishStoredShowcaseLogoById } from '@/lib/dashboard/showcase-logo-publish'
+import { promoteInputFromJob, promoteShowcaseInline } from '@/lib/dashboard/showcase-promote-publish'
 
 function stagedBinaryPath(): string {
   // Hidden from the file tracer. A direct cwd join, or importing this package, copies the repo
@@ -91,8 +92,11 @@ export async function POST(request: Request) {
         const result = await publishHeldShowcaseInline(service, job.id, job.actorId, ffmpegPath, job.title)
         return NextResponse.json(result)
       }
-      case 'promote':
-        return NextResponse.json({ error: 'Showcase promote must burn where ffmpeg-static is already installed' }, { status: 500 })
+      case 'promote': {
+        // The server action checked the signed-in reviewer before dispatch; promoteShowcaseInline checks again.
+        const result = await promoteShowcaseInline(promoteInputFromJob(job.input), ffmpegPath)
+        return NextResponse.json(result)
+      }
       default: {
         const _never: never = job
         throw new Error(`Unhandled showcase logo job: ${String(_never)}`)
