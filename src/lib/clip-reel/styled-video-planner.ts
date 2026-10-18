@@ -1312,6 +1312,26 @@ export function companyPostOnly(request: Pick<StyledRequest, 'storyLink' | 'mome
   return sourceKindOf(handle, story) === 'official'
 }
 
+/**
+ * ENG-1383 (Andre, 18 Oct) — a highlight reel OF the one video the operator pasted (the pasted YouTube
+ * talk, ENG-1380's X / Instagram / TikTok route, ENG-1382's long X moment): the reel is cut from that
+ * video and its only source is that video. Read from the server-owned request (`findVideo` and
+ * `pastedUrls` are written by make_reel from the operator's own message; `editorial_reels` has no
+ * client write policy), never from a request field. A searched clip (`findVideo` with no pasted link),
+ * a news reel, a carousel, or a reel that also cites any other source is not this. PURE.
+ */
+export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | 'findVideo' | 'pastedUrls' | 'storyLink' | 'moments'>, pages: readonly Pick<StyledPage, 'sources' | 'clip' | 'moreClips'>[]): boolean {
+  if (request.format !== 'reel' || !request.findVideo || request.pastedUrls.length !== 1 || request.storyLink || request.moments) return false
+  // A YouTube link is keyed by its video id (`postKeyOf` drops the query, so every /watch link would match).
+  const keyOf = (url: string) => youtubeVideoId(url) ?? postKeyOf(url)
+  const pasted = keyOf(request.pastedUrls[0])
+  const sources = pages.flatMap((p) => p.sources)
+  const clips = pages.flatMap((p) => [p.clip, ...(p.moreClips ?? [])]).filter((c): c is StyledClip => Boolean(c))
+  return sources.length > 0 && clips.length > 0
+    && sources.every((s) => keyOf(s.url) === pasted)
+    && clips.every((c) => keyOf(c.postUrl) === pasted)
+}
+
 /** Every page hunted: the cover takes a clip that exists, the draft piece is made, and the plan waits for a person. */
 async function finishPlan(service: SupabaseClient, row: StyledRow, request: StyledRequest, costRefs: ReelCostRef[], fresh: readonly StyledClip[] = [], timeLeft: () => number = () => STEP_BUDGET_MS): Promise<boolean> {
   const pages = request.plan.pages.map((p) => ({ ...p }))

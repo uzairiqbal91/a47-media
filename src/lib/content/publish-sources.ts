@@ -15,6 +15,10 @@
  *                            regardless of any sources on the row.
  *  - `own_copy` / `own_copy_unsupported` → CITE-IF-ANY (ENG-893): the supporting sources are
  *                            appended like a factual piece's; with none it publishes untouched.
+ *  - `pasted_video`        → NEEDS-SOURCES + FLAG (ENG-1383): a highlight reel of the operator's
+ *                            pasted video, whose one source is that video. Cited like a factual
+ *                            piece, and the caption always carries "From @creator's own footage."
+ *                            (built from the server-managed sources, re-added when a caption lacks it).
  *  - NULL                  → the TIME-BOUNDED GRANDFATHER (KTD6): a genuine pre-migration row falls
  *                            back to the old `research_derived` behavior; a post-migration NULL (or a
  *                            row with a missing/unparseable `created_at`) is refused, because RLS lets
@@ -38,6 +42,7 @@ import {
 } from './sources'
 import type { ContentClass } from './content-class'
 import { formatPhotoCreditBlock, webPhotoCreditLines } from './photo-credits'
+import { pastedVideoFlagLine, withPastedVideoFlag } from './pasted-video-source'
 
 /**
  * The migration timestamp that bounds the NULL-class grandfather (KTD6). A NULL class on a row
@@ -152,12 +157,13 @@ const EMPTY_SOURCES_GATE_REASON =
 /**
  * The publish disposition for a row, derived ONLY from its content class (with the NULL grandfather).
  *  - `free`          → publishes untouched.
- *  - `needs-sources` → must carry verified sources (append them; block if none / won't fit).
+ *  - `needs-sources` → must carry verified sources (append them; block if none / won't fit). With
+ *                      `flag`, that line is in the caption that ships, whatever else it says.
  *  - `blocked`       → never publishes, whatever sources it carries.
  */
 type PublishDisposition =
   | { kind: 'free' }
-  | { kind: 'needs-sources' }
+  | { kind: 'needs-sources'; flag?: string }
   | { kind: 'blocked'; reason: string }
 
 function classifyDisposition(output: SourcedOutput): PublishDisposition {
@@ -176,6 +182,14 @@ function classifyDisposition(output: SourcedOutput): PublishDisposition {
       // it; back up facts where possible"). A flagged claim is the APPROVAL gate's business — the
       // routine never approves or publishes `own_copy_unsupported` on its own — not a sources block.
       return normalizeSources(output.sources).length > 0 ? { kind: 'needs-sources' } : { kind: 'free' }
+    case 'pasted_video': {
+      // ENG-1383 (Andre, 18 Oct) — the operator's own pasted video is the story and its source. Only
+      // the styled-video maker writes this class (the column is trigger-guarded against clients), so
+      // reading it here cannot widen any other piece. It ships cited like a factual piece, flagged.
+      // No video source to name (never written so) → refused, even with the sources opted out.
+      const flag = pastedVideoFlagLine(normalizeSources(output.sources))
+      return flag ? { kind: 'needs-sources', flag } : { kind: 'blocked', reason: EMPTY_SOURCES_GATE_REASON }
+    }
     default: {
       // NULL class → the time-bounded grandfather (KTD6).
       const ts = output.created_at ? Date.parse(output.created_at) : NaN
@@ -303,12 +317,16 @@ function applySourcesBlock(
     return { caption: baseCaption, blocked: true, reason: disposition.reason }
   }
 
+  // ENG-1383 — a pasted-video highlight's flag line ships on every caption, cited or not: it is what
+  // lets the piece post with the operator's video as its only source.
+  const flag = disposition.flag
+
   // The operator asked to publish this one without its citations. Nothing is appended, and the
   // empty-sources refusal below is not raised either: that refusal exists to stop research content
   // shipping uncited BY ACCIDENT, and this is the deliberate case it was never aimed at. The
   // decision is reported back so the caller can record it.
   if (options.includeSources === false) {
-    return { caption: baseCaption, blocked: false, omittedSources: true }
+    return { caption: flag ? withPastedVideoFlag(baseCaption, flag) : baseCaption, blocked: false, omittedSources: true }
   }
 
   // needs-sources (factual, or a grandfathered research-derived row): must carry its sources.
@@ -322,7 +340,8 @@ function applySourcesBlock(
   // Replace only the canonical persisted footnote. Arbitrary client-authored "Sources:" text must
   // not suppress the verified publisher line.
   const footnote = formatSourceFootnote(sources)
-  const base = footnote ? baseCaption.split(footnote).join('').trimEnd() : baseCaption
+  const unfooted = footnote ? baseCaption.split(footnote).join('').trimEnd() : baseCaption
+  const base = flag ? withPastedVideoFlag(unfooted, flag) : unfooted
   const block = formatSourceDomainLine(sources)
 
   if (isNonTextOutput(output)) {

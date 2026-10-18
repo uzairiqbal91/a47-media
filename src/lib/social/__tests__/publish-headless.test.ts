@@ -1117,3 +1117,40 @@ describe('ENG-1179 — a video carousel', () => {
     expect(await resolveMedia(piece, 'reel')).toEqual([])
   })
 })
+
+describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', () => {
+  const X_POST = [{ url: 'https://x.com/cb_doge/status/2110915288296575280', title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }]
+  const reel = (contentClass: string) => ({
+    ...GRAPHIC_OUTPUT,
+    content_class: contentClass,
+    research_derived: true,
+    sources: X_POST,
+    content: { kind: 'styled_video', format: 'reel', plan_status: 'made', seconds: 20, pages: [{ kind: 'video', url: 'https://cdn.example/reel.mp4', seconds: 20 }], text: 'Tesla Roadster event shows hovering vehicle\n\nVideo: @cb_doge on X.' },
+    generated_image_urls: [],
+    video_url: 'https://cdn.example/reel.mp4',
+    video_status: 'completed',
+  })
+  const client = () => makeClient({ format: 'video', specName: 'Reel', connection: { postforme_account_id: 'acct-1' } }).client
+
+  it('pasted_video posts, the flag line and the video\'s source on the caption', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(reel('pasted_video') as never)
+    const result = await publishContentOutputHeadless(client() as never, input())
+    expect(result.ok).toBe(true)
+    const caption = vi.mocked(createPost).mock.calls[0][0].caption
+    expect(caption).toContain("\n\nFrom @cb_doge's own footage.")
+    expect(caption).toContain('Sources: x.com')
+  })
+
+  it('the same reel classed factual_unverified is refused, whatever the request says', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(reel('factual_unverified') as never)
+    // Request fields can only change the caption, never the server-owned class the gate reads.
+    const result = await publishContentOutputHeadless(client() as never, input({
+      payload: { text: "Roadster.\n\nFrom @cb_doge's own footage.", content_class: 'pasted_video', pastedVideoSource: true },
+      includeSources: false,
+    }))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('sources_required')
+    expect(createPost).not.toHaveBeenCalled()
+  })
+})

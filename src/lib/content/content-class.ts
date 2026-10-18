@@ -17,6 +17,13 @@
  *                            piece; the claim is flagged per slide, and the piece is never
  *                            plan-approved or published by an unattended routine until a human
  *                            approves it.
+ *  - `pasted_video`        — ENG-1383 (Andre, 18 Oct): a highlight reel OF a video the operator pasted,
+ *                            whose only source is that video (no independent source was found). It
+ *                            posts with the video as its source and the caption always carries the
+ *                            plain line "From @creator's own footage." Written ONLY by the styled-video
+ *                            maker from its server-owned request (`pastedVideoIsTheSource`), never from
+ *                            a request field; a news reel, a searched clip, a carousel or any other
+ *                            piece with no verified source stays `factual_unverified` and blocked.
  *
  * The class is written at every `content_outputs` insert site (the automation pipeline funnel + the
  * two agent media-bridge sites) and read at every publish/gate select. A NULL class on a row created
@@ -32,6 +39,7 @@ export const CONTENT_CLASSES = [
   'factual_unverified',
   'own_copy',
   'own_copy_unsupported',
+  'pasted_video',
 ] as const
 
 export type ContentClass = (typeof CONTENT_CLASSES)[number]
