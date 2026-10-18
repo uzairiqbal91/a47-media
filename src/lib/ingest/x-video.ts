@@ -71,6 +71,11 @@ export interface XVideo {
   durationSeconds: number | null
   width: number | null
   height: number | null
+  /** ENG-1382 — the post's HLS playlist: a long video's moment is fetched part by part from it. */
+  hlsUrl: string | null
+  /** ENG-1382 — the smallest mp4 (a long video's speech is read from it) and its listed bitrate. */
+  smallestVideoUrl: string | null
+  smallestBitrate: number | null
 }
 
 interface Variant { content_type?: string; bitrate?: number; url?: string }
@@ -102,6 +107,9 @@ export function parseSyndicationVideo(json: unknown, maxBytes = Number.POSITIVE_
   const best = pickVariant(media.video_info?.variants ?? [], durationMillis != null ? durationMillis / 1000 : null, maxBytes)
   if (!best?.url) return null
   const handle = typeof row?.user?.screen_name === 'string' ? `@${row.user.screen_name}` : null
+  const variants = media.video_info?.variants ?? []
+  const hls = variants.find((v) => /mpegurl/i.test(v.content_type ?? '') && typeof v.url === 'string')
+  const smallest = variants.filter((v) => v.content_type === 'video/mp4' && typeof v.url === 'string').sort((a, b) => (a.bitrate ?? 0) - (b.bitrate ?? 0))[0]
   const createdAt = typeof row?.created_at === 'string' ? new Date(row.created_at) : null
   const millis = durationMillis
   return {
@@ -115,6 +123,9 @@ export function parseSyndicationVideo(json: unknown, maxBytes = Number.POSITIVE_
     durationSeconds: millis != null ? millis / 1000 : null,
     width: num(media.original_info?.width),
     height: num(media.original_info?.height),
+    hlsUrl: hls?.url ?? null,
+    smallestVideoUrl: smallest?.url ?? null,
+    smallestBitrate: num(smallest?.bitrate),
   }
 }
 
@@ -122,7 +133,33 @@ export type FetchXVideoResult =
   | { ok: true; path: string; bytes: number; video: XVideo }
   | { ok: false; code: 'unavailable' | 'unsupported_post' | 'too_large' | 'vendor_error'; reason: string }
 
+export type ReadXPostResult =
+  | { ok: true; video: XVideo }
+  | { ok: false; code: 'unavailable' | 'unsupported_post' | 'vendor_error'; reason: string }
+
 export async function fetchXVideo(postUrl: string, options: { destDir: string; maxBytes: number }): Promise<FetchXVideoResult> {
+  const post = await readXPost(postUrl, { maxBytes: options.maxBytes })
+  if (!post.ok) return post
+  return downloadXVideoFile(post.video, options)
+}
+
+/** The post's chosen mp4, whole. */
+export async function downloadXVideoFile(video: XVideo, options: { destDir: string; maxBytes: number }): Promise<FetchXVideoResult> {
+  const download = await downloadBoundedVideo(video.videoUrl, {
+    destPath: join(options.destDir, 'source.mp4'),
+    maxBytes: options.maxBytes,
+    allowHostSuffixes: X_VIDEO_HOST_SUFFIXES,
+    connectTimeIpCheck: true,
+  })
+  if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
+  return { ok: true, path: download.path, bytes: download.bytes, video }
+}
+
+/**
+ * ENG-1382 — what an X post says about its video (length, creator, words, variants), read free from the
+ * embed endpoint; nothing is downloaded. A post that shares someone else's video is refused here.
+ */
+export async function readXPost(postUrl: string, options: { maxBytes?: number } = {}): Promise<ReadXPostResult> {
   const id = xStatusId(postUrl)
   if (!id) return { ok: false, code: 'unsupported_post', reason: 'That is not a link to one X post.' }
 
@@ -151,18 +188,11 @@ export async function fetchXVideo(postUrl: string, options: { destDir: string; m
   if (video.sharedFromStatusId) {
     return { ok: false, code: 'unsupported_post', reason: `That X post shares someone else's video. Use the original post: https://x.com/i/status/${video.sharedFromStatusId}` }
   }
-  const download = await downloadBoundedVideo(video.videoUrl, {
-    destPath: join(options.destDir, 'source.mp4'),
-    maxBytes: options.maxBytes,
-    allowHostSuffixes: X_VIDEO_HOST_SUFFIXES,
-    connectTimeIpCheck: true,
-  })
-  if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
-  return { ok: true, path: download.path, bytes: download.bytes, video }
+  return { ok: true, video }
 }
 
 /** The body as text, or null past `maxBytes` (counted as it streams, never read whole first). */
-async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
+export async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
   const declared = Number(res.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > maxBytes) {
     await res.body?.cancel().catch(() => undefined)

@@ -493,6 +493,32 @@ describe('every gate refuses with its own code', () => {
     expect(result.refusal.code).toBe('template_fallback_needs_review')
   })
 
+  it('ENG-1377 — an end card the template drew on purpose after its word check does not hold the routine publish', async () => {
+    // The renderer writes `end_card_template_after_word_check` INSTEAD of `html_fallback` only when
+    // every template slide is such an end card; any other template slide keeps html_fallback (above).
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'Follow A47 for more' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', 'text_inside_safe_area', 'end_card_template_after_word_check'],
+            safeSummary: 'AI-reference slides rendered.',
+          },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Carousel 5', connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(true)
+  })
+
   it('ENG-889 round 3 — a single-image Graphic with painted_text_mismatch keeps the ENG-708 behaviour: a review note, not a hold', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...GRAPHIC_OUTPUT,
@@ -1089,5 +1115,42 @@ describe('ENG-1179 — a video carousel', () => {
   it('the 4:5 video first, then the slides, all signed; never as a reel', async () => {
     expect(await resolveMedia(piece, 'carousel')).toEqual([{ url: 'https://cdn/feed.mp4?signed=1' }, { url: 'https://img/2.png?signed=1' }, { url: 'https://img/3.png?signed=1' }])
     expect(await resolveMedia(piece, 'reel')).toEqual([])
+  })
+})
+
+describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', () => {
+  const X_POST = [{ url: 'https://x.com/cb_doge/status/2110915288296575280', title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }]
+  const reel = (contentClass: string) => ({
+    ...GRAPHIC_OUTPUT,
+    content_class: contentClass,
+    research_derived: true,
+    sources: X_POST,
+    content: { kind: 'styled_video', format: 'reel', plan_status: 'made', seconds: 20, pages: [{ kind: 'video', url: 'https://cdn.example/reel.mp4', seconds: 20 }], text: 'Tesla Roadster event shows hovering vehicle\n\nVideo: @cb_doge on X.' },
+    generated_image_urls: [],
+    video_url: 'https://cdn.example/reel.mp4',
+    video_status: 'completed',
+  })
+  const client = () => makeClient({ format: 'video', specName: 'Reel', connection: { postforme_account_id: 'acct-1' } }).client
+
+  it('pasted_video posts, the flag line and the video\'s source on the caption', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(reel('pasted_video') as never)
+    const result = await publishContentOutputHeadless(client() as never, input())
+    expect(result.ok).toBe(true)
+    const caption = vi.mocked(createPost).mock.calls[0][0].caption
+    expect(caption).toContain("\n\nFrom @cb_doge's own footage.")
+    expect(caption).toContain('Sources: x.com')
+  })
+
+  it('the same reel classed factual_unverified is refused, whatever the request says', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(reel('factual_unverified') as never)
+    // Request fields can only change the caption, never the server-owned class the gate reads.
+    const result = await publishContentOutputHeadless(client() as never, input({
+      payload: { text: "Roadster.\n\nFrom @cb_doge's own footage.", content_class: 'pasted_video', pastedVideoSource: true },
+      includeSources: false,
+    }))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('sources_required')
+    expect(createPost).not.toHaveBeenCalled()
   })
 })

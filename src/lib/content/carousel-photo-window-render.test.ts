@@ -587,6 +587,45 @@ describe('staging 29 Sep — the photo spots read off the routed references\' pi
     expect(at(slideH - 1)[0]).toBeLessThanOrEqual(Math.round(PHOTO[0] * 0.1) + 3)
   })
 
+  it('ENG-1358 — a full-bleed spot under a tint: the painter\'s own fade behind the copy becomes the photo; a spot that is not full-bleed keeps the un-mix', async () => {
+    const slideW = 1080, slideH = 1350
+    // Prod 18 Oct, A47 News slide 5: the key to 800, faded by the painter into a near-black backdrop
+    // to 1200, the copy set on the fade, one letter's counter enclosed in white.
+    const raw = Buffer.alloc(slideW * slideH * 3)
+    for (let y = 0; y < slideH; y++) {
+      const t = Math.max(0, Math.min(1, (y - 800) / 400))
+      const c = [243, 3, 235].map((k, i) => Math.round(k * (1 - t) + [14, 11, 17][i] * t))
+      for (let x = 0; x < slideW; x++) raw.set(c, (y * slideW + x) * 3)
+    }
+    const white = (x0: number, y0: number, x1: number, y1: number, hole?: [number, number, number, number]) => {
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        if (hole && x >= hole[0] && x < hole[2] && y >= hole[1] && y < hole[3]) continue
+        raw.set([243, 243, 242], (y * slideW + x) * 3)
+      }
+    }
+    white(100, 860, 160, 920, [115, 875, 145, 905])
+    white(100, 1000, 900, 1030)
+    const painted = await sharp(raw, { raw: { width: slideW, height: slideH, channels: 3 } }).png().toBuffer()
+    const PHOTO = [200, 160, 120]
+    const photo = await sharp({ create: { width: 1200, height: 1500, channels: 3, background: { r: PHOTO[0], g: PHOTO[1], b: PHOTO[2] } } }).png().toBuffer()
+    const tintAt = (data: Buffer, x: number, y: number) => { const q = (y * slideW + x) * 3; return Math.min(data[q], data[q + 2]) - data[q + 1] }
+    const finishFor = async (box: { x: number; y: number; width: number; height: number }) => {
+      const spot = { box, overlayRoles: [] as string[], scrims: [{ side: 'bottom' as const, extent: 0.57, opacity: 0.85 }] }
+      const check = await checkPhotoWindow({ png: painted, spots: [spot], key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 45 })
+      return compositeApprovedPhoto({ png: painted, check, photo, spots: [spot], treatment: { treatment: null, applied: false } })
+    }
+    const fullBleed = await finishFor({ x: 0, y: 0, width: 1, height: 1 })
+    expect(fullBleed.record).toMatchObject({ code_scrim: [true], painter_fade_replaced: [true] })
+    const replaced = (await sharp(fullBleed.png).raw().toBuffer({ resolveWithObject: true })).data
+    // The counter is the photo, not purple; the copy is kept.
+    expect(tintAt(replaced, 130, 890)).toBeLessThan(16)
+    const q = (1015 * slideW + 500) * 3
+    expect([replaced[q], replaced[q + 1], replaced[q + 2]]).toEqual([243, 243, 242])
+    const inset = await finishFor({ x: 0, y: 0, width: 1, height: 0.6 })
+    expect(inset.record).not.toHaveProperty('painter_fade_replaced')
+    expect(tintAt((await sharp(inset.png).raw().toBuffer({ resolveWithObject: true })).data, 130, 890)).toBeGreaterThanOrEqual(16)
+  })
+
   it('review round 3 — fades are kept per side: the pixels\' bottom fade adds to the analysis\'s top fade, never replaces it', () => {
     const profile = profileWith({ spot: { ...cut, fade: 'top' }, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
     const { profile: read, changes } = withPixelReadPhotoSpots(profile, new Map([[1, design3()]]))

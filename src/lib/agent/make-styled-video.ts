@@ -129,6 +129,26 @@ export function linkIsTheSubject(message: string, links: readonly string[]): boo
   return words.length > 0 && words.every((w) => ASK_WORDS.has(w))
 }
 
+/** ENG-1380 — the operator asked for a highlight reel ("a highlight reel from this video", "the highlights of this clip"). PURE. */
+export function asksForHighlightReel(message: string): boolean {
+  const t = message.replace(/https?:\/\/\S+/g, ' ').toLowerCase()
+  return /\bhighlights?\s+(?:reels?|videos?|clips?|cuts?)\b/.test(t) || /\bhighlights\s+(?:of|from)\b/.test(t)
+}
+
+/** Words that point at the operator's own video, never at a topic ("the operator's linked X video"). */
+const THEIR_VIDEO_WORDS = new Set(['operator', 'operators', "operator's", 'user', "user's", 'linked', 'pasted', 'provided', 'supplied', 'shared', 'given', 'sent', 'earlier'])
+const VIDEO_ONLY_WORDS = new Set([...ASK_WORDS, ...THEIR_VIDEO_WORDS, 'highlight', 'highlights', 'with', 'by', 'in', 'link', 'url', 'x', 'twitter', 'instagram', 'tiktok', 'youtube', 'their'])
+
+/**
+ * ENG-1380 — the model's "story" only describes the operator's video ("A highlight reel from the
+ * operator's linked X video"): no topic of its own, so researching it as news can only fail
+ * (production, 16 and 18 Oct). PURE.
+ */
+export function storyOnlyDescribesTheirVideo(story: string): boolean {
+  const words = story.toLowerCase().replace(/’/g, "'").split(/[^\p{L}\p{N}']+/u).map((w) => w.replace(/^'+|'+$/g, '')).filter(Boolean)
+  return words.some((w) => THEIR_VIDEO_WORDS.has(w)) && words.every((w) => VIDEO_ONLY_WORDS.has(w))
+}
+
 export async function executeMakeStyledVideo(
   args: Record<string, unknown>,
   scope: { workspaceId: string; actorUserId: string },
@@ -250,17 +270,24 @@ export async function executeMakeStyledVideo(
   // the moment to cut ("Garry Tan's best advice for founders"), never a story to research (it was
   // researched, found no articles, and the reel failed before the video was read).
   const pastedTalk = format === 'reel' && slides === null && pastedUrls.length === 1 && youtubeLinkIn(pastedUrls[0])
+  // ENG-1380 (production, 16 and 18 Oct) — a highlight reel of a pasted X, Instagram or TikTok video, or
+  // one whose "story" only describes that video, is made from the video alone, as a pasted YouTube video
+  // is: its caption and what is said in it write the words, and nothing is researched as news. "A video
+  // about this <X post>" still reads the post as its story (below); a news story with a clip is unchanged.
+  const pastedClipIsTheStory = format === 'reel' && slides === null && pastedUrls.length === 1 && !pastedTalk
+    && !(turn && linkIsTheSubject(turn.message, messageLinks))
+    && (asksForHighlightReel(message) || storyOnlyDescribesTheirVideo(stories[0] || brief))
   // ENG-1333 (Andre, 16 Oct) — "a reel about X" is always a news story: find_video only when the
   // operator asked to find a particular video (staging: "create a video reel about opus 5.5" was sent as
   // find_video "Opus 5.5 launch video" and found an unrelated demo, with no news research).
   const askedToFind = Boolean(turn && asksToFindVideo(turn.message))
   if (!askedToFind && text(args.find_video) && !stories.length && !brief && !pastedUrls.length) stories = [text(args.find_video).slice(0, 300)]
-  const findVideo = pastedTalk
+  const findVideo = pastedTalk || pastedClipIsTheStory
     ? (stories[0] || brief || text(args.find_video) || 'the best moment of this video').slice(0, 300)
     : format === 'reel' && !pastedUrls.length && slides === null && askedToFind ? text(args.find_video).slice(0, 300) : ''
   // Andre, 15 Oct — a long talk (hours) cannot be cut yet (long YouTube videos are off: the downloader
   // offers no usable copy). Ask for a shorter cut's link instead of searching, before any charge.
-  if (findVideo && !longVideosEnabled() && isLongTalk(`${findVideo} ${turn?.message ?? ''}`)) {
+  if (findVideo && !pastedClipIsTheStory && !longVideosEnabled() && isLongTalk(`${findVideo} ${turn?.message ?? ''}`)) {
     return { success: false, error: 'Nothing was started or charged: the video they want is a long talk, and long videos cannot be used yet. Tell them that in one line, and ask them to paste a link to a shorter cut of it (a clip on X, TikTok or Instagram, or a YouTube Short); then make the reel from that link with post_url.' }
   }
   if (findVideo) {
@@ -277,6 +304,11 @@ export async function executeMakeStyledVideo(
   if (storyLink || slides !== null) {
     stories = []
     brief = ''
+  }
+  // ENG-1380 — the 16 Oct "try again" came with no link and a story that only described the earlier
+  // video; it was researched as news and failed. Said before any charge, never researched.
+  if (!pastedUrls.length && !findVideo && slides === null && [...stories, brief].some((s) => s && storyOnlyDescribesTheirVideo(s))) {
+    return { success: false, error: 'Nothing was started or charged: the story only describes the operator\'s video, not a news story, and no video link came with this call. If they pasted the video\'s link earlier in this chat, call make_reel again with that link in post_url; otherwise ask them to paste it. Never send a description of their video as the story.' }
   }
   if (!stories.length && !brief && !pastedUrls.length && !findVideo && !slidesFind) {
     return { success: false, error: 'Say what the video is about: a story, several stories, or a brief such as "the top 5 tech stories this week".' }

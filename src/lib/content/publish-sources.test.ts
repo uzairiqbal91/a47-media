@@ -439,3 +439,65 @@ describe('CONTENT_CLASS_MIGRATION_TS whitespace tolerance (ENG-175)', () => {
     }
   })
 })
+
+// ─── ENG-1383 — a highlight reel of the operator's own pasted video ───
+//
+// Andre, 18 Oct: such a reel may post with that video as its only source, the caption saying so
+// plainly. The class is server-managed (trigger-guarded) and written only by the styled-video maker;
+// everything else with no verified source stays blocked.
+describe('ENG-1383 — pasted_video', () => {
+  const X_POST = [{ url: 'https://x.com/cb_doge/status/2110915288296575280', title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }]
+  const REEL = { video_url: 'https://cdn.example/reel.mp4', video_status: 'completed' }
+  const CAPTION = 'Tesla Roadster event shows hovering vehicle\n\nSources: @cb_doge.\n\nVideo: @cb_doge on X.'
+  const FLAG = "From @cb_doge's own footage."
+
+  it('publishes with the video as its source and the flag line in the caption', () => {
+    const r = applyCaptionSources({ ...REEL, content_class: 'pasted_video', research_derived: true, sources: X_POST }, CAPTION, 'instagram')
+    expect(r.blocked).toBe(false)
+    expect(r.caption).toContain(`\n\n${FLAG}`)
+    expect(r.caption.endsWith('Sources: x.com')).toBe(true)
+    expect(r.caption.indexOf(FLAG)).toBeLessThan(r.caption.indexOf('Sources: x.com'))
+    expect(sourcesGateReason({ content_class: 'pasted_video', research_derived: true, sources: X_POST })).toBeNull()
+  })
+
+  it('the flag line is added once — never twice when the caption already carries it', () => {
+    const r = applyCaptionSources({ ...REEL, content_class: 'pasted_video', sources: X_POST }, `${CAPTION}\n\n${FLAG}`, 'instagram')
+    expect(r.caption.split(FLAG)).toHaveLength(2)
+  })
+
+  it('an operator caption without the flag still ships with it, also when sources are opted out', () => {
+    const out: SourcedOutput = { ...REEL, content_class: 'pasted_video', sources: X_POST }
+    expect(applyCaptionSources(out, 'Flying cars are real.', 'instagram').caption).toContain(FLAG)
+    const optedOut = applyCaptionSources(out, 'Flying cars are real.', 'instagram', { includeSources: false })
+    expect(optedOut).toEqual({ caption: `Flying cars are real.\n\n${FLAG}`, blocked: false, omittedSources: true })
+  })
+
+  it('a bare handle or a link with no name still names the creator', () => {
+    const bare = applyCaptionSources({ ...REEL, content_class: 'pasted_video', sources: [{ url: 'https://www.tiktok.com/@nasa/video/1', source_name: 'nasa' }] }, 'x', 'instagram')
+    expect(bare.caption).toContain("From @nasa's own footage.")
+    const unnamed = applyCaptionSources({ ...REEL, content_class: 'pasted_video', sources: [{ url: 'https://x.com/SpaceX/status/9' }] }, 'x', 'instagram')
+    expect(unnamed.caption).toContain("From @SpaceX's own footage.")
+    const channel = applyCaptionSources({ ...REEL, content_class: 'pasted_video', sources: [{ url: 'https://www.youtube.com/watch?v=abc', source_name: 'Y Combinator' }] }, 'x', 'instagram')
+    expect(channel.caption).toContain("From Y Combinator's own footage.")
+  })
+
+  it('with no source at all it is refused like any piece that needs sources', () => {
+    expect(applyCaptionSources({ ...REEL, content_class: 'pasted_video', sources: [] }, CAPTION, 'instagram').blocked).toBe(true)
+    // Opting out of sources never posts it unflagged.
+    expect(applyCaptionSources({ ...REEL, content_class: 'pasted_video', sources: [] }, CAPTION, 'instagram', { includeSources: false }).blocked).toBe(true)
+    expect(sourcesGateReason({ content_class: 'pasted_video', sources: [] })).toBeTruthy()
+  })
+
+  it('the same reel classed factual_unverified (a news reel, a searched clip) stays blocked, flag or not', () => {
+    const r = applyCaptionSources({ ...REEL, content_class: 'factual_unverified', research_derived: true, sources: X_POST }, `${CAPTION}\n\n${FLAG}`, 'instagram')
+    expect(r.blocked).toBe(true)
+    expect(r.reason).toMatch(/no source could be verified/)
+    expect(sourcesGateReason({ content_class: 'factual_unverified', research_derived: true, sources: X_POST })).toMatch(/no source could be verified/)
+  })
+
+  it('a reel whose research found verified sources ships them as before, with no flag', () => {
+    const sources = [...X_POST, { url: 'https://reuters.com/tesla-roadster', source_name: 'Reuters' }]
+    const r = applyCaptionSources({ ...REEL, content_class: 'factual', research_derived: true, sources }, 'Roadster unveiled.', 'instagram')
+    expect(r).toMatchObject({ blocked: false, caption: 'Roadster unveiled.\n\nSources: x.com | reuters.com' })
+  })
+})

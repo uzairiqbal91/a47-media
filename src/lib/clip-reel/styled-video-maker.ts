@@ -24,7 +24,8 @@ import { loadApprovedEditorialGuideline, loadBrandIdentity } from '@/lib/brand/b
 import { GUIDELINE_SLOT_MAX_CHARS, clampToBoundary } from '@/lib/brand/brand-brief'
 import { fitCaptionStory, writeCarouselCaption } from '@/lib/content/carousel-caption'
 import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
-import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
+import { derivePipelineContentClass, hasNonSocialSource, type ContentClass } from '@/lib/content/content-class'
+import { pastedVideoFlagLine, withPastedVideoFlag } from '@/lib/content/pasted-video-source'
 import type { StyledVideoContent, StyledVideoCredit } from '@/lib/content/styled-video'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
@@ -42,7 +43,7 @@ import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { renderKitPage, type KitPageText } from './render-kit-page'
 import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
-import { closeDraftPiece, freePlanClips, setDraftContent } from './styled-video-planner'
+import { closeDraftPiece, freePlanClips, pastedVideoIsTheSource, setDraftContent } from './styled-video-planner'
 import { VIDEO_CANVAS, kitPageFor, type KitPage, type VideoKit } from './video-kit'
 import { ensureVideoKitFonts } from './video-kit-fonts'
 import { resolveVideoKit } from './video-kit-store'
@@ -636,7 +637,12 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
   // ENG-1303 — a carousel's caption tells its whole story (written once, from the pages as made).
   // Only with time for it: a slot cut off mid-write loses every page made (review of #1696).
   const story = request.format === 'carousel' && ctx.timeLeft() > 60_000 ? await carouselStory(ctx, pages).catch(() => null) : null
-  const caption = styledCaption(request.format, pages, story)
+  const contentClass = styledContentClass(request, pages, sources)
+  // ENG-1383 — a highlight reel of the operator's own pasted video says so in its caption (the publish
+  // gate puts the line back on any caption that ships without it).
+  const flag = contentClass === 'pasted_video' ? pastedVideoFlagLine(sources) : null
+  const written = styledCaption(request.format, pages, story)
+  const caption = flag ? withPastedVideoFlag(written, flag) : written
   const credits = videoCredits(pages)
   const content: StyledVideoContent & Record<string, unknown> = {
     kind: STYLED_VIDEO_KIND,
@@ -679,9 +685,7 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     video_status: 'completed',
     sources,
     research_derived: sources.length > 0,
-    // ENG-1303 — a pasted company's own post as the only source is that piece's source (Andre, 14 Oct;
-    // flagged on the card for a person to check). Every other piece is classed as before.
-    content_class: request.ownPostSource ? 'factual' : derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources)),
+    content_class: contentClass,
     review_status: unchanged ? request.restore!.reviewStatus : 'pending_review',
   }).eq('id', pieceId)
   // A change never lands on a video that was posted meanwhile (that post stays as it went out).
@@ -708,6 +712,21 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     await freeChangeLeftovers(service, before, done)
   }
   await settleDown(service, row, request.hold.cents, videoPagesOf(pages, request.format) * STYLED_VIDEO_PAGE_CENTS)
+}
+
+/**
+ * The finished piece's class, from the server-owned request and pages only.
+ *  - ENG-1303 — a pasted company's own post as the only source is that piece's source (Andre, 14 Oct;
+ *    flagged on the card for a person to check).
+ *  - ENG-1383 (Andre, 18 Oct) — a highlight reel OF the one video the operator pasted, citing only that
+ *    video, posts with it as its source, flagged in the caption (`pasted_video`). Research that found
+ *    an outside source is cited as before (the reel then cites more than the video, so this is not it).
+ *  - Every other piece is classed as before: a post or a searched clip alone stays unverified.
+ */
+export function styledContentClass(request: StyledRequest, pages: readonly StyledPage[], sources: StyledPage['sources']): ContentClass {
+  if (request.ownPostSource) return 'factual'
+  if (pastedVideoIsTheSource(request, pages)) return 'pasted_video'
+  return derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))
 }
 
 function uniqueSources(pages: readonly StyledPage[]): StyledPage['sources'] {

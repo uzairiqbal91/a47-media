@@ -1168,3 +1168,83 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     expect(slides[0].reason_codes).toContain('painted_photoreal_people_or_signs')
   })
 })
+
+describe('ENG-1377 — a painted end card that still fails its word check is drawn with the template', () => {
+  const END_LINE = 'Follow A47 for more'
+  /** The prod shape (18 Oct): one story card, then the brand end card. */
+  const cardWithEndCard = () => deck(2, { overrides: { 1: { headline: END_LINE, body: '', endCard: true, styleArchetypeRole: 'close_cta' } } })
+  const judgedEndCard = (call: unknown[]) => (call[1] as { expected: string[] }).expected.includes(END_LINE)
+
+  it('the end card painted twice and repainted with a stray line: the template end card, no hold code', async () => {
+    cardWithEndCard()
+    // The recorded prod verdicts: the first paint set the line twice, the repaint added a line of its own.
+    let endCardChecks = 0
+    mocks.words.mockImplementation(async (...call: unknown[]) => {
+      if (!judgedEndCard(call)) return CLEAN
+      endCardChecks += 1
+      return endCardChecks === 1 ? { ...mismatch({}), repeated: [END_LINE] } : mismatch({ unexpectedText: ['Stay tuned as we share more updates.'] })
+    })
+    const { slides, completed } = await render()
+
+    expect(endCardChecks).toBe(2)
+    expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
+    expect((mocks.composeFallback.mock.calls[0][0] as { slide: CarouselRenderSlide }).slide).toMatchObject({ position: 2, endCard: true })
+    // The story slide is painted as before.
+    expect(slides[0].model).toBe('gpt-image-2.5-flare')
+    expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+    // The end card is the template, says why, and keeps its word check and painted slide as evidence.
+    expect(slides[1].model).toBe('html')
+    expect(slides[1].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'end_card_template_after_word_check']))
+    expect(slides[1].reason_codes).not.toContain('painted_text_mismatch')
+    expect(slides[1]).toMatchObject({
+      word_check: { attempts: [{ attempt: 'first', verdict: 'mismatch' }, { attempt: 'repaint', verdict: 'mismatch' }] },
+      painted_url: 'https://storage.example/CarouselVariants/run-l/variant-l/slide-2-painted.png',
+      fell_back_from: [{ model: 'gpt-image-2.5-flare', error: expect.stringContaining('end card still failed its word check') }],
+    })
+    // The summary the routine publish hold reads carries neither hold code.
+    expect(completed.qaSnapshot.reasonCodes).toContain('end_card_template_after_word_check')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('html_fallback')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('painted_text_mismatch')
+  })
+
+  it('a story slide that still fails its word check keeps its flag; the end card that passed is painted', async () => {
+    cardWithEndCard()
+    mocks.words.mockImplementation(async (...call: unknown[]) => (judgedEndCard(call) ? CLEAN : mismatch({ misspelled: [HEADLINE] })))
+    const { slides, completed } = await render()
+
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+    expect(slides[0].model).toBe('gpt-image-2.5-flare')
+    expect(slides[0].reason_codes).toContain('painted_text_mismatch')
+    expect(slides[1].model).toBe('gpt-image-2.5-flare')
+    expect(completed.qaSnapshot.reasonCodes).toContain('painted_text_mismatch')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('end_card_template_after_word_check')
+  })
+
+  it('any other template slide in the same deck still says html_fallback', async () => {
+    cardWithEndCard()
+    mocks.words.mockImplementation(async (...call: unknown[]) => (judgedEndCard(call) ? mismatch({ unexpectedText: ['Stay tuned'] }) : CLEAN))
+    // The story slide is refused by the painter: the ENG-615 template rescue.
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      if (options.prompt(options.model).includes(HEADLINE)) throw new GraphicModerationError('gpt-image-2.5-flare', 'rejected by the safety system')
+      return painted()
+    })
+    const { slides, completed } = await render({ deckAnchor: false })
+
+    expect(slides.map((slide) => slide.model)).toEqual(['html', 'html'])
+    expect(slides[0].reason_codes).toContain('image_model_refused')
+    expect(slides[1].reason_codes).toContain('end_card_template_after_word_check')
+    expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'end_card_template_after_word_check']))
+  })
+
+  it('a template that cannot be composed leaves the painted end card flagged, as before', async () => {
+    cardWithEndCard()
+    mocks.words.mockImplementation(async (...call: unknown[]) => (judgedEndCard(call) ? mismatch({ unexpectedText: ['Stay tuned'] }) : CLEAN))
+    mocks.composeFallback.mockRejectedValue(new Error('satori exploded'))
+    const { slides, completed } = await render()
+
+    expect(slides[1].model).toBe('gpt-image-2.5-flare')
+    expect(slides[1].reason_codes).toContain('painted_text_mismatch')
+    expect(completed.qaSnapshot.reasonCodes).toContain('painted_text_mismatch')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('end_card_template_after_word_check')
+  })
+})

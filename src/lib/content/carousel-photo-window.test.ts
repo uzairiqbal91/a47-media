@@ -695,3 +695,101 @@ describe('staging 29 Sep — a window the painter shrank runs on over the plain 
     expect(at(H - 1 - 100)[0]).toBeLessThan(PHOTO[0])
   })
 })
+
+/** A pixel this tinted toward magenta reads as purple on the slide (the detector's own TINT). */
+const TINT_SEEN = 16
+
+describe('ENG-1358 — a full-bleed window whose painter faded the key into its own backdrop', () => {
+  // Production 18 Oct (A47 News, "Expo City turns into mini Iraq", slides 1 and 5): the whole slide was
+  // asked for as the window, the photo runs under a dark tint to the edge, and the painter faded the
+  // key into a near-black backdrop behind the copy. Un-mixed, that fade showed around the caption as a
+  // jagged mosaic, and the key-tinted counters of the headline's letters stayed purple.
+  const FULL: PixelBox = { x0: 0, y0: 0, x1: W, y1: H }
+  const BACKDROP: RGB = [14, 11, 17]
+  const WHITE: RGB = [243, 243, 242]
+  const PHOTO: RGB = [200, 160, 120]
+  const SCRIM = { side: 'bottom' as const, extent: 0.5, opacity: 0.85, bandPx: 300 }
+  const tintOf = (c: ArrayLike<number>, o: number) => Math.min(c[o], c[o + 2]) - c[o + 1]
+
+  function fadedSlide(): Buffer {
+    const buf = canvas(BACKDROP)
+    const noise = noisyKey(PAINTED_MAGENTA)
+    paintRect(buf, { x0: 0, y0: 0, x1: W, y1: 420 }, () => noise())
+    paintRect(buf, { x0: 0, y0: 420, x1: W, y1: 640 }, (_x, y) => {
+      const t = (y - 420) / 220
+      return PAINTED_MAGENTA.map((k, i) => Math.round(k * (1 - t) + BACKDROP[i] * t)) as RGB
+    })
+    // The headline's "o": a white ring whose counter keeps the fade's colour (key-tinted, enclosed),
+    // its inner edge anti-aliased half and half with that fade (the ring production showed).
+    paintRect(buf, { x0: 90, y0: 440, x1: 150, y1: 500 }, (x, y) => {
+      const p = (y * W + x) * 3
+      const r = Math.hypot(x - 120, y - 470)
+      const under: RGB = [buf[p], buf[p + 1], buf[p + 2]]
+      if (r <= 18 && r >= 9) return WHITE
+      return r >= 8 && r < 9 ? under.map((v, i) => Math.round((v + WHITE[i]) / 2)) as RGB : under
+    })
+    // Two lines of body copy set on the fade, and a source line on the backdrop past it.
+    paintRect(buf, { x0: 60, y0: 520, x1: 480, y1: 536 }, WHITE)
+    paintRect(buf, { x0: 60, y0: 556, x1: 400, y1: 570 }, WHITE)
+    paintRect(buf, { x0: 60, y0: 650, x1: 300, y1: 660 }, WHITE)
+    return buf
+  }
+
+  async function flatPhoto() {
+    return sharp({ create: { width: 800, height: 1000, channels: 3, background: { r: PHOTO[0], g: PHOTO[1], b: PHOTO[2] } } }).png().toBuffer()
+  }
+
+  it('lays the photo over the painter\'s fade and its enclosed counters, keeps the copy, and lets the code scrim draw the tint', async () => {
+    const buf = fadedSlide()
+    const det = detectPhotoWindows(buf, W, H, 'magenta', [FULL])
+    expect(det.windows[0].fadePx / W).toBeGreaterThan(12)
+    const composite = await compositePhotoWindows({ painted: buf, det, photos: [await flatPhoto()], scrims: [[SCRIM]], underTint: [true] })
+    expect(composite.painterFadeReplaced).toEqual([true])
+    expect(composite.codeScrim).toEqual([true])
+    // The photo runs on over the backdrop past the fade, to the requested edge.
+    expect(composite.placedBoxes).toEqual([FULL])
+    const { data } = await sharp(composite.png).raw().toBuffer({ resolveWithObject: true })
+    const at = (x: number, y: number) => { const o = (y * W + x) * 3; return [data[o], data[o + 1], data[o + 2]] }
+    // No key tint left anywhere: not in the fade, not in the letter's counter.
+    let tinted = 0
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (tintOf(data, (y * W + x) * 3) >= TINT_SEEN) tinted++
+    expect(tinted).toBe(0)
+    // Away from the copy the fade and the backdrop are the photo under the scrim: its own hue, only darker.
+    for (const [x, y] of [[300, 470], [500, 545], [30, 590], [450, 600], [120, 470], [400, 655], [270, 668]]) {
+      const c = at(x, y)
+      const share = c[0] / PHOTO[0]
+      expect(share).toBeLessThanOrEqual(1)
+      for (let ch = 0; ch < 3; ch++) expect(Math.abs(c[ch] - PHOTO[ch] * share)).toBeLessThanOrEqual(4)
+    }
+    // The copy stays on top, on the fade and on the backdrop.
+    expect(at(270, 528)).toEqual(WHITE)
+    expect(at(120, 452)).toEqual(WHITE)
+    expect(at(180, 655)).toEqual(WHITE)
+  })
+
+  it('without the flag (any window not under a tint) the fade is un-mixed as before and the counter keeps the key tint', async () => {
+    const buf = fadedSlide()
+    const det = detectPhotoWindows(buf, W, H, 'magenta', [FULL])
+    const composite = await compositePhotoWindows({ painted: buf, det, photos: [await flatPhoto()], scrims: [[SCRIM]] })
+    expect(composite.painterFadeReplaced).toEqual([false])
+    const { data } = await sharp(composite.png).raw().toBuffer({ resolveWithObject: true })
+    expect(tintOf(data, (470 * W + 120) * 3)).toBeGreaterThanOrEqual(TINT_SEEN)
+  })
+
+  it('leaves the painter\'s fade alone when no code scrim stands in for it, or when the painter drew no fade', async () => {
+    const buf = fadedSlide()
+    const det = detectPhotoWindows(buf, W, H, 'magenta', [FULL])
+    const photoPng = await flatPhoto()
+    const plain = await compositePhotoWindows({ painted: buf, det, photos: [photoPng] })
+    const noScrim = await compositePhotoWindows({ painted: buf, det, photos: [photoPng], underTint: [true] })
+    expect(noScrim.painterFadeReplaced).toEqual([false])
+    expect(noScrim.png.equals(plain.png)).toBe(true)
+    // A hard-keyed full-bleed window (slide 2 of the same deck): nothing to replace.
+    const hard = canvas(BACKDROP)
+    paintRect(hard, FULL, () => PAINTED_MAGENTA)
+    paintRect(hard, { x0: 60, y0: 520, x1: 480, y1: 536 }, WHITE)
+    const hardDet = detectPhotoWindows(hard, W, H, 'magenta', [FULL])
+    const hardComposite = await compositePhotoWindows({ painted: hard, det: hardDet, photos: [photoPng], scrims: [[SCRIM]], underTint: [true] })
+    expect(hardComposite.painterFadeReplaced).toEqual([false])
+  })
+})

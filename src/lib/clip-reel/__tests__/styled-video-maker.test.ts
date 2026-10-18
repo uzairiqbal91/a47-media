@@ -59,7 +59,9 @@ vi.mock('@/lib/net/safe-fetch', () => ({
 }))
 vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn(async () => undefined) }))
 
-import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, rejectStyledPlan, photosLine, styledCaption, videoCredits, videoPageNeedsMs } from '../styled-video-maker'
+import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, rejectStyledPlan, photosLine, styledCaption, styledContentClass, videoCredits, videoPageNeedsMs } from '../styled-video-maker'
+import { pastedVideoIsTheSource } from '../styled-video-planner'
+import { readStyledRequest } from '../styled-request'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
 import { videoPreset } from '../video-kit-presets'
 
@@ -321,5 +323,79 @@ describe('ENG-1279 — photos from outside a story\'s sources are credited', () 
     const page = (photoUrl: string, sourceUrl: string, kind: 'photo' | 'video' = 'photo') => ({ role: 'inside', kind, headline: 'h', body: '', sources: [{ url: sourceUrl, title: 't', source_name: 'Own' }], moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false }, photo: { url: photoUrl, sourceUrl: photoUrl.replace(/\/[^/]+$/, '/a'), shows: '' } }) as never
     expect(photosLine([page('https://gulfnews.com/p.jpg', 'https://thenational.ae/x'), page('https://gulfnews.com/q.jpg', 'https://reuters.com/y'), page('https://reuters.com/r.jpg', 'https://reuters.com/z')])).toBe('Photos: gulfnews.com.')
     expect(photosLine([page('https://reuters.com/r.jpg', 'https://reuters.com/z')])).toBeNull()
+  })
+})
+
+describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', () => {
+  const X = 'https://x.com/cb_doge/status/2110915288296575280'
+  const xSource = { url: X, title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }
+  const pastedClip = clip(1, { postUrl: X, account: '@cb_doge' })
+  const reelPage = (over: Partial<StyledPage> = {}) => page({ role: 'reel', headline: 'Tesla Roadster event shows hovering vehicle', body: 'Elon Musk says flying cars are real.', clip: pastedClip, sources: [xSource], ...over })
+  // As make_reel records "create a highlight reel from this video: <X link>" (ENG-1380).
+  const highlight = (over: Partial<StyledRequest> = {}, pages = [reelPage()]) => request({ format: 'reel', stories: [], pastedUrls: [X], findVideo: "Highlight reel from the operator's linked X video", hold: { videoPages: 1, cents: 55 }, plan: { status: 'approved', pages, dropped: [] }, ...over })
+  const tables = (req: StyledRequest) => ({
+    content_outputs: [{ id: 'piece-1', client_workspace_id: 'ws-1', content: { kind: 'styled_video' }, review_status: 'draft' }],
+    editorial_reels: [{ id: 'reel-1', origin: 'chat', client_workspace_id: 'ws-1', requested_by: 'owner-1', status: 'queued', chat_stage: 'making', styled: req, chat_charge: { status: 'ok', chargedTo: 'pub-1', usageRef: 'dd:1', cents: 55 }, cost_refs: [], content_output_id: null }],
+  })
+  const madeReel = async (_ctx: unknown, index: number) => ({ index, kind: 'video' as const, url: 'https://s/p0', storagePath: 'o/p0', storageProvider: 'supabase', seconds: 20, posterUrl: 'https://s/p0-poster.jpg', warnings: [] })
+
+  it('no independent source: the piece is pasted_video, its only source the video, the caption flagged', async () => {
+    const t = tables(highlight())
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: madeReel as never })
+    const piece = t.content_outputs[0] as Record<string, unknown>
+    expect(piece).toMatchObject({ content_class: 'pasted_video', sources: [xSource], review_status: 'pending_review' })
+    expect((piece.content as { text: string }).text).toMatch(/\n\nFrom @cb_doge's own footage\.$/)
+  })
+
+  it('research found verified sources: they ship as today (factual, no flag)', async () => {
+    const reuters = { url: 'https://reuters.com/tesla-roadster', title: '', source_name: 'Reuters' }
+    const t = tables(highlight({}, [reelPage({ sources: [xSource, reuters] })]))
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: madeReel as never })
+    const piece = t.content_outputs[0] as Record<string, unknown>
+    expect(piece.content_class).toBe('factual')
+    expect((piece.content as { text: string }).text).not.toContain('own footage')
+  })
+
+  it('a news reel, a searched clip or a carousel with only a post as its source stays factual_unverified', () => {
+    const searchedClip = clip(7, { postUrl: 'https://x.com/someone/status/7', account: '@someone' })
+    const searchedSource = { url: 'https://x.com/someone/status/7', title: '', source_name: '@someone' }
+    // A researched news reel whose clip was found by search.
+    const news = highlight({ findVideo: undefined, pastedUrls: [], stories: ['Tesla unveils the Roadster'] }, [reelPage({ clip: searchedClip, sources: [searchedSource] })])
+    expect(styledContentClass(news, news.plan.pages, [searchedSource])).toBe('factual_unverified')
+    // "Find that video and make a highlight reel": searched for, not pasted.
+    const found = highlight({ pastedUrls: [] }, [reelPage({ clip: searchedClip, sources: [searchedSource] })])
+    expect(styledContentClass(found, found.plan.pages, [searchedSource])).toBe('factual_unverified')
+    // A news reel with the operator's clip as footage (no findVideo: the story was researched).
+    const newsWithClip = highlight({ findVideo: undefined, stories: ['Tesla unveils the Roadster'] })
+    expect(styledContentClass(newsWithClip, newsWithClip.plan.pages, [xSource])).toBe('factual_unverified')
+    // A carousel of moments from the pasted video.
+    const slides = highlight({ format: 'carousel', findVideo: undefined, moments: { url: X, slides: 6, subtitles: [] } })
+    expect(styledContentClass(slides, slides.plan.pages, [xSource])).toBe('factual_unverified')
+    // A pasted video whose clip was swapped for another account's.
+    const swapped = highlight({}, [reelPage({ clip: searchedClip })])
+    expect(styledContentClass(swapped, swapped.plan.pages, [xSource])).toBe('factual_unverified')
+    expect(pastedVideoIsTheSource(swapped, swapped.plan.pages)).toBe(false)
+  })
+
+  it('a pasted YouTube talk is the same case; another YouTube video is not', () => {
+    const talk = 'https://www.youtube.com/watch?v=abcdefghijk'
+    const ytSource = { url: talk, title: 'Garry Tan at YC', source_name: '@ycombinator' }
+    const ytClip = clip(9, { postUrl: talk, platform: 'youtube', account: '@ycombinator' })
+    const yt = highlight({ pastedUrls: [talk] }, [reelPage({ clip: ytClip, sources: [ytSource] })])
+    expect(styledContentClass(yt, yt.plan.pages, [ytSource])).toBe('pasted_video')
+    const other = clip(10, { postUrl: 'https://www.youtube.com/watch?v=zzzzzzzzzzz', platform: 'youtube' })
+    expect(pastedVideoIsTheSource(yt, [reelPage({ clip: other, sources: [ytSource] })])).toBe(false)
+  })
+
+  it('the marker cannot come from a request field: a forged flag on a news reel is dropped and ignored', async () => {
+    const searchedSource = { url: 'https://x.com/someone/status/7', title: '', source_name: '@someone' }
+    const forged = { ...highlight({ findVideo: undefined, pastedUrls: [], stories: ['Tesla unveils the Roadster'] }, [reelPage({ clip: clip(7, { postUrl: searchedSource.url }), sources: [searchedSource] })]), pastedVideoSource: true, contentClass: 'pasted_video', content_class: 'pasted_video' }
+    const read = readStyledRequest(forged)!
+    expect(read).not.toHaveProperty('pastedVideoSource')
+    expect(read).not.toHaveProperty('content_class')
+    const t = tables(forged as never)
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: madeReel as never })
+    expect(t.content_outputs[0]).toMatchObject({ content_class: 'factual_unverified' })
+    expect(((t.content_outputs[0] as Record<string, unknown>).content as { text: string }).text).not.toContain('own footage')
   })
 })

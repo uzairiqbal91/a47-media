@@ -67,9 +67,16 @@ export function setupScript(): string {
 export const SANDBOX_PARTS_AT_ONCE = 4
 
 /**
+ * ENG-1381 (production, 18 Oct) — what ffmpeg says when the downloader's own file is cut off: the
+ * section downloader can end SUCCEEDED having stored an MP4 with no index ("moov atom not found"; its
+ * download stopped at ~90 s and the part was stored anyway). Re-fetching that file gives the same bytes.
+ */
+const CUT_OFF_INPUT = 'moov atom not found|Invalid data found when processing input'
+
+/**
  * Every part fetched and shrunk, four at a time. Each part writes `/tmp/talk/rc<i>`: "c<curl code>" when
- * its fetch failed, else "f<ffmpeg code>", and ffmpeg's errors to `/tmp/talk/err<i>`. The token is only
- * in curl's environment, never ffmpeg's. PURE.
+ * its fetch failed, "b<ffmpeg code>" when the fetched file was cut off (ENG-1381), else "f<ffmpeg code>",
+ * and ffmpeg's errors to `/tmp/talk/err<i>`. The token is only in curl's environment, never ffmpeg's. PURE.
  */
 export function shrinkScript(parts: readonly SandboxPart[]): string {
   const lines = parts.map((part, i) => {
@@ -78,18 +85,24 @@ export function shrinkScript(parts: readonly SandboxPart[]): string {
     const fetch = `curl -fsS --proto =https --max-time 150 --max-filesize ${MAX_PART_BYTES} -H "authorization: Bearer $APIFY_TOKEN" -o ${input} ${shq(part.fileUrl)}`
     const shrink = `env -u APIFY_TOKEN /tmp/talk/ffmpeg ${sandboxShrinkArgs(input, output).map(shq).join(' ')} 2> /tmp/talk/err${i}`
     // Wait for a free place among the four before starting this part.
-    return `while [ "$(jobs -rp | wc -l)" -ge ${SANDBOX_PARTS_AT_ONCE} ]; do wait -n; done\n( if ${fetch}; then ${shrink}; echo "f$?" > /tmp/talk/rc${i}; else echo "c$?" > /tmp/talk/rc${i}; fi; rm -f ${input} ) &`
+    const code = `rc=$?; if [ $rc -ne 0 ] && grep -qE ${shq(CUT_OFF_INPUT)} /tmp/talk/err${i}; then echo "b$rc"; else echo "f$rc"; fi > /tmp/talk/rc${i}`
+    return `while [ "$(jobs -rp | wc -l)" -ge ${SANDBOX_PARTS_AT_ONCE} ]; do wait -n; done\n( if ${fetch}; then ${shrink}; ${code}; else echo "c$?" > /tmp/talk/rc${i}; fi; rm -f ${input} ) &`
   })
   return ['set -u', ...lines, 'wait'].join('\n')
 }
 
-/** A part's code in plain words; retryable ones say "took too long" or "in time" (huntTalk retries those). PURE. */
+/** ENG-1381 — a part whose downloaded copy was cut off (no index, or no sound): asked for again by huntTalk. */
+export const CUT_OFF_REASON = 'the downloader\'s copy came back cut off'
+
+/** A part's code in plain words; retryable ones say "took too long" or "cut off" (huntTalk retries those). PURE. */
 export function partReason(code: string | null | undefined): string | null {
   if (code === 'f0') return null
   if (!code) return 'converting its copy took too long'
   if (code === 'c28') return 'fetching its part took too long'
   if (code === 'c63') return 'its part was too large to fetch'
   if (code.startsWith('c')) return 'its part could not be fetched'
+  // A new run of the downloader, not this file again: retryable (huntTalk's outOfTime).
+  if (code.startsWith('b')) return CUT_OFF_REASON
   // Killed (out of memory, or the work's time ran out): tried again later, not failed for good.
   if (code === 'f137' || code === 'f143') return 'converting its copy took too long'
   return 'its copy could not be converted'
@@ -154,7 +167,7 @@ export async function openTalkSandbox(options: { deadline: number; deps?: { crea
           const why = partReason(code)
           if (why) {
             // What ffmpeg said (no secret reaches it): the cause of a failed part, in the logs.
-            const said = code?.startsWith('f') ? (await sandbox.readFileToBuffer({ path: `/tmp/talk/err${i}` }, { signal }).catch(() => null))?.toString().slice(-400) : undefined
+            const said = code && /^[fb]/.test(code) ? (await sandbox.readFileToBuffer({ path: `/tmp/talk/err${i}` }, { signal }).catch(() => null))?.toString().slice(-400) : undefined
             console.warn('[talk-sandbox] part failed', { key: part.key, code: code ?? null, ffmpeg: said ?? null })
             results.set(part.key, { ok: false, reason: why })
             continue

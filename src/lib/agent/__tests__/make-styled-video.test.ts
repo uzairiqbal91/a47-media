@@ -486,3 +486,80 @@ describe('asksForReel (PURE)', () => {
     expect(asksForReel('not a reel, cut 5 slides from it')).toBe(false)
   })
 })
+
+describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video (production, 16 and 18 Oct)', () => {
+  const x = 'https://x.com/cb_doge/status/2110915288296575280'
+  function chat(message: string) {
+    return {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        const self = () => chain
+        for (const name of ['select', 'eq', 'gte', 'order', 'limit', 'like', 'lt']) chain[name] = self
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-18T09:26:00Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: [], error: null })
+        return chain
+      },
+    } as never
+  }
+  const dispatch = () => vi.fn(async () => ({ started: ['r'], failed: [] }))
+  const lastStyled = () => (m.inserted.at(-1) as { styled: Record<string, unknown> }).styled
+
+  it('a pasted-video highlight request is made from the video alone: no story to research as news', async () => {
+    const out = await executeMakeStyledVideo({ story: "A highlight reel from the operator's linked X video", post_url: x, style: 'My Evolving style' }, SCOPE, chat(`create a highlight reel from this video: ${x}`), 'key-1380-x', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true })
+    // The planner's find-a-video branch: the pasted clip is the footage and its own source, never researched.
+    expect(lastStyled()).toMatchObject({ format: 'reel', stories: [], pastedUrls: [x], findVideo: "A highlight reel from the operator's linked X video" })
+    expect(lastStyled().storyLink).toBeUndefined()
+    expect(lastStyled().brief).toBeUndefined()
+    expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55 }))
+  })
+
+  it('the same for Instagram and TikTok, and whatever the model calls the story', async () => {
+    for (const [i, link] of ['https://www.instagram.com/reel/DeeYd64MWi2/', 'https://www.tiktok.com/@user/video/7300000000000000000'].entries()) {
+      const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: link }, SCOPE, chat(`make me the highlights of this ${link}`), `key-1380-${i}`, 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: true })
+      expect(lastStyled()).toMatchObject({ stories: [], pastedUrls: [link], findVideo: 'Highlights of the clip' })
+    }
+    // No highlight words, but the model's "story" only describes the pasted video.
+    const ig = 'https://www.instagram.com/reel/AAA111/'
+    await executeMakeStyledVideo({ story: 'A reel from the Instagram video the operator provided', post_url: ig }, SCOPE, chat(`make a reel with ${ig}`), 'key-1380-ig', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled()).toMatchObject({ stories: [], pastedUrls: [ig], findVideo: 'A reel from the Instagram video the operator provided' })
+  })
+
+  it('unchanged: a reel ABOUT a news story with a supporting clip is researched, and "a video about this <X post>" reads the post', async () => {
+    const tt = 'https://www.tiktok.com/@f1/video/7300000000000000001'
+    await executeMakeStyledVideo({ story: 'Verstappen wins the Singapore Grand Prix', post_url: tt }, SCOPE, chat(`make a reel about the Singapore Grand Prix result using this clip ${tt}`), 'key-1380-news', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled()).toMatchObject({ stories: ['Verstappen wins the Singapore Grand Prix'], pastedUrls: [tt] })
+    expect(lastStyled().findVideo).toBeUndefined()
+    await executeMakeStyledVideo({ story: "A reel from the operator's X clip", post_url: x }, SCOPE, chat(`make a reel from this clip ${x}`), 'key-1380-about', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled()).toMatchObject({ stories: [], pastedUrls: [x], storyLink: x })
+    expect(lastStyled().findVideo).toBeUndefined()
+  })
+
+  it('16 Oct "try again" with no link: a story that only describes their video is refused before any charge, never researched', async () => {
+    const out = await executeMakeStyledVideo({ story: 'A highlight reel from the YouTube video the operator linked earlier' }, SCOPE, chat('try again'), 'key-1380-again', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, error: expect.stringMatching(/Nothing was started or charged.*post_url/) })
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+  })
+
+  it('asksForHighlightReel and storyOnlyDescribesTheirVideo (PURE)', async () => {
+    const { asksForHighlightReel, storyOnlyDescribesTheirVideo } = await import('@/lib/agent/make-styled-video')
+    expect(asksForHighlightReel(`create a highlight reel from this video: ${x}`)).toBe(true)
+    expect(asksForHighlightReel('the highlights of this clip please')).toBe(true)
+    expect(asksForHighlightReel('make a reel about the budget and highlight the tax changes')).toBe(false)
+    expect(asksForHighlightReel('make a reel from https://x.com/highlights/status/1')).toBe(false)
+    expect(storyOnlyDescribesTheirVideo("A highlight reel from the operator's linked X video")).toBe(true)
+    expect(storyOnlyDescribesTheirVideo('A highlight reel of the video the operator provided')).toBe(true)
+    expect(storyOnlyDescribesTheirVideo('A highlight reel from the operator’s X video')).toBe(true)
+    // A topic of its own, or no word pointing at their video: a real story.
+    expect(storyOnlyDescribesTheirVideo("Highlights of Musk's xAI demo the operator linked")).toBe(false)
+    expect(storyOnlyDescribesTheirVideo('Verstappen wins the Singapore Grand Prix')).toBe(false)
+    expect(storyOnlyDescribesTheirVideo('A reel about this video')).toBe(false)
+    expect(storyOnlyDescribesTheirVideo('')).toBe(false)
+  })
+})

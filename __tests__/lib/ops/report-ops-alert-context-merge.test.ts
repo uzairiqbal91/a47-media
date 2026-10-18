@@ -56,7 +56,8 @@ describe('reportOpsAlert — outcome', () => {
   it('reports `inserted` and the new row id on a first firing', async () => {
     const { client } = makeClient(null)
     const result = await reportOpsAlert(client, { ...REPORT, context: { a: 1 } })
-    expect(result).toEqual({ outcome: 'inserted', alertId: 'new-alert', context: { a: 1 } })
+    // ENG-1321 — an urgent kind also stamps its `urgent` notice state onto the context.
+    expect(result).toMatchObject({ outcome: 'inserted', alertId: 'new-alert', status: 'open', occurrenceCount: 1, context: { a: 1 } })
   })
 
   it('reports `bumped` on a recurrence of an open alert', async () => {
@@ -76,7 +77,7 @@ describe('reportOpsAlert — outcome', () => {
   it('reports `dropped` when the write fails — never readable as "the alert is live"', async () => {
     const { client } = makeClient(null, { insertError: { message: 'relation does not exist' } })
     const result = await reportOpsAlert(client, REPORT)
-    expect(result).toEqual({ outcome: 'dropped', alertId: null, context: {} })
+    expect(result).toEqual({ outcome: 'dropped', alertId: null, context: {}, status: null, occurrenceCount: 0 })
   })
 })
 

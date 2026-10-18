@@ -27,6 +27,7 @@ import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repos
 import { credibleTopUp, rankTopUps } from '@/lib/editorial/video-topup'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
+import { X_MOMENT_MIN_MS } from '@/lib/ingest/x-moment'
 import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
@@ -165,11 +166,20 @@ export interface WatchContext {
 /** A YouTube clip's paid download is waited for: it needs this much of a slot to be watched and kept. */
 export const YOUTUBE_WATCH_NEEDS_MS = 210_000
 
-/** How much of a slot a clip needs to be downloaded, watched and kept: a long YouTube video's moment, a YouTube clip, any other clip. */
+/** How much of a slot a clip needs to be downloaded, watched and kept: a long video's moment (YouTube, X), a YouTube clip, any other clip. */
 export function watchNeedsMs(candidate: Pick<ChatCandidate, 'postUrl' | 'long'>): number {
   const target = classifyReelSourceUrl(candidate.postUrl)
   const youtube = target.ok && target.platform === 'youtube'
+  const x = target.ok && target.platform === 'x'
+  if (x && candidate.long) return 120_000 + X_MOMENT_MIN_MS
   return youtube && candidate.long ? 120_000 + YOUTUBE_MOMENT_MIN_MS : youtube ? YOUTUBE_WATCH_NEEDS_MS : 120_000
+}
+
+/** ENG-1382 — why a clip's length cannot be used, naming the real length and the limit. PURE. */
+export function clipLengthReason(seconds: number): string {
+  if (seconds < REEL_MIN_SOURCE_SECONDS) return `this video is only ${Math.round(seconds)} seconds long; clips must be at least ${REEL_MIN_SOURCE_SECONDS} seconds.`
+  const minutes = Math.max(1, Math.round(seconds / 60))
+  return `this video is ${minutes} minute${minutes === 1 ? '' : 's'} long; only clips up to ${REEL_MAX_SOURCE_SECONDS / 60} minutes can be used.`
 }
 
 export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> {
@@ -182,7 +192,8 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // is paid and waited for: it needs 90 s more, so its wait ends with room left to watch the clip.
   const youtube = target.platform === 'youtube'
   // ENG-1282 — a long video's moment (transcript, pick, cut) needs its own time before the watch.
-  const long = youtube && candidate.long
+  // ENG-1382 — a long pasted X video's too (its speech transcribed, the moment fetched part by part).
+  const long = (youtube || target.platform === 'x') && candidate.long
   if (long && !story) { reasons.push(`${candidate.account || 'A clip'}: a long video is only cut for a story.`); return null }
   if (timeLeft() < watchNeedsMs({ postUrl: candidate.postUrl, long })) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
   const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
@@ -191,14 +202,18 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
     destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, allowYouTube: ctx.allowYouTube,
     ...(youtube ? { youtubeWaitMs: timeLeft() - 120_000 } : {}),
     ...(youtube && candidate.long && story ? { youtubeMomentFor: story } : {}),
+    ...(long && !youtube && story ? { xMoment: { story, overSeconds: REEL_MAX_SOURCE_SECONDS, waitMs: timeLeft() - 120_000 } } : {}),
   })
-    .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
+    .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error), costRefs: undefined }))
   if (target.platform !== 'x') costRefs.push(apifyRef(acquired))
+  if (acquired.costRefs) costRefs.push(...acquired.costRefs)
   // ENG-1282 — a long video's reason says which step failed (its transcript, the pick, the cut).
   if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: ${long && acquired.reason ? acquired.reason : 'it could not be downloaded.'}`); return null }
+  // ENG-1382 — a reason names the creator the platform gave when the link named none (it read ": too long or too short").
+  const named = candidate.account || acquired.authorHandle || 'The video'
   const probed = await probeMedia(acquired.path)
-  if (probed.durationSeconds == null || probed.width == null || probed.height == null || !probed.hasAudio) { reasons.push(`${candidate.account}: no usable video with sound.`); return null }
-  if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS || probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) { reasons.push(`${candidate.account}: too long or too short.`); return null }
+  if (probed.durationSeconds == null || probed.width == null || probed.height == null || !probed.hasAudio) { reasons.push(`${named}: no usable video with sound.`); return null }
+  if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS || probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) { reasons.push(`${named}: ${clipLengthReason(probed.durationSeconds)}`); return null }
   // A pasted link is credited to the creator the platform names.
   const account = candidate.account || acquired.authorHandle || ''
   if (!account) { reasons.push('The video\'s creator could not be named, so it cannot be credited.'); return null }

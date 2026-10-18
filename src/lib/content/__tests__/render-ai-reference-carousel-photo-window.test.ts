@@ -846,6 +846,33 @@ describe('staging 29 Sep — Design 3: the photo reaches as far as the set\'s do
     expect(slides[0].photo_window).toMatchObject({ outcome: 'window', code_scrim: [true], photo_pixels_untouched: true })
   })
 
+  it('ENG-1379 — a paint OCR read no words of is read again as the composite that ships: its geometry and copy check complete', async () => {
+    setup({ noAsk: true })
+    // Prod 4d9c9ad9 slide 5: nothing trusted on the painted canvas (1080x1440), the copy clear on the
+    // 1080x1350 slide that ships; texture in the photo read as a "word" at the very edge is not copy.
+    const shippedWords = { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1350 }, lines: [{ text: '', words: [
+      { text: 'Blue', confidence: 91, bbox: { x0: 100, y0: 1080, x1: 300, y1: 1160 } },
+      { text: 'Line', confidence: 92, bbox: { x0: 320, y0: 1080, x1: 500, y1: 1160 } },
+      { text: 'Za)', confidence: 70, bbox: { x0: 2, y0: 4, x1: 60, y1: 40 } },
+    ] }] }] }] } }
+    mocks.recognize.mockImplementation(async (image: Buffer) => ((await sharp(image).metadata()).height === 1350 ? shippedWords : { data: { blocks: null } }))
+    const { slides } = await render()
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window' })
+    expect(slides[0].text_geometry).toMatchObject({ status: 'inside_safe_area', words: 2, read_from: 'shipped_slide' })
+    expect(slides[0].reason_codes).toContain('text_inside_safe_area')
+    expect(slides[0].reason_codes).not.toContain('exact_copy_ocr_pending')
+    expect(slides[0].reason_codes).not.toContain('text_geometry_no_text')
+  })
+
+  it('ENG-1379 — a composite that reads no words either keeps the paint\'s pending geometry', async () => {
+    setup({ noAsk: true })
+    const { slides } = await render()
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window' })
+    expect(slides[0].text_geometry).toMatchObject({ status: 'no_text_detected' })
+    expect(slides[0].text_geometry).not.toHaveProperty('read_from')
+    expect(slides[0].reason_codes).toContain('exact_copy_ocr_pending')
+  })
+
   it('a reference whose photo ends on a hard edge over its panel is asked for exactly as analysed, with no fade', async () => {
     setup({ noAsk: true })
     const { slides } = await render()

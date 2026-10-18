@@ -50,7 +50,7 @@ const MOMENT_MAX_SECONDS = 45
  * ENG-1317 — room for the moment's first and last sentences to be whole (the transcript's line times
  * are rounded to whole seconds, and a sentence may run on past them).
  */
-const SECTION_MARGIN_SECONDS = 8
+export const SECTION_MARGIN_SECONDS = 8
 const TRANSCRIPT_MAX_CHARS = 60_000
 const APIFY_FILE_HOSTS = ['api.apify.com'] as const
 
@@ -118,9 +118,24 @@ function linesFromStart(lines: readonly TranscriptLine[]): TranscriptLine[] {
   return picked
 }
 
-/** The model's ask: the timed transcript and the story. PURE. */
-export function momentPrompt(lines: readonly TranscriptLine[], story: string): { system: string; user: string } {
+/**
+ * The model's ask: the timed transcript and the story. ENG-1382 — `highlight`: a video the operator
+ * pasted whole (a full event on X), whose best moment is wanted; the ask and the post's words guide it. PURE.
+ */
+export function momentPrompt(lines: readonly TranscriptLine[], story: string, options: { highlight?: boolean } = {}): { system: string; user: string } {
   const transcript = linesToRead(lines, story).map((line) => `[${stamp(line.start)}] ${line.text}\n`).join('')
+  if (options.highlight) {
+    return {
+      system: [
+        'You pick the strongest moment of a long video (a full event, a keynote, an interview) that an editor pasted, for a short highlight video.',
+        `Pick ${MOMENT_MIN_SECONDS + 5}–${MOMENT_MAX_SECONDS - 5} seconds: the reveal, the key announcement or claim, the most striking line — not an intro, a countdown, small talk, a sponsor read or applause. If the ask or the post names a part, pick from that part.`,
+        'The transcript may be in any language: pick by what is said.',
+        'Answer JSON only: {"start": seconds, "end": seconds, "quote": "words said inside that window, copied exactly from the transcript, in its own language"}.',
+        'If nothing in the transcript is worth a highlight, answer {"start": null, "end": null, "quote": ""}.',
+      ].join('\n'),
+      user: `The ask and the post's own words: "${story.slice(0, 600)}"\n\nThe transcript (each line starts with its time in seconds; "…" between parts left out):\n${transcript}`,
+    }
+  }
   return {
     system: [
       'You pick the moment of a long video (an interview, a keynote, a talk) that tells one news story, for a short news video.',
@@ -501,6 +516,31 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
 }
 
 /**
+ * A long video's moment, picked by a small model from its timed transcript and checked against it
+ * (`readMoment`); null when none holds. Recorded in the ledger. Never throws. Shared by long YouTube
+ * and (ENG-1382, `highlight`) long X videos.
+ */
+export async function pickMoment(lines: readonly TranscriptLine[], story: string, options: {
+  timeoutMs: number
+  sink?: CostSink
+  call?: typeof callOpenRouterWithFinishReason
+  highlight?: boolean
+  operation?: string
+  tag?: string
+}): Promise<YouTubeMoment | null> {
+  const ask = momentPrompt(lines, story, { highlight: options.highlight })
+  try {
+    const completion = await (options.call ?? callOpenRouterWithFinishReason)(ask.system, ask.user, {
+      model: GEMINI_VIDEO_MODEL, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(45_000, options.timeoutMs)), maxRetries: 1, tag: options.tag ?? 'styled.youtube-moment',
+    })
+    if (options.sink?.workspaceId) await recordOpenRouterCost(options.sink.service as SupabaseClient, { workspaceId: options.sink.workspaceId, actorUserId: options.sink.actorUserId, operation: options.operation ?? YOUTUBE_MOMENT_OPERATION, completion }).catch(() => undefined)
+    return completion.finishReason === 'stop' ? readMoment(parseAIResponse(completion.content), lines) : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Download only the moment of a long YouTube video that tells `story`. Never throws: the transcript,
  * the pick or the download failing is "no clip", with the reason.
  */
@@ -529,17 +569,7 @@ export async function downloadYouTubeMoment(url: string, story: string, options:
   const { lines } = transcript
 
   // 2. The moment, from a small model; checked against the transcript.
-  const ask = momentPrompt(lines, story)
-  let moment: YouTubeMoment | null = null
-  try {
-    const completion = await (options.deps?.call ?? callOpenRouterWithFinishReason)(ask.system, ask.user, {
-      model: GEMINI_VIDEO_MODEL, temperature: 0, maxTokens: 1_500, responseFormat: { type: 'json_object' }, timeout: Math.max(10_000, Math.min(45_000, left() - SECTION_NEEDS_MS)), maxRetries: 1, tag: 'styled.youtube-moment',
-    })
-    if (options.sink?.workspaceId) await recordOpenRouterCost(options.sink.service as SupabaseClient, { workspaceId: options.sink.workspaceId, actorUserId: options.sink.actorUserId, operation: YOUTUBE_MOMENT_OPERATION, completion }).catch(() => undefined)
-    if (completion.finishReason === 'stop') moment = readMoment(parseAIResponse(completion.content), lines)
-  } catch {
-    moment = null
-  }
+  const moment = await pickMoment(lines, story, { timeoutMs: left() - SECTION_NEEDS_MS, sink: options.sink, call: options.deps?.call })
   if (!moment) return { ok: false, code: 'unavailable', reason: 'Its transcript never tells this story.' }
 
   // 3. Only that part.

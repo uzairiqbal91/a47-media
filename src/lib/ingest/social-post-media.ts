@@ -45,7 +45,8 @@ import {
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { validateYouTubeUrl } from '@/lib/agent/watch-video'
-import { canonicalXStatusUrl, fetchXVideo } from './x-video'
+import { canonicalXStatusUrl, downloadXVideoFile, readXPost } from './x-video'
+import type { ReelCostRef } from '@/lib/clip-reel/reel-watch'
 import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
 
 /**
@@ -1328,6 +1329,8 @@ export type AcquiredSocialVideo =
       seedTranscript?: string
       runId?: string
       costUsd?: number | null
+      /** ENG-1382 — what a long X video's moment cost (its speech read), already in the ledger. */
+      costRefs?: ReelCostRef[]
     }
   | {
       ok: false
@@ -1336,6 +1339,7 @@ export type AcquiredSocialVideo =
       /** The paid run behind the failure, when one started — so its cost is counted, not lost. */
       runId?: string
       costUsd?: number | null
+      costRefs?: ReelCostRef[]
     }
 
 /**
@@ -1372,6 +1376,11 @@ export interface AcquireSocialVideoOptions {
   youtubeWaitMs?: number
   /** ENG-1282 — a LONG YouTube video: the story whose moment is found in its transcript and downloaded alone. */
   youtubeMomentFor?: string
+  /**
+   * ENG-1382 — a pasted X video longer than `overSeconds` is cut to its best moment (`story`: what the
+   * operator asked, and the post's words); shorter ones are downloaded whole, as before.
+   */
+  xMoment?: { story: string; overSeconds: number; waitMs?: number }
 }
 
 /**
@@ -1401,7 +1410,28 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
 
   // ENG-1170 — X: free, no vendor run, so no cost to record.
   if (target.platform === 'x') {
-    const fetched = await fetchXVideo(target.url, { destDir: options.destDir, maxBytes: options.maxBytes })
+    const post = await readXPost(target.url, { maxBytes: options.maxBytes })
+    if (!post.ok) return { ok: false, code: post.code, reason: post.reason }
+    const seconds = post.video.durationSeconds
+    if (options.xMoment && seconds != null && seconds > options.xMoment.overSeconds) {
+      const cut = await (await import('./x-moment')).downloadXMoment(post.video, options.xMoment.story, {
+        destPath, workDir: options.destDir, maxBytes: options.maxBytes, sink: options.sink, waitMs: options.xMoment.waitMs,
+      })
+      if (!cut.ok) return { ok: false, code: cut.code, reason: cut.reason, costRefs: cut.costRefs }
+      return {
+        ok: true,
+        platform: 'x',
+        path: cut.path,
+        bytes: cut.bytes,
+        sourceUrl: target.url,
+        ...(post.video.authorHandle ? { authorHandle: post.video.authorHandle } : {}),
+        ...(post.video.text ? { caption: post.video.text } : {}),
+        durationSeconds: cut.durationSeconds,
+        ...(post.video.postedAt ? { postedAt: post.video.postedAt } : {}),
+        costRefs: cut.costRefs,
+      }
+    }
+    const fetched = await downloadXVideoFile(post.video, { destDir: options.destDir, maxBytes: options.maxBytes })
     if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason }
     return {
       ok: true,

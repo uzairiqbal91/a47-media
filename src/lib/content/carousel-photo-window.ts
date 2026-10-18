@@ -578,6 +578,11 @@ function dilate(mask: Uint8Array, W: number, H: number, r: number): Uint8Array {
 
 /** A window whose matte carries more partly keyed pixels than this per column had its fade painted. */
 const PAINTER_FADE_PX_PER_COLUMN = 12
+/**
+ * ENG-1358 — a pixel within this RGB distance of the line from the key to the panel is the painter's
+ * fade (noise and encoding included); further off, it carries some of the copy (a tenth of white type).
+ */
+const PAINTER_FADE_LINE_TOLERANCE = 30
 /** Plain panel: every channel within this of the panel colour (a painter's flat fill is clean). */
 const PLAIN_PANEL_TOLERANCE = 12
 /**
@@ -1175,10 +1180,95 @@ export interface PhotoWindowComposite {
   codeFade: boolean[]
   /** Per window: whether a code scrim was drawn over the photo toward the slide's edge. */
   codeScrim: boolean[]
+  /** ENG-1358 — per window: whether the painter's own fade was replaced by the photo (see `underTint`). */
+  painterFadeReplaced: boolean[]
   /** Per window: the light edits applied to its photo. */
   edits: string[][]
   /** Per window: where the photo went on the slide. */
   placedBoxes: Array<PixelBox | null>
+}
+
+/**
+ * ENG-1358 — the painter's fade on a full-bleed window under a code scrim, made photo in `alpha` (0):
+ * inside the matte, every key-tinted pixel (partly keyed, or a pocket the matte never reached) that
+ * the line from the key to the panel explains; a pocket's rim, mixed from a letter and the fade, is
+ * un-mixed onto the letter's colour (`alpha`/`fg`); then, from the photo outward, the backdrop on
+ * that line it runs on into, as far as the requested box. Returns the box the photo now covers.
+ */
+function replacePainterFade(params: {
+  rgb: Buffer
+  W: number
+  H: number
+  key: PhotoWindowKey
+  alpha: Float32Array
+  fg: Uint8ClampedArray
+  matteBox: PixelBox
+  requested: PixelBox
+  keyColour: readonly [number, number, number]
+  panel: readonly number[]
+}): PixelBox {
+  const { rgb, W, H, key, alpha, fg, matteBox: m, keyColour: K, panel: B } = params
+  const d = [B[0] - K[0], B[1] - K[1], B[2] - K[2]]
+  const len2 = Math.max(1, d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+  const onLine = (p: number) => {
+    const v = [rgb[p * 3] - K[0], rgb[p * 3 + 1] - K[1], rgb[p * 3 + 2] - K[2]]
+    const t = Math.max(0, Math.min(1, (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / len2))
+    return Math.hypot(v[0] - t * d[0], v[1] - t * d[1], v[2] - t * d[2]) <= PAINTER_FADE_LINE_TOLERANCE
+  }
+  const tintedAt = (p: number) => keyTint(key, rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2]) >= TINT
+  const rim: number[] = []
+  for (let y = m.y0; y < m.y1; y++) {
+    for (let x = m.x0; x < m.x1; x++) {
+      const p = y * W + x
+      const a = alpha[p]
+      const pocket = Number.isNaN(a) && tintedAt(p)
+      if (!(a > 0) && !pocket) continue
+      if (onLine(p)) alpha[p] = 0
+      else if (pocket) rim.push(p)
+    }
+  }
+  // A pocket's rim: C = w·T + (1−w)·Q, T the clean letter beside it, Q the fade it met (the colour of a
+  // neighbour that just became photo). Kept painted, it was a key-coloured ring inside the letter.
+  for (const p of rim) {
+    const x = p % W, y = (p - x) / W
+    let q = -1, t = -1
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const xx = x + dx, yy = y + dy
+      if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue
+      const r = yy * W + xx
+      const near = Math.abs(dx) <= 1 && Math.abs(dy) <= 1
+      if (near && q < 0 && alpha[r] === 0) q = r
+      if (t < 0 && Number.isNaN(alpha[r]) && !tintedAt(r)) t = r
+    }
+    if (q < 0 || t < 0) continue
+    const T = [rgb[t * 3], rgb[t * 3 + 1], rgb[t * 3 + 2]], Q = [rgb[q * 3], rgb[q * 3 + 1], rgb[q * 3 + 2]]
+    const e = [T[0] - Q[0], T[1] - Q[1], T[2] - Q[2]]
+    const w = Math.max(0, Math.min(1, ((rgb[p * 3] - Q[0]) * e[0] + (rgb[p * 3 + 1] - Q[1]) * e[1] + (rgb[p * 3 + 2] - Q[2]) * e[2]) / Math.max(1, e[0] * e[0] + e[1] * e[1] + e[2] * e[2])))
+    alpha[p] = w
+    fg[p * 3] = T[0]; fg[p * 3 + 1] = T[1]; fg[p * 3 + 2] = T[2]
+  }
+  const queue: number[] = []
+  for (let y = m.y0; y < m.y1; y++) for (let x = m.x0; x < m.x1; x++) if (alpha[y * W + x] === 0) queue.push(y * W + x)
+  // The run-on: untinted backdrop (the fade's dark end, the panel past it) joined to the photo. Copy
+  // set on the backdrop is off the line and stops it, so does anything it encloses.
+  const r = { x0: Math.max(0, Math.min(m.x0, params.requested.x0)), y0: Math.max(0, Math.min(m.y0, params.requested.y0)), x1: Math.min(W, Math.max(m.x1, params.requested.x1)), y1: Math.min(H, Math.max(m.y1, params.requested.y1)) }
+  const box = { ...m }
+  for (let head = 0; head < queue.length; head++) {
+    const p = queue[head]
+    const x = p % W, y = (p - x) / W
+    for (const [xx, yy] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+      if (xx < r.x0 || yy < r.y0 || xx >= r.x1 || yy >= r.y1) continue
+      const q = yy * W + xx
+      if (!Number.isNaN(alpha[q]) || !onLine(q)) continue
+      alpha[q] = 0
+      queue.push(q)
+      if (xx < box.x0) box.x0 = xx
+      if (yy < box.y0) box.y0 = yy
+      if (xx + 1 > box.x1) box.x1 = xx + 1
+      if (yy + 1 > box.y1) box.y1 = yy + 1
+    }
+  }
+  return box
 }
 
 /**
@@ -1196,6 +1286,11 @@ export async function compositePhotoWindows(params: {
   fades?: Array<PhotoWindowFade | readonly PhotoWindowFade[] | undefined>
   /** Per window: its scrim(s), one per slide edge the photo touches (review, round 3). */
   scrims?: Array<PhotoWindowScrim | readonly PhotoWindowScrim[] | undefined>
+  /**
+   * ENG-1358 — per window: a full-bleed spot, the photo running under the style's tint to the slide's
+   * edges. A fade the painter drew there is its own backdrop: with a code scrim drawn, it is replaced.
+   */
+  underTint?: boolean[]
 }): Promise<PhotoWindowComposite> {
   const { det } = params
   const W = det.width, H = det.height
@@ -1208,21 +1303,44 @@ export async function compositePhotoWindows(params: {
   const codeScrim: boolean[] = []
   const edits: string[][] = []
   const placedBoxes: Array<PixelBox | null> = []
-  const { alpha, fg } = det
+  const painterFadeReplaced: boolean[] = []
+  /** The matte; copied before a replaced painter fade changes it (the detection stays as it was read). */
+  let alpha = det.alpha
+  let fg = det.fg
   let detectedIndex = 0
   for (const [wi, win] of det.windows.entries()) {
     if (!win.detected || !win.bbox || !win.matteBox || !win.keyMeasured) {
-      codeFade.push(false); codeScrim.push(false); edits.push([]); placedBoxes.push(null)
+      codeFade.push(false); codeScrim.push(false); painterFadeReplaced.push(false); edits.push([]); placedBoxes.push(null)
       continue
     }
     const label = det.mainLabels[detectedIndex++]
-    const b = win.matteBox
-    const bw = b.x1 - b.x0, bh = b.y1 - b.y0
+    let b = win.matteBox
     const source = params.photos[wi] ?? params.photos[params.photos.length - 1]
     if (!source) throw new Error('photo window: no photo to composite')
     // The panel around the window (the run-on's own), never the rows past its edge: after a run-on
     // those are the copy's (review, round 3).
     const panel = win.panel ?? panelColourAround(C, W, H, b, key, alpha)
+    const painterFaded = win.fadePx / Math.max(1, win.bbox.x1 - win.bbox.x0) > PAINTER_FADE_PX_PER_COLUMN
+    const scrimEntry = params.scrims?.[wi]
+    const scrims: readonly PhotoWindowScrim[] = scrimEntry === undefined ? [] : 'side' in scrimEntry ? [scrimEntry] : scrimEntry
+    // ENG-1358 (prod 18 Oct, A47 News slides 1 and 5) — a full-bleed photo under the style's tint, and
+    // the painter faded the key into its own dark backdrop behind the copy. Un-mixed, that fade came
+    // out as a jagged mosaic round the caption (each pixel mixed from its nearest clean colour, a
+    // letter's white or the backdrop's black), the key-tinted counters the letters enclose, which the
+    // matte never reaches, stayed purple, and the backdrop's dark end showed below the photo. The code
+    // scrim is the style's tint, so the painter's fade is only backdrop: every key-tinted pixel the
+    // line from the key to the panel explains becomes the photo, and so does the backdrop it runs on
+    // into, as far as the requested spot. A pixel off that line carries the copy (a letter, its
+    // anti-aliased edge, a thin stroke the encoder tinted) and is un-mixed or kept as before.
+    const replaceFade = Boolean(params.underTint?.[wi]) && painterFaded
+      && scrims.some((scrim) => (scrim.extent > 0 || (scrim.bandPx ?? 0) > 0) && scrim.opacity > 0)
+    painterFadeReplaced.push(replaceFade)
+    if (replaceFade) {
+      if (alpha === det.alpha) alpha = Float32Array.from(det.alpha)
+      if (fg === det.fg) fg = Uint8ClampedArray.from(det.fg)
+      b = replacePainterFade({ rgb: C, W, H, key, alpha, fg, matteBox: b, requested: win.requested, keyColour: win.keyMeasured, panel: panel ?? [0, 0, 0] })
+    }
+    const bw = b.x1 - b.x0, bh = b.y1 - b.y0
     const fitted = await fitPhotoToWindow(source, bw, bh, { background: panel })
     const photo = Buffer.from(fitted.raw)
     const untouchedPhoto = fitted.raw
@@ -1234,7 +1352,6 @@ export async function compositePhotoWindows(params: {
     // itself (key → panel gradient) the matte already carries it; only a HARD edge gets one here.
     const fadeEntry = params.fades?.[wi]
     const fadeSides: readonly PhotoWindowFade[] = fadeEntry === undefined ? [] : typeof fadeEntry === 'string' ? [fadeEntry] : fadeEntry
-    const painterFaded = win.fadePx / Math.max(1, win.bbox.x1 - win.bbox.x0) > PAINTER_FADE_PX_PER_COLUMN
     let faded = false
     // The fade ends on the panel colour around the window (a window with no panel anywhere darkens
     // to black). The painter was told not to paint the fade, so it is always drawn here (review, 1 Oct).
@@ -1259,8 +1376,6 @@ export async function compositePhotoWindows(params: {
     // edge, linear from nothing to its opacity at that edge, in its own colour (black by default).
     // Review, round 3 — one per edge the photo touches (a masthead's AND a headline's), each over its
     // own height: the analysed spot's, in pixels, when the caller measured it.
-    const scrimEntry = params.scrims?.[wi]
-    const scrims: readonly PhotoWindowScrim[] = scrimEntry === undefined ? [] : 'side' in scrimEntry ? [scrimEntry] : scrimEntry
     let scrimmed = false
     for (const scrim of scrims) {
       if (!(scrim.extent > 0 || (scrim.bandPx ?? 0) > 0) || !(scrim.opacity > 0)) continue
@@ -1370,6 +1485,7 @@ export async function compositePhotoWindows(params: {
     residualTintPx: residualTint,
     codeFade,
     codeScrim,
+    painterFadeReplaced,
     edits,
     placedBoxes,
   }
