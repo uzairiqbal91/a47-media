@@ -236,6 +236,23 @@ export function ReframeBlockControls({
     if (!onlyMoved) reset()
   }, [quotedKey, choiceKey, choice.mode, choice.aspectRatio, choice.resolution, choice.prompt, reset])
 
+  // A new clip wired in: an old price or error was about the previous one.
+  // The signed link's token changes on every load; the clip is its path.
+  const sourceKey = source ? ('generationId' in source ? source.generationId : source.uploadUrl.split('?')[0]) : null
+  const lastSourceKey = useRef(sourceKey)
+  useEffect(() => {
+    if (lastSourceKey.current === sourceKey) return
+    lastSourceKey.current = sourceKey
+    if (phase.kind === 'running' || phase.kind === 'starting') return
+    reset()
+    // The written prompt described the old clip.
+    if (text(data, PROMPT_OPTION)) {
+      const { [PROMPT_OPTION]: _prompt, ...rest } = data.options
+      onPatch({ options: rest })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceKey])
+
   // The auto-written prompt lands in the block's options so it can be edited.
   const quotedPrompt = phase.kind === 'quoted' ? phase.quote.prompt : null
   useEffect(() => {
