@@ -493,6 +493,32 @@ describe('every gate refuses with its own code', () => {
     expect(result.refusal.code).toBe('template_fallback_needs_review')
   })
 
+  it('ENG-1377 — an end card the template drew on purpose after its word check does not hold the routine publish', async () => {
+    // The renderer writes `end_card_template_after_word_check` INSTEAD of `html_fallback` only when
+    // every template slide is such an end card; any other template slide keeps html_fallback (above).
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'Follow A47 for more' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', 'text_inside_safe_area', 'end_card_template_after_word_check'],
+            safeSummary: 'AI-reference slides rendered.',
+          },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Carousel 5', connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(true)
+  })
+
   it('ENG-889 round 3 — a single-image Graphic with painted_text_mismatch keeps the ENG-708 behaviour: a review note, not a hold', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...GRAPHIC_OUTPUT,

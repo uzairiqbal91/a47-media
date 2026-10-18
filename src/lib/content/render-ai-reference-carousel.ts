@@ -299,6 +299,11 @@ export const PHOTOREAL_REPAINT_CODES: ReadonlySet<string> = new Set([
 /** ENG-985 — the slide was drawn text-only with the template: its paint read as a fake photo. */
 export const PAINTED_PHOTOREAL_TEXT_ONLY_CODE = 'painted_photoreal_text_only'
 /**
+ * ENG-1377 — the brand END CARD was drawn with the template on purpose: its paint still failed the word
+ * check after its repaint. The template sets its fixed line exactly, so it does not hold the piece.
+ */
+export const END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE = 'end_card_template_after_word_check'
+/**
  * ENG-1346 — the illustrated repaint shipped with its words checked but its picture check unread
  * (twice): a person looks that it does not pass for a real photo.
  */
@@ -1451,7 +1456,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       index: number
       slide: CarouselRenderSlide
       manifest: CarouselReferenceManifest
-      causeCode: 'image_model_refused' | 'ai_reference_render_failed' | 'text_outside_safe_area' | typeof PHOTO_WINDOW_CODES.inTemplate | typeof PAINTED_PHOTOREAL_TEXT_ONLY_CODE
+      causeCode: 'image_model_refused' | 'ai_reference_render_failed' | 'text_outside_safe_area' | typeof PHOTO_WINDOW_CODES.inTemplate | typeof PAINTED_PHOTOREAL_TEXT_ONLY_CODE | typeof END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE
       fellBackFrom: Array<{ model: string; error: string }>
       /** ENG-891 — further codes for the row (the photo window's outcome). */
       reasonCodes?: string[]
@@ -2873,6 +2878,45 @@ export async function renderAiReferenceCarouselForRun(params: {
             console.warn('[ai-reference-carousel] text-only template failed for a photo-like slide', { runId: params.runId, position: slide.position, error: rescueError instanceof Error ? rescueError.message : String(rescueError) })
           }
         }
+        if (slide.endCard && wordCheck?.status === 'mismatch') {
+          // ENG-1377 (prod, 18 Oct: A47 social posts' approved card missed its 13:00 slot) — the end card
+          // painted "Follow A47 for more" twice, and its one repaint added a line of its own. Its copy is
+          // the brand's fixed sign-off, which the template sets exactly: a painted end card that still
+          // fails its word check is drawn with the template so the piece posts. A story slide keeps its
+          // flag (and the routine hold). The painted end card is kept beside the row as evidence.
+          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-painted.png`
+          const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
+            contentType: 'image/png',
+            upsert: true,
+          })
+          const rescueStartedAt = Date.now()
+          try {
+            await rescueWithTemplate({
+              index,
+              slide,
+              manifest,
+              causeCode: END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE,
+              fellBackFrom: [...result.fellBackFrom, { model: result.model, error: 'the painted end card still failed its word check' }],
+              guidance,
+              typographyResolution,
+              extra: {
+                ...paintedGeometry,
+                reference_trace: result.referenceTrace,
+                ...(wordCheckRecord ? { word_check: wordCheckRecord } : {}),
+                ...(paintedUploadError
+                  ? {}
+                  : { painted_url: params.serviceClient.storage.from('A47').getPublicUrl(paintedPath).data.publicUrl }),
+              },
+            })
+            timing.rescue = Date.now() - rescueStartedAt
+            recordTiming()
+            return
+          } catch (rescueError) {
+            // The template could not be composed: the paint ships, flagged and held, as before ENG-1377.
+            timing.rescue = Date.now() - rescueStartedAt
+            console.warn('[ai-reference-carousel] template end card failed after its word check', { runId: params.runId, position: slide.position, error: rescueError instanceof Error ? rescueError.message : String(rescueError) })
+          }
+        }
         // ENG-891 — a window slide ships the composite: the painted slide with the photo in it.
         const slidePng = windowFinish?.png ?? normalized.png
         // ENG-891 — a window cover whose first paint had no usable window anchors the deck once the
@@ -3182,6 +3226,10 @@ export async function renderAiReferenceCarouselForRun(params: {
   const slideReasonCodes = new Set(slideMetadata.flatMap((slideRecord) =>
     Array.isArray(slideRecord?.reason_codes) ? slideRecord.reason_codes as string[] : [],
   ))
+  // ENG-1377 — every template slide is an end card the template drew on purpose after its word check.
+  const templateSlides = slideMetadata.filter((slideRecord) => slideRecord?.model === 'html')
+  const onlyEndCardTemplates = templateSlides.length > 0 && templateSlides.every((slideRecord) =>
+    Array.isArray(slideRecord.reason_codes) && (slideRecord.reason_codes as string[]).includes(END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE))
   const final = await completeCarouselRenderVariant({
     client: params.serviceClient,
     variantId: variant.id,
@@ -3226,7 +3274,12 @@ export async function renderAiReferenceCarouselForRun(params: {
             // upload for the Canva export. Keying the safety signal on the background would let a
             // transient bg-upload failure drop 'html_fallback' from the summary and auto-publish an
             // unreviewed template slide — the exact thing the routine hold exists to stop.
-            ...(models.has('html') ? ['html_fallback'] : []),
+            //
+            // ENG-1377 — except when every template slide is an end card drawn that way ON PURPOSE (its
+            // paint failed the word check): its fixed line is set exactly, so it names its own code and
+            // holds nothing. A template slide with no record of why still says html_fallback.
+            ...(models.has('html') && !onlyEndCardTemplates ? ['html_fallback'] : []),
+            ...(slideReasonCodes.has(END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE) ? [END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE] : []),
             ...Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
             // ENG-720 — a refused or unchecked named-person picture is a review note on the piece.
             // ENG-720 / ENG-722 — a refused, unchecked or never-drawn content picture is a review
