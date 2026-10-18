@@ -74,7 +74,8 @@ export function upscaleSourceForNode(
   const edge = edges.find(item => item.target === nodeId && item.targetHandle === 'video')
   const source = edge ? nodes.find(node => node.id === edge.source) : undefined
   if (!source) return null
-  if ((source.data.kind === 'videoGen' || source.data.kind === 'upscale') && source.data.generationId) {
+  // ENG-1249 — a Reframe result is a library video too.
+  if ((source.data.kind === 'videoGen' || source.data.kind === 'upscale' || source.data.kind === 'reframe') && source.data.generationId) {
     return { generationId: source.data.generationId }
   }
   const url = source.data.previewUrl?.trim()

@@ -1286,9 +1286,10 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           </>
         ) : data.kind === 'reframe' ? (
           <>
+            {/* No empty well before the first result: the block's settings sit right under the title. */}
             {runBusy ? (
               <GenerationWait kind="video" startedAt={data.runStartedAt} />
-            ) : (
+            ) : !data.previewUrl ? null : (
               <MediaWell
                 kind="video"
                 url={data.previewUrl}

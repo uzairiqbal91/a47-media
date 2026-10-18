@@ -96,7 +96,7 @@ export async function trackSubject(
       {
         model: GEMINI_FLASH_MODEL,
         temperature: 0,
-        maxTokens: 2_000,
+        maxTokens: 4_000,
         responseFormat: { type: 'json_object' },
         timeout: 45_000,
         maxRetries: 1,
@@ -104,9 +104,13 @@ export async function trackSubject(
         attribution: options.publisherId ? { publisherId: options.publisherId } : undefined,
       },
     )
-    if (completion.finishReason !== 'stop') return null
+    if (completion.finishReason !== 'stop') {
+      console.warn(`[video-reframe] subject track stopped on ${completion.finishReason}; cropping the centre`)
+      return null
+    }
     return parseTrack(parseAIResponse(completion.content), frames.map(f => f.t))
-  } catch {
+  } catch (error) {
+    console.warn('[video-reframe] subject track failed; cropping the centre:', error instanceof Error ? error.message.slice(0, 160) : error)
     return null
   }
 }
@@ -139,7 +143,10 @@ export async function writeFillPrompt(
   options: { publisherId?: string; call?: VisionCall } = {},
 ): Promise<string> {
   const fallback = fallbackFillPrompt(sides)
-  if (!frame) return fallback
+  if (!frame) {
+    console.warn('[video-reframe] no frame for the fill prompt; using the template')
+    return fallback
+  }
   try {
     const completion = await (options.call ?? callOpenRouterVisionWithFinishReason)(
       fillPromptInstruction(sides, direction),
@@ -148,7 +155,7 @@ export async function writeFillPrompt(
       {
         model: GEMINI_FLASH_MODEL,
         temperature: 0.2,
-        maxTokens: 600,
+        maxTokens: 2_000,
         responseFormat: { type: 'json_object' },
         timeout: 30_000,
         maxRetries: 1,
@@ -156,10 +163,15 @@ export async function writeFillPrompt(
         attribution: options.publisherId ? { publisherId: options.publisherId } : undefined,
       },
     )
-    if (completion.finishReason !== 'stop') return fallback
+    if (completion.finishReason !== 'stop') {
+      console.warn(`[video-reframe] fill prompt stopped on ${completion.finishReason}; using the template`)
+      return fallback
+    }
     const parsed = z.object({ prompt: z.string().min(20) }).safeParse(parseAIResponse(completion.content))
+    if (!parsed.success) console.warn('[video-reframe] fill prompt reply unreadable; using the template')
     return parsed.success ? parsed.data.prompt.trim().slice(0, REFRAME_PROMPT_MAX_CHARS) : fallback
-  } catch {
+  } catch (error) {
+    console.warn('[video-reframe] fill prompt look failed; using the template:', error instanceof Error ? error.message.slice(0, 160) : error)
     return fallback
   }
 }
