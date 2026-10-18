@@ -32,6 +32,8 @@ import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { searchTopicVideos } from '@/lib/ingest/video-search'
 import { isYouTubeShortUrl, longVideosEnabled, searchYouTubeClips, youtubeOEmbed, youtubeVideoId } from '@/lib/ingest/youtube-clips'
 import { checkYouTubeCuttable } from '@/lib/ingest/youtube-moment'
+import { longXRefusal } from '@/lib/ingest/x-moment'
+import { readXPost, type XVideo } from '@/lib/ingest/x-video'
 
 import { chatBrandFitBrief, chatShortlist, watchCandidate, watchNeedsMs, type ChatCandidate, type Watched, type WatchContext } from './chat-reel'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
@@ -39,7 +41,7 @@ import { interleave, watchListVideosForStory, type WatchListVideo } from './chat
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
-import { hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
 import { ownTextBandShares } from './morning-kit'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
@@ -114,7 +116,23 @@ type Deps = {
   youtubeInfo?: typeof youtubeOEmbed
   /** ENG-1330 — test seam: whether a YouTube video can be cut into parts. */
   checkCuttable?: typeof checkYouTubeCuttable
+  /** ENG-1382 — test seam: what a pasted X post says about its video (length, creator, words). */
+  xPost?: typeof readXPost
   now?: Date
+}
+
+/**
+ * ENG-1382 — a pasted X link as a clip to watch. A video over the clip limit is marked long (its best
+ * moment is cut; the post's words guide the pick) or refused naming its length; an unread post goes on
+ * as before (the download reads it again). PURE.
+ */
+export function pastedXCandidate(url: string, video: Pick<XVideo, 'durationSeconds' | 'authorHandle' | 'text'> | null, momentsOn: boolean): { candidate: ChatCandidate } | { refusal: string } {
+  const account = video?.authorHandle ?? ''
+  const seconds = video?.durationSeconds
+  if (seconds == null || seconds <= REEL_MAX_SOURCE_SECONDS) return { candidate: { postUrl: url, account, platform: 'x', caption: '' } }
+  const refusal = longXRefusal(seconds, { clipMaxSeconds: REEL_MAX_SOURCE_SECONDS, momentsOn })
+  if (refusal) return { refusal: `${account || 'The video'}: ${refusal}` }
+  return { candidate: { postUrl: url, account, platform: 'x', caption: video?.text ?? '', long: true } }
 }
 
 const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, chat_charge, cost_refs, styled, chat_request'
@@ -879,6 +897,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       }
       // The operator's links first: a reel uses them all (joined), a carousel one per story page, in order.
       const pasted = request.format === 'reel' ? request.pastedUrls : request.pastedUrls.slice(insideIndex(index), insideIndex(index) + 1)
+      // A pasted video refused before its download is still the video asked for: never swapped for a search.
+      let pastedRefused = false
       const pastedCandidates: ChatCandidate[] = (await Promise.all(pasted.map(async (url): Promise<ChatCandidate | null> => {
         const target = classifyReelSourceUrl(url)
         if (!target.ok) return null
@@ -892,6 +912,14 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
           if (!info?.handle) { pageCtx.reasons.push('The YouTube video\'s channel could not be named, so it cannot be credited.'); return null }
           return short ? { postUrl: url, account: info.handle, platform: 'youtube', caption: '' } : { postUrl: url, account: info.handle, platform: 'youtube', caption: info.title, long: true }
         }
+        if (target.platform === 'x') {
+          // ENG-1382 (Andre, 18 Oct) — a long pasted X video (a full event) is cut to its best moment, like
+          // a long YouTube video; one too long even for that is refused naming its length.
+          const post = await (deps.xPost ?? readXPost)(url).catch(() => null)
+          const pastedX = pastedXCandidate(url, post?.ok ? post.video : null, longVideosEnabled())
+          if ('refusal' in pastedX) { pageCtx.reasons.push(pastedX.refusal); pastedRefused = true; return null }
+          return pastedX.candidate
+        }
         return isReelPlatform(target.platform) ? { postUrl: url, account: handleFromPostUrl(url) ?? '', platform: target.platform, caption: '' } : null
       }))).filter((c): c is ChatCandidate => Boolean(c))
       let candidates: ChatCandidate[] = pastedCandidates
@@ -903,7 +931,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
           ...(page.pendingMore ?? []).map(({ long, ...c }) => ({ ...c, platform: c.platform as ChatCandidate['platform'], ...(long ? { long: true } : {}) })),
         ]
       // A pasted talk that cannot be used is said so, never swapped for a search (it is the video asked for).
-      } else if (!candidates.length && clipSearch.queries.length && !(request.findVideo && request.pastedUrls.length)) {
+      } else if (!candidates.length && !pastedRefused && clipSearch.queries.length && !(request.findVideo && request.pastedUrls.length)) {
         const listedByStory = watchListVideosForStory(service, { workspaceId: row.client_workspace_id, stories: clipSearch.queries, blocked, sink }).catch(() => new Map<string, WatchListVideo[]>())
         // ENG-1339 — one search per phrase (two only when the ask named no subject), the research's first.
         const perQuery = await Promise.all(clipSearch.queries.map((topic) => Promise.all([

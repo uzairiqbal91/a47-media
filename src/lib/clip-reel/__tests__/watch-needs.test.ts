@@ -1,7 +1,8 @@
 // @vitest-environment node
 /** How much of a slot each clip needs: what the hunt compares before watching (a late one waits for its own slot). */
 import { describe, expect, it } from 'vitest'
-import { YOUTUBE_WATCH_NEEDS_MS, watchNeedsMs } from '../chat-reel'
+import { YOUTUBE_WATCH_NEEDS_MS, clipLengthReason, watchNeedsMs } from '../chat-reel'
+import { X_MOMENT_MIN_MS } from '@/lib/ingest/x-moment'
 import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
 import { mayWaitForOwnSlot, waitingClips } from '../styled-video-planner'
 
@@ -11,6 +12,18 @@ describe('watchNeedsMs', () => {
     expect(watchNeedsMs({ postUrl: 'https://www.youtube.com/watch?v=S6l3aRsecuE', long: true })).toBe(120_000 + YOUTUBE_MOMENT_MIN_MS)
     expect(watchNeedsMs({ postUrl: 'https://x.com/NASAKennedy/status/2110030827811737664' })).toBe(120_000)
     expect(watchNeedsMs({ postUrl: 'https://www.tiktok.com/@yahoofinance/video/1' })).toBe(120_000)
+  })
+
+  it('ENG-1382 — a long pasted X video needs its moment too (speech, pick, parts) before the watch', () => {
+    expect(watchNeedsMs({ postUrl: 'https://x.com/cb_doge/status/2110915288296575280', long: true })).toBe(120_000 + X_MOMENT_MIN_MS)
+    expect(watchNeedsMs({ postUrl: 'https://x.com/cb_doge/status/2110915288296575280' })).toBe(120_000)
+  })
+})
+
+describe('clipLengthReason (ENG-1382)', () => {
+  it('names the real length and the limit (it said "too long or too short")', () => {
+    expect(clipLengthReason(1277.4)).toBe('this video is 21 minutes long; only clips up to 5 minutes can be used.')
+    expect(clipLengthReason(2)).toBe('this video is only 2 seconds long; clips must be at least 8 seconds.')
   })
 })
 

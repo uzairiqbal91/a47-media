@@ -59,6 +59,9 @@ describe('the embed JSON', () => {
       durationSeconds: 31.5,
       width: 1080,
       height: 1920,
+      hlsUrl: 'https://video.twimg.com/x.m3u8',
+      smallestVideoUrl: 'https://video.twimg.com/low.mp4',
+      smallestBitrate: 832_000,
     })
   })
 
