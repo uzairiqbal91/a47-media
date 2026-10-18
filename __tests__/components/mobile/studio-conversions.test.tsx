@@ -66,7 +66,7 @@ describe('AI Images — U8', () => {
     render(<AiImageStudio initialImages={[processingImage]} maxConcurrent={4} />)
 
     expect(screen.queryByRole('button', { name: 'Create image' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Configure' })).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/describe/i)).toBeInTheDocument()
   })
 
   it('keeps the per-card processing state through the restructure (R10)', () => {
