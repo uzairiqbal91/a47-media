@@ -20,7 +20,7 @@ import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { neverRepostKey } from '@/lib/editorial/never-repost'
 import { youtubeOEmbed } from '@/lib/ingest/youtube-clips'
 import { downloadYouTubeSection, readYouTubeTranscript, runYouTubeSection, sectionStartSeconds, shrinkSection, YOUTUBE_SECTION_NEEDS_MS, YOUTUBE_TRANSCRIPT_WAIT_MS } from '@/lib/ingest/youtube-moment'
-import { openTalkSandbox, type TalkSandbox } from './talk-sandbox'
+import { CUT_OFF_REASON, openTalkSandbox, type TalkSandbox } from './talk-sandbox'
 
 import type { WatchContext } from './chat-reel'
 import { cleanWindow, clipBreaks } from './clip-edges'
@@ -73,7 +73,9 @@ const TALK_RETRIES = 2
 export function outOfTime(reason: string): boolean {
   // R4 — a Sandbox part that ran out of time, came back too slowly, or came back low (YouTube's fallback
   // copy) is tried again too, as the one-at-a-time cut retries a copy under 720p (review of #1764).
-  return /no time left|took too long|too large to store|did not come back|low-quality copy/i.test(reason)
+  // ENG-1381 — so is a copy the downloader stored cut off: a new run is another download (production,
+  // 18 Oct: four of nine parts came back cut off, each failed for good and the carousel with them).
+  return /no time left|took too long|too large to store|did not come back|low-quality copy|came back cut off/i.test(reason)
 }
 
 type Talk = NonNullable<NonNullable<StyledRequest['moments']>['talk']>
@@ -416,12 +418,20 @@ export async function cutTalkSlidesTogether(
         const run = runs[k]
         if (!run.ok) { results[k] = { failed: plainReason(run.reason) }; continue }
         const got = shrunk.get(String(k))
-        if (!got?.ok) { results[k] = { failed: `Its moment could not be used: ${got?.reason ?? 'it was not converted'}.` }; continue }
+        const cutOff = () => console.warn('[styled-talk] the downloader\'s copy came back cut off; asked for again later', { reelId: p.row.id, slide: index, runId: run.runId })
+        if (!got?.ok) {
+          if (got?.reason === CUT_OFF_REASON) cutOff()
+          results[k] = { failed: `Its moment could not be used: ${got?.reason ?? 'it was not converted'}.` }
+          continue
+        }
         const slideDir = await mkdtemp(join(p.workDir, `slide-${index}-`))
         try {
           const probed = await probeMedia(got.path).catch(() => null)
           // YouTube's fallback copy (360p): tried again in a later slot, as the one-at-a-time cut does.
           if (probed?.width && probed.height && Math.min(probed.width, probed.height) < 720) { results[k] = { failed: `Its moment could not be used: only a low-quality copy came back (${Math.min(probed.width, probed.height)}p).` }; continue }
+          // ENG-1381 (production, 18 Oct) — a stored copy whose sound stops after one packet converts to a
+          // picture with no sound: cut off too, asked for again (the one-at-a-time cut retries it as well).
+          if (probed && probed.width && probed.hasAudio === false) { cutOff(); results[k] = { failed: `Its moment could not be used: ${CUT_OFF_REASON} (no sound).` }; continue }
           results[k] = await finishSlide({ ...p, moment, index }, slideDir, got.path)
         } catch (error) {
           results[k] = { failed: (error as Error).message || 'it could not be cut' }
