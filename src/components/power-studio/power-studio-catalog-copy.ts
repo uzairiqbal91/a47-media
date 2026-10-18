@@ -62,6 +62,12 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'Wire in a video and get a sharper 1080p or 4K copy from Topaz. Proteus sharpens, Starlight rebuilds detail, Astra adds new detail. It also lands in your library.',
     limits: 'Videos up to 60 seconds. You see the price before it starts.',
   },
+  'tool-reframe': {
+    hint: 'Make a clip tall, square or wide',
+    sentence:
+      'Wire in a video and pick a new shape. Crop and follow is free and keeps the person in frame. AI fill keeps the whole picture and adds new picture at the sides. It also lands in your library.',
+    limits: 'Clips up to 10 seconds, one shape per run. AI fill: $0.27 a second at 720p, $0.81 at 1080p (wide and square only).',
+  },
 
   'image-seedream': {
     hint: 'Quick, many references',

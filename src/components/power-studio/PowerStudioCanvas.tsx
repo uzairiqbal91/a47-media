@@ -169,6 +169,7 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
+import { ReframeBlockControls, ReframeInspectorFields, reframeSourceForNode } from './ReframeBlockControls'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
@@ -195,6 +196,7 @@ const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
   imageGen: 288,
   videoGen: 288,
   upscale: 256,
+  reframe: 288,
 }
 
 const NODE_WIDTH: Record<PowerNodeKind, string> = {
@@ -204,6 +206,7 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
   imageGen: 'w-72',
   videoGen: 'w-72',
   upscale: 'w-64',
+  reframe: 'w-72',
 }
 
 const fieldClass =
@@ -922,6 +925,7 @@ const BLOCK_KIND_LABEL: Record<PowerNodeKind, string> = {
   imageGen: 'Image block',
   videoGen: 'Video block',
   upscale: 'Topaz block',
+  reframe: 'Reframe block',
 }
 
 const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
@@ -1049,7 +1053,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     : null
   const provider = providerForNode(data)
   const mediaKind =
-    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale'
+    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale' || data.kind === 'reframe'
       ? 'video'
       : data.kind === 'prompt'
         ? null
@@ -1280,6 +1284,35 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               onPatch={partial => patchNode(id, partial)}
             />
           </>
+        ) : data.kind === 'reframe' ? (
+          <>
+            {runBusy ? (
+              <GenerationWait kind="video" startedAt={data.runStartedAt} />
+            ) : (
+              <MediaWell
+                kind="video"
+                url={data.previewUrl}
+                versions={data.outputVersions}
+                runs={data.outputRuns}
+                activeRunId={data.activeOutputRunId}
+                onSelectRun={runId => {
+                  const next = selectOutputRunPatch(data.outputRuns, runId)
+                  if (next) patchNode(id, next)
+                }}
+              />
+            )}
+            {(() => {
+              const wired = reframeSourceForNode(id, flowNodes, edges)
+              return (
+                <ReframeBlockControls
+                  data={data}
+                  source={wired.source}
+                  sourceDurationSec={wired.durationSec}
+                  onPatch={partial => patchNode(id, partial)}
+                />
+              )
+            })()}
+          </>
         ) : data.runProblem || showPromptPlaceholder ? (
           <div
             className="mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center"
@@ -1430,6 +1463,7 @@ const nodeTypes = {
   imageGen: NodeFace,
   videoGen: NodeFace,
   upscale: NodeFace,
+  reframe: NodeFace,
 }
 
 let nodeSeq = 0
@@ -3638,7 +3672,7 @@ export function PowerStudioCanvas({
             {(() => {
               const takes = takesForNode(selected.data)
               if (takes.length === 0) return null
-              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' ? 'video' : 'image'
+              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' || selected.data.kind === 'reframe' ? 'video' : 'image'
               return (
                 <div className="grid gap-2" aria-label="Takes">
                   <p className="text-sm text-muted-foreground">Takes</p>
@@ -3838,6 +3872,13 @@ export function PowerStudioCanvas({
             ) : null}
             {selected.data.kind === 'upscale' ? (
               <UpscaleInspectorFields
+                data={selected.data}
+                fieldClassName={fieldClass}
+                onPatch={partial => patchNode(selected.id, partial)}
+              />
+            ) : null}
+            {selected.data.kind === 'reframe' ? (
+              <ReframeInspectorFields
                 data={selected.data}
                 fieldClassName={fieldClass}
                 onPatch={partial => patchNode(selected.id, partial)}

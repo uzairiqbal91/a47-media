@@ -5,13 +5,19 @@ import { CATALOG_CARD_COPY, CATALOG_FAMILIES } from './power-studio-catalog-copy
 import { cardChipSets, catalogGroups } from './power-studio-catalog-card'
 
 describe('Power Studio catalog cards (ENG-1147)', () => {
-  // The catalog is built once, so switch on the flagged Upscale block (ENG-1250) before the first read.
+  // The catalog is built once, so switch on the flagged Upscale (ENG-1250) and Reframe (ENG-1249)
+  // blocks before the first read.
   beforeAll(() => {
     vi.stubEnv('NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED', 'true')
+    vi.stubEnv('NEXT_PUBLIC_VIDEO_REFRAME_ENABLED', 'true')
   })
 
   it('lists Upscale under Tools when video upscale is switched on', () => {
     expect(catalogByCategory('tools').find(entry => entry.id === 'tool-upscale')?.boxKind).toBe('upscale')
+  })
+
+  it('lists Reframe under Tools when video reframe is switched on', () => {
+    expect(catalogByCategory('tools').find(entry => entry.id === 'tool-reframe')?.boxKind).toBe('reframe')
   })
 
   // Ken's guard: no block ships without its card.

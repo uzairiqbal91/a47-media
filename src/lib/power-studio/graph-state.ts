@@ -30,7 +30,7 @@ export const GRAPH_STATE_MAX_BYTES = 524_288
 
 export const GRAPH_STATE_VERSION = 1 as const
 
-const powerNodeKindSchema = z.enum(['prompt', 'uploadImage', 'uploadVideo', 'imageGen', 'videoGen', 'upscale'])
+const powerNodeKindSchema = z.enum(['prompt', 'uploadImage', 'uploadVideo', 'imageGen', 'videoGen', 'upscale', 'reframe'])
 const powerNodeStatusSchema = z.enum(['idle', 'running', 'done', 'error'])
 const optionValueSchema = z.union([z.string().max(500), z.number().finite(), z.boolean()])
 

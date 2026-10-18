@@ -145,6 +145,15 @@ const UPSCALE_ENTRY: CatalogEntry = {
   provider: 'Topaz',
 }
 
+/** ENG-1249 — Reframe. Wire a video in, pick a shape; crop and follow is free, AI fill fills the new space. */
+const REFRAME_ENTRY: CatalogEntry = {
+  id: 'tool-reframe',
+  category: 'tools',
+  boxKind: 'reframe',
+  title: POWER_NODE_KIND_LABEL.reframe,
+  subtitle: 'Change a video’s shape',
+}
+
 /** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
 const CONSISTENT_ENTRIES: CatalogEntry[] = [
   {
@@ -268,6 +277,7 @@ export function getPowerStudioCatalog(): CatalogEntry[] {
       ...TOOL_ENTRIES,
       ...(seedanceReference ? [cyberCastingEntry(seedanceReference)] : []),
       ...(process.env.NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED === 'true' ? [UPSCALE_ENTRY] : []),
+      ...(process.env.NEXT_PUBLIC_VIDEO_REFRAME_ENABLED === 'true' ? [REFRAME_ENTRY] : []),
     ]
     cachedCatalog = [...tools, ...CONSISTENT_ENTRIES, ...imageEntries(), ...videos].map(entry => ({
       ...entry,

@@ -1,0 +1,202 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useOptionalCreditBalance } from "@/components/credits/credit-balance-context";
+import type { ReframeMode, ReframeResolution } from "@/lib/video-reframe/reframe-shape";
+
+export type ReframeSourceProp = { generationId: string } | { uploadUrl: string };
+
+export interface ReframeRequestChoice {
+  mode: ReframeMode;
+  aspectRatio: string;
+  resolution: ReframeResolution;
+  /** AI fill: the prompt (empty = written for you). Crop: who to follow. */
+  prompt: string;
+  position: { x: number; y: number } | null;
+}
+
+export interface ReframeQuote {
+  cents: number;
+  mode: ReframeMode;
+  aspectRatio: string;
+  providerAspectRatio: string | null;
+  resolution: ReframeResolution | null;
+  durationSec: number;
+  source: { width: number; height: number };
+  output: { width: number; height: number };
+  direction: string;
+  prompt: string | null;
+  cropRunsLeft: number | null;
+  usageLeftCents: number | null;
+  /** A still of the source, for the crop box. */
+  poster: string | null;
+  /** The choice this quote is for. */
+  choice: ReframeRequestChoice;
+}
+
+export type ReframePhase =
+  | { kind: "idle" }
+  | { kind: "quoting" }
+  | { kind: "quoted"; quote: ReframeQuote }
+  | { kind: "starting"; quote: ReframeQuote }
+  | { kind: "running"; id: string; status: string }
+  | { kind: "done"; generationId: string | null }
+  | { kind: "failed"; message: string };
+
+const POLL_MS = 10_000;
+
+async function readJson(res: Response): Promise<Record<string, unknown>> {
+  return (await res.json().catch(() => ({}))) as Record<string, unknown>;
+}
+
+function body(source: ReframeSourceProp, choice: ReframeRequestChoice, extra: Record<string, unknown> = {}) {
+  return JSON.stringify({
+    ...source,
+    mode: choice.mode,
+    aspectRatio: choice.aspectRatio,
+    resolution: choice.resolution,
+    prompt: choice.prompt.trim() || undefined,
+    position: choice.position ?? undefined,
+    ...extra,
+  });
+}
+
+/**
+ * ENG-1249 — quote → confirm → (poll) one reframe. Crop and follow finishes inside the start call;
+ * AI fill is charged and sent to fal, then polled. The server re-prices on confirm and answers 409
+ * with the new price if it went up.
+ */
+export function useReframeJob({
+  source,
+  resumeId,
+  onStarted,
+  onFinished,
+  onFailed,
+}: {
+  source: ReframeSourceProp | null;
+  resumeId?: string | null;
+  onStarted?: (reframeId: string, quote: ReframeQuote) => void;
+  onFinished?: (generationId: string) => void | Promise<void>;
+  onFailed?: () => void;
+}) {
+  const [phase, setPhase] = useState<ReframePhase>(
+    resumeId ? { kind: "running", id: resumeId, status: "processing" } : { kind: "idle" },
+  );
+  const [error, setError] = useState<string | null>(null);
+  const credit = useOptionalCreditBalance();
+  const finishedRef = useRef(onFinished);
+  finishedRef.current = onFinished;
+  const failedRef = useRef(onFailed);
+  failedRef.current = onFailed;
+
+  const getQuote = async (choice: ReframeRequestChoice) => {
+    if (!source) return;
+    setError(null);
+    setPhase({ kind: "quoting" });
+    try {
+      const res = await fetch("/api/v1/video-reframes/quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: body(source, choice),
+      });
+      const json = await readJson(res);
+      if (!res.ok) {
+        setPhase({ kind: "idle" });
+        setError(typeof json.error === "string" ? json.error : "Could not get a price.");
+        return;
+      }
+      setPhase({ kind: "quoted", quote: { ...(json as unknown as ReframeQuote), choice } });
+    } catch {
+      setPhase({ kind: "idle" });
+      setError("Could not get a price.");
+    }
+  };
+
+  const confirm = async (quote: ReframeQuote, prompt: string) => {
+    if (!source) return;
+    setError(null);
+    setPhase({ kind: "starting", quote });
+    const choice = { ...quote.choice, prompt: quote.mode === "ai_fill" ? prompt : quote.choice.prompt };
+    try {
+      const res = await fetch("/api/v1/video-reframes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: body(source, choice, { shownCents: quote.cents }),
+      });
+      const json = await readJson(res);
+      if (res.status === 409 && typeof json.cents === "number") {
+        setPhase({ kind: "quoted", quote: { ...quote, cents: json.cents } });
+        setError("The price changed. Check it and confirm again.");
+        return;
+      }
+      if (res.status === 402) {
+        setPhase({ kind: "quoted", quote });
+        setError("Not enough usage left for this reframe.");
+        return;
+      }
+      if (!res.ok || typeof json.id !== "string") {
+        setPhase({ kind: "quoted", quote });
+        setError(typeof json.error === "string" ? json.error : "Could not start the reframe.");
+        return;
+      }
+      onStarted?.(json.id, quote);
+      if (json.status === "completed") {
+        const generationId = typeof json.resultGenerationId === "string" ? json.resultGenerationId : null;
+        setPhase({ kind: "done", generationId });
+        if (generationId) await finishedRef.current?.(generationId);
+        return;
+      }
+      void credit?.refresh();
+      setPhase({ kind: "running", id: json.id, status: String(json.status ?? "processing") });
+    } catch {
+      setPhase({ kind: "quoted", quote });
+      setError("Could not start the reframe.");
+    }
+  };
+
+  const reset = useCallback(() => {
+    setPhase({ kind: "idle" });
+    setError(null);
+  }, []);
+
+  const runningId = phase.kind === "running" ? phase.id : null;
+  useEffect(() => {
+    if (!runningId) return;
+    let stopped = false;
+    const tick = async () => {
+      try {
+        const res = await fetch(`/api/v1/video-reframes/${runningId}`);
+        const json = await readJson(res);
+        if (stopped || !res.ok) return;
+        if (json.status === "completed") {
+          const generationId = typeof json.resultGenerationId === "string" ? json.resultGenerationId : null;
+          setPhase({ kind: "done", generationId });
+          if (generationId) await finishedRef.current?.(generationId);
+          return;
+        }
+        if (json.status === "failed") {
+          void credit?.refresh();
+          setPhase({
+            kind: "failed",
+            message: json.refunded ? "The AI fill failed. Your usage was returned." : "The reframe failed.",
+          });
+          failedRef.current?.();
+          return;
+        }
+        setPhase({ kind: "running", id: runningId, status: String(json.status) });
+      } catch {
+        // The next tick tries again.
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+    // credit is read only to refresh the meter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningId]);
+
+  return { phase, error, getQuote, confirm, reset };
+}
