@@ -330,6 +330,11 @@ export function ReframeBlockControls({
             ? 'Free. Cuts the shape out of your video and follows the biggest face.'
             : `Keeps the whole picture and adds new picture to fill the shape.${estimate ? ` About ${formatUsageDollars(estimate)}.` : ''}`}
       </p>
+      {quote && quote.mode === 'crop_follow' && quote.direction === 'shorter' ? (
+        <p className="text-xs text-stage-accent">Going wider? AI fill is recommended: it keeps the whole picture instead of cutting top and bottom.</p>
+      ) : quote && quote.mode === 'ai_fill' && quote.direction === 'above and below' ? (
+        <p className="text-xs text-stage-accent">Going taller? Crop and follow is recommended: it is free and keeps the person in frame.</p>
+      ) : null}
       {tooLong ? (
         <p className="text-xs text-destructive">
           Reframe takes clips up to {REFRAME_MAX_SOURCE_SECONDS} seconds. This one is {Math.round(sourceDurationSec! * 10) / 10} seconds — trim it first.
