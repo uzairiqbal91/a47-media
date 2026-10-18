@@ -59,7 +59,7 @@ import {
   type PhotoWindowKey,
   type PixelBox,
 } from '@/lib/content/carousel-photo-window'
-import { fullBleedCompositePhoto } from '@/lib/content/carousel-photo-full-bleed'
+import { fullBleedCompositePhoto, isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import type { CarouselImageAnalysis } from '@/lib/content/carousel-image-matcher'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -990,6 +990,8 @@ export async function compositeApprovedPhoto(params: {
       ...scrim,
       bandPx: Math.round(scrim.extent * (spot.pixelReading?.analysedBox ?? spot.box).height * params.check.det.height),
     }))),
+    // ENG-1358 — a full-bleed spot's photo runs under the style's tint: a fade the painter drew there is its backdrop.
+    underTint: params.spots.map((spot) => isFullBleedSpot(spot.box)),
   })
   return {
     png: composite.png,
@@ -1000,6 +1002,7 @@ export async function compositeApprovedPhoto(params: {
       residual_tint_px: composite.residualTintPx,
       code_fade: composite.codeFade,
       code_scrim: composite.codeScrim,
+      ...(composite.painterFadeReplaced.some(Boolean) ? { painter_fade_replaced: composite.painterFadeReplaced } : {}),
       placed_boxes: composite.placedBoxes,
       edits: [
         ...composite.edits.flat(),
