@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+const submitLumaReframe = vi.fn()
+vi.mock('@/lib/ai/luma-reframe', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ai/luma-reframe')>()
+  return { ...actual, submitLumaReframe: (...a: unknown[]) => submitLumaReframe(...a) }
+})
+vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
+  ffmpegBinaryPath: () => null,
+  probeMedia: vi.fn(async () => ({ durationSeconds: 8, width: 608, height: 1080, frameRate: 24, hasAudio: true })),
+}))
+vi.mock('@/lib/storage/studio-signed-playback', () => ({
+  AI_VIDEO_BUCKET: 'ai_videos',
+  VIDEO_SIGNED_TTL_SECONDS: 3600,
+  studioSignedResponseUrl: vi.fn(async () => 'https://s.test/sign/ai_videos/user-1/uploads/a.mp4?token=t'),
+  videoObjectPathForSign: vi.fn(),
+}))
+vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn() }))
+const reportOpsAlert = vi.fn()
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: (...a: unknown[]) => reportOpsAlert(...a) }))
+
+import { FalKlingApiError } from '@/lib/ai/luma-reframe'
+import { ReframeError, startReframe, type ReframeChoice } from '@/lib/video-reframe/reframe-service'
+
+type Row = Record<string, unknown>
+
+function fakeDb(deduct: { error: { message: string } | null }) {
+  const rows: Row[] = []
+  const rpc = vi.fn(async (name: string) => (name === 'deduct_credits' ? { data: 100, error: deduct.error } : { data: 1, error: null }))
+  const builder = () => {
+    let patch: Row | null = null
+    let del = false
+    const filters: ((r: Row) => boolean)[] = []
+    const run = () => {
+      const hits = rows.filter((r) => filters.every((f) => f(r)))
+      if (patch) for (const r of hits) Object.assign(r, patch)
+      if (del) for (const r of hits) rows.splice(rows.indexOf(r), 1)
+      return hits
+    }
+    const b = {
+      insert: async (r: Row) => { rows.push({ ...r }); return { error: null } },
+      update(p: Row) { patch = p; return b },
+      delete() { del = true; return b },
+      select() { return b },
+      eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return b },
+      in(c: string, v: unknown[]) { filters.push((r) => v.includes(r[c])); return b },
+      async maybeSingle() { return { data: run()[0] ?? null, error: null } },
+      then(resolve: (v: unknown) => void) { run(); resolve({ data: null, error: null }) },
+    }
+    return b
+  }
+  return { client: { from: builder, rpc } as unknown as SupabaseClient, rpc, rows }
+}
+
+const ref = { storagePath: 'user-1/uploads/a.mp4', generationId: null }
+const choice: ReframeChoice = { mode: 'ai_fill', aspectRatio: '16:9', resolution: '720p', prompt: 'Extend the studio left and right.', position: null }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0, 0, 0, 1]), { status: 200 })))
+})
+
+describe('startReframe (AI fill)', () => {
+  it('charges the server price, then sends the job to fal', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockResolvedValue('req-9')
+    const result = await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(result).toMatchObject({ kind: 'started', status: 'processing', cents: 216 })
+    expect(db.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 216 }))
+    expect(db.rows[0]).toMatchObject({ status: 'processing', fal_request_id: 'req-9', provider_aspect_ratio: '16:9', output_width: 1280, output_height: 720 })
+  })
+
+  it('asks again, without charging, when the price is above what was shown', async () => {
+    const db = fakeDb({ error: null })
+    const result = await startReframe(db.client, 'user-1', ref, choice, 100)
+    expect(result.kind).toBe('price_changed')
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(submitLumaReframe).not.toHaveBeenCalled()
+  })
+
+  it('never sends a job it could not charge for', async () => {
+    const db = fakeDb({ error: { message: 'Insufficient credits' } })
+    const result = await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(result).toEqual({ kind: 'insufficient', required: 216 })
+    expect(db.rows).toHaveLength(0)
+    expect(submitLumaReframe).not.toHaveBeenCalled()
+  })
+
+  it('refunds when fal turns the job down', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValue(new FalKlingApiError('HTTP 422', 'config', 422))
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216)).rejects.toBeInstanceOf(ReframeError)
+    expect(db.rows[0].status).toBe('failed')
+    expect(db.rpc).toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
+  })
+
+  it('holds the charge (checking, alert) when the send outcome is unknown', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValue(new FalKlingApiError('timeout', 'indeterminate'))
+    const result = await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(result).toMatchObject({ kind: 'started', status: 'checking' })
+    expect(db.rows[0].status).toBe('checking')
+    expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+    expect(db.rpc).not.toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
+  })
+
+  it('blocks 1080p for tall shapes before any charge', async () => {
+    const db = fakeDb({ error: null })
+    await expect(startReframe(db.client, 'user-1', ref, { ...choice, aspectRatio: '3:4', resolution: '1080p' }, 999)).rejects.toMatchObject({ code: 'vertical_720p_only' })
+    expect(db.rpc).not.toHaveBeenCalled()
+  })
+})

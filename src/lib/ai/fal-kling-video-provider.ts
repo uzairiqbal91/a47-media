@@ -35,7 +35,10 @@ export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/standard/motion-control'
   | 'fal-ai/kling-video/v3/pro/motion-control'
 
-export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId
+/** ENG-1249 — Power Studio Reframe. Not a stored Kling endpoint, so it is not in FAL_ENDPOINTS. */
+export type FalLumaEndpointId = 'luma/agent/ray/v3.2/reframe'
+
+export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalLumaEndpointId
 
 const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'minimax/h3-max/text-to-video',

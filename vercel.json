@@ -46,6 +46,10 @@
       "schedule": "*/2 * * * *"
     },
     {
+      "path": "/api/cron/video-reframes",
+      "schedule": "*/2 * * * *"
+    },
+    {
       "path": "/api/cron/image-layer-decompositions",
       "schedule": "* * * * *"
     },
