@@ -4,6 +4,11 @@ import { MCP_OAUTH_OFFLINE_SCOPE, MCP_OAUTH_SCOPES } from '@/lib/mcp/oauth/const
 /** Scope value Claude and ChatGPT copy from the 401 challenge and from discovery. */
 export const MCP_OAUTH_REQUESTED_SCOPE = MCP_OAUTH_SCOPES.join(' ')
 
+/** Consent checkbox. On by default only when the client asked for write. */
+export const MCP_CONSENT_CREATE_LABEL = 'View and create media (uses credits)'
+
+const SPEND_TOOL_NAMES = new Set(['start_image', 'start_video', 'start_sound_scene'])
+
 export function scopeQueryValue(params: URLSearchParams): string | null {
   const joined = params.getAll('scope').join(' ').trim()
   return joined.length > 0 ? joined : null
@@ -26,6 +31,38 @@ export function approvedMediaScopes(granted: readonly string[]): string[] | null
   const scopes = MCP_OAUTH_SCOPES.filter((scope) => present.has(scope))
   if (!scopes.includes(MEDIA_READ_SCOPE)) return null
   return [...scopes]
+}
+
+/** The create checkbox starts checked when the client included media:write. */
+export function consentCreateDefault(requested: readonly string[]): boolean {
+  return requested.includes(MEDIA_WRITE_SCOPE)
+}
+
+/**
+ * Scopes written onto the authorization code.
+ * Create adds media:write when the user leaves the box on, including when the
+ * client asked only for media:read. Unchecking keeps the grant read-only.
+ */
+export function grantedMediaScopes(requested: readonly string[], createMedia: boolean): string[] | null {
+  const approved = approvedMediaScopes(requested)
+  if (!approved) return null
+  if (!createMedia) return approved.filter((scope) => scope !== MEDIA_WRITE_SCOPE)
+  if (approved.includes(MEDIA_WRITE_SCOPE)) return approved
+  return [...approved, MEDIA_WRITE_SCOPE]
+}
+
+export function spendToolName(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null
+  const message = body as { method?: unknown; params?: { name?: unknown } }
+  if (message.method !== 'tools/call') return null
+  const name = message.params?.name
+  if (typeof name !== 'string' || !SPEND_TOOL_NAMES.has(name)) return null
+  return name
+}
+
+/** MCP authorization spec scope step-up. Clients re-authorize with this scope set. */
+export function insufficientScopeChallenge(resourceMetadata: string): string {
+  return `Bearer error="insufficient_scope", scope="${MCP_OAUTH_REQUESTED_SCOPE}", resource_metadata="${resourceMetadata}"`
 }
 
 /**

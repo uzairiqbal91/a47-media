@@ -4,7 +4,7 @@
 import { NextResponse } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
-import { CANNOT_SPEND, getSoundSceneLink, startImage, startSoundScene, startVideo } from '@/lib/mcp/start-media'
+import { CANNOT_SPEND, getSoundSceneLink, RECONNECT_FOR_WRITE, startImage, startSoundScene, startVideo } from '@/lib/mcp/start-media'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
 import { formatUsageDollars, imageUsageCents, soundSceneCents, videoUsageCents } from '@/lib/usage/prices'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
@@ -307,5 +307,6 @@ describe('start media', () => {
 describe('spend scope', () => {
   it('keeps the cannot-spend sentence stable', () => {
     expect(CANNOT_SPEND).toMatch(/cannot spend usage/)
+    expect(RECONNECT_FOR_WRITE).toMatch(/Reconnect and allow creating media/)
   })
 })

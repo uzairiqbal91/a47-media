@@ -184,4 +184,53 @@ describe('MCP OAuth register and token', () => {
     const body = await res.json() as { scope: string }
     expect(body.scope).toBe('media:read')
   })
+
+  it('refresh keeps media:write and does not add it to a read-only grant', async () => {
+    const clients = makeChain({
+      data: {
+        client_id: CLIENT_ID,
+        client_name: 'Claude',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+        client_secret_hash: null,
+        revoked_at: null,
+      },
+      error: null,
+    })
+
+    async function refresh(scopes: string[]) {
+      const tokens = makeChain({
+        data: {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          client_id: CLIENT_ID,
+          publisher_id: PUBLISHER_ID,
+          scopes,
+          resource: `${ORIGIN}/api/mcp`,
+        },
+        error: null,
+      })
+      install({
+        mcp_oauth_clients: clients,
+        mcp_oauth_refresh_tokens: tokens,
+      })
+      const res = await tokenPost(new Request(`${ORIGIN}/oauth/mcp/token`, {
+        method: 'POST',
+        headers: {
+          host: 'stg.a47media.com',
+          'x-forwarded-proto': 'https',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: 'the-refresh-token',
+          client_id: CLIENT_ID,
+        }),
+      }))
+      expect(res.status).toBe(200)
+      return res.json() as Promise<{ scope: string }>
+    }
+
+    await expect(refresh(['media:read', 'media:write'])).resolves.toMatchObject({ scope: 'media:read media:write' })
+    await expect(refresh(['media:read'])).resolves.toMatchObject({ scope: 'media:read' })
+  })
 })

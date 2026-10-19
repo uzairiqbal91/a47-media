@@ -4,7 +4,12 @@ import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { headers } from 'next/headers'
 import { z } from 'zod'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
-import { advertiseConnectorScopes, jwtLooksLike } from '@/lib/mcp/oauth/scopes'
+import {
+  advertiseConnectorScopes,
+  insufficientScopeChallenge,
+  jwtLooksLike,
+  spendToolName,
+} from '@/lib/mcp/oauth/scopes'
 import { MCP_OAUTH_PROTECTED_RESOURCE_PATH } from '@/lib/mcp/oauth/constants'
 import { verifyMcpOAuthAccessToken } from '@/lib/mcp/oauth/verify'
 import { requestOrigin } from '@/lib/net/request-origin'
@@ -23,6 +28,7 @@ import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import {
   CANNOT_SPEND,
   getSoundSceneLink,
+  RECONNECT_FOR_WRITE,
   startImage,
   startSoundScene,
   startVideo,
@@ -121,7 +127,8 @@ const handler = createMcpHandler(
       async ({ prompt, model, shape, quality, count }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count }), ctx)
       },
     )
@@ -139,7 +146,8 @@ const handler = createMcpHandler(
       async ({ prompt }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startVideo(actor.publisherId, prompt), ctx)
       },
     )
@@ -157,7 +165,8 @@ const handler = createMcpHandler(
       async ({ prompt }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startSoundScene(actor.publisherId, prompt), ctx)
       },
     )
@@ -267,7 +276,50 @@ const authHandler = withMcpAuth(handler, verifyToken, {
   resourceMetadataPath: `${MCP_OAUTH_PROTECTED_RESOURCE_PATH}/api/mcp`,
 })
 
+function bearerToken(req: Request): string | undefined {
+  const header = req.headers.get('authorization')
+  if (!header) return undefined
+  const [type, token] = header.split(' ')
+  if (type?.toLowerCase() !== 'bearer' || !token) return undefined
+  return token
+}
+
+function resourceMetadataUrl(origin: string): string {
+  return `${origin}${MCP_OAUTH_PROTECTED_RESOURCE_PATH}/api/mcp`
+}
+
+/**
+ * A spend tool without media:write is an HTTP 403 step-up, not a tool error.
+ * mcp-handler only checks scopes before it knows which tool was called.
+ */
+async function spendScopeStepUp(req: Request): Promise<Response | null> {
+  if (req.method !== 'POST') return null
+  let body: unknown
+  try {
+    body = await req.clone().json()
+  } catch {
+    return null
+  }
+  if (!spendToolName(body)) return null
+  const auth = await verifyToken(req, bearerToken(req))
+  if (!auth || auth.scopes.includes(MEDIA_WRITE_SCOPE)) return null
+  const metadata = resourceMetadataUrl(requestOrigin(req))
+  return new Response(JSON.stringify({
+    error: 'insufficient_scope',
+    error_description: 'Creating media needs media:write',
+  }), {
+    status: 403,
+    headers: {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'www-authenticate': insufficientScopeChallenge(metadata),
+    },
+  })
+}
+
 async function mcpRoute(req: Request): Promise<Response> {
+  const stepUp = await spendScopeStepUp(req)
+  if (stepUp) return stepUp
   return advertiseConnectorScopes(await authHandler(req))
 }
 

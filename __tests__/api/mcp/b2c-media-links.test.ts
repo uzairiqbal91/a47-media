@@ -9,7 +9,6 @@ import { POST } from '@/app/api/mcp/route'
 import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
-import { CANNOT_SPEND } from '@/lib/mcp/start-media'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import {
   getGenerationLink,
@@ -995,7 +994,34 @@ describe('POST /api/mcp', () => {
     expect(tools.map((tool) => tool.name)).toContain('list_library_links')
   })
 
-  it('refuses start_image for a read-only OAuth token', async () => {
+  it('returns insufficient_scope when a read-only OAuth token calls a spend tool', async () => {
+    process.env.MCP_OAUTH_SIGNING_SECRET = 'mcp-oauth-test-secret-mcp-oauth-test-secret'
+    const { token } = await signAccessToken({
+      publisherId: PUBLISHER_ID,
+      clientId: 'oauth-client-not-the-publisher',
+      scopes: ['media:read'],
+      issuer: 'http://localhost:3000',
+      audience: 'http://localhost:3000/api/mcp',
+    })
+    for (const name of ['start_image', 'start_video', 'start_sound_scene'] as const) {
+      const res = await post(
+        {
+          Authorization: `Bearer ${token}`,
+          host: 'localhost:3000',
+          'x-forwarded-proto': 'http',
+        },
+        toolCall(name, { prompt: 'a red square' }),
+      )
+      expect(res.status).toBe(403)
+      const challenge = res.headers.get('www-authenticate') ?? ''
+      expect(challenge).toContain('error="insufficient_scope"')
+      expect(challenge).toContain('scope="media:read media:write"')
+      expect(challenge).toContain('resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource/api/mcp"')
+      expect(createServiceClient).not.toHaveBeenCalled()
+    }
+  })
+
+  it('does not step up a read-only token on a lookup', async () => {
     process.env.MCP_OAUTH_SIGNING_SECRET = 'mcp-oauth-test-secret-mcp-oauth-test-secret'
     const { token } = await signAccessToken({
       publisherId: PUBLISHER_ID,
@@ -1010,11 +1036,32 @@ describe('POST /api/mcp', () => {
         host: 'localhost:3000',
         'x-forwarded-proto': 'http',
       },
-      toolCall('start_image', { prompt: 'a red square', model: 'gpt-image-2', shape: 'Square', quality: 'Low' }),
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
     )
     expect(res.status).toBe(200)
-    await expect(toolText(res)).resolves.toBe(CANNOT_SPEND)
-    expect(createServiceClient).not.toHaveBeenCalled()
+    expect(res.headers.get('www-authenticate')).toBeNull()
+  })
+
+  it('lets a write OAuth token past the scope step-up', async () => {
+    process.env.MCP_OAUTH_SIGNING_SECRET = 'mcp-oauth-test-secret-mcp-oauth-test-secret'
+    vi.mocked(createServiceClient).mockRejectedValue(new Error('no db'))
+    const { token } = await signAccessToken({
+      publisherId: PUBLISHER_ID,
+      clientId: 'oauth-client-not-the-publisher',
+      scopes: ['media:read', 'media:write'],
+      issuer: 'http://localhost:3000',
+      audience: 'http://localhost:3000/api/mcp',
+    })
+    const res = await post(
+      {
+        Authorization: `Bearer ${token}`,
+        host: 'localhost:3000',
+        'x-forwarded-proto': 'http',
+      },
+      toolCall('start_image', { prompt: 'a red square', model: 'seedream', shape: 'Square', quality: 'Low', count: 1 }),
+    )
+    expect(res.status).not.toBe(403)
+    expect(res.headers.get('www-authenticate') ?? '').not.toContain('insufficient_scope')
   })
 
   it('puts the reply guide on every tool', async () => {
