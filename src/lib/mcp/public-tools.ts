@@ -35,7 +35,7 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'start_video', line: `Starts a ${MCP_VIDEO.seconds}-second video. ${MCP_VIDEO_PRICE_LINE}.` },
   { name: 'start_sound_scene', line: `Starts a ${MCP_SOUND_SECONDS}-second sound scene. ${MCP_SOUND_PRICE_LINE}.` },
   { name: 'list_library_links', line: 'Links to your newest images, videos and voice files. Free.' },
-  { name: 'show_media_gallery', line: 'Shows your library in the chat when the app can draw it. Codex and Claude Code get a text list. Free.' },
+  { name: 'show_media_gallery', line: 'Shows your library in the chat when the app can draw it. Codex CLI and Claude Code read structuredContent for titles and ids, then call get_generation_link. Free.' },
   { name: 'get_generation_link', line: 'The link to one image, video or voice clip. Free.' },
   { name: 'get_video_job_link', line: 'The link to a video once it is ready. Free.' },
   { name: 'get_sound_scene_link', line: 'The link to a sound scene once it is ready. Free.' },
@@ -140,7 +140,7 @@ ${tools}
 
 ## Library gallery
 
-When they ask to see their library, call \`show_media_gallery\`. claude.ai, Claude Desktop, ChatGPT, and Cursor draw the gallery in the chat. Codex and Claude Code do not. For those, read \`structuredContent\` for the ids, titles, and status, show that list, and call \`get_generation_link\` when they want one file.
+When they ask to see their library, call \`show_media_gallery\`. claude.ai, Claude Desktop, ChatGPT, and Cursor draw the gallery in the chat. Codex CLI and Claude Code do not. For those, list title, id, type, and status from \`structuredContent\`, then call \`get_generation_link\` when they want one file. The JSON has no file URLs.
 
 ## How to answer
 

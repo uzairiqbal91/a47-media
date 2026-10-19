@@ -322,8 +322,9 @@ describe('POST /api/mcp gallery', () => {
     const show = tools.find((tool) => tool.name === 'show_media_gallery')
     const page = tools.find((tool) => tool.name === 'gallery_page')
     const refresh = tools.find((tool) => tool.name === 'gallery_refresh_urls')
-    const showMeta = show?._meta as { ui?: { resourceUri?: string } } | undefined
+    const showMeta = show?._meta as { ui?: { resourceUri?: string; visibility?: string[] } } | undefined
     expect(showMeta?.ui?.resourceUri).toBe(MEDIA_GALLERY_URI)
+    expect(showMeta?.ui?.visibility).toEqual(['model', 'app'])
     expect((page?._meta as { ui?: { visibility?: string[] } }).ui?.visibility).toEqual(['app'])
     expect((refresh?._meta as { ui?: { visibility?: string[] } }).ui?.visibility).toEqual(['app'])
   })
@@ -338,9 +339,14 @@ describe('POST /api/mcp gallery', () => {
     const content = read.result?.contents?.[0]
     expect(content?.mimeType).toBe('text/html;profile=mcp-app')
     expect(content?.text).toContain('gallery_page')
-    const csp = (content?._meta as { ui?: { csp?: { resourceDomains?: string[]; connectDomains?: string[] } } })?.ui?.csp
+    expect(content?.text).toContain('availableDisplayModes')
+    const ui = (content?._meta as {
+      ui?: { csp?: { resourceDomains?: string[]; connectDomains?: string[] }; prefersBorder?: boolean }
+    })?.ui
+    const csp = ui?.csp
     expect(csp?.resourceDomains).toEqual(mediaPreviewResourceOrigins())
-    expect(csp?.connectDomains).toBeUndefined()
+    expect(csp?.connectDomains).toEqual([])
+    expect(ui?.prefersBorder).toBe(true)
     expect(JSON.stringify(csp)).not.toContain('example.com')
   })
 

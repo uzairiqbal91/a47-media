@@ -29,7 +29,7 @@ Publishing is out of scope.
 
 ## When the tools are connected
 
-Call `show_media_gallery` when they want to see the library. claude.ai, Claude Desktop, ChatGPT, and Cursor draw that gallery in the chat. Codex and Claude Code do not. For those, read `structuredContent` for ids, titles, and status, show that list, and call `get_generation_link` for one file.
+Call `show_media_gallery` when they want to see the library. claude.ai, Claude Desktop, ChatGPT, and Cursor draw that gallery in the chat. Codex CLI and Claude Code do not. For those, list title, id, type, and status from `structuredContent`, then call `get_generation_link` for one file. The JSON has no file URLs.
 
 Call `list_library_links`, `get_generation_link`, or `get_video_job_link`.
 
