@@ -18,7 +18,6 @@ const URGENT_KINDS: ReadonlySet<string> = new Set([
   'workspace_unlock_failure',
   'editorial_source_watchdog',
   'free_tier_spend',
-  'farm_watch',
 ])
 
 /** `vendor_wallet` arms that are urgent. `warn` is panel-only. */

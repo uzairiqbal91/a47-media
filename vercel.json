@@ -130,10 +130,6 @@
       "schedule": "55 * * * *"
     },
     {
-      "path": "/api/cron/farm-watch",
-      "schedule": "46 0 * * *"
-    },
-    {
       "path": "/api/cron/vendor-wallets",
       "schedule": "0 4,10,16,22 * * *"
     },
