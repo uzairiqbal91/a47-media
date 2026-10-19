@@ -165,6 +165,8 @@ describe('findChatReelClip', () => {
     expect(analysis.clutter).toEqual([caption])
     expect(analysis.graphics_kept).toBe(true)
     expect(analysis.clean_plan).toBeUndefined()
+    // ENG-1442 — marked pasted, so its reel cover keeps its own captions.
+    expect((analysis as { pasted?: boolean }).pasted).toBe(true)
     // The same banner on a clip the search found: dropped, as before.
     vi.clearAllMocks()
     m.updates = []
@@ -187,6 +189,8 @@ describe('findChatReelClip', () => {
     expect(analysis.clutter).toEqual([caption])
     expect(analysis.clean_plan).toBeUndefined()
     expect(analysis.graphics_kept).toBeUndefined()
+    // A searched clip is ours: its cover is cleaned as before.
+    expect((analysis as { pasted?: boolean }).pasted).toBeUndefined()
   })
 
   it('ENG-1317 — a pasted clip is never dropped: another outlet\'s logo that cannot be cropped stays, flagged', async () => {

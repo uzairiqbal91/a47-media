@@ -44,7 +44,7 @@ import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './ch
 import { writeReelCopy } from './reel-copy'
 import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageClutter, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
 import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
-import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
+import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, PASTED_COVER_CLEANED_NOTE, cleanCheckedCover, coverCleanMask, keepsPastedCover, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, burnedInWordRows, hasOwnSubtitles, ownTextShowing, showsBurnedInWords, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
@@ -966,6 +966,8 @@ export async function prepareReel(
     let coverAt: number | null = cover?.seconds ?? null
     let coverNote: string | null = null
     let cleanedFrame: { png: Buffer; cleared: CoverMask; sourceSeconds: number } | null = null
+    // ENG-1442 — a pasted chat clip keeps its own captions and graphics on the cover too.
+    const keepOwnWords = keepsPastedCover(reel, analysis as { pasted?: unknown } | null)
     if (keptCover) {
       const png = await readCoverSource(service, keptCover.path)
       if (png) cleanedFrame = { png, cleared: keptCover.cleared, sourceSeconds: keptCover.seconds }
@@ -985,7 +987,7 @@ export async function prepareReel(
         : analysis && timeline.crop
           ? { ...analysis, clutter: shiftBands(analysis.clutter ?? [], timeline.crop) }
           : analysis
-      const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds) : null
+      const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds, { keepOwnWords }) : null
       // ENG-1177 — the frame is looked at even when the watch saw nothing on it: the watch missed the
       // creator's "to be continued……" and the LED boards on 4cca57f0 (10 Oct).
       const affordable = coverSpend !== null && !overVideoBudget({ totalUsd: coverSpend.totalUsd + COVER_PICK_ESTIMATE_USD + COVER_CLEAN_ESTIMATE_USD })
@@ -1002,6 +1004,7 @@ export async function prepareReel(
           watchMask: mask,
           // ENG-1322 (Andre, 15 Oct) — the poster's own logo stays on the cover.
           ownCorners: cropAware?.ownLogoCorners ?? [],
+          keepOwnWords,
           faces: analysis?.keepClear ?? [],
           look: async (png, timeoutMs) => {
             const looked = await lookAtCover(png, { timeoutMs })
@@ -1060,7 +1063,7 @@ export async function prepareReel(
       if (branded) {
         coverPng = branded
         coverCleaned = true
-        coverNote = 'Cover cleaned of text and logos.'
+        coverNote = keepOwnWords ? PASTED_COVER_CLEANED_NOTE : 'Cover cleaned of text and logos.'
         coverAt = cleanedFrame.sourceSeconds - window.startSeconds
       } else {
         coverNote = 'The cleaned cover could not be finished, so the plain frame is used.'

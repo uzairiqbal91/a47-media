@@ -7,7 +7,7 @@
 import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
 
-import { CLEAN_PROMPT, cleanCheckedCover, cleanCoverFrame, cleanPrompt, closestModelRatio, coverCleanMask, finishCleanedFrame, inKeep, pictureBox, withLook } from '../reel-cover-clean'
+import { CLEAN_PROMPT, KEEP_OWN_WORDS_CLAUSE, cleanCheckedCover, cleanCoverFrame, cleanPrompt, closestModelRatio, coverCleanMask, finishCleanedFrame, inKeep, pictureBox, withLook } from '../reel-cover-clean'
 import { COVER_LOOK_PROMPT, type CoverLook } from '../cover-look'
 
 const W = 180
@@ -46,8 +46,8 @@ describe('what may be cleaned', () => {
   it('the clutter showing at that moment and the clip\'s own text bands, never the poster\'s logo corner (ENG-1322); nothing = no model call', () => {
     const analysis = {
       clutter: [
-        { kind: 'captions' as const, top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null },
-        { kind: 'graphic' as const, top: 0.1, bottom: 0.2, from_seconds: 30, to_seconds: 40 },
+        { kind: 'captions' as const, top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: null, to_seconds: null },
+        { kind: 'graphic' as const, top: 0.1, bottom: 0.2, left: 0, right: 1, from_seconds: 30, to_seconds: 40 },
       ],
       keepClear: [{ top: 0.05, bottom: 0.15, kind: 'text' as const }, FACE],
       ownLogoCorners: ['top_left' as const],
@@ -365,5 +365,70 @@ describe('ENG-1322 — the poster\'s own logo stays on the cover (Andre, 15 Oct)
     expect((imageGen.mock.calls[0] as unknown[])[0]).toMatch(/bottom-right corner exactly as it is/)
     expect(result.png).not.toBeNull()
     expect(result.note).toMatch(/cleaned/i)
+  })
+})
+
+describe('ENG-1442 — a pasted clip keeps its own captions on the cover (Andre, 19 Oct)', () => {
+  it('keepsPastedCover — PURE: only a chat reel whose clip the operator pasted', async () => {
+    const { keepsPastedCover } = await import('../reel-cover-clean')
+    expect(keepsPastedCover({ origin: 'chat' }, { pasted: true })).toBe(true)
+    expect(keepsPastedCover({ origin: 'chat' }, {})).toBe(false)
+    expect(keepsPastedCover({ origin: 'chat' }, null)).toBe(false)
+    // The morning's clips are ours: the 15 Oct caption-erasing cover rule stays.
+    expect(keepsPastedCover({ origin: 'morning' }, { pasted: true })).toBe(false)
+  })
+
+  it('the mask leaves its captions and own text bands; another outlet\'s logo is still masked', () => {
+    const analysis = {
+      clutter: [
+        { kind: 'captions' as const, top: 0.7, bottom: 0.8, left: 0, right: 1, from_seconds: null, to_seconds: null },
+        { kind: 'outlet_logo' as const, top: 0.02, bottom: 0.08, left: 0.8, right: 0.97, from_seconds: null, to_seconds: null },
+      ],
+      keepClear: [{ top: 0.1, bottom: 0.2, kind: 'text' as const }],
+    }
+    expect(coverCleanMask(analysis, 5, { keepOwnWords: true })).toEqual({ bands: [{ top: 0.02, bottom: 0.08 }], corners: [] })
+    expect(coverCleanMask({ ...analysis, clutter: [analysis.clutter[0]] }, 5, { keepOwnWords: true })).toBeNull()
+    // A clip we found ourselves: all three go, as before.
+    expect(coverCleanMask(analysis, 5)?.bands).toHaveLength(3)
+  })
+
+  it('the look\'s added words are kept, never cleaned or counted as left; venue advertising is still cleaned', async () => {
+    const onlyWords = lookSays({ marks: [{ kind: 'overlay_text', ...TAG_BOX }], faces: [] })
+    const noEdit = modelReturns()
+    const plain = await cleanCheckedCover({ frame: await frame({ tag: true }), watchMask: null, keepOwnWords: true, faces: [FACE], look: onlyWords, editMsLeft: () => 200_000, minEditMs: 45_000, maxEditMs: 90_000, workspaceId: 'ws-1', imageGen: noEdit as never })
+    expect(noEdit).not.toHaveBeenCalled()
+    expect(plain).toMatchObject({ png: null, note: null })
+
+    const BOARD_BOX = { left: 0.02, top: 0.44, right: 0.26, bottom: 0.56 }
+    const look = lookSays({ marks: [{ kind: 'ad_board', ...BOARD_BOX }, { kind: 'overlay_text', ...TAG_BOX }], faces: [] }, { marks: [{ kind: 'overlay_text', ...TAG_BOX }], faces: [] })
+    const imageGen = modelReturns(await frame({}))
+    const result = await cleanCheckedCover({ frame: await frame({ tag: true, board: true }), watchMask: null, keepOwnWords: true, faces: [], look, editMsLeft: () => 200_000, minEditMs: 45_000, maxEditMs: 90_000, workspaceId: 'ws-1', imageGen: imageGen as never })
+    expect(result.png).not.toBeNull()
+    // Its caption (top-left) is the original's pixel for pixel, though the edit returned a frame without it.
+    const [a, b] = await Promise.all([rgb(await frame({ tag: true, board: true })), rgb(result.png!)])
+    const px = (buf: Buffer, x: number, y: number) => [...buf.subarray((y * W + x) * 3, (y * W + x) * 3 + 3)]
+    expect(px(b, 25, 28)).toEqual(px(a, 25, 28))
+    expect(px(b, 25, 160)[2]).toBeLessThan(180)
+  })
+
+  it('a caption on the same rows as another outlet\'s logo band is kept; the edit is told to keep its words', async () => {
+    // The watch's band for another outlet's logo spans the whole width, the caption's rows included.
+    const watchMask = { bands: [{ top: 0.05, bottom: 0.13 }, { top: 0.85, bottom: 0.95 }], corners: [] }
+    const look = lookSays({ marks: [{ kind: 'overlay_text', ...TAG_BOX }], faces: [] }, { marks: [{ kind: 'overlay_text', ...TAG_BOX }], faces: [] })
+    const imageGen = modelReturns(await frame({}))
+    const result = await cleanCheckedCover({ frame: await frame({ tag: true, logo: true }), watchMask, keepOwnWords: true, faces: [], look, editMsLeft: () => 200_000, minEditMs: 45_000, maxEditMs: 90_000, workspaceId: 'ws-1', imageGen: imageGen as never })
+    expect((imageGen.mock.calls[0] as unknown[])[0]).toContain(KEEP_OWN_WORDS_CLAUSE)
+    expect(result.png).not.toBeNull()
+    const [a, b] = await Promise.all([rgb(await frame({ tag: true, logo: true })), rgb(result.png!)])
+    const px = (buf: Buffer, x: number, y: number) => [...buf.subarray((y * W + x) * 3, (y * W + x) * 3 + 3)]
+    // The caption: the original's pixels. The logo: gone.
+    expect(px(b, 25, 28)).toEqual(px(a, 25, 28))
+    expect(px(b, 155, 288)).not.toEqual(px(a, 155, 288))
+    // A clip we found ourselves is told nothing of the kind.
+    expect(cleanPrompt([])).not.toContain(KEEP_OWN_WORDS_CLAUSE)
+    expect(cleanPrompt([], { keepOwnWords: true })).toContain(KEEP_OWN_WORDS_CLAUSE)
+    // ...and is never also told to remove captions (no contradictory orders).
+    expect(cleanPrompt(['top_left'], { keepOwnWords: true })).not.toMatch(/captions, subtitles/)
+    expect(cleanPrompt(['top_left'], { keepOwnWords: true })).toMatch(/top-left corner exactly as it is/)
   })
 })

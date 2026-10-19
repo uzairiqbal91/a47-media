@@ -85,16 +85,24 @@ const BAR_LEVEL = 14
  * ENG-1322 (Andre, 15 Oct) — the poster's own logo or handle in its corner stays on the cover, as it
  * does on the video; everything else on top still goes (his 10 Oct cover rule). PURE.
  */
-export function cleanPrompt(ownCorners: readonly OwnLogoCorner[] = []): string {
-  if (!ownCorners.length) return CLEAN_PROMPT
+export function cleanPrompt(ownCorners: readonly OwnLogoCorner[] = [], options: { keepOwnWords?: boolean } = {}): string {
+  // ENG-1442 — a pasted clip: its own words and graphics stay on the cover (Andre, 19 Oct).
+  const base = options.keepOwnWords ? `${CLEAN_PROMPT.replace(CLEAN_ADDED_CLAUSE, PASTED_ADDED_CLAUSE)} ${KEEP_OWN_WORDS_CLAUSE}` : CLEAN_PROMPT
+  if (!ownCorners.length) return base
   const where = ownCorners.map((c) => c.replace('_', '-')).join(' and ')
-  return `${CLEAN_PROMPT} KEEP the logo or handle in the ${where} corner${ownCorners.length > 1 ? 's' : ''} exactly as it is: it is the poster's own.`
+  return `${base} KEEP the logo or handle in the ${where} corner${ownCorners.length > 1 ? 's' : ''} exactly as it is: it is the poster's own.`
 }
+
+/** ENG-1442 — the clean-up's KEEP clause for a pasted clip's own words and graphics. */
+export const KEEP_OWN_WORDS_CLAUSE = 'KEEP every caption, subtitle, title, text block and on-screen graphic exactly as it is: they are the clip\'s own. Remove only other outlets\' logos and watermarks, and venue advertising.'
+
+/** What clause (1) of the clean-up removes, and (ENG-1442) its narrower form for a pasted clip. */
+const CLEAN_ADDED_CLAUSE = '(1) Everything added ON TOP of the video: captions, subtitles, text, titles, watermarks, account handles, broadcaster or channel logos, score bugs and score bars, tickers, stickers and other on-screen graphics.'
+const PASTED_ADDED_CLAUSE = '(1) Another outlet\'s, broadcaster\'s or channel\'s logo, watermark or account handle added on top of the video.'
 
 export const CLEAN_PROMPT = [
   'Edit this video frame. Remove exactly two kinds of thing and nothing else.',
-  '(1) Everything added ON TOP of the video: captions, subtitles, text, titles, watermarks, account handles,',
-  'broadcaster or channel logos, score bugs and score bars, tickers, stickers and other on-screen graphics.',
+  CLEAN_ADDED_CLAUSE,
   '(2) Advertising in the venue: stadium, LED, perimeter and pitch-side advertising boards and hoardings, and',
   'sponsor banners on walls or fences. Make each board plain and blank, with the same colour and lighting, and no lettering or logo.',
   'Fill each removed area with the natural background behind it.',
@@ -119,6 +127,13 @@ export interface CoverMask {
    * mark found there is theirs, not something left to clean.
    */
   ownCorners?: OwnLogoCorner[]
+  /** ENG-1442 — a pasted clip: the edit is told to keep its own words and graphics. */
+  keepOwnWords?: boolean
+  /**
+   * ENG-1442 — the boxes holding a pasted clip's own words and graphics: never changed. Apart from
+   * `keep` (faces), whose being set says the look found the faces.
+   */
+  words?: CoverBox[]
 }
 
 /** The box of a creator-logo corner of the whole frame. PURE. */
@@ -156,7 +171,7 @@ export function inMarkBox(mask: CoverMask, x: number, y: number): boolean {
 /** On a face the look found (grown a little), or in the poster's own logo corner: never changed. PURE. */
 export function inKeep(mask: CoverMask, x: number, y: number): boolean {
   if ((mask.ownCorners ?? []).some((corner) => inBox(cornerBox(corner), x, y, 0))) return true
-  return (mask.keep ?? []).some((box) => {
+  return [...(mask.keep ?? []), ...(mask.words ?? [])].some((box) => {
     const gx = (box.right - box.left) * KEEP_GROW + 0.01
     const gy = (box.bottom - box.top) * KEEP_GROW + 0.01
     return x >= box.left - gx && x <= box.right + gx && y >= box.top - gy && y <= box.bottom + gy
@@ -171,15 +186,28 @@ export function inKeep(mask: CoverMask, x: number, y: number): boolean {
 export function coverCleanMask(
   analysis: { clutter?: readonly ClutterItem[]; keepClear?: readonly KeepClearBand[]; ownLogoCorners?: readonly OwnLogoCorner[] } | null,
   sourceSeconds: number,
+  options: { keepOwnWords?: boolean } = {},
 ): CoverMask | null {
   if (!analysis) return null
   const showing = (analysis.clutter ?? []).filter((item) =>
     (item.from_seconds == null || item.from_seconds <= sourceSeconds + 0.5) && (item.to_seconds == null || item.to_seconds >= sourceSeconds - 0.5))
+    // ENG-1442 — a pasted clip's captions and graphics stay: only another outlet's logo or a watermark goes.
+    .filter((item) => !options.keepOwnWords || item.kind === 'outlet_logo' || item.kind === 'watermark')
   const bands = [
     ...showing.map((item) => ({ top: item.top, bottom: item.bottom })),
-    ...(analysis.keepClear ?? []).filter((band) => band.kind === 'text').map((band) => ({ top: band.top, bottom: band.bottom })),
+    ...(options.keepOwnWords ? [] : (analysis.keepClear ?? []).filter((band) => band.kind === 'text').map((band) => ({ top: band.top, bottom: band.bottom }))),
   ].filter((band) => band.bottom > band.top)
   return bands.length > 0 ? { bands, corners: [] } : null
+}
+
+/**
+ * ENG-1442 (Andre, 19 Oct) — a clip the operator PASTED into chat keeps its burned-in captions (and, per
+ * his 14 Oct rule, its own graphics) on the reel cover too: the clean-up leaves its words and graphics
+ * and still takes off another outlet's logo and venue advertising. The 15 Oct caption-erasing cover
+ * rule stays for clips we find ourselves (the morning hunt, a chat search). PURE.
+ */
+export function keepsPastedCover(reel: { origin?: string | null }, analysis: { pasted?: unknown } | null | undefined): boolean {
+  return reel.origin === 'chat' && analysis?.pasted === true
 }
 
 /** The picture inside any letterbox bars (fractions of the frame); the whole frame when there are none. */
@@ -504,7 +532,7 @@ export async function cleanCoverFrame(params: {
       .toBuffer()
 
     called = true
-    const generated = await (params.imageGen ?? callOpenRouterImageGen)(cleanPrompt(params.mask.ownCorners), {
+    const generated = await (params.imageGen ?? callOpenRouterImageGen)(cleanPrompt(params.mask.ownCorners, { keepOwnWords: params.mask.keepOwnWords }), {
       model: GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
       aspectRatio: ratio.name,
       quality: 'medium',
@@ -535,6 +563,8 @@ export async function cleanCoverFrame(params: {
 
 /** The clean note a reel's card and its cover flag rely on. */
 export const COVER_CLEANED_NOTE = 'Cover cleaned of text and logos.'
+/** ENG-1442 — a pasted clip's cover: its own captions and graphics stay. */
+export const PASTED_COVER_CLEANED_NOTE = 'Cover cleaned of logos and advertising; the clip\'s own captions are kept.'
 /** A look needs this much time; with less, the cleaned frame cannot be checked and is not used. */
 export const COVER_LOOK_MIN_MS = 10_000
 const COVER_LOOK_MAX_MS = 30_000
@@ -554,6 +584,8 @@ export function withLook(mask: CoverMask | null, look: CoverLook | null): CoverM
     ],
     keep: [...(mask?.keep ?? []), ...(look?.faces ?? [])],
     ...(mask?.ownCorners?.length ? { ownCorners: mask.ownCorners } : {}),
+    ...(mask?.keepOwnWords ? { keepOwnWords: true } : {}),
+    ...(mask?.words?.length ? { words: mask.words } : {}),
   }
   return merged.bands.length > 0 || merged.corners.length > 0 || (merged.boxes ?? []).length > 0 ? merged : null
 }
@@ -591,6 +623,8 @@ export async function cleanCheckedCover(params: {
   watchMask: CoverMask | null
   /** ENG-1322 — the poster's own logo corners: kept on the cover, never cleaned or counted as left. */
   ownCorners?: readonly OwnLogoCorner[]
+  /** ENG-1442 — a pasted clip: its added words and graphics are kept, never cleaned or counted as left. */
+  keepOwnWords?: boolean
   faces: readonly KeepClearBand[]
   look: (png: Buffer, timeoutMs: number) => Promise<CoverLook | null>
   editMsLeft: () => number
@@ -611,9 +645,16 @@ export async function cleanCheckedCover(params: {
 
   const before = lookMs() >= COVER_LOOK_MIN_MS ? await params.look(params.frame, lookMs()) : null
   const ownCorners = [...new Set(params.ownCorners ?? [])]
-  const own = (look: CoverLook | null): CoverLook | null => look && { ...look, marks: look.marks.filter((mark) => !inOwnCorner(ownCorners, mark)) }
+  const kept = (mark: CoverMark) => inOwnCorner(ownCorners, mark) || (params.keepOwnWords === true && (mark.kind === 'overlay_text' || mark.kind === 'score_graphic'))
+  const own = (look: CoverLook | null): CoverLook | null => look && { ...look, marks: look.marks.filter((mark) => !kept(mark)) }
+  const words = (look: CoverLook | null): CoverBox[] => params.keepOwnWords
+    ? (look?.marks ?? []).filter((mark) => mark.kind === 'overlay_text' || mark.kind === 'score_graphic').map(({ left, top, right, bottom }) => ({ left, top, right, bottom }))
+    : []
+  const withWords = (m: CoverMask | null, look: CoverLook | null): CoverMask | null => m && params.keepOwnWords
+    ? { ...m, keepOwnWords: true, words: [...(m.words ?? []), ...words(look)] }
+    : m
   const watched: CoverMask | null = ownCorners.length ? { bands: [], corners: [], ...params.watchMask, ownCorners } : params.watchMask
-  let mask = withLook(watched, before)
+  let mask = withWords(withLook(watched, own(before)), before)
   if (!mask) {
     // Nothing to clean — unless nobody could tell (a failed look, or a reply naming marks unreadably).
     const seen = own(before)
@@ -645,13 +686,14 @@ export async function cleanCheckedCover(params: {
     }
     current = cleaned.png
     cleared = joinCleared(cleared, cleaned.cleared)
-    const after = own(lookMs() >= COVER_LOOK_MIN_MS ? await params.look(current, lookMs()) : null)
+    const looked = lookMs() >= COVER_LOOK_MIN_MS ? await params.look(current, lookMs()) : null
+    const after = own(looked)
     if (!after) return result({ note: uncheckedNote })
     // Clean ONLY when the look named nothing at all: a mark it named unreadably is not "nothing".
     if (after.marks.length === 0) return after.unreadable === 0 ? result({ png: current, note: COVER_CLEANED_NOTE, cleared }) : result({ note: uncheckedNote })
     remaining = after.marks
     // The second try: the cleaned frame, aimed at what is left too (faces still kept).
-    mask = withLook(mask, after) ?? mask
+    mask = withWords(withLook(mask, after), looked) ?? mask
   }
   return result({ note: remainedNote(remaining), remaining })
 }

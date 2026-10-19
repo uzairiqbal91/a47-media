@@ -275,6 +275,8 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // logo", its only clip; the page crop still crops around another outlet's logo where it can).
   if (plan.kind === 'drop' && operatorChose) { plan = { kind: 'clean' }; graphicsKept = true }
   if (graphicsKept) analysis.graphics_kept = true
+  // ENG-1442 (Andre, 19 Oct) — kept on the row: a pasted clip's reel cover keeps its own captions.
+  if (operatorChose) analysis.pasted = true
   if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
   // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
   if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, watched.analysis.breaks ?? null, { duration: probed.durationSeconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, plan.note] }
