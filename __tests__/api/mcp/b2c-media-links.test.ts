@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
 import { POST } from '@/app/api/mcp/route'
+import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { CANNOT_SPEND } from '@/lib/mcp/start-media'
@@ -285,6 +286,13 @@ describe('b2c media links', () => {
         data: png.toString('base64'),
         mimeType: 'image/png',
       },
+      item: {
+        id: JOB_ID,
+        type: 'image',
+        status: 'ready',
+        title: 'Image',
+        src: 'https://proj.supabase.co/owned/image.png',
+      },
     })
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://proj.supabase.co/owned/image.png',
@@ -351,6 +359,13 @@ describe('b2c media links', () => {
         data: mp3.toString('base64'),
         mimeType: 'audio/mpeg',
       },
+      item: {
+        id: JOB_ID,
+        type: 'voice',
+        status: 'ready',
+        title: 'Voice',
+        src: 'https://proj.supabase.co/owned/voice.mp3',
+      },
     })
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://proj.supabase.co/owned/voice.mp3',
@@ -410,6 +425,12 @@ describe('b2c media links', () => {
       data: mp3.toString('base64'),
       mimeType: 'audio/mpeg',
     })
+    expect(result.item).toMatchObject({
+      id: JOB_ID,
+      type: 'voice',
+      status: 'ready',
+      src: voiceUrl,
+    })
   })
 
   it('keeps text only when the voice body is over the preview budget', async () => {
@@ -442,6 +463,13 @@ describe('b2c media links', () => {
     })
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toEqual({
       text: `Voice ready\nhttps://proj.supabase.co/owned/huge.mp3\nid: ${JOB_ID}\n${MCP_AUDIO_PREVIEW_TOO_LARGE}`,
+      item: {
+        id: JOB_ID,
+        type: 'voice',
+        status: 'ready',
+        title: 'Voice',
+        src: 'https://proj.supabase.co/owned/huge.mp3',
+      },
     })
   })
 
@@ -463,6 +491,12 @@ describe('b2c media links', () => {
     })
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
       text: LINK_NOT_READY,
+      item: {
+        id: JOB_ID,
+        type: 'image',
+        status: 'queued',
+        title: 'Image',
+      },
     })
     expect(fetchImpl).not.toHaveBeenCalled()
   })
@@ -494,6 +528,13 @@ describe('b2c media links', () => {
     const { MCP_IMAGE_PREVIEW_TOO_LARGE } = await import('@/lib/mcp/image-preview')
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toEqual({
       text: `Image ready\nhttps://proj.supabase.co/owned/huge.jpg\nid: ${JOB_ID}\n${MCP_IMAGE_PREVIEW_TOO_LARGE}`,
+      item: {
+        id: JOB_ID,
+        type: 'image',
+        status: 'ready',
+        title: 'Image',
+        src: 'https://proj.supabase.co/owned/huge.jpg',
+      },
     })
   })
 
@@ -519,6 +560,13 @@ describe('b2c media links', () => {
     })
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
       text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      item: {
+        id: JOB_ID,
+        type: 'video',
+        status: 'completed',
+        title: 'Video',
+        src: 'https://cdn.example/video.mp4',
+      },
     })
     expect(fetchImpl).not.toHaveBeenCalled()
   })
@@ -551,6 +599,14 @@ describe('b2c media links', () => {
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
       text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
       image: { data: poster.toString('base64'), mimeType: 'image/png' },
+      item: {
+        id: JOB_ID,
+        type: 'video',
+        status: 'completed',
+        title: 'Video',
+        src: 'https://cdn.example/video.mp4',
+        poster: 'https://proj.supabase.co/owned/frame.png',
+      },
     })
     expect(fetchMock).toHaveBeenCalledWith(
       'https://proj.supabase.co/owned/frame.png',
@@ -605,6 +661,14 @@ describe('b2c media links', () => {
     })
     await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
       text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+      item: {
+        id: JOB_ID,
+        type: 'video',
+        status: 'completed',
+        title: 'Video',
+        src: 'https://cdn.example/video.mp4',
+        poster: 'https://cdn.example/frame.png',
+      },
     })
     expect(fetchImpl).not.toHaveBeenCalled()
   })
@@ -639,6 +703,14 @@ describe('b2c media links', () => {
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })).resolves.toEqual({
       text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
       image: { data: poster.toString('base64'), mimeType: 'image/png' },
+      item: {
+        id: JOB_ID,
+        type: 'video',
+        status: 'ready',
+        title: 'Video',
+        src: 'https://cdn.example/video.mp4',
+        poster: 'https://proj.supabase.co/owned/frame.png',
+      },
     })
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://proj.supabase.co/owned/frame.png',
@@ -696,7 +768,15 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({ text: LINK_NOT_READY })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toEqual({
+      text: LINK_NOT_READY,
+      item: {
+        id: JOB_ID,
+        type: 'video',
+        status: 'pending',
+        title: 'Video',
+      },
+    })
   })
 
   it('throws when the generation lookup fails', async () => {
@@ -744,6 +824,10 @@ describe('POST /api/mcp', () => {
         content?: { type?: string; text?: string; data?: string; mimeType?: string }[]
         isError?: boolean
         structuredContent?: unknown
+        _meta?: {
+          ui?: { resourceUri?: string }
+          'a47/item'?: { id?: string; type?: string; status?: string; src?: string; poster?: string }
+        }
         tools?: {
           name: string
           description?: string
@@ -877,6 +961,10 @@ describe('POST /api/mcp', () => {
       { type: 'text', text: `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}` },
       { type: 'image', data: poster.toString('base64'), mimeType: 'image/png' },
     ])
+    expect(result?._meta?.ui?.resourceUri).toBe(MEDIA_ITEM_URI)
+    expect(result?._meta?.['a47/item']?.src).toBeUndefined()
+    expect(result?._meta?.['a47/item']?.poster).toBe('https://proj.supabase.co/owned/frame.png')
+    expect(JSON.stringify(result?._meta)).not.toContain('cdn.example')
     expect(fetchMock).toHaveBeenCalledWith(
       'https://proj.supabase.co/owned/frame.png',
       expect.objectContaining({ redirect: 'manual' }),
@@ -977,9 +1065,12 @@ describe('POST /api/mcp', () => {
       toolCall('list_library_links', { type: 'image', limit: 3 }),
     )
     expect(res.status).toBe(200)
-    await expect(toolText(res)).resolves.toBe(
+    const listed = await toolContent(res)
+    expect(listed?.content?.[0]?.text).toBe(
       `Ready files: 1\n\nImage\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
     )
+    expect(listed?.structuredContent).toBeUndefined()
+    expect(listed?._meta).toBeUndefined()
   })
 
   it('returns an MCP image content block for a ready owned image', async () => {
@@ -1024,6 +1115,14 @@ describe('POST /api/mcp', () => {
         mimeType: 'image/png',
       },
     ])
+    expect(result?._meta?.ui?.resourceUri).toBe(MEDIA_ITEM_URI)
+    expect(result?._meta?.['a47/item']).toMatchObject({
+      id: JOB_ID,
+      type: 'image',
+      status: 'ready',
+      src: 'https://proj.supabase.co/owned/image.png',
+    })
+    expect(JSON.stringify(result).length).toBeLessThan(1_000_000)
   })
 
   it('returns an MCP audio content block for a ready owned voice', async () => {
@@ -1067,6 +1166,13 @@ describe('POST /api/mcp', () => {
         mimeType: 'audio/mpeg',
       },
     ])
+    expect(result?._meta?.ui?.resourceUri).toBe(MEDIA_ITEM_URI)
+    expect(result?._meta?.['a47/item']).toMatchObject({
+      id: JOB_ID,
+      type: 'voice',
+      status: 'ready',
+      src: 'https://proj.supabase.co/owned/voice.mp3',
+    })
   })
 })
 
