@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => {
     from: vi.fn((table: string) => table === 'media_generation_requests'
       ? mediaRequestQuery
       : generationQuery),
-    rpc: vi.fn(async () => ({ error: null })),
+    rpc: vi.fn<(...args: unknown[]) => Promise<{ error: { message: string } | null }>>(async () => ({ error: null })),
     storage: {
       from: vi.fn(() => ({
         createSignedUrls: vi.fn(async (paths: string[]) => ({
@@ -159,6 +159,22 @@ beforeEach(() => {
 })
 
 describe('POST /api/ai-images Auto plan enforcement', () => {
+  it('makes no provider call when an unverified zero-funded user forges a verified flag', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: USER_ID, email_confirmed_at: null } }, error: null })
+    const original = mocks.serviceClient.rpc.getMockImplementation()!
+    mocks.serviceClient.rpc.mockImplementation(async (...args) => args[0] === 'deduct_credits'
+      ? { error: { message: 'Insufficient credits' } }
+      : original(...args))
+    try {
+      const response = await postBody({ prompt: 'A mountain landscape', model: 'seedream', size: '2K', count: 1, emailVerified: true })
+      expect(response.status).toBe(402)
+      expect(mocks.serviceClient.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_publisher_id: USER_ID }))
+      expect(mocks.generateSingleImage).not.toHaveBeenCalled()
+      expect(mocks.generateGptImage).not.toHaveBeenCalled()
+      expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
+    } finally { mocks.serviceClient.rpc.mockImplementation(original) }
+  })
+
   it('generates with the exact approved normalized model and settings', async () => {
     const response = await postBody({
       prompt: '  A detailed landscape poster  ',

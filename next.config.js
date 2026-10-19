@@ -223,7 +223,7 @@ const nextConfig = {
             key: 'Content-Security-Policy',
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://va.vercel-scripts.com https://app.cal.com https://*.googletagmanager.com",
+              "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://va.vercel-scripts.com https://app.cal.com https://*.googletagmanager.com https://challenges.cloudflare.com",
               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
               "img-src 'self' data: blob: https:",
               "font-src 'self' data: https://fonts.gstatic.com https://r2cdn.perplexity.ai",
@@ -234,7 +234,7 @@ const nextConfig = {
               "media-src 'self' blob: https://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai https://storage.googleapis.com https://*.klingai.com https://*.kechuangai.com https://*.fal.media https://d8j0ntlcm91z4.cloudfront.net",
               // Local Supabase (127.0.0.1:54321) is only reachable from `next dev`. Production stays on hosted *.supabase.co.
               `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://*.klingai.com https://*.kechuangai.com https://*.fal.media https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com${process.env.NODE_ENV === 'production' ? '' : ' http://127.0.0.1:54321 http://localhost:54321'}`,
-              "frame-src 'self' https://app.cal.com https://www.youtube.com https://a47news.ai https://www.a47news.ai",
+              "frame-src 'self' https://app.cal.com https://www.youtube.com https://a47news.ai https://www.a47news.ai https://challenges.cloudflare.com",
               "frame-ancestors 'none'",
             ].join('; '),
           },
