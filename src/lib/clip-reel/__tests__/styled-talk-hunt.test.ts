@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { neverRepostKey } from '@/lib/editorial/never-repost'
 import type { TranscriptLine } from '@/lib/ingest/youtube-moment'
-import { cutTalkSlidesTogether, huntTalk, plainReason, stillPossible, talkPages } from '../styled-talk-hunt'
+import { captionRows, cutTalkSlidesTogether, huntTalk, plainReason, stillPossible, talkPages } from '../styled-talk-hunt'
 import { isApifyFileUrl, openTalkSandbox, partReason, shrinkScript } from '../talk-sandbox'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
 import { locateQuote, placeTalkMoment, useSpares, type TalkMoment } from '../youtube-storyboard'
@@ -327,5 +327,13 @@ describe('ENG-1333 R4 — every slide cut at once, shrunk together in a Vercel S
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+})
+
+describe('ENG-1442 — a talk slide showing captions burned in has ours off, its rows kept clear of the fade', () => {
+  it('captionRows — PURE: one row per caption, and more than four become one band (a slide keeps at most four)', () => {
+    expect(captionRows([{ y: 1632, height: 192 }], 1920)).toEqual([{ top: 0.85, bottom: 0.95 }])
+    const five = [0, 1, 2, 3, 4].map((i) => ({ y: 200 + i * 300, height: 100 }))
+    expect(captionRows(five, 2000)).toEqual([{ top: 0.1, bottom: 0.75 }])
   })
 })

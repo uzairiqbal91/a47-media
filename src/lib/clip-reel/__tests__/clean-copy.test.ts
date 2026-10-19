@@ -18,57 +18,73 @@ vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async 
 import { cleanClipFilter, copySearchQuery, findCleanCopy, planAroundClutter, planPatches, shiftBands, withoutPatched } from '../clean-copy'
 
 const WINDOW = { startSeconds: 2, endSeconds: 30 }
-const captions = { kind: 'captions' as const, top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }
+// A wide bar of another outlet's branding across the bottom (ENG-1442: captions no longer count).
+const bar = { kind: 'outlet_logo' as const, top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: null, to_seconds: null }
+const captions = { kind: 'captions' as const, top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: null, to_seconds: null }
 
 describe('planAroundClutter', () => {
   it('nothing in the window is clean', () => {
     expect(planAroundClutter([], [], WINDOW, 40)).toEqual({ kind: 'clean' })
-    expect(planAroundClutter([{ ...captions, from_seconds: 35, to_seconds: 40 }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
+    expect(planAroundClutter([{ ...bar, from_seconds: 35, to_seconds: 40 }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
   })
 
-  it('a caption bar at the bottom is cropped off when no face is in it', () => {
-    const plan = planAroundClutter([captions], [{ top: 0.2, bottom: 0.6, kind: 'face' }], WINDOW, 40)
-    expect(plan).toMatchObject({ kind: 'crop', top: 0, bottom: 0.22, note: 'Cropped to remove captions burned in.' })
+  it('a bar at the bottom is cropped off when no face is in it', () => {
+    const plan = planAroundClutter([bar], [{ top: 0.2, bottom: 0.6, kind: 'face' }], WINDOW, 40)
+    expect(plan).toMatchObject({ kind: 'crop', top: 0, bottom: 0.22, note: "Cropped to remove another outlet's logo on it." })
   })
 
-  it('a logo at the top and captions at the bottom: both cropped', () => {
-    expect(planAroundClutter([captions, { kind: 'outlet_logo', top: 0.02, bottom: 0.1, from_seconds: null, to_seconds: null }], [], WINDOW, 40))
+  it('a logo at the top and a bar at the bottom: both cropped', () => {
+    expect(planAroundClutter([bar, { kind: 'outlet_logo', top: 0.02, bottom: 0.1, left: 0, right: 1, from_seconds: null, to_seconds: null }], [], WINDOW, 40))
       .toMatchObject({ kind: 'crop', top: 0.12, bottom: 0.22 })
   })
 
   it('a face inside the band to crop, clutter mid-frame, or too much lost: dropped with the reason', () => {
-    expect(planAroundClutter([captions], [{ top: 0.6, bottom: 0.85, kind: 'face' }], WINDOW, 40)).toEqual({ kind: 'drop', reason: 'Dropped: captions burned in, and no clean copy was found.' })
-    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.55 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop', reason: expect.stringMatching(/captions burned in/) })
-    expect(planAroundClutter([{ ...captions, top: 0.72 }, { kind: 'watermark', top: 0, bottom: 0.25, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toMatchObject({ kind: 'drop' })
+    expect(planAroundClutter([bar], [{ top: 0.6, bottom: 0.85, kind: 'face' }], WINDOW, 40)).toEqual({ kind: 'drop', reason: "Dropped: another outlet's logo on it, and no clean copy was found." })
+    expect(planAroundClutter([{ ...bar, top: 0.4, bottom: 0.55 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop', reason: expect.stringMatching(/another outlet's logo/) })
+    expect(planAroundClutter([{ ...bar, top: 0.72 }, { kind: 'watermark', top: 0, bottom: 0.25, left: 0, right: 1, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toMatchObject({ kind: 'drop' })
   })
 
   it('review: clutter that appears MID-way is not "opening" clutter (never a 30-second cut)', () => {
-    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.6, from_seconds: 20, to_seconds: 25 }], [], { startSeconds: 0, endSeconds: 60 }, 60)).toMatchObject({ kind: 'drop' })
+    expect(planAroundClutter([{ ...bar, top: 0.4, bottom: 0.6, from_seconds: 20, to_seconds: 25 }], [], { startSeconds: 0, endSeconds: 60 }, 60)).toMatchObject({ kind: 'drop' })
   })
 
   it('review: a band reaching the crop limit is not cut flush; the drop names what blocked it', () => {
-    expect(planAroundClutter([{ ...captions, top: 0.71, bottom: 0.9 }], [], WINDOW, 40)).toEqual({ kind: 'drop', reason: 'Dropped: captions burned in, and no clean copy was found.' })
-    expect(planAroundClutter([captions, { kind: 'outlet_logo', top: 0.45, bottom: 0.5, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toMatchObject({ reason: expect.stringMatching(/another outlet's logo/) })
+    expect(planAroundClutter([{ ...bar, top: 0.71, bottom: 0.9 }], [], WINDOW, 40)).toEqual({ kind: 'drop', reason: "Dropped: another outlet's logo on it, and no clean copy was found." })
+    expect(planAroundClutter([bar, { kind: 'outlet_logo', top: 0.45, bottom: 0.5, left: 0, right: 1, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toMatchObject({ reason: expect.stringMatching(/another outlet's logo/) })
   })
 
   it('clutter only in the opening seconds: the reel starts after it', () => {
-    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 5 }], [], WINDOW, 40)).toEqual({ kind: 'trim', startSeconds: 5.3, note: 'Starts after the clutter in the opening seconds.' })
+    expect(planAroundClutter([{ ...bar, top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 5 }], [], WINDOW, 40)).toEqual({ kind: 'trim', startSeconds: 5.3, note: 'Starts after the clutter in the opening seconds.' })
   })
 
   it('opening clutter that leaves too little after it is not trimmed away', () => {
-    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 20 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop' })
+    expect(planAroundClutter([{ ...bar, top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 20 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop' })
+  })
+
+  it('ENG-1442 — captions burned in never crop, trim, blur or drop a clip (Andre, 19 Oct: used as they are, ours off)', () => {
+    // Production, 10–19 Oct: A47 social posts' @lovindubai / @khaleejtimes / @timeoutdubai clips were
+    // dropped "captions burned in, and no clean copy was found" — 16 in ten days.
+    expect(planAroundClutter([captions], [{ top: 0.6, bottom: 0.85, kind: 'face' }], WINDOW, 40)).toEqual({ kind: 'clean' })
+    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.55 }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
+    expect(planAroundClutter([{ ...captions, top: 0.05, bottom: 0.3, left: 0.1, right: 0.6 }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
+    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.6, from_seconds: 0, to_seconds: 5 }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
+    // Another outlet's logo beside them is still handled as before (blurred here); the captions stay.
+    const logo = { kind: 'outlet_logo' as const, top: 0.03, bottom: 0.11, left: 0.04, right: 0.2, from_seconds: null, to_seconds: null }
+    expect(planAroundClutter([{ ...captions, top: 0.4, bottom: 0.55 }, logo], [], WINDOW, 40)).toEqual({ kind: 'blur', patches: [{ left: 0.04, top: 0.03, right: 0.2, bottom: 0.11, from_seconds: null, to_seconds: null }], note: "Blurred another outlet's logo on it where it sits." })
+    // ...and a watermark bar across the middle still drops it.
+    expect(planAroundClutter([captions, { kind: 'watermark', top: 0.4, bottom: 0.55, left: 0, right: 1, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toEqual({ kind: 'drop', reason: 'Dropped: a watermark on it, and no clean copy was found.' })
   })
 
   it('ENG-1322 — the creator\'s own graphics are never clutter (Andre, 15 Oct)', () => {
-    expect(planAroundClutter([{ kind: 'graphic', top: 0.4, bottom: 0.6, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
+    expect(planAroundClutter([{ kind: 'graphic', top: 0.4, bottom: 0.6, left: 0, right: 1, from_seconds: null, to_seconds: null }], [], WINDOW, 40)).toEqual({ kind: 'clean' })
   })
 
   it('ENG-1322 — a corner logo or watermark is blurred where it sits, the frame kept whole', () => {
     const tiktok = { kind: 'watermark' as const, top: 0.86, bottom: 0.94, left: 0.62, right: 0.95, from_seconds: 4, to_seconds: 30 }
     expect(planAroundClutter([tiktok], [{ top: 0.3, bottom: 0.9, kind: 'face' }], WINDOW, 40)).toEqual({ kind: 'blur', patches: [{ left: 0.62, top: 0.86, right: 0.95, bottom: 0.94, from_seconds: 4, to_seconds: 30 }], note: 'Blurred a watermark on it where it sits.' })
-    // With a caption bar cropped off the bottom, a mark in the kept picture is still blurred.
+    // With a bar cropped off the bottom, a mark in the kept picture is still blurred.
     const logo = { kind: 'outlet_logo' as const, top: 0.03, bottom: 0.11, left: 0.04, right: 0.2, from_seconds: null, to_seconds: null }
-    expect(planAroundClutter([captions, logo], [], WINDOW, 40)).toMatchObject({ kind: 'crop', bottom: 0.22, patches: [{ left: 0.04, top: 0.03 }] })
+    expect(planAroundClutter([bar, logo], [], WINDOW, 40)).toMatchObject({ kind: 'crop', bottom: 0.22, patches: [{ left: 0.04, top: 0.03 }] })
     // A mark too big to be a logo is not blurred: the clip is not used.
     expect(planAroundClutter([{ ...logo, top: 0.2, bottom: 0.7, left: 0.1, right: 0.5 }], [], WINDOW, 40)).toMatchObject({ kind: 'drop', reason: expect.stringMatching(/another outlet's logo/) })
   })

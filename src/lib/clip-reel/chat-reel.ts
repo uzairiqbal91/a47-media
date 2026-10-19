@@ -36,7 +36,7 @@ import { planAroundClutter, planPatches, type ClutterPatch } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut } from './keep-source'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, showsBurnedInWords, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanByStored } from './clip-edges'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
@@ -264,8 +264,10 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   // ENG-1317 — its own words on screen too, as the clean-area crop already does: only another outlet's
   // logo or a watermark counts (staging, 15 Oct: the 7-slide Videoclaw carousel was dropped whole when
   // the overlay check called the app demo's on-screen prompt "captions"; the day before it passed).
-  const clutter = operatorChose ? found.filter((item) => item.kind === 'outlet_logo' || item.kind === 'watermark') : found
-  let graphicsKept = clutter.length < found.length
+  // ENG-1442 — captions never crop or drop any clip now (`COUNTED_CLUTTER`); they stay on the row so our
+  // subtitles are switched off for it. A pasted clip showing them is still flagged, as before.
+  const clutter = operatorChose ? found.filter((item) => item.kind !== 'graphic') : found
+  let graphicsKept = operatorChose && found.some((item) => item.kind === 'graphic' || item.kind === 'captions')
   analysis.clutter = clutter
   let plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
   // ENG-1317 — nor is it ever dropped: a logo that cannot be cropped or cut off stays, flagged for a
@@ -410,7 +412,8 @@ export async function findChatReelClip(
           crop: plan?.kind === 'crop' ? { top: plan.top ?? 0, bottom: plan.bottom ?? 0 } : null,
           ...(planPatches(plan).length ? { patches: planPatches(plan) } : {}),
           keepClear: (watched.analysis.keepClear as RoundupClip['keepClear']) ?? [],
-          ...(hasOwnSubtitles(watched.analysis as { subtitles?: TimedBand[] }, watched.window) ? { ownSubtitles: true } : {}),
+          // ENG-1442 — captions burned in count too: they stay on the clip, so ours are left off over it.
+          ...(showsBurnedInWords(watched.analysis as { subtitles?: TimedBand[]; clutter?: Array<{ kind: string } & TimedBand> }, watched.window) ? { ownSubtitles: true } : {}),
         }
       })
       const lead = clips[0]

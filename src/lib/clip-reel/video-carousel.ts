@@ -42,7 +42,7 @@ import { PIECE_CENTS } from '@/lib/usage/prices'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
-import { hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
+import { burnedInWordRows, ownTextShowing, showsBurnedInWords, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -371,8 +371,11 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
     // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel; and
     // (ENG-1322) clutter it planned to blur is blurred where it sits.
     const patches = planPatches(analysis.clean_plan)
+    /** The crop applied to the file drawn from (none: the watch's own frame). */
+    let applied: { top: number; bottom: number } | null = null
     if (analysis.clean_plan?.kind === 'crop' || patches.length) {
       const crop = analysis.clean_plan?.kind === 'crop' ? { top: analysis.clean_plan.top ?? 0, bottom: analysis.clean_plan.bottom ?? 0 } : { top: 0, bottom: 0 }
+      applied = crop
       const cropped = join(workDir, 'cropped.mp4')
       const cropMs = Math.min(90_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)
       if (cropMs < 10_000) return { ok: false, reason: 'There was no time left to make the video carousel.' }
@@ -413,14 +416,17 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       // ENG-1317 (Andre, 14 Oct) — the story sets a slide's length, not the style: the watched window
       // (its edges on clean breaks), up to Instagram's 60 s per slide.
       const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)
-      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>> }
+      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>>; clutter?: ClutterItem[] }
       let words: SpokenWord[] | null = null
       // ENG-1294 — a clip with its own subtitles keeps them; ours only come on for clips with none.
       // On the watch's timeline: a cropped copy starts at 0, the watch's times do not.
       const watchedWindow = { startSeconds: Number(candidate.window_start), endSeconds: Number(candidate.window_start) + seconds }
-      const ownSubtitles = hasOwnSubtitles(watched, watchedWindow)
+      // ENG-1442 — captions burned in count too (they are no longer cropped off): ours stay off for them.
+      const ownSubtitles = showsBurnedInWords(watched, watchedWindow)
       // ENG-1337 — where they sit (fractions of the frame; null: not known), kept clear of the cover's fade.
-      const ownRows = ownSubtitles ? ownSubtitleRows(watched, watchedWindow) : null
+      // In the watch's frame; moved into the cropped file's when a crop was applied.
+      const watchedRows = ownSubtitles ? burnedInWordRows(watched, watchedWindow) : null
+      const ownRows = watchedRows && applied ? shiftBands(watchedRows, applied) : watchedRows
       if (kit.kit.subtitles.show && !ownSubtitles && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
         const heard = await transcribeReelWindow(service, {
           clipPath,

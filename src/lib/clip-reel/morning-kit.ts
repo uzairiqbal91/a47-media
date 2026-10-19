@@ -54,8 +54,9 @@ export async function morningKitFor(
 }
 
 /**
- * The clean area and focus of a morning clip, from what its watch saw: someone else's captions,
- * logos and graphics in bands along the top or bottom are cropped off; a face is kept in view. A band
+ * The clean area and focus of a morning clip, from what its watch saw: another outlet's logo or a
+ * watermark in a band along the top or bottom is cropped off (burned-in captions stay, ENG-1442); a
+ * face is kept in view. A band
  * across the middle cannot be cropped around (subtitles skip it as before). With too little left,
  * the whole frame is used. PURE.
  */

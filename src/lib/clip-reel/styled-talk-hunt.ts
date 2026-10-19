@@ -313,6 +313,15 @@ async function cutInto(p: Parameters<typeof cutTalkSlide>[0], slideDir: string):
 }
 
 /**
+ * ENG-1442 — the rows (fractions of the height) of the captions a slide's framing check saw; more than
+ * four become the one band holding them all (a slide keeps at most four). PURE.
+ */
+export function captionRows(captions: ReadonlyArray<{ y: number; height: number }>, height: number): Array<{ top: number; bottom: number }> {
+  const rows = captions.map((r) => ({ top: r.y / height, bottom: (r.y + r.height) / height })).filter((r) => r.bottom > r.top)
+  return rows.length > 4 ? [{ top: Math.min(...rows.map((r) => r.top)), bottom: Math.max(...rows.map((r) => r.bottom)) }] : rows
+}
+
+/**
  * A slide whose part is on disk at `path` (≤1080p): placed on its quote and clean edges by its words,
  * kept and framed. Shared by the one-at-a-time cut and the Sandbox's (R4).
  */
@@ -381,6 +390,8 @@ export async function finishSlide(p: Parameters<typeof cutTalkSlide>[0], slideDi
       croppedAround: frame.clutter,
       content: share(frame.content),
       ...(frame.patches.length ? { patches: frame.patches.map(share) } : {}),
+      // ENG-1442 — captions burned in that the framing check saw: ours stay off this slide, clear of the fade.
+      ...(frame.captions?.length ? { ownSubtitles: true, ownSubtitleRows: captionRows(frame.captions, height) } : {}),
       shows: moment.shows,
       fitScore: 0,
       // The operator chose this video: a news clip as any pasted one, its channel credited.

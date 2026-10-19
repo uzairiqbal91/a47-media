@@ -77,7 +77,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
-const kitRender = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ seconds: 24, warnings: [], drawn: {} })))
+const kitRender = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ seconds: 24, warnings: [] as string[], drawn: {} })))
 vi.mock('../kit-video-page', () => ({ renderKitVideoPage: kitRender }))
 const subtitleMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hello', start: 0.4, end: 0.8 }], costs: [{ provider: 'fal', externalId: 'sub-1', costUsd: 0.002, recorded: true }] })))
 vi.mock('../reel-subtitles', async (orig) => ({ ...(await orig<typeof import('../reel-subtitles')>()), transcribeReelWindow: subtitleMock }))
@@ -321,7 +321,7 @@ describe('prepareReel', () => {
       // headline too long for the style's space is refused.
       kitRender.mockClear()
       kitRender.mockResolvedValueOnce({ seconds: 24, warnings: ['The headline is longer than its space even at 40px; it is drawn whole.'], drawn: {} })
-      const bands = [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }, { kind: 'graphic', top: 0, bottom: 0.1, from_seconds: 50, to_seconds: 55 }]
+      const bands = [{ kind: 'outlet_logo', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }, { kind: 'graphic', top: 0, bottom: 0.1, from_seconds: 50, to_seconds: 55 }]
       mocks.claim.mockResolvedValueOnce({ ...made, kit_ref: 'preset:evolving_reel', template: null, analysis: { ...okWatch.analysis, clutter: [{ kind: 'captions', top: 0, bottom: 0.3, from_seconds: null, to_seconds: null }], render_clutter: bands } })
       expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/too long for this style/) })
       const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]

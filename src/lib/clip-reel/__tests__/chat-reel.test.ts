@@ -161,17 +161,32 @@ describe('findChatReelClip', () => {
     m.watch.mockResolvedValueOnce(withBanner())
     expect((await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })).status).toBe('found')
     const analysis = (m.updates.find((u) => u.analysis) as { analysis: { clutter: unknown[]; graphics_kept?: boolean; clean_plan?: unknown } }).analysis
-    expect(analysis.clutter).toEqual([])
+    // ENG-1442 — its own banner is dropped from the list; its captions stay, so our subtitles stay off for it.
+    expect(analysis.clutter).toEqual([caption])
     expect(analysis.graphics_kept).toBe(true)
     expect(analysis.clean_plan).toBeUndefined()
     // The same banner on a clip the search found: dropped, as before.
     vi.clearAllMocks()
     m.updates = []
     m.row = { ...m.row, chat_request: { story: 'Rain floods a Dubai Mall car park' } }
-    m.watch.mockResolvedValue(withBanner())
+    // ENG-1322 — its own banner is not clutter any more; ENG-1442 — nor is the caption bar across the
+    // middle. Another outlet's logo bar there still drops it.
+    const logoBar = { kind: 'outlet_logo', top: 0.45, bottom: 0.55, from_seconds: null, to_seconds: null }
+    m.watch.mockResolvedValue({ ...withBanner(), analysis: { ...withBanner().analysis, clutter: [banner, caption, logoBar] } })
     const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
-    // ENG-1322 — its own banner is not clutter any more; the caption bar across the middle still drops it.
-    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/captions burned in/) })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/another outlet's logo/) })
+  })
+
+  it('ENG-1442 — a searched clip with captions burned in is used as it is, the captions kept for our subtitles to stay off (Andre, 19 Oct)', async () => {
+    const caption = { kind: 'captions', top: 0.45, bottom: 0.55, from_seconds: null, to_seconds: null }
+    m.row = { ...m.row, chat_request: { story: 'Rain floods a Dubai Mall car park' } }
+    m.watch.mockResolvedValue((() => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter: [caption] } } })())
+    const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
+    expect(out.status).toBe('found')
+    const analysis = (m.updates.find((u) => u.analysis) as { analysis: { clutter: unknown[]; graphics_kept?: boolean; clean_plan?: unknown } }).analysis
+    expect(analysis.clutter).toEqual([caption])
+    expect(analysis.clean_plan).toBeUndefined()
+    expect(analysis.graphics_kept).toBeUndefined()
   })
 
   it('ENG-1317 — a pasted clip is never dropped: another outlet\'s logo that cannot be cropped stays, flagged', async () => {
@@ -212,6 +227,22 @@ describe('findChatReelClip', () => {
     expect(kept.roundup_clips.map((c) => c.story)).toEqual(['Garden reopens', 'Metro opens'])
     expect(kept.left_out).toEqual([{ story: 'Quiet story', reason: 'no recent video from a credible account' }])
     expect(dispatchMake).toHaveBeenCalled()
+  })
+
+  it('ENG-1442 — a roundup clip showing captions burned in is used with ours off over it; one without them keeps ours', async () => {
+    m.row = { ...m.row, chat_request: { story: 'a | b', stories: ['Garden reopens', 'Metro opens'] } }
+    const search = vi.fn(async ({ topic }: { topic: string }) => ({ videos: [found(topic === 'Garden reopens' ? '1' : '2')], searches: [] }))
+    const captions = { kind: 'captions', top: 0.75, bottom: 0.85, from_seconds: null, to_seconds: null }
+    const watched = (clutter: unknown[]) => { const w = fitWatch(8); return { ...w, analysis: { ...w.analysis, clutter } } }
+    m.watch.mockResolvedValueOnce(watched([captions])).mockResolvedValue(watched([]))
+    expect((await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake: vi.fn(async () => undefined) })).status).toBe('found')
+    const kept = m.updates.at(-1)!.chat_request as { roundup_clips: Array<{ story: string; ownSubtitles?: boolean; crop: unknown }> }
+    expect(kept.roundup_clips).toHaveLength(2)
+    const withCaptions = kept.roundup_clips.filter((c) => c.ownSubtitles)
+    expect(withCaptions).toHaveLength(1)
+    // Used as it is: not cropped for them.
+    expect(withCaptions[0].crop).toBeNull()
+    expect(kept.roundup_clips.filter((c) => !c.ownSubtitles)).toHaveLength(1)
   })
 
   it('ENG-1183 — fewer than two usable stories: no roundup, refunded, and it says what to do instead', async () => {

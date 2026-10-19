@@ -47,7 +47,7 @@ import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, ownSubtitleRows, ownTextShowing, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, burnedInWordRows, hasOwnSubtitles, ownTextShowing, showsBurnedInWords, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
@@ -856,6 +856,8 @@ export async function prepareReel(
     const renderClutter: ClutterItem[] = montage
       ? montage.clutter
       : captionsLeft ?? (!edit || edit.kind === 'swap' ? analysis?.clutter ?? [] : readRenderClutter(analysis))
+    // ENG-1442 — the clip's words burned in as they stand in the file drawn from (a crop's frame and clock).
+    const drawnWords = analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis
     if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
@@ -869,8 +871,9 @@ export async function prepareReel(
             oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
             ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
-            ...(!montage && (reel.montage_clips ?? []).length <= 1 && hasOwnSubtitles(analysis, window)
-              ? { ownSubtitles: { rows: ownSubtitleRows(analysis, window) } } : {}),
+            // ENG-1442 — its captions burned in too (no longer cropped off), in the drawn file's frame and time.
+            ...(!montage && (reel.montage_clips ?? []).length <= 1 && showsBurnedInWords(drawnWords, window)
+              ? { ownSubtitles: { rows: burnedInWordRows(drawnWords, window) } } : {}),
           })
           : await renderBrandReel({ ...renderParams, timeoutMs: renderLimitMs(renderSeconds, timeLeft()) })
       } finally {

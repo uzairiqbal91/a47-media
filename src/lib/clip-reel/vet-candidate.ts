@@ -174,7 +174,8 @@ export async function vetCandidate(
     let analysis: Record<string, unknown> = { ...watched.analysis }
     let facts = { seconds: probed.durationSeconds, width: probed.width, height: probed.height, caption: acquired.caption ?? candidate.caption }
     // ENG-1201 — a stricter second look at three frames for text an editor added (the watch can miss
-    // a creator's caption); what it finds joins the clutter the plan below crops off or drops for.
+    // a creator's caption); what it finds joins the clutter. ENG-1442 — only another outlet's logo or a
+    // watermark is cropped off or dropped for; captions stay on the clip and switch our subtitles off.
     const clutter = timeLeft() > OVERLAY_CHECK_NEEDS_MS
       ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, link, videoPath: acquired.path, window, workDir: workDir!, costRefs, account: candidate.account }))
       : watched.analysis.clutter ?? []
