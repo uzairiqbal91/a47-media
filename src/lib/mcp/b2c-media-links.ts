@@ -125,6 +125,13 @@ function formatFile(type: string, id: string, url: string, readyWord: boolean): 
   return `${title}\n${url}\nid: ${id}`
 }
 
+/** Same text `list_library_links` returns for a page of ready files. */
+export function formatReadyFilesText(files: { type: string; id: string; url: string }[]): string {
+  if (files.length === 0) return LINK_NONE
+  const blocks = files.map((file) => formatFile(file.type, file.id, file.url, false))
+  return `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
+}
+
 async function openable(url: string): Promise<string> {
   try {
     return await studioUrlForVendorFetch(url)
@@ -219,8 +226,11 @@ export async function listLibraryLinks(
     item,
     url: await openable(item.mediaUrl as string),
   })))
-  const blocks = urls.map(({ item, url }) => formatFile(item.type, item.id, url, false))
-  const text = `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
+  const text = formatReadyFilesText(urls.map(({ item, url }) => ({
+    type: item.type,
+    id: item.id,
+    url,
+  })))
 
   // One owned file only. Never fan out base64 for a multi-item list.
   if (limit === 1 && urls.length === 1 && urls[0].item.type === 'image' && input.type === 'image') {

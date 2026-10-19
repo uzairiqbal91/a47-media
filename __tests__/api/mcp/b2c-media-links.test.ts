@@ -744,7 +744,11 @@ describe('POST /api/mcp', () => {
         content?: { type?: string; text?: string; data?: string; mimeType?: string }[]
         isError?: boolean
         structuredContent?: unknown
-        tools?: { name: string; description?: string }[]
+        tools?: {
+          name: string
+          description?: string
+          _meta?: { ui?: { visibility?: string[] } }
+        }[]
       }
       error?: { message?: string }
     }
@@ -933,10 +937,15 @@ describe('POST /api/mcp', () => {
     )
     expect(res.status).toBe(200)
     const tools = (await rpcPayload(res)).result?.tools ?? []
-    expect(tools.map((tool) => tool.name).sort()).toEqual(
+    const modelTools = tools.filter((tool) => {
+      const visibility = tool._meta?.ui?.visibility
+      if (!Array.isArray(visibility) || visibility.length === 0) return true
+      return visibility.includes('model')
+    })
+    expect(modelTools.map((tool) => tool.name).sort()).toEqual(
       [...MCP_PUBLIC_TOOLS].map((tool) => tool.name).sort(),
     )
-    for (const tool of tools) {
+    for (const tool of modelTools) {
       expect(tool.description).toContain(MCP_REPLY_GUIDE)
     }
   })

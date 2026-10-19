@@ -134,6 +134,12 @@ ${codexToml(serverUrl)}
 
 ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the same server URL. When it asks you to sign in, that is OAuth on A47. The desktop app also shares ~/.codex/config.toml with Codex for the key-based CLI path.
 
+ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add custom connector, and paste the same server URL. Sign in on A47 when asked. Developer mode draws the gallery. The Codex CLI does not.
+
+## Gallery
+
+\`show_media_gallery\` draws the library inside the chat on claude.ai, Claude Desktop, ChatGPT, and Cursor. Codex CLI and Claude Code show the text list. Their \`structuredContent\` has ids, titles, and status, with no file URLs. Ask \`get_generation_link\` for one file.
+
 ## Skills
 
 - Claude: ${skills.claude}

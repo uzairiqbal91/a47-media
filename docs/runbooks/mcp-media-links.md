@@ -83,6 +83,8 @@ All three tools are read-only. They use the same library reads as `/api/v1`.
 | `get_generation_link` | `kind` (`image`, `video`, or `voice`) and the generation `id`. | `Image ready` (or Video, or Voice), the link, and `id:`. `Not ready` when that row has no file. `Not found` when this account has no such item. |
 | `get_video_job_link` | A video generation `id` (`ai_video_generations.id`). | `Video ready`, the link, and `id:`. Otherwise `Not ready` or `Not found`. |
 
+`show_media_gallery` uses the same library read. Optional `type` (`image`, `video`, or `voice`), `limit` from 1 to 12, and `cursor`. The text is the same ready-file list as `list_library_links`. `structuredContent` has ids, types, titles, status, and dates, and no file URLs. claude.ai, Claude Desktop, ChatGPT, and Cursor draw the gallery. Codex CLI and Claude Code show that text and `structuredContent`.
+
 Each tool description also tells the calling agent how to show that text: one plain sentence, a clickable link with the type as the label, and the id on the next line. Studio files are returned as a signed link that opens.
 
 In a new chat, type `/a47` and then the ask, for example `/a47 list my newest images`. That loads [`.claude/skills/a47/SKILL.md`](../../.claude/skills/a47/SKILL.md), which routes media asks to the same reply rules. The tools still work if the skill is not loaded.
