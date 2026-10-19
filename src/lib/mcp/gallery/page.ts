@@ -326,8 +326,18 @@ async function refreshOwned(
 
   const owner = { id: publisherId }
   const [signedImages, signedVideos] = await Promise.all([
-    withStudioImagePlayback(supabase, owner, imageRows as Parameters<typeof withStudioImagePlayback>[2]),
-    withStudioVideoPlayback(supabase, owner, videoRows as Parameters<typeof withStudioVideoPlayback>[2]),
+    withStudioImagePlayback(supabase, owner, imageRows as Array<OwnedRow & {
+      publisher_id: string
+      storage_path?: string | null
+      image_url?: string | null
+    }>),
+    withStudioVideoPlayback(supabase, owner, videoRows as Array<OwnedRow & {
+      publisher_id: string
+      storage_path?: string | null
+      storage_provider?: string | null
+      video_url?: string | null
+      options?: unknown
+    }>),
   ])
   const voicePaths = voiceRows
     .map((row) => (typeof row.storage_path === 'string' ? row.storage_path : null))
@@ -340,8 +350,8 @@ async function refreshOwned(
     }
   }
   const byKey = new Map<string, MediaLibraryItem>()
-  for (const row of signedImages) byKey.set(`image:${String(row.id)}`, normalizeImage(row as OwnedRow, null))
-  for (const row of signedVideos) byKey.set(`video:${String(row.id)}`, normalizeVideo(row as OwnedRow, null))
+  for (const row of signedImages) byKey.set(`image:${String(row.id)}`, normalizeImage(row, null))
+  for (const row of signedVideos) byKey.set(`video:${String(row.id)}`, normalizeVideo(row, null))
   for (const row of voiceRows) {
     const path = typeof row.storage_path === 'string' ? row.storage_path : null
     byKey.set(`voice:${String(row.id)}`, normalizeVoice(row, null, path ? signedByPath.get(path) ?? null : null))

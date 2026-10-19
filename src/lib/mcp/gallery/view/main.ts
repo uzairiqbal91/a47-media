@@ -31,7 +31,7 @@ type ToolResult = {
 }
 
 const root = document.getElementById('root')
-const app = new App({ name: 'A47 media gallery', version: '1' }, { autoResize: true })
+const app = new App({ name: 'A47 media gallery', version: '1' }, {}, { autoResize: true })
 
 let items: ViewItem[] = []
 let nextCursor: string | null = null
