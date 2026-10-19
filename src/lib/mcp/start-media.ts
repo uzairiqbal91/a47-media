@@ -34,6 +34,7 @@ import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_CENTS } from '
 import { createServiceClient } from '@/lib/supabase/server'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
+export const RECONNECT_FOR_WRITE = 'This connection can view files but cannot create them. Reconnect and allow creating media.'
 
 const IMAGE_MODEL: ImageModelId = DEFAULT_GPT_IMAGE_MODEL
 const VIDEO_MODEL = MCP_VIDEO.model

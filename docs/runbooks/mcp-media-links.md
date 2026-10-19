@@ -95,7 +95,7 @@ In a new chat, type `/a47` and then the ask, for example `/a47 list my newest im
 
 ## Starting a file
 
-These tools spend credits on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` key can still look files up.
+These tools spend credits on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` token can still look files up. Calling a spend tool without `media:write` returns HTTP 403 and `WWW-Authenticate: Bearer error="insufficient_scope", scope="media:read media:write"` so the client can ask for create access again. The consent screen offers "View and create media (uses credits)", on when the client asked for write.
 
 | Tool | You give it | You get back |
 |---|---|---|

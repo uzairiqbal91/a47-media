@@ -4,7 +4,7 @@ import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { MCP_OAUTH_AUTHORIZE_PATH } from '@/lib/mcp/oauth/constants'
 import { authorizeRedirect } from '@/lib/mcp/oauth/authorize'
 import { type ConsentPayload, readConsent } from '@/lib/mcp/oauth/crypto'
-import { approvedMediaScopes } from '@/lib/mcp/oauth/scopes'
+import { grantedMediaScopes } from '@/lib/mcp/oauth/scopes'
 import { mcpIssuer } from '@/lib/mcp/oauth/metadata'
 import { insertAuthorizationCode } from '@/lib/mcp/oauth/store'
 import { requestOrigin } from '@/lib/net/request-origin'
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
   const externalDenial = await forbidExternalUser(user.id)
   if (externalDenial) return externalDenial
 
-  const scopes = approvedMediaScopes(payload.scopes)
+  const scopes = grantedMediaScopes(payload.scopes, form.get('create_media') === 'yes')
   if (!scopes) {
     return new NextResponse('This sign-in request expired. Add the connector again.', { status: 400 })
   }
