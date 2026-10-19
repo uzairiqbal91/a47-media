@@ -4,6 +4,8 @@ export const MEDIA_GALLERY_URI = 'ui://a47/media-gallery/v1.html'
 export const GALLERY_PAGE_DEFAULT = 12
 export const GALLERY_PAGE_MAX = 12
 export const GALLERY_THUMB_EDGE = 384
+/** A finished image can be larger than this and still needs a grid thumbnail. */
+export const GALLERY_THUMB_DOWNLOAD_MAX_BYTES = 12_000_000
 /** Sum of inline thumbnail base64 strings on one page. */
 export const GALLERY_THUMB_BASE64_BUDGET = 600_000
 /** Whole tool result, including text and base64 thumbnails. */

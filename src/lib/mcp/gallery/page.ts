@@ -1,5 +1,5 @@
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
-import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
+import { mediaLibraryFingerprint, readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
 import { decodeCursor } from '@/lib/media-library/query'
 import { normalizeImage, normalizeVideo, normalizeVoice } from '@/lib/media-library/normalize'
 import type { MediaLibraryItem, MediaType } from '@/lib/media-library/types'
@@ -9,9 +9,12 @@ import {
   GALLERY_PAGE_MAX,
   GALLERY_RESULT_MAX_BYTES,
   GALLERY_THUMB_BASE64_BUDGET,
+  GALLERY_THUMB_DOWNLOAD_MAX_BYTES,
   GALLERY_THUMB_EDGE,
   MEDIA_META_KEY,
 } from '@/lib/mcp/gallery/constants'
+import { videoFrameWebp } from '@/lib/mcp/gallery/poster'
+import { storeReachableProviderVideos } from '@/lib/mcp/gallery/store-video'
 import { isAllowedMediaPreviewUrl, readAllowlistedPreview, type PreviewFetch } from '@/lib/mcp/preview-fetch'
 import { createServiceClient } from '@/lib/supabase/server'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
@@ -71,15 +74,13 @@ type LoadOptions = {
   fetchImpl?: PreviewFetch
 }
 
-const THUMB_DOWNLOAD_MAX_BYTES = 2_000_000
-
 function pageLimit(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return GALLERY_PAGE_DEFAULT
   return Math.min(GALLERY_PAGE_MAX, Math.max(1, Math.floor(value)))
 }
 
 function galleryFingerprint(type: MediaType | 'all'): string {
-  return JSON.stringify({ type, favorite: false, query: '', sort: 'newest' })
+  return mediaLibraryFingerprint(type, true)
 }
 
 async function displayUrl(url: string): Promise<string> {
@@ -147,7 +148,7 @@ async function thumbnailFor(
   if (!url) return null
   const downloaded = await readAllowlistedPreview(url, {
     fetchImpl,
-    maxBytes: THUMB_DOWNLOAD_MAX_BYTES,
+    maxBytes: GALLERY_THUMB_DOWNLOAD_MAX_BYTES,
     accept: 'image/*,*/*;q=0.8',
   })
   if (!downloaded.ok) return null
@@ -158,8 +159,8 @@ async function thumbnailFor(
       .resize({
         width: GALLERY_THUMB_EDGE,
         height: GALLERY_THUMB_EDGE,
-        fit: 'inside',
-        withoutEnlargement: true,
+        fit: 'cover',
+        position: 'centre',
       })
       .webp({ quality: 60 })
       .toBuffer()
@@ -179,10 +180,19 @@ async function mediaForItem(
   fetchImpl: PreviewFetch | undefined,
   withThumbnail: boolean,
 ): Promise<GalleryMediaItem> {
-  const src = playableUrl(item.mediaUrl)
+  const completed = item.status === 'completed'
+  const src = completed ? playableUrl(item.mediaUrl) : undefined
   const poster = item.type === 'video' ? playableUrl(item.posterUrl) : undefined
-  const thumbSource = item.type === 'image' ? src : poster
-  const thumbnailData = withThumbnail ? await thumbnailFor(thumbSource, budget, fetchImpl) : null
+  let thumbnailData: string | null = null
+  if (withThumbnail && completed) {
+    if (item.type === 'image') {
+      thumbnailData = await thumbnailFor(playableUrl(item.posterUrl), budget, fetchImpl)
+      if (!thumbnailData) thumbnailData = await thumbnailFor(src, budget, fetchImpl)
+    } else if (item.type === 'video') {
+      thumbnailData = await thumbnailFor(poster, budget, fetchImpl)
+      if (!thumbnailData && src) thumbnailData = await frameThumbnail(src, budget)
+    }
+  }
   const expiresAt = expiresAtFor(item.type, src)
   const openUrl = openUrlFor(headerStore, item.id)
   return {
@@ -194,6 +204,15 @@ async function mediaForItem(
     ...(expiresAt ? { expiresAt } : {}),
     ...(openUrl ? { openUrl } : {}),
   }
+}
+
+async function frameThumbnail(url: string, budget: { remaining: number }): Promise<string | null> {
+  const frame = await videoFrameWebp(url)
+  if (!frame) return null
+  const data = frame.toString('base64')
+  if (data.length > budget.remaining) return null
+  budget.remaining -= data.length
+  return data
 }
 
 function jsonSize(value: unknown): number {
@@ -247,10 +266,18 @@ export async function loadGalleryPage(
   const params = new URLSearchParams()
   if (input.type) params.set('type', input.type)
   params.set('limit', String(limit))
+  params.set('includeFailed', '1')
   if (input.cursor) params.set('cursor', input.cursor)
 
   const supabase = await createServiceClient()
-  const result = await readPublisherMediaLibrary(supabase, publisherId, params)
+  let result = await readPublisherMediaLibrary(supabase, publisherId, params)
+  if (result.ok) {
+    const saved = await storeReachableProviderVideos(supabase, publisherId, result.data.items)
+    if (saved.length > 0) {
+      const again = await readPublisherMediaLibrary(supabase, publisherId, params)
+      if (again.ok) result = again
+    }
+  }
   if (!result.ok) {
     if (result.reason === 'server_error') throw new MediaLinkUnavailable()
     return { kind: 'not_found' }
