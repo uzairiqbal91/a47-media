@@ -21,6 +21,12 @@ The widget is initially hidden and runs during form filling; it appears if inter
 
 Apply `supabase/migrations/20261019121425_consumer_signup_email_policy.sql` using the repo's established migration process. Do not use `supabase db push`: this repository's hosted migration history is managed separately. This migration creates rules/functions; it does **not** activate the hook.
 
+Then apply `supabase/migrations/20261019135319_signup_mailbox_uniqueness.sql`. It rejects new `+` addresses, and treats personal `gmail.com`/`googlemail.com` addresses with different dots/case as one mailbox. Company-domain dots remain significant. The private mailbox registry backfills existing addresses (including legacy aliases) without changing logins or merging accounts. Its database trigger enforces uniqueness even when two creation requests race or bypass the website, and covers email changes and deletion. Existing aliases continue to log in. This is a signup eligibility key, never an account lookup or workspace authorization rule.
+
+The hook returns the same neutral confirmation wording to the website when a mailbox is occupied; it does not send another verification email. Exact existing-email responses remain handled through Supabase's usual duplicate-account flow. The hook's rejection still has a different HTTP status from an accepted new signup, so neutral website copy is not a claim of identical responses at the direct Auth API. Do not add a public email-availability endpoint.
+
+Before rollout, inspect duplicate mailbox **counts** using `cardinality(user_ids) > 1` in `signup_private.mailboxes`; investigate account records privately and do not delete/merge them automatically. Apply with a short database lock timeout in the deployment session so a busy `auth.users` table causes a retryable migration failure rather than a prolonged auth outage. The migration takes a write lock during its backfill and trigger installation. This migration does not modify billing.
+
 The committed offline snapshot has its upstream revision, SHA-256 and license under `supabase/data/signup-disposable-domains/`. No signup request downloads a list or calls a reputation service. Preview the import without credentials:
 
 ```sh
@@ -60,6 +66,8 @@ This reports status and numeric limits only and never changes settings. Service-
 ## 4. Verify auth and free usage
 
 Test normal email signup/confirmation, Google new-account signup and existing login, password login, recovery/reset and Settings password changes. Verify return URLs still work. Include mobile browsers, a slow connection, form filling longer than five minutes, a blocked script, invalid credentials followed by retry, and multiple legitimate people sharing one IP.
+
+For mailbox protection, test a first dotted Gmail signup, a second undotted/alternate-dot/`googlemail.com` signup, new plus-address signup on a company domain (including an allowlisted domain), two concurrent Gmail variants, and an attempted email change into an occupied mailbox. The website must keep its neutral confirmation and reset-password link for duplicates. Existing alias accounts and existing Google login must still work. Probe the deployed Supabase Auth password and OAuth paths too: SQL integration tests prove the database guard, not GoTrue's hosted error mapping or hook activation. An insert race may return a generic Auth database error; confirm it discloses no address/account details. A rejected database write must roll back all new-user side effects.
 
 Send direct requests to Supabase Auth (skipping the app) to prove missing/invalid/expired/replayed real tokens fail and disposable-email creation is rejected. Use valid real staging tokens when isolating the email policy or quota: a CAPTCHA failure must not be mistaken for a domain/rate-limit rejection. Never reuse one token for every request in a burst. Test same-IP/different-email, same-email cooldown and an independent IP. Confirm public-key requests cannot spoof a forwarded IP to reset the quota. OAuth requires its own burst/callback test; do not claim coverage from the password flow. If native limits leave an observed gap, stop activation and specify a shared hook-level creation limit with concurrency tests.
 

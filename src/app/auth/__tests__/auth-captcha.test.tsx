@@ -76,10 +76,14 @@ describe('CAPTCHA at auth entry points', () => {
     expect(mocks.oauth).toHaveBeenCalledOnce()
   })
 
-  it.each([null, 'user_already_exists', 'email_exists'])('does not disclose an existing signup account (%s)', async (code) => {
+  it.each([null, 'new_user', 'user_already_exists', 'email_exists', 'mailbox_policy'])('uses the same neutral confirmation for signup (%s)', async (code) => {
     vi.stubEnv('NEXT_PUBLIC_TURNSTILE_ENABLED', 'false')
-    mocks.signup.mockResolvedValue(code
-      ? { data: {}, error: { code, message: 'User already registered' } }
+    mocks.signup.mockResolvedValue(code === 'new_user'
+      ? { data: { user: { identities: [{ id: 'new' }] } }, error: null }
+      : code
+      ? { data: {}, error: { code, message: code === 'mailbox_policy'
+        ? 'If this email is eligible, you will receive a verification link. Already have an account? Sign in or reset your password.'
+        : 'User already registered' } }
       : { data: { user: { identities: [] } }, error: null })
     const user = userEvent.setup()
     render(<SignUpPage />)
@@ -90,5 +94,20 @@ describe('CAPTCHA at auth entry points', () => {
     await user.click(screen.getByRole('button', { name: 'Create account' }))
     await waitFor(() => expect(screen.queryByText('An account with this email already exists')).not.toBeInTheDocument())
     expect(await screen.findByText('Check your email')).toBeInTheDocument()
+    expect(screen.getByText('If this email is eligible, you will receive a verification link. Already have an account? Sign in or reset your password.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Reset password' })).toHaveAttribute('href', '/auth/forgot-password')
+  })
+
+  it('explains the plus-address policy before submitting signup', async () => {
+    vi.stubEnv('NEXT_PUBLIC_TURNSTILE_ENABLED', 'false')
+    const user = userEvent.setup()
+    render(<SignUpPage />)
+    await user.type(screen.getByLabelText('Full name'), 'Test Person')
+    await user.type(screen.getByLabelText('Email address'), 'person+2@example.com')
+    await user.type(screen.getByLabelText('Password'), 'password-123')
+    await user.type(screen.getByLabelText('Confirm password'), 'password-123')
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(await screen.findByText('Please use your main email address without a + suffix.')).toBeInTheDocument()
+    expect(mocks.signup).not.toHaveBeenCalled()
   })
 })

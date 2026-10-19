@@ -16,6 +16,9 @@ import { trackEvent } from '@/lib/analytics/gtag'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { formatUsageDollars, PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
 
+// Also returned by the signup hook for a mailbox collision; keep the response neutral.
+const SIGNUP_CONFIRMATION_MESSAGE = 'If this email is eligible, you will receive a verification link. Already have an account? Sign in or reset your password.'
+
 // Where to go after signing up: an allowlisted ?next= (e.g. the Mission Control demo's popup), else the dashboard.
 // Read from the URL on demand, so the page needs no Suspense boundary for useSearchParams.
 function nextFromUrl(): string {
@@ -70,6 +73,12 @@ export default function SignUpPage() {
     setError('')
     setLoading(true)
 
+    if (email.split('@')[0].includes('+')) {
+      setError('Please use your main email address without a + suffix.')
+      setLoading(false)
+      return
+    }
+
     if (password !== confirmPassword) {
       setError('Passwords do not match')
       setLoading(false)
@@ -100,7 +109,8 @@ export default function SignUpPage() {
       })
 
       if (signUpError) {
-        if (signUpError.code === 'user_already_exists' || signUpError.code === 'email_exists') {
+        if (signUpError.code === 'user_already_exists' || signUpError.code === 'email_exists'
+          || signUpError.message === SIGNUP_CONFIRMATION_MESSAGE) {
           setSuccess(true)
           setLoading(false)
           return
@@ -147,12 +157,15 @@ export default function SignUpPage() {
             Check your email
           </h1>
           <p className={ui.body}>
-            If this address can be registered, we&apos;ve sent instructions to confirm your account. If you&apos;re already registered, you can sign in.
+            {SIGNUP_CONFIRMATION_MESSAGE}
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
             <Button className={ui.primaryCta}>
               Go to login
             </Button>
+          </Link>
+          <Link href="/auth/forgot-password" className="mt-4 text-sm underline underline-offset-4">
+            Reset password
           </Link>
         </div>
       </AuthLayout>
