@@ -893,6 +893,7 @@ function UploadVideoWell({
 
 function providerForNode(data: PowerNodeData): string | null {
   if (data.kind === 'upscale') return 'topaz'
+  if (data.kind === 'reframe') return 'luma'
   if (data.modelId && data.modelId in AI_IMAGE_MODELS) {
     return AI_IMAGE_MODELS[data.modelId as ImageModelId].provider
   }

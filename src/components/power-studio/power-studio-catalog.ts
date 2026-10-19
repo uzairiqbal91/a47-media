@@ -152,6 +152,7 @@ const REFRAME_ENTRY: CatalogEntry = {
   boxKind: 'reframe',
   title: POWER_NODE_KIND_LABEL.reframe,
   subtitle: 'Change a video’s shape',
+  provider: 'Luma',
 }
 
 /** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
