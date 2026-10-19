@@ -323,26 +323,27 @@ function detail(item: ViewItem): HTMLElement {
 }
 
 function player(item: ViewItem): HTMLElement {
-  if (statusLine(item)) return visual(item, false)
+  const src = item.src
+  if (statusLine(item) || !src) return visual(item, false)
   if (item.type === 'video') {
     const video = document.createElement('video')
     video.controls = true
     video.playsInline = true
     if (item.poster) video.poster = item.poster
-    video.src = item.src
+    video.src = src
     video.addEventListener('error', () => { void refreshItem(item) })
     return video
   }
   if (item.type === 'voice') {
     const audio = document.createElement('audio')
     audio.controls = true
-    audio.src = item.src
+    audio.src = src
     audio.addEventListener('error', () => { void refreshItem(item) })
     return audio
   }
   const image = document.createElement('img')
   image.alt = item.title
-  image.src = item.src
+  image.src = src
   image.addEventListener('error', () => { void refreshItem(item) })
   return image
 }

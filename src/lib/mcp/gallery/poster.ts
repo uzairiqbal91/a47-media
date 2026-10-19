@@ -1,12 +1,19 @@
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
+import ffmpegStatic from 'ffmpeg-static'
 import sharp from 'sharp'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
-import { ffmpegBinaryPath } from '@/lib/clip-reel/compose-seventy-thirty'
 import { GALLERY_THUMB_EDGE } from '@/lib/mcp/gallery/constants'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
 
 const execFileAsync = promisify(execFile)
+
+function ffmpegBinaryPath(): string | null {
+  const candidate = (ffmpegStatic as unknown as string | null) ?? null
+  if (!candidate) return null
+  return existsSync(/* turbopackIgnore: true */ candidate) ? candidate : null
+}
 
 export function galleryFrameAllowed(url: string): boolean {
   return isAllowedMediaPreviewUrl(url) || isAllowedClientVideoDownloadUrl(url)

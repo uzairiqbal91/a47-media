@@ -18,6 +18,7 @@ type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 type LibraryResult = { data: unknown[] | null; error: unknown }
 
 type LibraryQuery = {
+  neq: (column: string, value: string) => LibraryQuery
   or: (filter: string) => LibraryQuery
   order: (column: string, options: { ascending: boolean }) => LibraryQuery
   limit: (count: number) => PromiseLike<LibraryResult>
@@ -89,47 +90,41 @@ export async function readPublisherMediaLibrary(
     })
   }
 
-  const hideFailed = <T extends { neq: (column: string, value: string) => T }>(query: T): LibraryQuery => (
-    (includeFailed ? query : query.neq('status', 'failed')) as unknown as LibraryQuery
+  const hideFailed = (query: LibraryQuery): LibraryQuery => (
+    includeFailed ? query : query.neq('status', 'failed')
   )
 
   if (active.includes('image')) {
     add(
       'image',
       'image',
-      hideFailed(
-        supabase
-          .from('ai_image_generations')
-          .select('id,publisher_id,prompt,created_at,status,image_url,storage_path,model,source,deleted_at')
-          .eq('publisher_id', publisherId)
-          .is('deleted_at', null),
-      ),
+      hideFailed((supabase
+        .from('ai_image_generations')
+        .select('id,publisher_id,prompt,created_at,status,image_url,storage_path,model,source,deleted_at')
+        .eq('publisher_id', publisherId)
+        .is('deleted_at', null) as unknown as LibraryQuery)),
     )
   }
   if (active.includes('video')) {
     add(
       'video',
       'video',
-      hideFailed(
-        supabase
-          .from('ai_video_generations')
-          .select(
-            'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source',
-          )
-          .eq('publisher_id', publisherId),
-      ),
+      hideFailed((supabase
+        .from('ai_video_generations')
+        .select(
+          'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source',
+        )
+        .eq('publisher_id', publisherId) as unknown as LibraryQuery)),
     )
   }
   if (active.includes('voice')) {
     add(
       'voice',
       'voice',
-      hideFailed(
-        supabase
-          .from('ai_voice_generations')
-          .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,voice_id,voice_label')
-          .eq('publisher_id', publisherId),
-      ),
+      hideFailed((supabase
+        .from('ai_voice_generations')
+        .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,voice_id,voice_label')
+        .eq('publisher_id', publisherId) as unknown as LibraryQuery)),
     )
   }
 
