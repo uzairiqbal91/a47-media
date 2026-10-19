@@ -47,7 +47,13 @@ const refreshInput = z.object({
 })
 
 function galleryUi() {
-  return { csp: { resourceDomains: mediaPreviewResourceOrigins() } }
+  return {
+    csp: {
+      connectDomains: [] as string[],
+      resourceDomains: mediaPreviewResourceOrigins(),
+    },
+    prefersBorder: true,
+  }
 }
 
 /**
@@ -128,7 +134,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
       inputSchema: galleryInput,
       outputSchema: galleryOutput,
       annotations: { readOnlyHint: true },
-      _meta: { ui: { resourceUri: MEDIA_GALLERY_URI } },
+      _meta: { ui: { resourceUri: MEDIA_GALLERY_URI, visibility: ['model', 'app'] } },
     },
     async (input, ctx) => {
       const publisherId = publisherIdFromAuth(ctx.http?.authInfo)

@@ -31,7 +31,11 @@ type ToolResult = {
 }
 
 const root = document.getElementById('root')
-const app = new App({ name: 'A47 media gallery', version: '1' }, {}, { autoResize: true })
+const app = new App(
+  { name: 'A47 media gallery', version: '1' },
+  { availableDisplayModes: ['inline'] },
+  { autoResize: true },
+)
 
 let items: ViewItem[] = []
 let nextCursor: string | null = null
@@ -127,11 +131,32 @@ function expired(item: ViewItem): boolean {
   return Number.isFinite(time) && time <= Date.now()
 }
 
+function applyContainer(ctx: McpUiHostContext | undefined) {
+  const box = ctx?.containerDimensions
+  const style = document.documentElement.style
+  style.height = ''
+  style.maxHeight = ''
+  style.width = ''
+  style.maxWidth = ''
+  if (!box) return
+  if ('height' in box && typeof box.height === 'number') {
+    style.height = '100vh'
+  } else if ('maxHeight' in box && typeof box.maxHeight === 'number') {
+    style.maxHeight = `${box.maxHeight}px`
+  }
+  if ('width' in box && typeof box.width === 'number') {
+    style.width = '100vw'
+  } else if ('maxWidth' in box && typeof box.maxWidth === 'number') {
+    style.maxWidth = `${box.maxWidth}px`
+  }
+}
+
 function applyHost(ctx: McpUiHostContext | undefined) {
   if (!ctx) return
   if (ctx.theme) applyDocumentTheme(ctx.theme)
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables)
   if (ctx.styles?.css?.fonts) applyHostFonts(ctx.styles.css.fonts)
+  applyContainer(ctx)
 }
 
 function applyPage(result: ToolResult, append: boolean) {
@@ -402,9 +427,17 @@ app.ontoolresult = (result) => {
   render()
 }
 
+app.ontoolcancelled = () => {
+  busy = false
+  if (items.length === 0) note = 'Stopped.'
+  render()
+}
+
 app.onhostcontextchanged = (ctx) => {
   applyHost(ctx)
 }
+
+app.onteardown = async () => ({})
 
 void app.connect().then(() => {
   applyHost(app.getHostContext())

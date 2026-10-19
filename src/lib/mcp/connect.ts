@@ -138,7 +138,7 @@ ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add
 
 ## Gallery
 
-\`show_media_gallery\` draws the library inside the chat on claude.ai, Claude Desktop, ChatGPT, and Cursor. Codex CLI and Claude Code show the text list. Their \`structuredContent\` has ids, titles, and status, with no file URLs. Ask \`get_generation_link\` for one file.
+\`show_media_gallery\` draws the library inside the chat on claude.ai, Claude Desktop, ChatGPT, and Cursor. Those hosts send UI initialize and deliver the tool result to the view. Codex CLI and Claude Code do not draw UI. They read \`structuredContent\` for title, id, type, and status. That JSON has no file URLs, and it can include rows that are not ready yet. The tool text is the same ready-file list as \`list_library_links\`. Ask \`get_generation_link\` for one file.
 
 ## Skills
 
