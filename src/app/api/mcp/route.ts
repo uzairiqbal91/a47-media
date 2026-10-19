@@ -23,6 +23,7 @@ import {
   startSoundScene,
   startVideo,
 } from '@/lib/mcp/start-media'
+import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { MCP_IMAGE_PRICE_LINE, MCP_SOUND_PRICE_LINE, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_PRICE_LINE } from '@/lib/mcp/public-tools'
 
@@ -154,6 +155,8 @@ const handler = createMcpHandler(
         return readMedia(getSoundSceneLink(actor.publisherId, id))
       },
     )
+
+    registerMediaGallery(server)
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },

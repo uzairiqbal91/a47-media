@@ -5,6 +5,12 @@ const CLAUDE_CALLBACKS = new Set([
 
 const CHATGPT_STABLE_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect'
 
+/** Cursor sends all three during dynamic registration. Desktop loopback is covered separately. */
+const CURSOR_CALLBACKS = new Set([
+  'cursor://anysphere.cursor-mcp/oauth/callback',
+  'https://www.cursor.com/agents/mcp/oauth/callback',
+])
+
 function loopbackUrl(value: string): URL | null {
   try {
     const url = new URL(value)
@@ -32,9 +38,12 @@ function chatgptCallback(value: string): boolean {
   }
 }
 
-/** DCR and authorize only accept Claude, ChatGPT, and RFC 8252 loopback callbacks. */
+/**
+ * DCR and authorize accept Claude, ChatGPT, Cursor, and RFC 8252 loopback callbacks.
+ * Cursor desktop uses `http://localhost:8787/callback`, which the loopback rule already allows.
+ */
 export function isAllowedRedirectUri(value: string): boolean {
-  if (CLAUDE_CALLBACKS.has(value) || chatgptCallback(value)) return true
+  if (CLAUDE_CALLBACKS.has(value) || CURSOR_CALLBACKS.has(value) || chatgptCallback(value)) return true
   return loopbackUrl(value) !== null
 }
 
