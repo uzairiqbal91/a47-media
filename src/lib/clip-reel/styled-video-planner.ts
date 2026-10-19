@@ -41,7 +41,7 @@ import { interleave, watchListVideosForStory, type WatchListVideo } from './chat
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
-import { REEL_MAX_SOURCE_SECONDS, hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, burnedInWordRows, ownTextShowing, showsBurnedInWords, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
 import { ownTextBandShares } from './morning-kit'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
@@ -767,7 +767,7 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     promo: operatorChose && Boolean(watched.promo),
     ...(operatorChose && watched.graphicsKept ? { graphics: true } : {}),
     ...(operatorChose && watched.offLimits ? { offLimits: watched.offLimits } : {}),
-    ...withOwnSubtitles(watched.analysis as { subtitles?: SubtitleRows }, watched.window),
+    ...withOwnSubtitles(watched.analysis as { subtitles?: SubtitleRows; clutter?: CaptionRows }, watched.window),
     ...withCleanEnds(cleanEndsOf(storedBreaksOf(watched.analysis), watched.window)),
     // ENG-1338 — the whole clip's own words with their seconds: a slide may be cut from any moment of it.
     ...withTextBands(watched.analysis.keepClear, ownTextShowing(watched.analysis as { ownText?: SubtitleRows }, { startSeconds: 0, endSeconds: Number.POSITIVE_INFINITY })),
@@ -775,11 +775,15 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
 }
 
 type SubtitleRows = Array<TimedBand & { top?: number | null; bottom?: number | null }>
+type CaptionRows = Array<TimedBand & { kind: string; top: number; bottom: number }>
 
-/** ENG-1294 / ENG-1337 — the clip shows its own subtitles in the window, and where, when known. PURE. */
-export function withOwnSubtitles(analysis: { subtitles?: SubtitleRows | null }, window: { startSeconds: number; endSeconds: number }): Pick<StyledClip, 'ownSubtitles' | 'ownSubtitleRows'> {
-  if (!hasOwnSubtitles(analysis, window)) return {}
-  const rows = ownSubtitleRows(analysis, window)
+/**
+ * ENG-1294 / ENG-1337 — the clip shows its own subtitles in the window, and where, when known.
+ * ENG-1442 — or captions burned in: ours are off for it too, and their rows kept clear of the fade. PURE.
+ */
+export function withOwnSubtitles(analysis: { subtitles?: SubtitleRows | null; clutter?: CaptionRows | null }, window: { startSeconds: number; endSeconds: number }): Pick<StyledClip, 'ownSubtitles' | 'ownSubtitleRows'> {
+  if (!showsBurnedInWords(analysis, window)) return {}
+  const rows = burnedInWordRows(analysis, window)
   return rows ? { ownSubtitles: true, ownSubtitleRows: rows } : { ownSubtitles: true }
 }
 
@@ -1210,7 +1214,9 @@ async function huntMoments(p: {
     // Videoclaw prompt box off all 7 slides, staging 15 Oct): the whole frame until then.
     const base = asClip(watched, wholeFrame(watched.probed.width, watched.probed.height), undefined, true)
     fresh.push(base)
-    const subtitles = ((watched.analysis as { subtitles?: SubtitleRows }).subtitles ?? []).map((band) => ({
+    // ENG-1442 — its captions burned in count as its own words too: ours are left off those slides.
+    const shown = watched.analysis as { subtitles?: SubtitleRows; clutter?: CaptionRows }
+    const subtitles = [...(shown.subtitles ?? []), ...(shown.clutter ?? []).filter((item) => item.kind === 'captions')].map((band) => ({
       from_seconds: band.from_seconds ?? null, to_seconds: band.to_seconds ?? null,
       ...(typeof band.top === 'number' && typeof band.bottom === 'number' ? { top: band.top, bottom: band.bottom } : {}),
     }))

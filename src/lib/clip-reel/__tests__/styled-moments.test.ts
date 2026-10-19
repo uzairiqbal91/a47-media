@@ -3,7 +3,7 @@
 import { clipBreaks } from '../clip-edges'
 import { describe, expect, it, vi } from 'vitest'
 
-import { enoughMoments, pastTheEnd, pickStoryMoments, readMoments, storyboardSystem, timedLines } from '../styled-moments'
+import { MOMENT_OVERLAP_MAX_SECONDS, enoughMoments, pastTheEnd, pickStoryMoments, readMoments, sharedSeconds, storyboardSystem, timedLines, unusedStretches } from '../styled-moments'
 
 const m = (start: number, end: number, headline = `beat ${start}`) => ({ start_seconds: start, end_seconds: end, headline, body: 'b', shows: 's' })
 
@@ -135,5 +135,78 @@ describe('staging, 15 Oct — a cover placed past the video\'s end', () => {
   })
   it('names the moments past the end for the re-ask', () => {
     expect(pastTheEnd({ moments: [m(106.5, 112), m(6.5, 17.5), m(90, 95)] }, 93.25)).toEqual(['moment 1 (the cover) at 106.5–112 s', 'moment 3 at 90–95 s'])
+  })
+})
+
+describe('ENG-1440 (prod, 19 Oct) — a one-video carousel never shows the same seconds twice', () => {
+  const m = (a: number, b: number, h = `beat ${a}`) => ({ start_seconds: a, end_seconds: b, headline: h, body: 'b', shows: 's' })
+  const said = (from: number, text: string) => text.split(' ').map((t, i) => ({ text: t, start: from + i * 0.4, end: from + i * 0.4 + 0.35 }))
+  const reply = (moments: unknown[]) => ({ content: JSON.stringify({ moments }), finishReason: 'stop', model: 'g', usage: null, costUsd: 0.01, requestId: 'gen' })
+  const base = { service: { from: () => ({ insert: async () => ({ error: null }) }) } as never, workspaceId: 'ws', actorUserId: 'u', videoPath: __filename, bytes: 1000, seconds: 42.43, slides: 6, account: '@aletihaden', timeLeft: () => 200_000 }
+  // The 42 s TikTok (editorial_reels 99885e34): the plan's six windows as they reached the slides.
+  const prod = [m(0, 7, 'cover'), m(7.29, 12.61), m(12.65, 22.62), m(22.62, 26.86), m(26.86, 34.33, 'flatbed truck'), m(27.2, 34, 'final warning')]
+  const windows = (got: Array<{ startSeconds: number; endSeconds: number }>) => got.map((x) => [x.startSeconds, x.endSeconds])
+  const distinct = (got: Array<{ startSeconds: number; endSeconds: number }>) => {
+    for (let i = 0; i < got.length; i += 1) {
+      for (let j = i + 1; j < got.length; j += 1) expect(sharedSeconds(got[i], got[j]), `slides ${i + 1} and ${j + 1}`).toBeLessThanOrEqual(MOMENT_OVERLAP_MAX_SECONDS)
+    }
+  }
+  // The speech runs to ~34 s; then two shot changes (35.5, 37.5) leave no clean 3 s slide after the
+  // slide before ends: the clean window gives up, and used to hand back the model's 27.2–34 s whole.
+  const words = [...said(0.2, 'Over nine thousand e-scooters seized in Abu Dhabi.'), ...said(7.4, 'Riders were caught in lanes not made for them.'), ...said(12.8, 'Others weaved through traffic at speed and were stopped by the police on the spot.'), ...said(22.7, 'Many rode without a helmet.'), ...said(27, 'Police warn riders to follow the rules or lose their scooters for good this year.')]
+  const breaks = clipBreaks(words, [35.5, 37.5])
+
+  it('the exact prod window set: the repeat (27.2–34 s inside 26.86–34.33 s) is dropped, never a sixth slide of the same seconds', () => {
+    expect(sharedSeconds({ startSeconds: 26.86, endSeconds: 34.33 }, { startSeconds: 27.2, endSeconds: 34 })).toBeCloseTo(6.8)
+    const got = readMoments({ moments: prod }, 6, 42.43)
+    expect(windows(got)).toEqual([[0, 7], [7.29, 12.61], [12.65, 22.62], [22.62, 26.86], [26.86, 34.33]])
+    distinct(got)
+  })
+
+  it('with the video\'s breaks too: a slide the clean edges cannot fit after the one before is dropped, not put back on its seconds', () => {
+    const got = readMoments({ moments: [m(0, 7, 'cover'), m(27, 33.5, 'flatbed truck'), m(27.2, 34, 'final warning')] }, 3, 42.43, breaks)
+    expect(got.map((x) => x.headline)).toEqual(['cover', 'flatbed truck'])
+    distinct(got)
+    // Every window of the prod set, cleaned: still no two share more than a breath.
+    distinct(readMoments({ moments: prod }, 6, 42.43, breaks))
+  })
+
+  it('names the unused part of the video (no slide past 34.3 s of 42.4 s)', () => {
+    expect(unusedStretches(readMoments({ moments: prod }, 6, 42.43), 42.43)).toEqual([{ startSeconds: 34.33, endSeconds: 42.43 }])
+    // Gaps shorter than a slide are not offered.
+    expect(unusedStretches([{ startSeconds: 0, endSeconds: 5 }, { startSeconds: 6, endSeconds: 10 }], 11)).toEqual([])
+    expect(unusedStretches([{ startSeconds: 5, endSeconds: 10 }], 10)).toEqual([{ startSeconds: 0, endSeconds: 5 }])
+  })
+
+  it('the storyboard is asked again for the missing slide from the unused part; then six different moments', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply(prod))
+      .mockResolvedValueOnce(reply([...prod.slice(0, 5), m(34.5, 41, 'final warning')]))
+    const out = await pickStoryMoments({ ...base, costRefs: [], call: call as never })
+    expect(call).toHaveBeenCalledTimes(2)
+    const asked = String((call.mock.calls[1] as unknown[])[2])
+    expect(asked).toMatch(/only 5 usable slides/)
+    expect(asked).toMatch(/Never the same seconds of the video on two slides/)
+    expect(asked).toMatch(/No usable slide covers 34\.3–42\.4 s yet/)
+    const got = 'moments' in out ? out.moments : []
+    expect(got).toHaveLength(6)
+    distinct(got)
+  })
+
+  it('the prod route end to end (the transcript\'s words and the scene changes): never the repeat', async () => {
+    const call = vi.fn(async () => reply([m(0, 7, 'cover'), m(7.29, 12.61), m(12.65, 22.62), m(22.62, 26.86), m(27, 33.5, 'flatbed truck'), m(27.2, 34, 'final warning')]))
+    const out = await pickStoryMoments({ ...base, costRefs: [], spoken: words, sceneCuts: async () => [35.5, 37.5], call: call as never })
+    const got = 'moments' in out ? out.moments : []
+    expect(got.map((x) => x.headline)).not.toContain('final warning')
+    expect(got.length).toBeGreaterThanOrEqual(enoughMoments(6))
+    distinct(got)
+  })
+
+  it('moments that run out: five different slides (one short of six is still a carousel), never the repeat', async () => {
+    const call = vi.fn(async () => reply(prod))
+    const out = await pickStoryMoments({ ...base, costRefs: [], call: call as never })
+    const got = 'moments' in out ? out.moments : []
+    expect(got).toHaveLength(enoughMoments(6))
+    distinct(got)
   })
 })

@@ -1,12 +1,20 @@
 import type { AuthInfo } from '@modelcontextprotocol/server'
+import { registerAppTool } from '@modelcontextprotocol/ext-apps/server'
 import { createMcpHandler, withMcpAuth } from 'mcp-handler'
+import { headers } from 'next/headers'
 import { z } from 'zod'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
-import { advertiseConnectorScopes, jwtLooksLike } from '@/lib/mcp/oauth/scopes'
+import {
+  advertiseConnectorScopes,
+  insufficientScopeChallenge,
+  jwtLooksLike,
+  spendToolName,
+} from '@/lib/mcp/oauth/scopes'
 import { MCP_OAUTH_PROTECTED_RESOURCE_PATH } from '@/lib/mcp/oauth/constants'
 import { verifyMcpOAuthAccessToken } from '@/lib/mcp/oauth/verify'
 import { requestOrigin } from '@/lib/net/request-origin'
 import {
+  generationResultMeta,
   getGenerationLink,
   getVideoJobLink,
   LINK_NOT_FOUND,
@@ -16,13 +24,16 @@ import {
   MediaLinkUnavailable,
   type MediaLinkResult,
 } from '@/lib/mcp/b2c-media-links'
+import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import {
   CANNOT_SPEND,
   getSoundSceneLink,
+  RECONNECT_FOR_WRITE,
   startImage,
   startSoundScene,
   startVideo,
 } from '@/lib/mcp/start-media'
+import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { MCP_IMAGE_PRICE_LINE, MCP_SOUND_PRICE_LINE, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_PRICE_LINE } from '@/lib/mcp/public-tools'
 
@@ -30,6 +41,13 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 const mediaTypeSchema = z.enum(['image', 'video', 'voice'])
+const ITEM_UI = {
+  ui: {
+    resourceUri: MEDIA_ITEM_URI,
+    visibility: ['model', 'app'] as Array<'model' | 'app'>,
+  },
+}
+const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
 
 const handler = createMcpHandler(
   (server) => {
@@ -47,50 +65,55 @@ const handler = createMcpHandler(
       async ({ type, limit }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return textResult(LINK_NOT_FOUND)
-        return readMedia(listLibraryLinks(publisherId, { type, limit }))
+        return readMedia(listLibraryLinks(publisherId, { type, limit }), ctx)
       },
     )
 
-    server.registerTool(
+    registerAppTool(
+      server,
       'get_generation_link',
       {
         title: 'Get generation link',
-        description: `Return one image, video, or voice file for this account. ${MCP_REPLY_GUIDE}`,
+        description: `Return one image, video, or voice file for this account. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           kind: mediaTypeSchema,
           id: z.uuid(),
         }),
         annotations: { readOnlyHint: true },
+        _meta: ITEM_UI,
       },
       async ({ kind, id }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return textResult(LINK_NOT_FOUND)
-        return readMedia(getGenerationLink(publisherId, { kind, id }))
+        return readMedia(getGenerationLink(publisherId, { kind, id }), ctx)
       },
     )
 
-    server.registerTool(
+    registerAppTool(
+      server,
       'get_video_job_link',
       {
         title: 'Get video job link',
-        description: `Return one video job file for this account. ${MCP_REPLY_GUIDE}`,
+        description: `Return one video job file for this account. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           id: z.uuid(),
         }),
         annotations: { readOnlyHint: true },
+        _meta: ITEM_UI,
       },
       async ({ id }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return textResult(LINK_NOT_FOUND)
-        return readMedia(getVideoJobLink(publisherId, id))
+        return readMedia(getVideoJobLink(publisherId, id), ctx)
       },
     )
 
-    server.registerTool(
+    registerAppTool(
+      server,
       'start_image',
       {
         title: 'Start an image',
-        description: `${MCP_IMAGE_PRICE_LINE}. Makes one image for this account. Ask first, unless they already answered or said to just make it. Questions: what it shows; shape Square, Portrait, Landscape, or Auto; model Auto or a listed model; quality Low, Medium, High, or Auto; how many from 1 to 4. Pass auto when they choose Auto. The call waits until the file is ready. ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_IMAGE_PRICE_LINE}. Makes one image for this account. Ask first, unless they already answered or said to just make it. Questions: what it shows; shape Square, Portrait, Landscape, or Auto; model Auto or a listed model; quality Low, Medium, High, or Auto; how many from 1 to 4. Pass auto when they choose Auto. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           prompt: z.string().trim().min(1).max(4000),
           model: z.string().trim().min(1).max(40).optional(),
@@ -99,61 +122,73 @@ const handler = createMcpHandler(
           count: z.number().int().min(1).max(4).optional(),
         }),
         annotations: { readOnlyHint: false },
+        _meta: ITEM_UI,
       },
       async ({ prompt, model, shape, quality, count }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count }))
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count }), ctx)
       },
     )
 
-    server.registerTool(
+    registerAppTool(
+      server,
       'start_video',
       {
         title: 'Start a video',
-        description: `${MCP_VIDEO_PRICE_LINE}. Starts a ${MCP_VIDEO.seconds}-second video for this account. The file is not ready in this reply. Poll get_video_job_link with the id. ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_VIDEO_PRICE_LINE}. Starts a ${MCP_VIDEO.seconds}-second video for this account. The file is not ready in this reply. Poll get_video_job_link with the id. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({ prompt: z.string().trim().min(1).max(2500) }),
         annotations: { readOnlyHint: false },
+        _meta: ITEM_UI,
       },
       async ({ prompt }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readText(startVideo(actor.publisherId, prompt))
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        return readMedia(startVideo(actor.publisherId, prompt), ctx)
       },
     )
 
-    server.registerTool(
+    registerAppTool(
+      server,
       'start_sound_scene',
       {
         title: 'Start a sound scene',
-        description: `${MCP_SOUND_PRICE_LINE}. Starts a ${MCP_SOUND_SECONDS}-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_SOUND_PRICE_LINE}. Starts a ${MCP_SOUND_SECONDS}-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({ prompt: z.string().trim().min(1).max(3000) }),
         annotations: { readOnlyHint: false },
+        _meta: ITEM_UI,
       },
       async ({ prompt }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readText(startSoundScene(actor.publisherId, prompt))
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        return readMedia(startSoundScene(actor.publisherId, prompt), ctx)
       },
     )
 
-    server.registerTool(
+    registerAppTool(
+      server,
       'get_sound_scene_link',
       {
         title: 'Get sound scene link',
-        description: `Return one sound scene file for this account. ${MCP_REPLY_GUIDE}`,
+        description: `Return one sound scene file for this account. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({ id: z.uuid() }),
         annotations: { readOnlyHint: true },
+        _meta: ITEM_UI,
       },
       async ({ id }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        return readMedia(getSoundSceneLink(actor.publisherId, id))
+        return readMedia(getSoundSceneLink(actor.publisherId, id), ctx)
       },
     )
+
+    registerMediaGallery(server)
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },
@@ -185,23 +220,34 @@ function textResult(text: string) {
   return { content: [{ type: 'text' as const, text }] }
 }
 
-/** Text plus optional image and audio blocks. Never set structuredContent (Claude Code drops or dumps content). */
-function mediaResult(result: MediaLinkResult) {
-  return { content: mcpMediaContent(result) }
-}
+type ToolCtx = { http?: { req?: Request } }
 
-async function readText(read: Promise<string>) {
+async function headerStore(ctx: ToolCtx): Promise<Headers | null> {
+  const reqHeaders = ctx.http?.req?.headers
+  if (reqHeaders?.get('host') || reqHeaders?.get('x-forwarded-host')) return reqHeaders
   try {
-    return textResult(await read)
-  } catch (error) {
-    if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] media link read failed')
-    return { isError: true as const, content: [{ type: 'text' as const, text: LINK_NOT_FOUND }] }
+    const incoming = await headers()
+    if (incoming.get('host') || incoming.get('x-forwarded-host')) return new Headers(incoming)
+  } catch {
+    return reqHeaders ?? null
   }
+  return reqHeaders ?? null
 }
 
-async function readMedia(read: Promise<MediaLinkResult>) {
+/**
+ * Text plus optional image and audio blocks.
+ * The single-item view pointer lives only in `_meta`.
+ * Never set structuredContent (Claude Code drops or dumps content).
+ */
+async function mediaResult(result: MediaLinkResult, ctx: ToolCtx) {
+  const content = mcpMediaContent(result)
+  if (!result.item) return { content }
+  return { content, _meta: generationResultMeta(result.item, await headerStore(ctx)) }
+}
+
+async function readMedia(read: Promise<MediaLinkResult>, ctx: ToolCtx) {
   try {
-    return mediaResult(await read)
+    return mediaResult(await read, ctx)
   } catch (error) {
     if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] media link read failed')
     return { isError: true as const, content: [{ type: 'text' as const, text: LINK_NOT_FOUND }] }
@@ -230,7 +276,50 @@ const authHandler = withMcpAuth(handler, verifyToken, {
   resourceMetadataPath: `${MCP_OAUTH_PROTECTED_RESOURCE_PATH}/api/mcp`,
 })
 
+function bearerToken(req: Request): string | undefined {
+  const header = req.headers.get('authorization')
+  if (!header) return undefined
+  const [type, token] = header.split(' ')
+  if (type?.toLowerCase() !== 'bearer' || !token) return undefined
+  return token
+}
+
+function resourceMetadataUrl(origin: string): string {
+  return `${origin}${MCP_OAUTH_PROTECTED_RESOURCE_PATH}/api/mcp`
+}
+
+/**
+ * A spend tool without media:write is an HTTP 403 step-up, not a tool error.
+ * mcp-handler only checks scopes before it knows which tool was called.
+ */
+async function spendScopeStepUp(req: Request): Promise<Response | null> {
+  if (req.method !== 'POST') return null
+  let body: unknown
+  try {
+    body = await req.clone().json()
+  } catch {
+    return null
+  }
+  if (!spendToolName(body)) return null
+  const auth = await verifyToken(req, bearerToken(req))
+  if (!auth || auth.scopes.includes(MEDIA_WRITE_SCOPE)) return null
+  const metadata = resourceMetadataUrl(requestOrigin(req))
+  return new Response(JSON.stringify({
+    error: 'insufficient_scope',
+    error_description: 'Creating media needs media:write',
+  }), {
+    status: 403,
+    headers: {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'www-authenticate': insufficientScopeChallenge(metadata),
+    },
+  })
+}
+
 async function mcpRoute(req: Request): Promise<Response> {
+  const stepUp = await spendScopeStepUp(req)
+  if (stepUp) return stepUp
   return advertiseConnectorScopes(await authHandler(req))
 }
 

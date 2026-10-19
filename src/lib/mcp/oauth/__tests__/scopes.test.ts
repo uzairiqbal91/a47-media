@@ -6,9 +6,14 @@ import { pageSearchParams } from '@/lib/mcp/oauth/authorize'
 import {
   advertiseConnectorScopes,
   approvedMediaScopes,
+  consentCreateDefault,
+  grantedMediaScopes,
+  insufficientScopeChallenge,
+  MCP_CONSENT_CREATE_LABEL,
   MCP_OAUTH_REQUESTED_SCOPE,
   requestedMediaScopes,
   scopeQueryValue,
+  spendToolName,
 } from '@/lib/mcp/oauth/scopes'
 
 describe('MCP OAuth scopes', () => {
@@ -37,6 +42,28 @@ describe('MCP OAuth scopes', () => {
     expect(approvedMediaScopes(['media:write', 'media:read', 'offline_access'])).toEqual(['media:read', 'media:write'])
     expect(approvedMediaScopes(['media:read'])).toEqual(['media:read'])
     expect(approvedMediaScopes(['media:write'])).toBeNull()
+  })
+
+  it('offers create on the consent screen and grants write only when the user leaves it on', () => {
+    expect(MCP_CONSENT_CREATE_LABEL).toBe('View and create media (uses credits)')
+    expect(consentCreateDefault(['media:read', 'media:write'])).toBe(true)
+    expect(consentCreateDefault(['media:read'])).toBe(false)
+    expect(grantedMediaScopes(['media:read', 'media:write'], true)).toEqual(['media:read', 'media:write'])
+    expect(grantedMediaScopes(['media:read', 'media:write'], false)).toEqual(['media:read'])
+    expect(grantedMediaScopes(['media:read'], true)).toEqual(['media:read', 'media:write'])
+    expect(grantedMediaScopes(['media:read'], false)).toEqual(['media:read'])
+    expect(grantedMediaScopes(['media:write'], true)).toBeNull()
+  })
+
+  it('names a spend tool call and builds the insufficient_scope challenge', () => {
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_image' } })).toBe('start_image')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_video' } })).toBe('start_video')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_sound_scene' } })).toBe('start_sound_scene')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_library_links' } })).toBeNull()
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).toBeNull()
+    expect(spendToolName(null)).toBeNull()
+    const challenge = insufficientScopeChallenge('https://stg.a47media.com/.well-known/oauth-protected-resource/api/mcp')
+    expect(challenge).toBe('Bearer error="insufficient_scope", scope="media:read media:write", resource_metadata="https://stg.a47media.com/.well-known/oauth-protected-resource/api/mcp"')
   })
 
   it('puts write on the 401 scope challenge and leaves other responses alone', async () => {

@@ -22,6 +22,7 @@ describe('isUrgentAlert', () => {
     ['billing_duplicate_subscriptions', 'cus_1'],
     ['workspace_unlock_failure', 'ws-1'],
     ['editorial_source_watchdog', 'daily'],
+    ['free_tier_spend', 'free_tier_spend_daily'],
   ])('%s %s is urgent', (kind, dedupeKey) => {
     expect(isUrgentAlert({ kind, dedupeKey })).toBe(true)
   })
@@ -34,6 +35,7 @@ describe('isUrgentAlert', () => {
     ['slide_render_failure', 'run:1'],
     ['guideline_never_approved', 'ws-1'],
     ['billing_promo_repeat_use', 'promo-1'],
+    ['free_tier_spend_probe', 'free_tier_spend_probe_failed'],
   ])('%s %s stays in the panel only', (kind, dedupeKey) => {
     expect(isUrgentAlert({ kind, dedupeKey })).toBe(false)
   })

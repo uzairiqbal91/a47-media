@@ -10,6 +10,12 @@ describe('videoStillFromOptions', () => {
     expect(videoStillFromOptions({
       references: [{ type: 'image', role: 'reference_image', url: 'https://media.example/face.png' }],
     })).toBe('https://media.example/face.png')
+    expect(videoStillFromOptions({
+      media: [{ type: 'reference_image', url: 'https://media.example/logo.png' }],
+    })).toBe('https://media.example/logo.png')
+    expect(videoStillFromOptions({
+      media: [{ type: 'reference_audio', url: 'https://media.example/voice.wav' }],
+    })).toBeNull()
     expect(videoStillFromOptions(null)).toBeNull()
   })
 })

@@ -39,10 +39,14 @@ import {
   formatSourceDomainLine,
   captionLength,
   platformCaptionLimit,
+  hostnameOf,
+  sourceDomains,
+  type Source,
 } from './sources'
 import type { ContentClass } from './content-class'
 import { formatPhotoCreditBlock, webPhotoCreditLines } from './photo-credits'
 import { pastedVideoFlagLine, withPastedVideoFlag } from './pasted-video-source'
+import { postAccount } from './own-post-source'
 
 /**
  * The migration timestamp that bounds the NULL-class grandfather (KTD6). A NULL class on a row
@@ -301,6 +305,87 @@ function appendPhotoCredits(
   return { ...sourced, caption: next, photoCreditBlock: block }
 }
 
+/**
+ * ENG-1441 — does the caption already carry a Sources line of its own that names EVERY verified
+ * source? The styled-video maker writes one by name ("Sources: Reuters, @cb_doge."), and appending
+ * the publisher line under it showed a reader the same sources twice. PURE.
+ *
+ * Not a bare-marker check, and not a "mentions" check either. Every item listed on the caption's
+ * Sources lines (split on `,` `|` `;` `&` `and`) must BE one verified source — its stored name, its
+ * host (or the publisher host it folds into), or the account in a social post's link — and every
+ * verified source must be listed. So a fabricated, partial or padded line ("Sources: Reuters, a
+ * leaked memo", "Sources: fake-reuters.com") still gets the verified publisher line appended. Only
+ * lines that START with "Sources:"/"Source:" count; a "Video:", "Photos:" or flag line never does.
+ *
+ * `persisted` is the row's whole stored source list. `sources` (the cited set) is capped, and the
+ * styled-video maker lists every stored source, so an item may name one past the cap: it is still a
+ * persisted source, never caption text, and is allowed — but every CITED source must be listed.
+ */
+export function captionNamesEverySource(caption: string, sources: Source[], persisted: unknown = sources): boolean {
+  if (sources.length === 0) return false
+  const domains = sourceDomains(sources)
+  const cited = sources.map((source) => sourceNames(source, domains))
+  const stored = Array.isArray(persisted)
+    ? persisted.flatMap((entry): Source[] => {
+        const url = entry && typeof entry === 'object' ? (entry as { url?: unknown }).url : null
+        if (typeof url !== 'string' || !hostnameOf(url.trim())) return []
+        const name = (entry as { source_name?: unknown }).source_name
+        return [{ url: url.trim(), source_name: typeof name === 'string' ? name : undefined }]
+      })
+    : []
+  const known = [...cited, ...stored.map((source) => sourceNames(source, domains))]
+  const isKnown = (item: string) => known.some((names) => names.has(item))
+  const items = captionSourcesLines(caption).flatMap((rest) => sourceItems(rest, isKnown))
+  if (items.length === 0) return false
+  return (
+    items.every(isKnown) &&
+    cited.every((names) => items.some((item) => names.has(item)))
+  )
+}
+
+/** What follows the label on each of the caption's own Sources lines (Markdown emphasis or a bullet allowed). */
+function captionSourcesLines(caption: string): string[] {
+  return caption
+    .split(/\r?\n/u)
+    .map((line) => line.trim().replace(/^[*_#>•\-\s]+/u, '').match(/^sources?\s*[*_]*\s*[:：](.*)$/iu)?.[1])
+    .filter((rest): rest is string => rest !== undefined)
+}
+
+/**
+ * The listed items of one Sources line, each normalised as a source name is. A name that itself
+ * holds "&" or "and" (AT&T, Procter and Gamble) is kept whole when it is a stored name.
+ */
+function sourceItems(rest: string, isKnown: (item: string) => boolean): string[] {
+  return rest.split(/\s*[,，、|;；]\s*/u).flatMap((segment) => {
+    const whole = normaliseName(segment)
+    if (!whole || isKnown(whole)) return whole ? [whole] : []
+    return segment.split(/\s*(?:&|\band\b)\s*/iu).map(normaliseName).filter(Boolean)
+  })
+}
+
+/** One comparable form for a listed item or a source's name: a link reads as its host; no "@", "www." or wrapping. */
+function normaliseName(raw: string): string {
+  const name = raw.trim().replace(/^[\s*_`"'“”‘’([]+|[\s*_`"'“”‘’)\].!?:]+$/gu, '')
+  // Only a whole link reads as its host — "https://a.com/x and B" is two items, not one link.
+  const host = /^https?:\/\/\S+$/iu.test(name) ? hostnameOf(name) : ''
+  return (host || name).replace(/^@+/u, '').replace(/^www\./iu, '').toLowerCase()
+}
+
+/** Every name a reader could know one verified source by, normalised. */
+function sourceNames(source: Source, domains: readonly string[]): Set<string> {
+  const host = hostnameOf(source.url)
+  return new Set(
+    [
+      host,
+      ...domains.filter((domain) => host === domain || host.endsWith(`.${domain}`)),
+      source.source_name ?? '',
+      postAccount(source.url) ?? '',
+    ]
+      .map(normaliseName)
+      .filter((name) => name.length >= 2),
+  )
+}
+
 function applySourcesBlock(
   output: SourcedOutput,
   baseCaption: string,
@@ -338,7 +423,8 @@ function applySourcesBlock(
   }
 
   // Replace only the canonical persisted footnote. Arbitrary client-authored "Sources:" text must
-  // not suppress the verified publisher line.
+  // not suppress the verified publisher line — only one listing exactly the verified set does
+  // ({@link captionNamesEverySource}, ENG-1441).
   const footnote = formatSourceFootnote(sources)
   const unfooted = footnote ? baseCaption.split(footnote).join('').trimEnd() : baseCaption
   const base = flag ? withPastedVideoFlag(unfooted, flag) : unfooted
@@ -346,8 +432,9 @@ function applySourcesBlock(
 
   if (isNonTextOutput(output)) {
     const maxChars = platformCaptionLimit(platform) - captionLength(base, platform)
-    // Dedupe only the exact rendered block, never a bare "Sources:" marker.
-    if (block && base.includes(block)) {
+    // Dedupe the exact rendered block, or a Sources line of the caption's own that already names
+    // every verified source (ENG-1441) — never a bare "Sources:" marker.
+    if (block && (base.includes(block) || captionNamesEverySource(base, sources, output.sources))) {
       return { caption: base, sourceBlock: block, blocked: false }
     }
     if (!block || captionLength(block, platform) > maxChars) {
@@ -363,7 +450,7 @@ function applySourcesBlock(
   // Text formats. The limit is checked for LinkedIn only, as before: X's thread splitter carries a
   // long tail by design, and enforcing a 280-character ceiling here would refuse posts that path
   // handles correctly.
-  const caption = base.includes(block) ? base : base + block
+  const caption = base.includes(block) || captionNamesEverySource(base, sources, output.sources) ? base : base + block
   if (
     platform?.toLowerCase() === 'linkedin' &&
     captionLength(caption.trim(), platform) > platformCaptionLimit(platform)

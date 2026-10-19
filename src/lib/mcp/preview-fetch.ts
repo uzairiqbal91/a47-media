@@ -40,6 +40,36 @@ function tosEndpointHost(): string {
   return host
 }
 
+/**
+ * Origins the gallery iframe may load as images, video, and audio.
+ * Same hosts as {@link isAllowedMediaPreviewHost}. Wildcard form is what MCP Apps CSP accepts.
+ */
+export function mediaPreviewResourceOrigins(): string[] {
+  const origins = new Set<string>([
+    'https://*.supabase.co',
+    'https://*.supabase.in',
+  ])
+  const configuredRaw = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim()
+  if (configuredRaw) {
+    try {
+      const configured = new URL(configuredRaw)
+      if (isAllowedMediaPreviewHost(configured.hostname)) {
+        origins.add(`${configured.protocol}//${configured.host}`)
+      }
+    } catch {
+      // Ignore a malformed project URL. The wildcard Supabase origins still apply.
+    }
+  }
+  const tosHost = tosPublicHostname()
+  if (tosHost) origins.add(`https://${tosHost}`)
+  const endpoint = tosEndpointHost()
+  if (endpoint) {
+    origins.add(`https://${endpoint}`)
+    origins.add(`https://*.${endpoint}`)
+  }
+  return [...origins].sort()
+}
+
 /** Supabase project hosts and this server's TOS object hosts. */
 export function isAllowedMediaPreviewHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, '')

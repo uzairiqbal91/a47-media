@@ -27,6 +27,16 @@ export function videoStillFromOptions(options: unknown): string | null {
       if (url) return url
     }
   }
+  if (Array.isArray(record.media)) {
+    for (const item of record.media) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const row = item as Record<string, unknown>
+      const kind = `${typeof row.type === 'string' ? row.type : ''} ${typeof row.role === 'string' ? row.role : ''}`
+      if (kind.includes('video') || kind.includes('audio')) continue
+      const url = imageUrl(row.url)
+      if (url) return url
+    }
+  }
   if (!Array.isArray(record.references)) return null
   for (const ref of record.references) {
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) continue

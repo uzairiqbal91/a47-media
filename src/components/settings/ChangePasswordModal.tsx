@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { TurnstileChallenge, useAuthChallenge } from '@/components/auth/TurnstileChallenge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -17,6 +18,7 @@ interface ChangePasswordModalProps {
 }
 
 export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPasswordUpdated }: ChangePasswordModalProps) {
+  const challenge = useAuthChallenge()
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -57,6 +59,10 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
       }
 
       if (mode === 'change') {
+        if (!challenge.ready) {
+          setMessage({ type: 'error', text: 'Please wait for verification, or retry it below.' })
+          return
+        }
         if (!userEmail || !currentPassword) {
           setMessage({ type: 'error', text: 'Current password is required' })
           return
@@ -64,9 +70,12 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
         const { error } = await supabase.auth.signInWithPassword({
           email: userEmail,
           password: currentPassword,
+          ...(challenge.options.captchaToken ? { options: challenge.options } : {}),
         })
         if (error) {
-          setMessage({ type: 'error', text: 'Current password is incorrect' })
+          setMessage({ type: 'error', text: error.code === 'invalid_credentials'
+            ? 'Current password is incorrect'
+            : 'Password verification failed. Retry verification and try again.' })
           return
         }
       }
@@ -109,6 +118,7 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
       setMessage({ type: 'error', text: 'Unable to update password' })
     } finally {
       setIsLoading(false)
+      challenge.reset()
     }
   }
 
@@ -243,6 +253,7 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
               <p className="text-xs text-muted-foreground">Enter the code sent to your email.</p>
             </div>
           )}
+          {open && mode === 'change' && <TurnstileChallenge action="password_change" onToken={challenge.setToken} resetKey={challenge.resetKey} />}
           <div className="flex justify-end gap-3 pt-2">
             <Button type="button" variant="outline" className="rounded-lg" onClick={() => handleClose(false)} disabled={isLoading}>
               Cancel
@@ -254,6 +265,7 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
                 || !newPassword
                 || !confirmPassword
                 || (mode === 'change' && !currentPassword)
+                || (mode === 'change' && !challenge.ready)
                 || (mode === 'add' && verificationSent && !verificationCode.trim())
               }
               className="rounded-lg bg-primary font-sans font-bold text-white hover:bg-primary/85"

@@ -89,6 +89,14 @@ export function hasOwnSubtitles(analysis: { subtitles?: TimedBand[] | null } | n
 }
 
 /**
+ * ENG-1442 — the clip shows words burned in inside the window: its own subtitles, or captions written
+ * over the footage. Either way it is used as it is and ours are switched off for it. PURE.
+ */
+export function showsBurnedInWords(analysis: { subtitles?: TimedBand[] | null; clutter?: ReadonlyArray<{ kind: string } & TimedBand> | null } | null | undefined, window: { startSeconds: number; endSeconds: number }): boolean {
+  return hasOwnSubtitles(analysis, window) || (analysis?.clutter ?? []).some((item) => item.kind === 'captions' && showsIn(item, window))
+}
+
+/**
  * ENG-1337 — the rows of the frame (fractions of its height) where those subtitles sit inside the
  * window: null when any of them has no rows (they may be anywhere); empty when every one was cropped
  * off. More than four become the one band holding them all. PURE.
@@ -99,6 +107,22 @@ export function ownSubtitleRows(analysis: { subtitles?: Array<TimedBand & { top?
   const rows = showing
     .map((band) => ({ top: Math.max(0, Math.min(1, band.top!)), bottom: Math.max(0, Math.min(1, band.bottom!)) }))
     .filter((band) => band.bottom > band.top)
+  return rows.length > 4 ? [{ top: Math.min(...rows.map((r) => r.top)), bottom: Math.max(...rows.map((r) => r.bottom)) }] : rows
+}
+
+/**
+ * ENG-1442 — the rows of the frame where the words burned in sit inside the window: its own subtitles
+ * (`ownSubtitleRows`) and its captions. null when any subtitle's rows are unknown; more than four become
+ * the one band holding them all. Kept clear of a page's dark fade, as its own subtitles are. PURE.
+ */
+export function burnedInWordRows(analysis: { subtitles?: Array<TimedBand & { top?: number | null; bottom?: number | null }> | null; clutter?: ReadonlyArray<{ kind: string; top: number; bottom: number } & TimedBand> | null } | null | undefined, window: { startSeconds: number; endSeconds: number }): Array<{ top: number; bottom: number }> | null {
+  const subtitles = ownSubtitleRows(analysis, window)
+  if (subtitles === null) return null
+  const captions = (analysis?.clutter ?? [])
+    .filter((item) => item.kind === 'captions' && showsIn(item, window))
+    .map((item) => ({ top: Math.max(0, Math.min(1, item.top)), bottom: Math.max(0, Math.min(1, item.bottom)) }))
+    .filter((band) => band.bottom > band.top)
+  const rows = [...subtitles, ...captions]
   return rows.length > 4 ? [{ top: Math.min(...rows.map((r) => r.top)), bottom: Math.max(...rows.map((r) => r.bottom)) }] : rows
 }
 
@@ -199,11 +223,15 @@ export type ReelWatchReply = z.infer<typeof reelWatchReplySchema>
 export const CLUTTER_KINDS = ['captions', 'outlet_logo', 'graphic', 'watermark'] as const
 export type ClutterKind = (typeof CLUTTER_KINDS)[number]
 /**
- * ENG-1322 (Andre, 15 Oct) — what clutter IS: another outlet's logo, a platform watermark, or captions
- * someone other than the creator added. "graphic" (score bars, tickers, banners) is the creator's own
- * and no longer clutter; it stays in the schema only so analyses stored before 15 Oct still read.
+ * ENG-1322 (Andre, 15 Oct) — what clutter IS: another outlet's logo or a platform watermark.
+ * "graphic" (score bars, tickers, banners) is the creator's own and no longer clutter; it stays in the
+ * schema only so analyses stored before 15 Oct still read.
+ * ENG-1442 (Andre, 19 Oct, the ENG-1294 rule applied everywhere) — burned-in "captions" are not
+ * removed either: a clip that shows them is used as it is (never cropped, trimmed, blurred or dropped
+ * for them), and ours are switched off for it (`showsBurnedInWords`). Production, 10–19 Oct: 16 of A47
+ * social posts' morning clips (@lovindubai, @khaleejtimes, @timeoutdubai) were dropped for them.
  */
-export const COUNTED_CLUTTER: ReadonlySet<ClutterKind> = new Set(['captions', 'outlet_logo', 'watermark'])
+export const COUNTED_CLUTTER: ReadonlySet<ClutterKind> = new Set(['outlet_logo', 'watermark'])
 const share = (fallback: number) => z.number().catch(fallback).transform((v) => Math.min(1, Math.max(0, v)))
 const clutterItemSchema = z.object({
   kind: z.enum(CLUTTER_KINDS),

@@ -232,6 +232,30 @@ export function MediaLibrary({
     const kind = item.type === 'voice' ? item.audioSourceKind === 'music' ? 'music' : item.audioSourceKind === 'sound-scene' ? 'sound-scene' : 'voiceover' : item.type
     router.push(savedRecreationUrl(kind, item.id))
   }
+  // ENG-1351: a 1080p, extended or upscaled video started from the preview joins the list straight
+  // away, so the live-status check watches it. On staging that check is also what sends it.
+  // The job has already started by now, so a failed read here must not reach the dialog as a failed start.
+  // A view the new row does not belong in (other type, favourites, social filter, oldest first, a search
+  // it does not match) leaves it out; the promote route sends the job either way.
+  const promoted = async (videoId: string) => {
+    try {
+      const response = await fetch(`/api/v1/ai-videos/${encodeURIComponent(videoId)}`)
+      if (!response.ok) return
+      const row = await response.json() as Record<string, unknown>
+      if (typeof row.id !== 'string') return
+      const item = normalizeVideo(row, null)
+      const query = requestFilters.query.toLowerCase()
+      const fitsView = (requestFilters.type === 'all' || requestFilters.type === 'video')
+        && !requestFilters.favorite
+        && (!requestFilters.social || requestFilters.social === 'all')
+        && requestFilters.sort === 'newest'
+        && (!query || `${item.title} ${item.prompt ?? ''}`.toLowerCase().includes(query))
+      if (!fitsView) return
+      setItems(current => current.some(entry => entry.key === item.key) ? current : [item, ...current])
+    } catch (reason) {
+      console.error('[media-library] could not load the new video', reason)
+    }
+  }
   const openItem = items.find(item => item.key === openKey) ?? null
   const closeDetail = (open: boolean) => {
     if (open) return
@@ -252,7 +276,7 @@ export function MediaLibrary({
       onStartCreating={() => router.push('/dashboard/create')}
       previewOpen={Boolean(openItem)} openKey={openKey} liveMessage={liveMessage} announce={announce}
       onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
-      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} />}
+      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onRecreate={recreate} onPromoted={promoted} />}
     />
   }
 
@@ -267,7 +291,7 @@ export function MediaLibrary({
       {state === 'ready' && items.length === 0 && !nextCursor && <CreatorEmptyState kind={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? 'no-results' : 'empty'} onAction={Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all') ? clearFilters : () => router.push('/dashboard/create')} />}
       {state === 'ready' && (items.length > 0 || nextCursor) && <>{items.length > 0 && <LibraryGrid items={items} view={view} onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)} />}{loadMoreError && nextCursor && <div role="alert" className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-destructive/20 bg-destructive/5 p-4"><p className="text-sm text-destructive">{loadMoreError}</p><button type="button" onClick={() => void load(requestFilters, nextCursor)} className="min-h-10 rounded-sm border border-destructive/20 px-4 text-sm font-medium text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Retry load more</button></div>}{nextCursor && <div className="mt-7 text-center"><button type="button" disabled={loadingMore} onClick={() => void load(requestFilters, nextCursor)} className="min-h-11 rounded-sm border border-border bg-card px-5 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">{loadingMore ? 'Loading…' : 'Load more'}</button></div>}</>}
     </div>
-    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={items} onOpenChange={closeDetail} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} onPromoted={promoted} />
   </div>
 }
 
