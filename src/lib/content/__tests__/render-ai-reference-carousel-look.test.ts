@@ -99,7 +99,7 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { carouselAiSlidePlan, CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiProviderWindowMs } from '@/lib/content/carousel-ai-models'
-import { PROPS_CARRY_NO_TEXT_RULE } from '@/lib/content/carousel-ai-reference-prompt'
+import { END_CARD_COVER_LOOK_CLOSING_NOTE, END_CARD_SET_ENDING_CLOSING_NOTE, NO_PICTURE_CLOSING_NOTE, PROPS_CARRY_NO_TEXT_RULE } from '@/lib/content/carousel-ai-reference-prompt'
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
@@ -1246,5 +1246,57 @@ describe('ENG-1377 — a painted end card that still fails its word check is dra
     expect(slides[1].reason_codes).toContain('painted_text_mismatch')
     expect(completed.qaSnapshot.reasonCodes).toContain('painted_text_mismatch')
     expect(completed.qaSnapshot.reasonCodes).not.toContain('end_card_template_after_word_check')
+  })
+})
+
+describe('ENG-1366 — an end card painted from the set\'s own Ending is told, last, to leave STYLE\'s other text out', () => {
+  const END_LINE = 'Follow A47 for more'
+  const cardWithEndCard = () => deck(2, { overrides: { 1: { headline: END_LINE, body: '', endCard: true, styleArchetypeRole: 'close_cta' } } })
+  const endCardPaints = () => mocks.generate.mock.calls.filter((call) => promptOf(call).includes(`Headline: ${END_LINE}`))
+  const noteOf = (call: unknown[]) => (optionsOf(call) as PaintOptions & { closingNote?: string }).closingNote
+
+  it('the end card\'s first paint and its repaint both end on the note; the story slide never gets it', async () => {
+    cardWithEndCard()
+    // The prod shape (17 Oct, variant 40f82388): the first paint set the follow line twice.
+    let endCardChecks = 0
+    mocks.words.mockImplementation(async (...call: unknown[]) => {
+      if (!(call[1] as { expected: string[] }).expected.includes(END_LINE)) return CLEAN
+      endCardChecks += 1
+      return endCardChecks === 1 ? { ...mismatch({}), repeated: [END_LINE] } : CLEAN
+    })
+    await render()
+
+    expect(endCardPaints()).toHaveLength(2)
+    for (const call of endCardPaints()) expect(noteOf(call)).toBe(END_CARD_SET_ENDING_CLOSING_NOTE)
+    const storyPaints = mocks.generate.mock.calls.filter((call) => promptOf(call).includes(`Headline: ${HEADLINE}`))
+    expect(storyPaints.length).toBeGreaterThan(0)
+    for (const call of storyPaints) expect(noteOf(call) ?? '').not.toContain('END CARD')
+  })
+
+  it('an Ending whose STYLE shows no picture keeps its no-picture note, and the end-card note comes after it', async () => {
+    cardWithEndCard()
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    await render()
+
+    expect(endCardPaints()).toHaveLength(1)
+    expect(noteOf(endCardPaints()[0])).toBe(`${NO_PICTURE_CLOSING_NOTE}\n\n${END_CARD_SET_ENDING_CLOSING_NOTE}`)
+  })
+
+  it('the note quotes no words for the painter to copy, and asks for each line once', () => {
+    expect(END_CARD_SET_ENDING_CLOSING_NOTE).toContain('each line painted exactly once')
+    expect(END_CARD_SET_ENDING_CLOSING_NOTE).toContain('ONE text block')
+    expect(END_CARD_SET_ENDING_CLOSING_NOTE).toContain('paint no text there at all')
+    expect(END_CARD_SET_ENDING_CLOSING_NOTE).not.toMatch(/stay tuned|follow/i)
+    // An end card in its cover's look keeps its own note, which already says it.
+    expect(END_CARD_COVER_LOOK_CLOSING_NOTE).toContain('each painted exactly once')
+  })
+
+  it('structured mode carries no closing note on the end card, as before', async () => {
+    cardWithEndCard()
+    await render({ referenceMode: 'structured' })
+
+    const endCard = mocks.generate.mock.calls.filter((call) => promptOf(call).includes(END_LINE))
+    expect(endCard.length).toBeGreaterThan(0)
+    for (const call of endCard) expect(noteOf(call)).toBeUndefined()
   })
 })

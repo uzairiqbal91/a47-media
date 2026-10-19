@@ -1206,6 +1206,17 @@ export const END_CARD_ONCE_RULE = '- END CARD: this is the deck\'s closing slide
  */
 export const END_CARD_COVER_LOOK_CLOSING_NOTE = 'THIS IS THE DECK\'S END CARD, IN THE COVER\'S LOOK: its background, palette, typefaces and margins are the cover\'s (STYLE and the DECK ANCHOR), with only this slide\'s words, each painted exactly once and set as the cover sets its headline. No photograph, illustration, icon or painted scene, never the cover\'s picture or its words, and no extra cards, panels or boxes.'
 
+/**
+ * ENG-1366 — the last word on an end card painted from the set's own Ending (after the STYLE
+ * descriptions, which have the last word otherwise). Production 17–19 Oct, A47 social posts: the
+ * set's Ending has a small sans line above a divider ("Stay tuned as we share more updates."), a big
+ * serif headline and an app badge; the end card has one line. Its STYLE description ends the prompt
+ * naming "mid-weight sans-serif in sentence case above" the headline and "a two-line block", so the
+ * painter filled that block too: with the follow line again ("Follow A47 for more" twice, 17 Oct) or
+ * with STYLE's own words (17 Oct ×2, 19 Oct). END_CARD_ONCE_RULE sat mid-prompt and lost.
+ */
+export const END_CARD_SET_ENDING_CLOSING_NOTE = 'THIS IS THE DECK\'S END CARD: its only words are its VISIBLE COPY, each line painted exactly once, in one place, as ONE text block set as STYLE sets its headline. Where STYLE or its description above shows more text than that — a smaller line above or below the headline, a label, a button or text inside a panel — this slide has no words for it: paint no text there at all. Never set this slide\'s line a second time, smaller or larger, to fill it, and never keep or reword STYLE\'s own words there.'
+
 const subjectText = (value: string, max: number) => {
   const flat = value.replace(/\s+/g, ' ').trim()
   return flat.length <= max ? flat : `${flat.slice(0, max - 1).replace(/\s+\S*$/, '')}…`

@@ -1,6 +1,6 @@
 # Personal media links over MCP
 
-*Last updated: 2026-10-01.*
+*Last updated: 2026-10-19.*
 
 This connection lets Cursor (or any MCP client) look up one person's files, and start an image, a video, or a sound scene on that same account. Starting a file spends credits. It does not publish.
 
@@ -75,13 +75,17 @@ The person is whoever owns the key. A header or a publisher id inside the questi
 
 ## What it can do
 
-All three tools are read-only. They use the same library reads as `/api/v1`.
+Read tools do not spend credits. Start tools do. They use the same library reads as `/api/v1`.
 
 | Tool | You give it | You get back |
 |---|---|---|
 | `list_library_links` | Optional `type`: `image`, `video`, or `voice`. Optional `limit` from 1 to 10. Default 10. | `Ready files: N`, then each file as a type, a link, and `id:`. Items with no file are skipped. No items: `No ready files.` |
 | `get_generation_link` | `kind` (`image`, `video`, or `voice`) and the generation `id`. | `Image ready` (or Video, or Voice), the link, and `id:`. `Not ready` when that row has no file. `Not found` when this account has no such item. |
 | `get_video_job_link` | A video generation `id` (`ai_video_generations.id`). | `Video ready`, the link, and `id:`. Otherwise `Not ready` or `Not found`. |
+
+`show_media_gallery` uses the same library read. Optional `type` (`image`, `video`, or `voice`), `limit` from 1 to 12, and `cursor`. The text is the same ready-file list as `list_library_links`. `structuredContent` has ids, types, titles, status, and dates, and no file URLs. It can include rows that are not ready yet. claude.ai, Claude Desktop, ChatGPT, and Cursor draw the gallery when the host sends UI initialize and the tool result. Codex CLI and Claude Code list title, id, type, and status from `structuredContent`.
+
+`start_image`, `start_video`, `start_sound_scene`, `get_generation_link`, `get_video_job_link`, and `get_sound_scene_link` also open one file in the chat on hosts that draw MCP Apps. The view shows Processing while the job runs, then the image, video, or audio. Codex CLI and Claude Code do not draw that view. They still get the text, the link, and, for a finished image, the picture in the tool result. Those six tools do not send `structuredContent`.
 
 Each tool description also tells the calling agent how to show that text: one plain sentence, a clickable link with the type as the label, and the id on the next line. Studio files are returned as a signed link that opens.
 
@@ -91,7 +95,7 @@ In a new chat, type `/a47` and then the ask, for example `/a47 list my newest im
 
 ## Starting a file
 
-These tools spend credits on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` key can still look files up.
+These tools spend credits on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` token can still look files up. Calling a spend tool without `media:write` returns HTTP 403 and `WWW-Authenticate: Bearer error="insufficient_scope", scope="media:read media:write"` so the client can ask for create access again. The consent screen offers "View and create media (uses credits)", on when the client asked for write.
 
 | Tool | You give it | You get back |
 |---|---|---|

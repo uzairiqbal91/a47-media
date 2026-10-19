@@ -1,0 +1,91 @@
+:root {
+  color-scheme: light dark;
+  --gallery-bg: var(--color-background-primary, canvas);
+  --gallery-fg: var(--color-text-primary, canvastext);
+  --gallery-muted: var(--color-text-secondary, gray);
+  --gallery-card: var(--color-background-secondary, color-mix(in srgb, canvastext 6%, canvas));
+  --gallery-line: var(--color-border-primary, color-mix(in srgb, canvastext 18%, transparent));
+  --gallery-font: var(--font-sans, system-ui, sans-serif);
+}
+
+[data-theme="dark"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+
+html, body {
+  margin: 0;
+  background: var(--gallery-bg);
+  color: var(--gallery-fg);
+  font: 14px/1.4 var(--gallery-font);
+}
+
+body { overflow: hidden; }
+
+#root { padding: 12px; }
+
+.bar, .row, .detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.muted { color: var(--gallery-muted); font-size: 12px; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.card, .text-button, .back {
+  font: inherit;
+  color: inherit;
+  background: var(--gallery-card);
+  border: 1px solid var(--gallery-line);
+  border-radius: 10px;
+  padding: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tile {
+  aspect-ratio: 1;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--gallery-fg) 8%, transparent);
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+.tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile svg { width: 56%; height: 56%; color: var(--gallery-muted); }
+.badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--gallery-bg) 88%, transparent);
+  color: var(--gallery-fg);
+  font-size: 11px;
+}
+.frame img, .frame video, .frame audio { width: 100%; display: block; border-radius: 8px; background: var(--gallery-card); }
+.thumb-fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--gallery-muted);
+  font-size: 12px;
+  text-align: center;
+  padding: 8px;
+}
+
+.title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frame { margin-top: 12px; }
+.actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.text-button:disabled, .back:disabled { opacity: 0.6; cursor: default; }
+.empty { margin-top: 12px; }
