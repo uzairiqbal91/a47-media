@@ -41,6 +41,9 @@ BEGIN
     -- DO NOT strip those statements to avoid creating this role — see below.
     CREATE ROLE supabase_admin NOLOGIN NOINHERIT BYPASSRLS;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_auth_admin') THEN
+    CREATE ROLE supabase_auth_admin NOLOGIN NOINHERIT;
+  END IF;
 END
 $$;
 

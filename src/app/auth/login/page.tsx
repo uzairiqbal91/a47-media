@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
+import { TurnstileChallenge, useAuthChallenge } from '@/components/auth/TurnstileChallenge'
 import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff } from 'lucide-react'
@@ -15,6 +16,7 @@ import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 function LoginForm() {
+  const challenge = useAuthChallenge()
   const ui = useAuthLook()
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -68,11 +70,18 @@ function LoginForm() {
     setError('')
     setLoading(true)
 
+    if (!challenge.ready) {
+      setError('Please wait for verification, or retry it below.')
+      setLoading(false)
+      return
+    }
+
     try {
       const supabase = createClient()
       const { data, error: signInError } = await supabase.auth.signInWithPassword({
         email,
         password,
+        ...(challenge.options.captchaToken ? { options: challenge.options } : {}),
       })
 
       if (signInError) {
@@ -89,6 +98,8 @@ function LoginForm() {
     } catch {
       setError('An unexpected error occurred. Please try again.')
       setLoading(false)
+    } finally {
+      challenge.reset()
     }
   }
 
@@ -208,9 +219,10 @@ function LoginForm() {
           </div>
         </div>
 
+        <TurnstileChallenge action="login" onToken={challenge.setToken} resetKey={challenge.resetKey} />
         <Button
           type="submit"
-          disabled={loading}
+          disabled={loading || !challenge.ready}
           className={ui.submit}
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

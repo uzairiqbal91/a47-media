@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
+import { TurnstileChallenge, useAuthChallenge } from '@/components/auth/TurnstileChallenge'
 import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
@@ -23,6 +24,7 @@ function nextFromUrl(): string {
 }
 
 export default function SignUpPage() {
+  const challenge = useAuthChallenge()
   const ui = useAuthLook()
   const router = useRouter()
   const [displayName, setDisplayName] = useState('')
@@ -80,6 +82,12 @@ export default function SignUpPage() {
       return
     }
 
+    if (!challenge.ready) {
+      setError('Please wait for verification, or retry it below.')
+      setLoading(false)
+      return
+    }
+
     try {
       const supabase = createClient()
       const { data, error: signUpError } = await supabase.auth.signUp({
@@ -87,10 +95,16 @@ export default function SignUpPage() {
         password,
         options: {
           data: { display_name: displayName },
+          ...challenge.options,
         },
       })
 
       if (signUpError) {
+        if (signUpError.code === 'user_already_exists' || signUpError.code === 'email_exists') {
+          setSuccess(true)
+          setLoading(false)
+          return
+        }
         setError(signUpError.message)
         setLoading(false)
         return
@@ -98,7 +112,7 @@ export default function SignUpPage() {
 
       if (data.user) {
         if (data.user.identities && data.user.identities.length === 0) {
-          setError('An account with this email already exists')
+          setSuccess(true)
           setLoading(false)
           return
         }
@@ -117,6 +131,8 @@ export default function SignUpPage() {
     } catch {
       setError('An unexpected error occurred. Please try again.')
       setLoading(false)
+    } finally {
+      challenge.reset()
     }
   }
 
@@ -128,10 +144,10 @@ export default function SignUpPage() {
             <CheckCircle2 className="h-8 w-8 text-emerald-500" />
           </div>
           <h1 className={ui.title}>
-            Account created
+            Check your email
           </h1>
           <p className={ui.body}>
-            Check your email to confirm your account, or you&apos;ll be redirected to the dashboard shortly.
+            If this address can be registered, we&apos;ve sent instructions to confirm your account. If you&apos;re already registered, you can sign in.
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
             <Button className={ui.primaryCta}>
@@ -281,9 +297,10 @@ export default function SignUpPage() {
           </div>
         </div>
 
+        <TurnstileChallenge action="signup" onToken={challenge.setToken} resetKey={challenge.resetKey} />
         <Button
           type="submit"
-          disabled={loading}
+          disabled={loading || !challenge.ready}
           className={ui.submit}
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
