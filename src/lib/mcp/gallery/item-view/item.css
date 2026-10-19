@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  --item-bg: var(--color-background-primary, canvas);
+  --item-fg: var(--color-text-primary, canvastext);
+  --item-muted: var(--color-text-secondary, gray);
+  --item-card: var(--color-background-secondary, color-mix(in srgb, canvastext 6%, canvas));
+  --item-font: var(--font-sans, system-ui, sans-serif);
+}
+
+[data-theme="dark"] { color-scheme: dark; }
+[data-theme="light"] { color-scheme: light; }
+
+html, body {
+  margin: 0;
+  background: var(--item-bg);
+  color: var(--item-fg);
+  font: 14px/1.4 var(--item-font);
+}
+
+body { overflow: hidden; }
+#root { padding: 12px; }
+
+.stage {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--item-card);
+  overflow: hidden;
+}
+
+.stage img, .stage video, .stage audio { width: 100%; display: block; background: var(--item-card); }
+.stage audio { padding: 24px 12px; box-sizing: border-box; }
+
+.wave { width: 96px; height: 96px; color: var(--item-muted); }
+
+.status { margin: 12px 0 0; color: var(--item-muted); text-align: center; }
+.title { margin: 0 0 8px; font-weight: 600; }
+.actions { margin-top: 12px; }
+button {
+  font: inherit;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--item-card);
+  color: var(--item-fg);
+  cursor: pointer;
+}

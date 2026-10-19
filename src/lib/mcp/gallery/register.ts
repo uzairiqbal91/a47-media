@@ -2,14 +2,23 @@ import type { AuthInfo, McpServer } from '@modelcontextprotocol/server'
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server'
 import { headers } from 'next/headers'
 import { z } from 'zod'
-import { LINK_NOT_FOUND, MCP_REPLY_GUIDE, MediaLinkUnavailable } from '@/lib/mcp/b2c-media-links'
+import {
+  generationResultMeta,
+  LINK_NOT_FOUND,
+  MCP_REPLY_GUIDE,
+  MediaLinkUnavailable,
+  type GenerationViewItem,
+} from '@/lib/mcp/b2c-media-links'
 import {
   GALLERY_BAD_CURSOR,
   GALLERY_RATE_LIMITED,
   GALLERY_REFUSED,
   MEDIA_GALLERY_URI,
+  MEDIA_ITEM_URI,
+  STATUS_RATE_LIMITED,
 } from '@/lib/mcp/gallery/constants'
-import { galleryCallAllowed } from '@/lib/mcp/gallery/limits'
+import { loadGenerationViewItem } from '@/lib/mcp/gallery/item'
+import { galleryCallAllowed, statusCallAllowed } from '@/lib/mcp/gallery/limits'
 import {
   galleryToolResult,
   loadGalleryPage,
@@ -17,8 +26,10 @@ import {
   type GalleryFailure,
   type GallerySuccess,
 } from '@/lib/mcp/gallery/page'
+import { MEDIA_ITEM_HTML } from '@/lib/mcp/gallery/item-view-html'
 import { mediaPreviewResourceOrigins } from '@/lib/mcp/preview-fetch'
 import { MEDIA_GALLERY_HTML } from '@/lib/mcp/gallery/view-html'
+import { createServiceClient } from '@/lib/supabase/server'
 
 const mediaTypeSchema = z.enum(['image', 'video', 'voice'])
 
@@ -44,6 +55,11 @@ const refreshInput = z.object({
     id: z.uuid(),
     type: mediaTypeSchema,
   })).min(1).max(12),
+})
+
+const statusInput = z.object({
+  id: z.uuid(),
+  type: mediaTypeSchema,
 })
 
 function galleryUi() {
@@ -97,6 +113,19 @@ async function headerStore(ctx: ToolCtx): Promise<Headers | null> {
 
 function errorText(text: string) {
   return { isError: true as const, content: [{ type: 'text' as const, text }] }
+}
+
+function itemStatusText(item: GenerationViewItem): string {
+  switch (item.status) {
+    case 'failed':
+    case 'cancelled':
+      return 'Failed'
+    case 'completed':
+    case 'ready':
+      return 'Ready'
+    default:
+      return 'Processing'
+  }
 }
 
 function failureResult(failure: GalleryFailure) {
@@ -203,6 +232,35 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
     },
   )
 
+  registerAppTool(
+    server,
+    'generation_status',
+    {
+      title: 'Generation status',
+      description: 'Status of one image, video, or sound scene this account owns. Only the media item view calls this.',
+      inputSchema: statusInput,
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: MEDIA_ITEM_URI, visibility: ['app'] } },
+    },
+    async ({ id, type }, ctx) => {
+      const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+      if (!publisherId) return errorText(LINK_NOT_FOUND)
+      if (!statusCallAllowed(publisherId)) return errorText(STATUS_RATE_LIMITED)
+      try {
+        const supabase = await createServiceClient()
+        const item = await loadGenerationViewItem(supabase, publisherId, { id, type })
+        if (!item) return errorText(LINK_NOT_FOUND)
+        return {
+          content: [{ type: 'text' as const, text: itemStatusText(item) }],
+          _meta: generationResultMeta(item, await headerStore(ctx)),
+        }
+      } catch (error) {
+        if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] generation status failed')
+        return errorText(LINK_NOT_FOUND)
+      }
+    },
+  )
+
   registerAppResource(
     server,
     'A47 media gallery',
@@ -213,6 +271,21 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
         uri: MEDIA_GALLERY_URI,
         mimeType: RESOURCE_MIME_TYPE,
         text: MEDIA_GALLERY_HTML,
+        _meta: { ui: galleryUi() },
+      }],
+    }),
+  )
+
+  registerAppResource(
+    server,
+    'A47 media item',
+    MEDIA_ITEM_URI,
+    { description: 'One image, video, or sound scene while it runs and after it is ready.', _meta: { ui: galleryUi() } },
+    async () => ({
+      contents: [{
+        uri: MEDIA_ITEM_URI,
+        mimeType: RESOURCE_MIME_TYPE,
+        text: MEDIA_ITEM_HTML,
         _meta: { ui: galleryUi() },
       }],
     }),

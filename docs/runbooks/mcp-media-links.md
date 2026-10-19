@@ -1,6 +1,6 @@
 # Personal media links over MCP
 
-*Last updated: 2026-10-01.*
+*Last updated: 2026-10-19.*
 
 This connection lets Cursor (or any MCP client) look up one person's files, and start an image, a video, or a sound scene on that same account. Starting a file spends credits. It does not publish.
 
@@ -84,6 +84,8 @@ Read tools do not spend credits. Start tools do. They use the same library reads
 | `get_video_job_link` | A video generation `id` (`ai_video_generations.id`). | `Video ready`, the link, and `id:`. Otherwise `Not ready` or `Not found`. |
 
 `show_media_gallery` uses the same library read. Optional `type` (`image`, `video`, or `voice`), `limit` from 1 to 12, and `cursor`. The text is the same ready-file list as `list_library_links`. `structuredContent` has ids, types, titles, status, and dates, and no file URLs. It can include rows that are not ready yet. claude.ai, Claude Desktop, ChatGPT, and Cursor draw the gallery when the host sends UI initialize and the tool result. Codex CLI and Claude Code list title, id, type, and status from `structuredContent`.
+
+`start_image`, `start_video`, `start_sound_scene`, `get_generation_link`, `get_video_job_link`, and `get_sound_scene_link` also open one file in the chat on hosts that draw MCP Apps. The view shows Processing while the job runs, then the image, video, or audio. Codex CLI and Claude Code do not draw that view. They still get the text, the link, and, for a finished image, the picture in the tool result. Those six tools do not send `structuredContent`.
 
 Each tool description also tells the calling agent how to show that text: one plain sentence, a clickable link with the type as the label, and the id on the next line. Studio files are returned as a signed link that opens.
 

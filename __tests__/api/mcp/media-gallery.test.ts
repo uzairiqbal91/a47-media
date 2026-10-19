@@ -12,8 +12,11 @@ import {
   GALLERY_RATE_LIMITED,
   GALLERY_REFUSED,
   MEDIA_GALLERY_URI,
+  MEDIA_ITEM_URI,
+  STATUS_RATE_LIMITED,
 } from '@/lib/mcp/gallery/constants'
 import { fitGalleryResult, loadGalleryPage, type GallerySuccess } from '@/lib/mcp/gallery/page'
+import { MEDIA_ITEM_HTML } from '@/lib/mcp/gallery/item-view-html'
 import { MEDIA_GALLERY_HTML } from '@/lib/mcp/gallery/view-html'
 import { isAllowedMediaPreviewHost, mediaPreviewResourceOrigins } from '@/lib/mcp/preview-fetch'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -168,7 +171,11 @@ async function payload(res: Response) {
       content?: { type?: string; text?: string }[]
       isError?: boolean
       structuredContent?: { items?: Record<string, unknown>[]; nextCursor?: string | null }
-      _meta?: { 'a47/media'?: { items?: Record<string, unknown>[] } }
+      _meta?: {
+        ui?: { resourceUri?: string; visibility?: string[]; csp?: { resourceDomains?: string[]; connectDomains?: string[] }; prefersBorder?: boolean }
+        'a47/media'?: { items?: Record<string, unknown>[] }
+        'a47/item'?: { id?: string; type?: string; status?: string; src?: string; poster?: string }
+      }
       tools?: Record<string, unknown>[]
       resources?: Record<string, unknown>[]
       contents?: Record<string, unknown>[]
@@ -192,6 +199,17 @@ describe('gallery view and CSP', () => {
     expect(MEDIA_GALLERY_HTML).not.toContain('a47_live_')
     expect(MEDIA_GALLERY_HTML).not.toContain('SUPABASE_SERVICE')
     expect(MEDIA_GALLERY_HTML).not.toContain('service_role')
+  })
+
+  it('bundles the single-item view with no outside scripts', () => {
+    expect(MEDIA_ITEM_HTML.length).toBeLessThan(1_000_000)
+    expect(MEDIA_ITEM_HTML).not.toMatch(/<script[^>]+src=/)
+    expect(MEDIA_ITEM_HTML).toContain('generation_status')
+    expect(MEDIA_ITEM_HTML).toContain('Processing')
+    expect(MEDIA_ITEM_HTML).toContain('File link expired')
+    expect(MEDIA_ITEM_HTML).not.toContain('a47_live_')
+    expect(MEDIA_ITEM_HTML).not.toContain('SUPABASE_SERVICE')
+    expect(MEDIA_ITEM_HTML).not.toContain('service_role')
   })
 
   it('declares only Supabase and TOS resource origins', () => {
@@ -328,14 +346,21 @@ describe('gallery page data', () => {
 })
 
 describe('POST /api/mcp gallery', () => {
-  it('keeps the original seven tools free of UI metadata', async () => {
+  it('links generation tools to the item view and leaves the library list plain', async () => {
     installClient({ api_keys: keyRow() })
     const body = await payload(await post(rpc('tools/list', {})))
     const tools = body.result?.tools ?? []
     const legacy = LEGACY_TOOLS.map((name) => tools.find((tool) => tool.name === name))
     expect(legacy.every(Boolean)).toBe(true)
-    for (const tool of legacy) {
-      expect(tool?._meta).toBeUndefined()
+    const list = tools.find((tool) => tool.name === 'list_library_links')
+    expect(list?._meta).toBeUndefined()
+    for (const name of LEGACY_TOOLS) {
+      if (name === 'list_library_links') continue
+      const tool = tools.find((item) => item.name === name)
+      const meta = tool?._meta as { ui?: { resourceUri?: string; visibility?: string[] }; 'ui/resourceUri'?: string } | undefined
+      expect(meta?.ui?.resourceUri).toBe(MEDIA_ITEM_URI)
+      expect(meta?.ui?.visibility).toEqual(['model', 'app'])
+      expect(meta?.['ui/resourceUri']).toBe(MEDIA_ITEM_URI)
     }
     expect(legacy.map((tool) => ({
       name: tool?.name,
@@ -358,6 +383,10 @@ describe('POST /api/mcp gallery', () => {
     expect(showMeta?.ui?.visibility).toEqual(['model', 'app'])
     expect((page?._meta as { ui?: { visibility?: string[] } }).ui?.visibility).toEqual(['app'])
     expect((refresh?._meta as { ui?: { visibility?: string[] } }).ui?.visibility).toEqual(['app'])
+    const status = tools.find((tool) => tool.name === 'generation_status')
+    const statusMeta = status?._meta as { ui?: { resourceUri?: string; visibility?: string[] } } | undefined
+    expect(statusMeta?.ui?.resourceUri).toBe(MEDIA_ITEM_URI)
+    expect(statusMeta?.ui?.visibility).toEqual(['app'])
   })
 
   it('serves the ui resource with the app mime type and CSP', async () => {
@@ -379,6 +408,20 @@ describe('POST /api/mcp gallery', () => {
     expect(csp?.connectDomains).toEqual([])
     expect(ui?.prefersBorder).toBe(true)
     expect(JSON.stringify(csp)).not.toContain('example.com')
+
+    const itemResource = resources.find((item) => item.uri === MEDIA_ITEM_URI)
+    expect(itemResource?.mimeType).toBe('text/html;profile=mcp-app')
+    const itemRead = await payload(await post(rpc('resources/read', { uri: MEDIA_ITEM_URI })))
+    const itemContent = itemRead.result?.contents?.[0]
+    expect(itemContent?.mimeType).toBe('text/html;profile=mcp-app')
+    expect(itemContent?.text).toContain('generation_status')
+    const itemUi = (itemContent?._meta as {
+      ui?: { csp?: { resourceDomains?: string[]; connectDomains?: string[] }; prefersBorder?: boolean }
+    })?.ui
+    expect(itemUi?.csp?.resourceDomains).toEqual(mediaPreviewResourceOrigins())
+    expect(itemUi?.csp?.connectDomains).toEqual([])
+    expect(itemUi?.prefersBorder).toBe(true)
+    expect(JSON.stringify(itemUi?.csp)).not.toContain('fal.media')
   })
 
   it('returns image, video, and voice pages over the tool', async () => {
@@ -487,6 +530,90 @@ describe('POST /api/mcp gallery', () => {
     expect(body.result?.content?.[0]?.text).toBe(GALLERY_REFUSED)
     expect(body.result?._meta).toBeUndefined()
     expect(images.limit).not.toHaveBeenCalled()
+  })
+
+  it('returns owner status without an image block and omits a foreign row', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({
+        data: {
+          id: IMAGE_ID,
+          publisher_id: PUBLISHER_ID,
+          status: 'completed',
+          prompt: 'A bright skyline',
+          image_url: IMAGE_URL,
+        },
+        error: null,
+      }),
+    })
+    const ready = await payload(await post(toolCall('generation_status', { id: IMAGE_ID, type: 'image' })))
+    expect(ready.result?.isError).toBeUndefined()
+    expect(ready.result?.structuredContent).toBeUndefined()
+    expect(ready.result?.content).toEqual([{ type: 'text', text: 'Ready' }])
+    expect(ready.result?._meta?.ui?.resourceUri).toBe(MEDIA_ITEM_URI)
+    expect(ready.result?._meta?.['a47/item']).toMatchObject({
+      id: IMAGE_ID,
+      type: 'image',
+      status: 'completed',
+      src: IMAGE_URL,
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({
+        data: {
+          id: IMAGE_ID,
+          publisher_id: PUBLISHER_ID,
+          status: 'processing',
+          prompt: 'A bright skyline',
+          image_url: null,
+        },
+        error: null,
+      }),
+    })
+    const running = await payload(await post(toolCall('generation_status', { id: IMAGE_ID, type: 'image' })))
+    expect(running.result?.content).toEqual([{ type: 'text', text: 'Processing' }])
+    expect(running.result?._meta?.['a47/item']?.status).toBe('processing')
+    expect(running.result?._meta?.['a47/item']?.src).toBeUndefined()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({
+        data: {
+          id: FOREIGN_ID,
+          publisher_id: '99999999-9999-4999-8999-999999999999',
+          status: 'completed',
+          prompt: 'Someone else',
+          image_url: IMAGE_URL,
+        },
+        error: null,
+      }),
+    })
+    const foreign = await payload(await post(toolCall('generation_status', { id: FOREIGN_ID, type: 'image' })))
+    expect(foreign.result?.isError).toBe(true)
+    expect(foreign.result?.content?.[0]?.text).toBe(LINK_NOT_FOUND)
+    expect(foreign.result?._meta).toBeUndefined()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('rate limits status polls', async () => {
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({ data: null, error: null }),
+    })
+    let limited = false
+    for (let i = 0; i < 31; i += 1) {
+      const body = await payload(await post(toolCall('generation_status', { id: IMAGE_ID, type: 'image' })))
+      if (body.result?.content?.[0]?.text === STATUS_RATE_LIMITED) {
+        limited = true
+        expect(i).toBe(30)
+      }
+    }
+    expect(limited).toBe(true)
   })
 
   it('rate limits gallery paging', async () => {
