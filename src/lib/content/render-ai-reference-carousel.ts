@@ -17,6 +17,7 @@ import {
   carouselPaintedCopyLines,
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
+  END_CARD_SET_ENDING_CLOSING_NOTE,
   referenceTypeSizes,
   hasCopyCorrections,
   paintedCopyCorrections,
@@ -2025,13 +2026,19 @@ export async function renderAiReferenceCarouselForRun(params: {
         // artwork: its last word is that it has none.
         const noPicture = pictureSubject?.stylePicture === false && !window
         // ENG-985 — the illustrated repaint has the last word in structured mode too.
-        const closingNote = manifest.endCard === 'cover' && !window && referenceMode === 'raw'
+        const lookNote = manifest.endCard === 'cover' && !window && referenceMode === 'raw'
           ? END_CARD_COVER_LOOK_CLOSING_NOTE
           : noPicture && referenceMode === 'raw'
           ? NO_PICTURE_CLOSING_NOTE
           : options.illustrated
             ? (options.simplifiedIllustration ? SIMPLIFIED_REPAINT_CLOSING_NOTE : PHOTOREAL_REPAINT_CLOSING_NOTE)
             : referenceMode !== 'raw' ? undefined : paintRules(options.model ?? requestedModel)?.closingNote
+        // ENG-1366 — an end card painted from the set's own Ending is told, last, that STYLE's other
+        // text boxes stay empty: the STYLE description just before names them, and the painter
+        // filled them with the follow line again or with STYLE's own words.
+        const closingNote = slide.endCard && manifest.endCard === 'set_ending' && !window && referenceMode === 'raw'
+          ? [lookNote, END_CARD_SET_ENDING_CLOSING_NOTE].filter(Boolean).join('\n\n')
+          : lookNote
         return generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly),
