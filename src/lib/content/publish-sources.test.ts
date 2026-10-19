@@ -455,8 +455,9 @@ describe('ENG-1383 — pasted_video', () => {
     const r = applyCaptionSources({ ...REEL, content_class: 'pasted_video', research_derived: true, sources: X_POST }, CAPTION, 'instagram')
     expect(r.blocked).toBe(false)
     expect(r.caption).toContain(`\n\n${FLAG}`)
-    expect(r.caption.endsWith('Sources: x.com')).toBe(true)
-    expect(r.caption.indexOf(FLAG)).toBeLessThan(r.caption.indexOf('Sources: x.com'))
+    // ENG-1441 — the caption's own "Sources: @cb_doge." names the one source: no second line.
+    expect(r.caption).toBe(`${CAPTION}\n\n${FLAG}`)
+    expect(r.sourceBlock).toBe('\n\nSources: x.com')
     expect(sourcesGateReason({ content_class: 'pasted_video', research_derived: true, sources: X_POST })).toBeNull()
   })
 
@@ -499,5 +500,112 @@ describe('ENG-1383 — pasted_video', () => {
     const sources = [...X_POST, { url: 'https://reuters.com/tesla-roadster', source_name: 'Reuters' }]
     const r = applyCaptionSources({ ...REEL, content_class: 'factual', research_derived: true, sources }, 'Roadster unveiled.', 'instagram')
     expect(r).toMatchObject({ blocked: false, caption: 'Roadster unveiled.\n\nSources: x.com | reuters.com' })
+  })
+})
+
+// ─── ENG-1441 — one Sources line, never two ───
+//
+// The styled-video maker writes the sources by name ("Sources: @cb_doge.", "Sources: Reuters, CNN.");
+// the publish step used to add the publisher line under it as well. A caption's own line now counts
+// only when it names EVERY verified source, so a fabricated or partial line still gets the real one.
+describe('ENG-1441 — a caption that already names its sources gets no second Sources line', () => {
+  const sourceLines = (caption: string) => caption.split('\n').filter((line) => /^sources?\s*:/i.test(line.trim()))
+
+  it('the prod pasted-video reel (ef94dc0b): one Sources line, flag and credits kept, gate unchanged', () => {
+    const out: SourcedOutput = {
+      content_class: 'pasted_video',
+      research_derived: true,
+      video_url: 'https://cdn.example/reel.mp4',
+      sources: [{ url: 'https://x.com/cb_doge/status/2110915288296575280', title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }],
+    }
+    const caption = "Tesla Roadster demo shows vertical ramp landing\n\nA demonstration shows a Tesla car driving up a vertical ramp.\n\nSources: @cb_doge.\n\nVideo: @cb_doge on X.\n\nPhotos: theverge.com.\n\nFrom @cb_doge's own footage."
+    const r = applyCaptionSources(out, caption, 'instagram')
+    expect(r).toMatchObject({ blocked: false, caption, sourceBlock: '\n\nSources: x.com' })
+    expect(sourceLines(r.caption)).toEqual(['Sources: @cb_doge.'])
+    expect(sourcesGateReason(out)).toBeNull()
+  })
+
+  it('a normal news carousel whose caption names its sources by outlet keeps one line', () => {
+    const out: SourcedOutput = { content_class: 'factual', carousel_copy: { slides: [] }, sources: SOURCES }
+    const caption = 'Markets fell on Friday.\n\nSources: Reuters, Bloomberg.'
+    expect(applyCaptionSources(out, caption, 'instagram')).toMatchObject({ blocked: false, caption })
+    // By host, any case, with Markdown emphasis — still the caption's own line.
+    const hosts = 'Markets fell.\n\n**SOURCES:** reuters.com, bloomberg.com'
+    expect(applyCaptionSources(out, hosts, 'linkedin').caption).toBe(hosts)
+  })
+
+  it('a caption with no Sources line still gets one — a Video credit or the flag is not a Sources line', () => {
+    const news: SourcedOutput = { content_class: 'factual', video_url: 'https://cdn/v.mp4', sources: [{ url: 'https://www.tiktok.com/@nasa/video/1', source_name: 'nasa' }] }
+    const r = applyCaptionSources(news, 'Launch day.\n\nVideo: @nasa on TikTok.', 'instagram')
+    expect(r.caption).toBe('Launch day.\n\nVideo: @nasa on TikTok.\n\nSources: tiktok.com')
+    expect(applyCaptionSources({ content_class: 'factual', sources: SOURCES }, 'Plain body', 'linkedin').caption)
+      .toBe('Plain body\n\nSources: reuters.com | bloomberg.com')
+  })
+
+  it('a Sources line that misses a verified source still gets the verified line appended', () => {
+    const out: SourcedOutput = { content_class: 'factual', carousel_copy: { slides: [] }, sources: SOURCES }
+    const r = applyCaptionSources(out, 'Markets fell.\n\nSources: Reuters.', 'instagram')
+    expect(r.caption).toBe('Markets fell.\n\nSources: Reuters.\n\nSources: reuters.com | bloomberg.com')
+    // A name inside a longer word does not count ("Reutersville" is not Reuters).
+    const lookalike = applyCaptionSources(out, 'x\n\nSources: Reutersville, Bloombergish', 'instagram')
+    expect(lookalike.caption.endsWith('Sources: reuters.com | bloomberg.com')).toBe(true)
+  })
+
+  it.each([
+    ['a look-alike host', 'Sources: fake-reuters.com, bloomberg.com'],
+    ['a host under another domain', 'Sources: reuters.com.evil.net, bloomberg.com'],
+    ['a link that only mentions the host in its path', 'Sources: https://evil.com/reuters.com, bloomberg.com'],
+    ['a name inside a phrase', 'Sources: not Reuters, Bloomberg'],
+    ['the verified set padded with one more', 'Sources: Reuters, Bloomberg, a leaked WHO memo'],
+    ['two lines, one of them made up', 'Sources: Reuters, Bloomberg.\n\nSources: a leaked WHO memo'],
+  ])('%s does not stand in for the verified line', (_label, line) => {
+    const out: SourcedOutput = { content_class: 'factual', carousel_copy: { slides: [] }, sources: SOURCES }
+    const r = applyCaptionSources(out, `Markets fell.\n\n${line}`, 'instagram')
+    expect(r.caption.endsWith('\n\nSources: reuters.com | bloomberg.com')).toBe(true)
+  })
+
+  it('a prose line in a LinkedIn body that starts with "Sources:" is not a source list', () => {
+    const out: SourcedOutput = { content_class: 'factual', sources: SOURCES }
+    const body = 'Sources: Reuters and Bloomberg both reported the cut.\n\nMore context here.'
+    expect(applyCaptionSources(out, body, 'linkedin').caption).toBe(`${body}\n\nSources: reuters.com | bloomberg.com`)
+  })
+
+  it('a source named "Sources" never matches the label itself: an empty list names nothing', () => {
+    const out: SourcedOutput = { content_class: 'factual', carousel_copy: { slides: [] }, sources: [{ url: 'https://example.com/a', source_name: 'Sources' }] }
+    expect(applyCaptionSources(out, 'Body.\n\nSources:', 'instagram').caption).toBe('Body.\n\nSources:\n\nSources: example.com')
+    expect(applyCaptionSources(out, 'Body.\n\n**Sources:**', 'instagram').caption).toBe('Body.\n\n**Sources:**\n\nSources: example.com')
+  })
+
+  it('a line listing stored sources past the cited cap still counts (staging 1ac86043), a name not stored does not', () => {
+    const stored = Array.from({ length: 30 }, (_, i) => ({ url: `https://outlet${i}.com/a`, source_name: `outlet${i}.com` }))
+    const out: SourcedOutput = { content_class: 'factual', carousel_copy: { slides: [] }, sources: stored }
+    const all = `Body.\n\nSources: ${stored.map((s) => s.source_name).join(', ')}.`
+    expect(applyCaptionSources(out, all, 'instagram').caption).toBe(all)
+    const padded = `${all.slice(0, -1)}, outlet99.com.`
+    expect(sourceLines(applyCaptionSources(out, padded, 'instagram').caption)).toHaveLength(2)
+  })
+
+  it('a name holding "&" or "and" counts whole; full-width commas split names', () => {
+    const out: SourcedOutput = {
+      content_class: 'factual',
+      carousel_copy: { slides: [] },
+      sources: [{ url: 'https://att.com/a', source_name: 'AT&T' }, { url: 'https://pg.com/b', source_name: 'Procter and Gamble' }],
+    }
+    for (const line of ['Sources: AT&T, Procter and Gamble.', 'Sources: AT&T，Procter and Gamble']) {
+      expect(applyCaptionSources(out, `Body.\n\n${line}`, 'instagram').caption).toBe(`Body.\n\n${line}`)
+    }
+  })
+
+  it('a link to any page on a verified host names that host (the verified line shows only the host)', () => {
+    const out: SourcedOutput = { content_class: 'factual', carousel_copy: { slides: [] }, sources: SOURCES }
+    const line = 'Sources: https://reuters.com/another-story, https://bloomberg.com'
+    expect(applyCaptionSources(out, `Body.\n\n${line}`, 'instagram').caption).toBe(`Body.\n\n${line}`)
+  })
+
+  it('a link to the source, the handle with "@" or "www.", and "and" between names all count', () => {
+    const out: SourcedOutput = { content_class: 'factual', carousel_copy: { slides: [] }, sources: SOURCES }
+    for (const line of ['Sources: https://www.reuters.com/x and Bloomberg', 'Source: www.reuters.com; @bloomberg', 'Sources: “Reuters” & (Bloomberg).']) {
+      expect(applyCaptionSources(out, `Body.\n\n${line}`, 'instagram').caption).toBe(`Body.\n\n${line}`)
+    }
   })
 })
