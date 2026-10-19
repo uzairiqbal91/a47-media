@@ -161,6 +161,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   ownSubtitles?: { rows: Array<{ top: number; bottom: number }> | null }
   /** ENG-1338 — the reel is one clip (not a montage): its keep-clear rows are that clip's own. */
   oneClip?: boolean
+  /** ENG-1442 — the drawn file shows its own subtitles at rows not known (a montage): kept whole in view. */
+  wordsUnplaced?: boolean
   /** ENG-1338 — that clip's own words showing in the window (`ownTextShowing`: fractions of the height, this file's seconds). */
   ownText?: TimedRows
 }) {
@@ -184,7 +186,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
       endSeconds: params.startSeconds + params.durationSeconds,
       hasAudio: true,
       ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
-      ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? []),
+      // ENG-1442 — its captions and own subtitles are never framed out of the box.
+      ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? [], params.wordsUnplaced ? null : params.ownSubtitles ? params.ownSubtitles.rows : undefined),
       // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
       // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
       ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
@@ -857,7 +860,17 @@ export async function prepareReel(
       ? montage.clutter
       : captionsLeft ?? (!edit || edit.kind === 'swap' ? analysis?.clutter ?? [] : readRenderClutter(analysis))
     // ENG-1442 — the clip's words burned in as they stand in the file drawn from (a crop's frame and clock).
-    const drawnWords = analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis
+    // (`renderClutter`: on a change to a kept cropped file, its saved bands are that file's, not the watch's.)
+    // A reel saved without them (made before ENG-1288, or first drawn without a style) reads the watch's.
+    const savedBands = (analysis as { render_clutter?: unknown } | null)?.render_clutter !== undefined
+    const drawnWords = analysis ? { ...analysis, clutter: captionsLeft ?? (!edit || edit.kind === 'swap' || savedBands ? renderClutter : analysis.clutter) } : analysis
+    // ENG-1442 — a montage clip showing its own subtitles: the joined file's rows for them are not
+    // known, so the whole canvas is what matters (never framed out of the box).
+    // Kept on the row (`words_unplaced`), so a later change of the joined file keeps them in view too.
+    const montageSubtitled = montage && prewatched
+      ? [prewatched, ...montage.members].some((clip, i) =>
+        hasOwnSubtitles(clip.analysis, { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds }))
+      : !montage && (reel.montage_clips ?? []).length > 1 && (analysis as { words_unplaced?: unknown } | null)?.words_unplaced === true
     if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
@@ -869,6 +882,7 @@ export async function prepareReel(
           ? await renderKitReel(context.kit, {
             ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter,
             oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
+            ...(montageSubtitled ? { wordsUnplaced: true } : {}),
             ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
             // ENG-1442 — its captions burned in too (no longer cropped off), in the drawn file's frame and time.
@@ -1156,7 +1170,7 @@ export async function prepareReel(
       window_reason: window.reason,
       trim_checked: window.trimChecked,
       trim_adjustments: window.adjustments,
-      analysis: (context.kit && analysis ? { ...analysis, render_clutter: renderClutter } : analysis) as unknown as Record<string, unknown> | null,
+      analysis: (context.kit && analysis ? { ...analysis, render_clutter: renderClutter, ...(montageSubtitled ? { words_unplaced: true } : {}) } : analysis) as unknown as Record<string, unknown> | null,
       headline,
       caption,
       headline_note: headline

@@ -287,6 +287,22 @@ describe('prepareReel', () => {
     expect(subtitleMock).not.toHaveBeenCalled()
   })
 
+  it('ENG-1442 — a tall clip showing captions keeps them in view in the style\'s box; ours stay off (staging, 19 Oct: reel 728152e7)', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const captions = { kind: 'captions', top: 0.66, bottom: 0.82, left: 0.14, right: 0.86, from_seconds: null, to_seconds: null }
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, analysis: { ...okWatch.analysis, clutter: [captions], keepClear: [{ top: 0.11, bottom: 0.33, kind: 'face' }] } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]
+      // What matters spans its faces and its captions, full width: a box that cannot hold it shows the whole clip.
+      expect(clip.content).toEqual({ x: 0, y: Math.round(0.11 * 1920), width: 1080, height: Math.round(0.82 * 1920) - Math.round(0.11 * 1920) })
+      expect(clip).toMatchObject({ ownSubtitles: true, ownSubtitleRows: [{ top: expect.closeTo(0.66 * 1920, 1), bottom: expect.closeTo(0.82 * 1920, 1) }] })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
   it('ENG-1288 — with the switch on, a morning reel is drawn in the brand\'s video style (the house reel when none is chosen) and stamped with it', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
