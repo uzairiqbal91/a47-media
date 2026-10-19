@@ -249,7 +249,10 @@ function card(item: ViewItem): HTMLButtonElement {
   title.textContent = item.title
   const meta = document.createElement('span')
   meta.className = 'muted'
-  meta.textContent = `${label(item.type)} · ${item.createdAt.slice(0, 10)}`
+  const state = statusLine(item)
+  meta.textContent = state
+    ? `${state.replace(/\.$/, '')} · ${item.createdAt.slice(0, 10)}`
+    : `${label(item.type)} · ${item.createdAt.slice(0, 10)}`
   button.append(title, meta)
   button.addEventListener('click', () => {
     selectedId = item.id
@@ -257,6 +260,35 @@ function card(item: ViewItem): HTMLButtonElement {
     void ensurePlayable(item)
   })
   return button
+}
+
+function statusLine(item: ViewItem): string | null {
+  if (item.status === 'failed') return 'Failed'
+  if (item.status !== 'completed') return 'Processing'
+  if (item.broken || !item.src) {
+    return item.type === 'video' ? 'File link expired' : 'Not ready.'
+  }
+  return null
+}
+
+function waveTile(): HTMLElement {
+  const frame = document.createElement('div')
+  frame.className = 'tile'
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 64 64')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const [index, height] of [16, 28, 40, 22, 34, 18].entries()) {
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+    rect.setAttribute('x', String(8 + index * 9))
+    rect.setAttribute('y', String((64 - height) / 2))
+    rect.setAttribute('width', '5')
+    rect.setAttribute('height', String(height))
+    rect.setAttribute('rx', '2')
+    rect.setAttribute('fill', 'currentColor')
+    svg.append(rect)
+  }
+  frame.append(svg)
+  return frame
 }
 
 function detail(item: ViewItem): HTMLElement {
@@ -285,52 +317,60 @@ function detail(item: ViewItem): HTMLElement {
     message.className = 'empty'
     message.textContent = 'This file could not be opened here.'
     wrap.append(message)
-  } else if (!item.src) {
-    const message = document.createElement('p')
-    message.className = 'empty'
-    message.textContent = 'Not ready.'
-    wrap.append(message)
   }
   if (item.openUrl) wrap.append(openButton(item.openUrl))
   return wrap
 }
 
 function player(item: ViewItem): HTMLElement {
-  if (item.broken || !item.src) return visual(item, false)
+  const src = item.src
+  if (statusLine(item) || !src) return visual(item, false)
   if (item.type === 'video') {
     const video = document.createElement('video')
     video.controls = true
     video.playsInline = true
     if (item.poster) video.poster = item.poster
-    video.src = item.src
+    video.src = src
     video.addEventListener('error', () => { void refreshItem(item) })
     return video
   }
   if (item.type === 'voice') {
     const audio = document.createElement('audio')
     audio.controls = true
-    audio.src = item.src
+    audio.src = src
     audio.addEventListener('error', () => { void refreshItem(item) })
     return audio
   }
   const image = document.createElement('img')
   image.alt = item.title
-  image.src = item.src
+  image.src = src
   image.addEventListener('error', () => { void refreshItem(item) })
   return image
 }
 
 function visual(item: ViewItem, compact: boolean): HTMLElement {
-  if (item.thumb && item.type !== 'voice') {
+  const frame = item.type === 'voice' && !item.thumb ? waveTile() : document.createElement('div')
+  if (!frame.classList.contains('tile')) frame.className = 'tile'
+  if (item.thumb) {
     const image = document.createElement('img')
     image.alt = item.title
     image.src = item.thumb
-    return image
+    frame.append(image)
+  } else if (item.type !== 'voice') {
+    const fallback = document.createElement('div')
+    fallback.className = 'thumb-fallback'
+    const state = statusLine(item)
+    fallback.textContent = state ?? (compact ? label(item.type) : item.title)
+    frame.append(fallback)
   }
-  const fallback = document.createElement('div')
-  fallback.className = 'thumb-fallback'
-  fallback.textContent = compact ? label(item.type) : item.title
-  return fallback
+  const state = statusLine(item)
+  if (state && item.thumb) {
+    const badge = document.createElement('span')
+    badge.className = 'badge'
+    badge.textContent = state
+    frame.append(badge)
+  }
+  return frame
 }
 
 function openButton(url: string): HTMLElement {

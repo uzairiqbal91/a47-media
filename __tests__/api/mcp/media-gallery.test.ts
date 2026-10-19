@@ -3,6 +3,7 @@
  */
 import { createServer } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import sharp from 'sharp'
 import { POST } from '@/app/api/mcp/route'
 import { __resetRateLimitForTests } from '@/lib/api/rate-limit'
 import { LINK_NONE, LINK_NOT_FOUND, formatReadyFilesText } from '@/lib/mcp/b2c-media-links'
@@ -254,6 +255,36 @@ describe('gallery page data', () => {
       null,
     )
     expect(second.kind).toBe('ok')
+  })
+
+  it('makes a square thumbnail for an image larger than the old 2 MB cap', async () => {
+    installClient(libraryTables())
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(PNG, {
+      status: 200,
+      headers: { 'content-type': 'image/png', 'content-length': '3000000' },
+    })))
+    const page = await loadGalleryPage(PUBLISHER_ID, { type: 'image', limit: 1 }, null)
+    expect(page.kind).toBe('ok')
+    if (page.kind !== 'ok') return
+    const data = page.media.items[0]?.thumbnail?.data
+    expect(data).toEqual(expect.any(String))
+    const meta = await sharp(Buffer.from(data ?? '', 'base64')).metadata()
+    expect(meta.width).toBe(384)
+    expect(meta.height).toBe(384)
+  })
+
+  it('shows processing and failed items without a player source', async () => {
+    const processing = { ...imageRow(IMAGE_ID, '2026-08-03T00:00:00Z'), status: 'processing' }
+    const failed = { ...imageRow(IMAGE_2, '2026-08-02T00:00:00Z'), status: 'failed', image_url: null }
+    installClient(libraryTables([processing, failed]))
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const page = await loadGalleryPage(PUBLISHER_ID, { type: 'image' }, null)
+    expect(page.kind).toBe('ok')
+    if (page.kind !== 'ok') return
+    expect(page.structuredContent.items.map((item) => item.status)).toEqual(['processing', 'failed'])
+    expect(page.media.items.every((item) => item.src === undefined && item.thumbnail === undefined)).toBe(true)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('drops an oversize thumbnail and still returns the file', async () => {
