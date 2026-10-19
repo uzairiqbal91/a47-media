@@ -58,13 +58,16 @@ export async function morningKitFor(
  * watermark in a band along the top or bottom is cropped off (burned-in captions stay, ENG-1442); a
  * face is kept in view. A band
  * across the middle cannot be cropped around (subtitles skip it as before). With too little left,
- * the whole frame is used. PURE.
+ * the whole frame is used.
+ * ENG-1442 — the clip's words burned in (its captions in `clutter`, and `ownWordRows`: its own
+ * subtitles' rows, null when not known) are what matters too: never framed out of the box. PURE.
  */
 export function cleanFromBands(
   width: number,
   height: number,
   clutter: readonly (Pick<ClutterItem, 'top' | 'bottom'> & { kind?: ClutterItem['kind'] })[],
   keepClear: readonly KeepClearBand[],
+  ownWordRows?: ReadonlyArray<{ top: number; bottom: number }> | null,
 ): Pick<KitVideoClip, 'clean' | 'focus' | 'content'> {
   let top = 0
   let bottom = 1
@@ -76,6 +79,14 @@ export function cleanFromBands(
     if (band.top <= 1 / 3 && band.bottom <= 0.5) top = Math.max(top, band.bottom)
     else if (band.bottom >= 2 / 3 && band.top >= 0.5) bottom = Math.min(bottom, band.top)
   }
+  // ENG-1442 — a crop never reaches into the clip's words: a logo or watermark band beside a caption
+  // is left partly in rather than cutting the caption.
+  const said = [...clutter.filter((band) => band.kind === 'captions'), ...(ownWordRows ?? [])].filter((band) => band.bottom > band.top)
+  // Its own subtitles at rows not known may be anywhere: nothing is cropped off.
+  if (ownWordRows === null) { top = 0; bottom = 1 } else if (said.length > 0) {
+    top = Math.min(top, ...said.map((band) => band.top))
+    bottom = Math.max(bottom, ...said.map((band) => band.bottom))
+  }
   if (bottom - top < MIN_CLEAN_SHARE) { top = 0; bottom = 1 }
   const y = Math.round(top * height)
   const clean = { x: 0, y, width, height: Math.round(bottom * height) - y }
@@ -85,7 +96,32 @@ export function cleanFromBands(
   // shows it on a blurred copy instead of cutting its sides. A tall clip fills its box as before
   // (review of #1727: marking it whole put blurred sides on every phone video).
   const focus = { x: Math.round(width / 2), y: Math.round(Math.min(clean.y + clean.height, Math.max(clean.y, fy))) }
-  return clean.width > clean.height ? { clean, focus, content: clean } : { clean, focus }
+  if (clean.width > clean.height) return { clean, focus, content: clean }
+  // ENG-1442 (staging, 19 Oct: a @lovindubai reel showed only a band around the faces, its captions
+  // above and below cut off) — a tall clip showing words burned in keeps them, and its faces, in view:
+  // a box that cannot hold them shows the whole clip on a blurred copy of itself.
+  const words = wordsContent(clean, clutter, keepClear, ownWordRows, height)
+  return words ? { clean, focus, content: words } : { clean, focus }
+}
+
+/**
+ * ENG-1442 — the part of the clean area holding the clip's burned-in words and its faces, full width;
+ * the whole clean area when its own subtitles' rows are not known; null when it shows no words. PURE.
+ */
+export function wordsContent(
+  clean: { x: number; y: number; width: number; height: number },
+  clutter: readonly (Pick<ClutterItem, 'top' | 'bottom'> & { kind?: ClutterItem['kind'] })[],
+  keepClear: readonly KeepClearBand[],
+  ownWordRows: ReadonlyArray<{ top: number; bottom: number }> | null | undefined,
+  height: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (ownWordRows === null) return clean
+  const words = [...clutter.filter((band) => band.kind === 'captions'), ...(ownWordRows ?? [])].filter((band) => band.bottom > band.top)
+  if (words.length === 0) return null
+  const rows = [...words, ...keepClear.filter((band) => band.kind === 'face' && band.bottom > band.top)]
+  const top = Math.max(clean.y, Math.round(Math.min(...rows.map((r) => r.top)) * height))
+  const bottom = Math.min(clean.y + clean.height, Math.round(Math.max(...rows.map((r) => r.bottom)) * height))
+  return bottom > top ? { x: clean.x, y: top, width: clean.width, height: bottom - top } : clean
 }
 
 /**

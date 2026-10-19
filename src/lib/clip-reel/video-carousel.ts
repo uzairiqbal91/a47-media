@@ -464,7 +464,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
             // ENG-1337 — its own subtitles are kept clear of the cover's dark fade.
             ...(ownSubtitles ? { ownSubtitles: true, ...(ownRows ? { ownSubtitleRows: ownRows.map((r) => ({ top: r.top * probed.height!, bottom: r.bottom * probed.height! })) } : {}) } : {}),
             // The watch's bands showing inside the window are cropped around.
-            ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear),
+            // ENG-1442 — its captions and own subtitles are never framed out of the box.
+            ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear, ownSubtitles ? ownRows : undefined),
             // ENG-1338 — its own words (a headline card, a name banner): our subtitles stay above them.
             ...ownTextRows(probed.height!, keepClear, ownText),
           }],

@@ -179,6 +179,8 @@ describe('ENG-1198 — from the morning\'s paired clip', () => {
       expect(await makeVideoCarouselFromCandidate(service(), params, { render: vi.fn(async () => ({})) as never, run: vi.fn(async () => undefined) })).toEqual({ ok: true, contentOutputId: 'vc-1' })
       const page = (kitPage.mock.calls[0] as unknown[])[0] as Record<string, any>
       expect(page.clips[0]).toMatchObject({ clean: { x: 0, y: 0, width: 1080, height: 1920 }, ownSubtitles: true, ownSubtitleRows: [{ top: expect.closeTo(1632, 3), bottom: expect.closeTo(1824, 3) }] })
+      // ...and never framed out of the page's box: they are what matters (staging, 19 Oct).
+      expect(page.clips[0].content).toEqual({ x: 0, y: 1632, width: 1080, height: 192 })
       // No words of ours are heard or drawn over them.
       expect(page.subtitles).toBeNull()
 
