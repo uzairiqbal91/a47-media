@@ -54,6 +54,16 @@ describe('staging, 15 Oct — clean edges never spill into the next slide', () =
     expect(pages[1].clip?.window).toEqual({ startSeconds: 11, endSeconds: 28 })
     expect(pages[0].clip?.window).toEqual({ startSeconds: 4, endSeconds: 28 })
   })
+  it('ENG-1440 — a slide inside another\'s seconds is dropped, never kept whole as a repeat', () => {
+    const at = (a: number, b: number) => ({ startSeconds: a, endSeconds: b })
+    const withWin = (t: number) => ({ ...clip(t), window: { startSeconds: 4, endSeconds: 28 } }) as StyledClip
+    const pages = talkPages(template, [
+      { moment: moment(259, 24), clip: withWin(259), at: at(259, 283) },
+      { moment: moment(400, 20), clip: withWin(400), at: at(400, 420) },
+      { moment: moment(262, 20), clip: withWin(262), at: at(262, 282) },
+    ])
+    expect(pages.map((p) => p.headline)).toEqual(['At 259', 'At 400'])
+  })
 })
 
 describe('spares and pages', () => {
@@ -154,6 +164,15 @@ describe('the hunt', () => {
     expect(h.fail).toHaveBeenCalledWith(expect.stringMatching(/did not finish its part of the video in time/), expect.anything())
     expect(stillPossible({ slides: [{ moment: moment(1) }, { moment: moment(2), failed: 'x' }], spares: [moment(3)] }, 2)).toBe(true)
     expect(stillPossible({ slides: [{ moment: moment(1) }, { moment: moment(2), failed: 'x' }], spares: [] }, 2)).toBe(false)
+  })
+
+  it('ENG-1440 — slides that landed on the same seconds as another are dropped; under 6 different moments, failed plainly (refunded by the caller)', async () => {
+    const h = hooks()
+    // The 500 s and 900 s moments were placed on the 100 s moment's seconds once cut.
+    const d = deps(async ({ moment: m }) => ({ clip: clip(m.startSeconds), at: m.startSeconds === 500 || m.startSeconds === 900 ? { startSeconds: 101, endSeconds: 119 } : { startSeconds: m.startSeconds, endSeconds: m.endSeconds } }))
+    await huntTalk({ service: {} as never, row, request: base(), ctx: ctx(), costRefs: [], fresh: [], timeLeft: () => 400_000, hooks: h, deps: d })
+    expect(h.finish).not.toHaveBeenCalled()
+    expect(h.fail).toHaveBeenCalledWith(expect.stringMatching(/^Only 4 different moments of the 6 could be cut/), expect.anything())
   })
 
   it('under 6 slides once the spares are used: failed plainly (refunded by the caller)', async () => {

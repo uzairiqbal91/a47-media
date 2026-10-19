@@ -158,7 +158,8 @@ export function cleanEnd(t: number, start: number, breaks: ClipBreaks, duration:
  * a moment that must stay inside (a reel's payoff).
  *
  * A clean window that would break what the window already held (its minimum length, its `keep`) is not
- * used: the window is returned as it was (review of #1704: an 11 s reel, a payoff cut off).
+ * used: the window is returned as it was, never before `floor` (review of #1704: an 11 s reel, a
+ * payoff cut off; ENG-1440).
  */
 export function cleanWindow(
   window: { startSeconds: number; endSeconds: number },
@@ -172,7 +173,12 @@ export function cleanWindow(
   const held = window.endSeconds - window.startSeconds >= limits.min - 0.01
   const keep = limits.keep
   if ((held && end - start < limits.min - 0.01) || (keep != null && keep >= window.startSeconds && keep <= window.endSeconds && (keep < start || keep > end - 1))) {
-    return { startSeconds: window.startSeconds, endSeconds: window.endSeconds, moved: false }
+    // ENG-1440 (prod, 19 Oct) — the window as asked still never starts before `floor` (the slide
+    // before's end): returned whole, a 27.2–34 s slide sat inside the 26.86–34.33 s one before it, and
+    // the carousel showed the same seconds twice. It may then end at or before its start: callers check
+    // the length and drop what is too short.
+    const from = Math.max(window.startSeconds, limits.floor ?? 0)
+    return { startSeconds: round(from), endSeconds: window.endSeconds, moved: from > window.startSeconds }
   }
   return {
     startSeconds: start,

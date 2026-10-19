@@ -117,8 +117,8 @@ export function talkPages(template: StyledPage, slides: readonly Slot[]): Styled
   // No two slides show the same seconds of the video (staging, 15 Oct: two slides shared 11 s): a later
   // slide starts where the one before it ended, an earlier slide ends where the cover starts.
   const shown: Array<{ startSeconds: number; endSeconds: number }> = []
-  const trimmed = [cover, ...rest].filter(Boolean).map(({ slot }) => {
-    if (!slot.at || !slot.clip) return slot
+  const trimmed = [cover, ...rest].filter(Boolean).flatMap(({ slot }) => {
+    if (!slot.at || !slot.clip) return [slot]
     let { startSeconds: from, endSeconds: to } = slot.at
     for (const other of shown) {
       if (from < other.endSeconds && to > other.startSeconds) {
@@ -126,10 +126,13 @@ export function talkPages(template: StyledPage, slides: readonly Slot[]): Styled
         else to = other.startSeconds
       }
     }
-    if (to - from < TALK_MOMENT_SECONDS.slide.min / 2) { shown.push(slot.at); return slot }
+    // ENG-1440 — too little of it is left once the seconds other slides show are taken out: it IS one
+    // of those moments again. Dropped (it used to be kept whole, the same seconds on two slides); the
+    // caller refuses a carousel left under its minimum, and the settle gives the page back.
+    if (to - from < TALK_MOMENT_SECONDS.slide.min / 2) return []
     shown.push({ startSeconds: from, endSeconds: to })
     const window = { startSeconds: slot.clip.window.startSeconds + (from - slot.at.startSeconds), endSeconds: slot.clip.window.endSeconds - (slot.at.endSeconds - to) }
-    return { ...slot, clip: { ...slot.clip, window } }
+    return [{ ...slot, clip: { ...slot.clip, window } }]
   })
   return trimmed.map((slot, k) => ({
     ...template,
@@ -261,6 +264,10 @@ export async function huntTalk(p: {
     return hooks.fail(`Only ${made.length} of the ${m.slides} moments could be cut from the YouTube video (at least ${needed} are needed). ${why}`.trim(), request)
   }
   const pages = talkPages(request.plan.pages[0], talk.slides)
+  // ENG-1440 — slides that repeated another's seconds are gone: never a carousel under its minimum.
+  if (pages.length < needed) {
+    return hooks.fail(`Only ${pages.length} different moments of the ${m.slides} could be cut from the YouTube video (at least ${needed} are needed): the others showed the same part of the video again.`, request)
+  }
   await hooks.finish({ ...request, plan: { ...request.plan, pages } })
 }
 
