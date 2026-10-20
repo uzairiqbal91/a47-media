@@ -107,6 +107,8 @@ export function isLongTalk(text: string): boolean {
   return /\b(full|whole|entire)\s+(talk|episode|interview|keynote|podcast|lecture|speech|video)\b/.test(t)
 }
 
+const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i
+
 /** Words that only say "make a video of this": with nothing else, the pasted link IS the subject. */
 const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news',
   // ENG-1317 — editing words name no topic either (staging, 15 Oct: "make a reel from this video, cut to the part that
@@ -121,7 +123,7 @@ const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce
 export function linkIsTheSubject(message: string, links: readonly string[]): boolean {
   // One X post only: several links are one story each (the model names them), and an Instagram or
   // TikTok post cannot be read for its words (it stays the clip of the story the model named).
-  if (links.length !== 1 || !/^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(links[0])) return false
+  if (links.length !== 1 || !X_POST.test(links[0])) return false
   // Only that link is set aside: any other link (an article) is a topic of its own. Any word in any
   // script that is not an ask or editing word ("make", "about this", "cut to the part") is a topic too.
   const rest = message.split(links[0]).join(' ').toLowerCase()
@@ -231,13 +233,24 @@ export async function executeMakeStyledVideo(
   const turnLinks = messageLinks.filter((l) => postKey(l) !== referenceKey)
   const offeredClip = text(args.post_url) && postKey(text(args.post_url)) !== referenceKey ? text(args.post_url) : null
   let pastedUrls: string[]
+  let fromEarlierMessage = false
   if (format === 'reel') {
     const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId })
     if ('refusal' in choice) return choice.refusal
     pastedUrls = choice.postUrl ? [choice.postUrl] : []
-  } else {
+  } else if (turnLinks.length || !offeredClip || askedSlides) {
     pastedUrls = turn && turnLinks.length ? await unusedTurnLinks(service, conversationId, turn.createdAt, turnLinks) : []
+  } else {
+    // ENG-1348 — "make a video carousel about that": no link in this message, the one the operator
+    // pasted EARLIER. The reel's rule (ENG-1236): used once they answered our question about that very
+    // link, nothing started or charged before; a link nobody pasted is ignored.
+    const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, made: 'video carousel' })
+    if ('refusal' in choice) return choice.refusal
+    pastedUrls = choice.postUrl ? [choice.postUrl] : []
+    fromEarlierMessage = pastedUrls.length > 0
   }
+  // The links the operator's words are read against: this message's, else the earlier one chosen above.
+  const subjectLinks = messageLinks.length || format === 'reel' ? messageLinks : pastedUrls
   // ENG-1297 — slides cut from ONE video: the link is this message's, or (a follow-up such as "make
   // it longer") the one an earlier video of this conversation was made from — never one nobody pasted.
   // A count of slides sent with a REEL is ignored, never refused (staging, 15 Oct: carried over from the
@@ -296,7 +309,11 @@ export async function executeMakeStyledVideo(
   }
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
-  const storyLink = slides === null && !pastedTalk && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  // ENG-1348 — answered in a NEW message ("yes, that one"), this turn's words are the answer, not the
+  // ask: a brief that only describes their post ("the operator's linked X post") says it is the story.
+  const asked = [...stories, brief].filter(Boolean)
+  const earlierPostIsTheStory = fromEarlierMessage && X_POST.test(pastedUrls[0]) && asked.length > 0 && asked.every(storyOnlyDescribesTheirVideo)
+  const storyLink = slides === null && !pastedTalk && pastedUrls.length && turn && (linkIsTheSubject(turn.message, subjectLinks) || earlierPostIsTheStory) ? pastedUrls[0] : null
   // ENG-1326 — what the operator wants the slides to be about ("his best advice for founders"): the
   // storyboard's focus, never a story to research.
   // A follow-up ("make it longer") is not what the slides are about (review of #1750).
