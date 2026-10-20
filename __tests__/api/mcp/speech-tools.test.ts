@@ -17,6 +17,7 @@ import { LINK_NOT_READY } from '@/lib/mcp/b2c-media-links'
 import {
   MCP_SPEECH_DEFER_AFTER_CHARS,
   listMcpVoices,
+  listVoices,
   listVoicesText,
   prepareMcpSpeechQuote,
   speechStartSchema,
@@ -55,7 +56,7 @@ beforeEach(() => {
 })
 
 describe('list_voices', () => {
-  it('lists only the registry voices for ilmu-tts-v2 and qwen3-tts-flash', () => {
+  it('lists only the registry voices for ilmu-tts-v2 and qwen3-tts-flash', async () => {
     const listed = listMcpVoices()
     const expected = [ILMU_TTS_MODEL, DASHSCOPE_FLASH_TTS_MODEL].flatMap((modelId) => {
       const model = getVoiceModel(modelId)
@@ -74,6 +75,7 @@ describe('list_voices', () => {
     ]))
     expect(listed.voices.every((voice) => Object.keys(voice).sort().join() === 'label,model,voiceId')).toBe(true)
     expect(listVoicesText()).toBe(JSON.stringify(listed))
+    await expect(listVoices()).resolves.toEqual({ text: listVoicesText() })
   })
 })
 

@@ -160,6 +160,10 @@ export function listVoicesText(): string {
   return JSON.stringify(listMcpVoices())
 }
 
+export async function listVoices(): Promise<MediaLinkResult> {
+  return { text: listVoicesText() }
+}
+
 export function prepareMcpSpeechQuote(input: SpeechStartInput): McpSpeechQuote {
   const text = input.text.trim()
   if (!text) return { ok: false, message: 'Text is required.' }

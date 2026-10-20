@@ -36,7 +36,7 @@ import {
   startVideo,
 } from '@/lib/mcp/start-media'
 import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
-import { listVoicesText, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
+import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
@@ -205,7 +205,7 @@ const handler = createMcpHandler(
       async (_args, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return serverError()
-        return readMedia({ text: listVoicesText() }, ctx)
+        return readMedia(listVoices(), ctx)
       },
     )
 
