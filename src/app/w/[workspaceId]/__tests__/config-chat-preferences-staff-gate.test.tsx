@@ -18,6 +18,12 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/components/workspace/ChatPreferencesPanel', () => ({
   ChatPreferencesPanel: () => <div data-testid="chat-prefs" />,
 }))
+vi.mock('@/components/workspace/AllowlistPanel', () => ({
+  AllowlistPanel: () => <div data-testid="client-allowlist-panel" />,
+}))
+vi.mock('@/components/workspace/BillingAccountPanel', () => ({
+  BillingAccountPanel: () => <div data-testid="billing-account-panel" />,
+}))
 vi.mock('@/components/ui/growing-textarea', () => ({
   GrowingTextarea: (props: React.ComponentProps<'textarea'>) => (
     <textarea data-testid="custom-instructions" {...props} />

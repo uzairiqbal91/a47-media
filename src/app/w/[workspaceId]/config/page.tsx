@@ -15,6 +15,7 @@ import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
 import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
 import { BillingAccountPanel } from '@/components/workspace/BillingAccountPanel'
+import { AllowlistPanel } from '@/components/workspace/AllowlistPanel'
 
 const FORMAT_OPTIONS = [
   { value: 'carousel', label: 'Carousel' },
@@ -112,6 +113,9 @@ export default function WorkspaceConfigPage() {
 
       {/* ENG-1144 — staff pick the client account that pays. Its route is staff-only. */}
       {isStaffViewer && <BillingAccountPanel workspaceId={workspace.id} />}
+
+      {/* ENG-1255 — staff pick who may log in to this client's Mission Control. Not Who pays. */}
+      {isStaffViewer && <AllowlistPanel workspaceId={workspace.id} />}
 
       <section className="bg-card border rounded-lg p-5 mb-6">
         <div className="mb-4">
