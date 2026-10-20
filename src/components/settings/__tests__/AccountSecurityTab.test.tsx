@@ -140,7 +140,7 @@ describe('AccountSecurityTab', () => {
   })
 
   it('does not change a password when the current password is rejected', async () => {
-    signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: new Error('Invalid login credentials') })
+    signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: { code: 'invalid_credentials', message: 'Invalid login credentials' } })
     const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }] } as unknown as User
     const user = userEvent.setup()
     render(<AccountSecurityTab user={emailUser} hasPassword />)

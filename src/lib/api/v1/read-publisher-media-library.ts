@@ -18,6 +18,7 @@ type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 type LibraryResult = { data: unknown[] | null; error: unknown }
 
 type LibraryQuery = {
+  neq: (column: string, value: string) => LibraryQuery
   or: (filter: string) => LibraryQuery
   order: (column: string, options: { ascending: boolean }) => LibraryQuery
   limit: (count: number) => PromiseLike<LibraryResult>
@@ -25,14 +26,24 @@ type LibraryQuery = {
 
 type Source = { type: MediaType; kind: 'image' | 'video' | 'voice'; query: PromiseLike<LibraryResult> }
 
+export function mediaLibraryFingerprint(type: MediaType | 'all', includeFailed = false): string {
+  return JSON.stringify({
+    type,
+    favorite: false,
+    query: '',
+    sort: 'newest',
+    ...(includeFailed ? { includeFailed: true } : {}),
+  })
+}
+
 function parseV1MediaLibraryFilters(params: URLSearchParams): MediaLibraryFilters {
   const rawType = params.get('type') ?? 'all'
   const type = mediaTypes.includes(rawType as MediaType) ? (rawType as MediaType) : 'all'
   const requested = Number(params.get('limit') ?? 30)
   const limit = Number.isFinite(requested) ? Math.min(60, Math.max(1, Math.floor(requested))) : 30
   const sort = 'newest' as const
-  const fingerprint = JSON.stringify({ type, favorite: false, query: '', sort })
-  return { type, favorite: false, query: '', sort, limit, fingerprint }
+  const includeFailed = params.get('includeFailed') === '1'
+  return { type, favorite: false, query: '', sort, limit, fingerprint: mediaLibraryFingerprint(type, includeFailed) }
 }
 
 function withCursor(
@@ -65,6 +76,7 @@ export async function readPublisherMediaLibrary(
   searchParams: URLSearchParams,
 ): Promise<DeskReadResult<MediaLibrary>> {
   const filters = parseV1MediaLibraryFilters(searchParams)
+  const includeFailed = searchParams.get('includeFailed') === '1'
   const cursor = decodeCursor(searchParams.get('cursor'), filters.fingerprint)
   if (!cursor) return { ok: false, reason: 'not_found' }
 
@@ -78,40 +90,41 @@ export async function readPublisherMediaLibrary(
     })
   }
 
+  const hideFailed = (query: LibraryQuery): LibraryQuery => (
+    includeFailed ? query : query.neq('status', 'failed')
+  )
+
   if (active.includes('image')) {
     add(
       'image',
       'image',
-      supabase
+      hideFailed((supabase
         .from('ai_image_generations')
         .select('id,publisher_id,prompt,created_at,status,image_url,storage_path,model,source,deleted_at')
         .eq('publisher_id', publisherId)
-        .neq('status', 'failed')
-        .is('deleted_at', null) as unknown as LibraryQuery,
+        .is('deleted_at', null) as unknown as LibraryQuery)),
     )
   }
   if (active.includes('video')) {
     add(
       'video',
       'video',
-      supabase
+      hideFailed((supabase
         .from('ai_video_generations')
         .select(
           'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source',
         )
-        .eq('publisher_id', publisherId)
-        .neq('status', 'failed') as unknown as LibraryQuery,
+        .eq('publisher_id', publisherId) as unknown as LibraryQuery)),
     )
   }
   if (active.includes('voice')) {
     add(
       'voice',
       'voice',
-      supabase
+      hideFailed((supabase
         .from('ai_voice_generations')
         .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,voice_id,voice_label')
-        .eq('publisher_id', publisherId)
-        .neq('status', 'failed') as unknown as LibraryQuery,
+        .eq('publisher_id', publisherId) as unknown as LibraryQuery)),
     )
   }
 

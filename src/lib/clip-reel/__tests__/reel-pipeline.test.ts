@@ -77,7 +77,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
-const kitRender = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ seconds: 24, warnings: [], drawn: {} })))
+const kitRender = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ seconds: 24, warnings: [] as string[], drawn: {} })))
 vi.mock('../kit-video-page', () => ({ renderKitVideoPage: kitRender }))
 const subtitleMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hello', start: 0.4, end: 0.8 }], costs: [{ provider: 'fal', externalId: 'sub-1', costUsd: 0.002, recorded: true }] })))
 vi.mock('../reel-subtitles', async (orig) => ({ ...(await orig<typeof import('../reel-subtitles')>()), transcribeReelWindow: subtitleMock }))
@@ -287,6 +287,22 @@ describe('prepareReel', () => {
     expect(subtitleMock).not.toHaveBeenCalled()
   })
 
+  it('ENG-1442 — a tall clip showing captions keeps them in view in the style\'s box; ours stay off (staging, 19 Oct: reel 728152e7)', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const captions = { kind: 'captions', top: 0.66, bottom: 0.82, left: 0.14, right: 0.86, from_seconds: null, to_seconds: null }
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, analysis: { ...okWatch.analysis, clutter: [captions], keepClear: [{ top: 0.11, bottom: 0.33, kind: 'face' }] } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]
+      // What matters spans its faces and its captions, full width: a box that cannot hold it shows the whole clip.
+      expect(clip.content).toEqual({ x: 0, y: Math.round(0.11 * 1920), width: 1080, height: Math.round(0.82 * 1920) - Math.round(0.11 * 1920) })
+      expect(clip).toMatchObject({ ownSubtitles: true, ownSubtitleRows: [{ top: expect.closeTo(0.66 * 1920, 1), bottom: expect.closeTo(0.82 * 1920, 1) }] })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
   it('ENG-1288 — with the switch on, a morning reel is drawn in the brand\'s video style (the house reel when none is chosen) and stamped with it', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
@@ -321,7 +337,7 @@ describe('prepareReel', () => {
       // headline too long for the style's space is refused.
       kitRender.mockClear()
       kitRender.mockResolvedValueOnce({ seconds: 24, warnings: ['The headline is longer than its space even at 40px; it is drawn whole.'], drawn: {} })
-      const bands = [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }, { kind: 'graphic', top: 0, bottom: 0.1, from_seconds: 50, to_seconds: 55 }]
+      const bands = [{ kind: 'outlet_logo', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }, { kind: 'graphic', top: 0, bottom: 0.1, from_seconds: 50, to_seconds: 55 }]
       mocks.claim.mockResolvedValueOnce({ ...made, kit_ref: 'preset:evolving_reel', template: null, analysis: { ...okWatch.analysis, clutter: [{ kind: 'captions', top: 0, bottom: 0.3, from_seconds: null, to_seconds: null }], render_clutter: bands } })
       expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/too long for this style/) })
       const clip = ((kitRender.mock.calls[0] as unknown[])[0] as Record<string, any>).clips[0]
@@ -587,6 +603,36 @@ describe('prepareReel', () => {
     expect(chatMocks.refund).not.toHaveBeenCalled()
     // Review: the piece exists → the charge is settled at once (no later failure can refund it).
     expect(chatMocks.settle).toHaveBeenCalledWith(expect.anything(), 'reel-1', 'out-9')
+  })
+
+  it('ENG-1442 — a clip pasted into chat keeps its own captions on the cover; a searched one has them cleaned off (Andre, 19 Oct)', async () => {
+    const chatReel = (analysis: Record<string, unknown>) => ({
+      ...REEL, plan_item_id: null, plan_id: null, plan_date: null, origin: 'chat', requested_by: 'user-9', conversation_id: 'conv-1',
+      chat_request: { story: null, postUrl: 'https://x.com/creator/status/1111111111111111112' }, chat_charge: { status: 'ok' }, chat_stage: 'making',
+      source_post_url: 'https://x.com/creator/status/1111111111111111112', platform: 'x', account: '@creator',
+      source_storage_path: 'user-9/chat-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/chat-src.mp4',
+      window_start: 3, window_end: 27, window_reason: 'w', trim_checked: true, trim_adjustments: [], analysis,
+    })
+    const captions = { kind: 'captions', top: 0.7, bottom: 0.8, left: 0, right: 1, from_seconds: null, to_seconds: null }
+    chatMocks.claim.mockResolvedValueOnce(chatReel({ ...okWatch.analysis, clutter: [captions], pasted: true }))
+    mocks.clean.mockResolvedValueOnce({ png: Buffer.from('cleaned'), note: 'Cover cleaned of text and logos.', attemptCosts: [0.016], attempts: 1, cleared: { bands: [], corners: [] } })
+    expect((await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })).status).toBe('ready')
+    // Its captions are not in what may change, and the look keeps its added words.
+    const pastedCall = (mocks.clean.mock.calls[0] as unknown[])[0] as { keepOwnWords?: boolean; watchMask: { bands: Array<{ top: number }> } | null }
+    expect(pastedCall.keepOwnWords).toBe(true)
+    expect((pastedCall.watchMask?.bands ?? []).some((band) => band.top === 0.7)).toBe(false)
+    const pastedReady = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(pastedReady).toMatchObject({ status: 'ready', cover_note: "Cover cleaned of logos and advertising; the clip's own captions are kept." })
+    // The flag stays on the saved row, so a retry keeps the rule.
+    expect(pastedReady.analysis).toMatchObject({ pasted: true })
+
+    // The same clip found by a search: its captions are cleaned off the cover as before (the 15 Oct cover rule).
+    mocks.clean.mockClear()
+    chatMocks.claim.mockResolvedValueOnce(chatReel({ ...okWatch.analysis, clutter: [captions] }))
+    expect((await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })).status).toBe('ready')
+    const searchedCall = (mocks.clean.mock.calls[0] as unknown[])[0] as { keepOwnWords?: boolean; watchMask: { bands: Array<{ top: number }> } | null }
+    expect(searchedCall.keepOwnWords).toBe(false)
+    expect((searchedCall.watchMask?.bands ?? []).some((band) => band.top === 0.7)).toBe(true)
   })
 
   it('ENG-1182 — a chat reel that cannot be made is refunded', async () => {

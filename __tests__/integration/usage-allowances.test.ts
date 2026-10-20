@@ -50,6 +50,47 @@ async function call<T = number>(sql: string, params: unknown[]): Promise<T> {
 }
 
 describe('usage allowance rows', () => {
+  it('refuses a positive free-usage charge before verification', async () => {
+    const id = await seedPublisher()
+    expect(await call('SELECT usage_take($1, 1)', [id])).toBe(-2)
+    expect(await state(id)).toMatchObject({ extra: 0, plan: 'none', used_cents: 0 })
+  })
+
+  it('does not spend a stale free allowance when verification is absent', async () => {
+    const id = await seedPublisher({ plan: 'free' })
+    expect(await call('SELECT usage_take($1, 1)', [id])).toBe(-2)
+    expect(await state(id)).toMatchObject({ extra: 0, used_cents: 0 })
+  })
+
+  it('preserves purchased usage while withholding an unverified free allowance', async () => {
+    const id = await seedPublisher({ plan: 'free', extra: 10 })
+    expect(await call('SELECT usage_take($1, 5)', [id])).toBe(5)
+    expect(await state(id)).toMatchObject({ extra: 5, used_cents: 0 })
+  })
+
+  it('verification unlocks a free allowance once without resetting spent usage', async () => {
+    const id = await seedPublisher()
+    expect(await call('SELECT usage_take($1, 1)', [id])).toBe(-2)
+    await asAdmin((db) => db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [id]))
+    expect(await call('SELECT usage_take($1, 25)', [id])).toBe(75)
+    await call('SELECT (ensure_usage_allowance($1)).plan', [id])
+    expect(await state(id)).toMatchObject({ plan: 'free', weekly_limit_cents: 100, used_cents: 25 })
+  })
+
+  it('keeps paid-plan eligibility unchanged for an unverified subscriber', async () => {
+    const id = await seedPublisher({ plan: 'editor' })
+    expect(await call('SELECT usage_take($1, 1)', [id])).toBe(1024)
+    expect(await state(id)).toMatchObject({ plan: 'editor', used_cents: 1 })
+  })
+
+  it('does not overspend the free allowance under simultaneous charges', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    await call('SELECT (ensure_usage_allowance($1)).plan', [id])
+    const results = await Promise.all([call('SELECT usage_take($1, 60)', [id]), call('SELECT usage_take($1, 60)', [id])])
+    expect(results.sort((a, b) => a - b)).toEqual([-2, 40])
+    expect(await state(id)).toMatchObject({ used_cents: 60, extra: 0 })
+  })
+
   it('gives a confirmed email the free 100 cents a week and an unconfirmed one nothing', async () => {
     const confirmed = await seedPublisher({ confirmed: true })
     const unconfirmed = await seedPublisher()

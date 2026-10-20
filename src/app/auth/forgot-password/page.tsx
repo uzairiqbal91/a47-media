@@ -6,11 +6,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
+import { TurnstileChallenge, useAuthChallenge } from '@/components/auth/TurnstileChallenge'
 import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Mail, ArrowLeft } from 'lucide-react'
 
 export default function ForgotPasswordPage() {
+  const challenge = useAuthChallenge()
   const ui = useAuthLook()
   const [email, setEmail] = useState('')
   const [error, setError] = useState('')
@@ -22,6 +24,12 @@ export default function ForgotPasswordPage() {
     setError('')
     setLoading(true)
 
+    if (!challenge.ready) {
+      setError('Please wait for verification, or retry it below.')
+      setLoading(false)
+      return
+    }
+
     try {
       const supabase = createClient()
 
@@ -30,6 +38,7 @@ export default function ForgotPasswordPage() {
 
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
         redirectTo: redirectUrl,
+        ...challenge.options,
       })
 
       if (resetError) {
@@ -43,6 +52,8 @@ export default function ForgotPasswordPage() {
     } catch {
       setError('An unexpected error occurred. Please try again.')
       setLoading(false)
+    } finally {
+      challenge.reset()
     }
   }
 
@@ -57,7 +68,7 @@ export default function ForgotPasswordPage() {
             Check your email
           </h1>
           <p className={ui.body}>
-            We&apos;ve sent a password reset link to{' '}
+            If an account exists, we&apos;ve sent a password reset link to{' '}
             <strong className="font-semibold text-foreground">{email}</strong>.
             Click the link in the email to reset your password.
           </p>
@@ -124,9 +135,10 @@ export default function ForgotPasswordPage() {
           />
         </div>
 
+        <TurnstileChallenge action="recovery" onToken={challenge.setToken} resetKey={challenge.resetKey} />
         <Button
           type="submit"
-          disabled={loading}
+          disabled={loading || !challenge.ready}
           className={ui.submit}
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

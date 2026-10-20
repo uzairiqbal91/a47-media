@@ -8,6 +8,9 @@
  * this check looks at three still frames inside the chosen window and asks only this question. What
  * it finds joins the watch's clutter list, so the existing crop-or-drop rule decides (ENG-1173).
  * It only ever ADDS clutter: a failed or unreadable check changes nothing.
+ *
+ * ENG-1442 (Andre, 19 Oct) — "captions" it finds no longer crop or drop a clip (`COUNTED_CLUTTER`):
+ * they only switch our subtitles off for it. Another outlet's logo and a watermark still count.
  */
 import { join } from 'node:path'
 import type { SupabaseClient } from '@supabase/supabase-js'

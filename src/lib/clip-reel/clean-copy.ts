@@ -3,7 +3,8 @@
  * should endeavor to find the cleanest copy of it… a clean copy should not have any clutter").
  *
  * Runs while a contender is watched (`vetCandidate`), only for one that FITS the brand and carries
- * clutter — burned-in captions, another outlet's logo, score graphics, a watermark (`reel-watch.ts`):
+ * clutter — another outlet's logo or a platform watermark (`COUNTED_CLUTTER`, `reel-watch.ts`; burned-in
+ * captions and subtitles are used as they are, ENG-1294/ENG-1442):
  *
  *   1. search X and TikTok for the same clip (the caption's and the story's key words, last 3 days);
  *      Instagram cannot be searched by topic (ENG-1170) — its copies come only from the watch list;
@@ -89,7 +90,8 @@ const KIND_WORDS: Record<ClutterItem['kind'], string> = {
 /**
  * What to do with a clip whose clutter could not be avoided by a clean copy. PURE.
  * Only clutter that shows inside the chosen window counts, and only what someone other than the
- * creator put on top (ENG-1322: a reposter's captions, another outlet's logo, a platform watermark).
+ * creator put on top (ENG-1322: another outlet's logo, a platform watermark). Captions burned in are
+ * never a reason to crop, trim or drop a clip (ENG-1442): it is used as it is, with ours off.
  * A bar across the picture is cropped off at the top or bottom edge (anywhere else, the clip is not
  * used); a mark (a logo, a watermark) is blurred where it sits, the frame kept whole.
  */

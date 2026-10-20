@@ -129,6 +129,12 @@ describe('review of #1704', () => {
     const breaks = clipBreaks([...said(25, 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six end.'), ...said(37, 'a b c d e f g h i j k l.')], [])
     expect(cleanWindow({ startSeconds: 25, endSeconds: 40 }, breaks, { duration: 40, min: 15, max: 60 })).toMatchObject({ startSeconds: 25, endSeconds: 40, moved: false })
   })
+  it('ENG-1440 — the window it was given still never starts before the slide before ended', () => {
+    // Speech to ~34 s, then two shot changes leave no clean 3 s after 34.33: the window as asked, from the floor on.
+    const breaks = clipBreaks(said(27, 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen end.'), [35.5, 37.5])
+    expect(cleanWindow({ startSeconds: 27.2, endSeconds: 34 }, breaks, { duration: 42.43, min: 3, max: 60, floor: 34.33 })).toMatchObject({ startSeconds: 34.33, endSeconds: 34, moved: true })
+    expect(cleanWindow({ startSeconds: 27.2, endSeconds: 40 }, breaks, { duration: 42.43, min: 3, max: 60, floor: 34.33 }).startSeconds).toBeGreaterThanOrEqual(34.33)
+  })
   it('a payoff the clean window would lose keeps the window it was given', () => {
     const breaks = clipBreaks([...said(22, 'a b c d e f g h i j k l m n o p q r s t u v w x y z.'), ...said(79, 'and that is it.')], [])
     expect(cleanWindow({ startSeconds: 30, endSeconds: 88 }, breaks, { duration: 120, min: 15, max: 60, keep: 85 })).toMatchObject({ startSeconds: 30, endSeconds: 88 })

@@ -36,6 +36,19 @@ const STORYBOARD_LEDGER_OPERATION = 'styled_storyboard'
  */
 export const MOMENT_COVER_SECONDS = { min: 2, max: 60 } as const
 export const MOMENT_SLIDE_SECONDS = { min: 3, max: 60 } as const
+/**
+ * ENG-1440 (prod, 19 Oct) — the most seconds two slides of one carousel may share: the last check
+ * before a slide is kept, whatever placed its edges. Slides after the cover already start at or after
+ * the slide before ends (the floor), so this only catches a placement that slipped past it, as the
+ * as-asked fallback did in prod. 0.5 s is a breath at a sentence edge (the clean edges keep 0.35 s
+ * after a last word and 0.12 s before a first), far below the shortest slide (2 s cover, 3 s slide):
+ * a slide sharing more is showing the same moment again.
+ */
+export const MOMENT_OVERLAP_MAX_SECONDS = 0.5
+/** The seconds two moments share. PURE. */
+export function sharedSeconds(a: Pick<StoryMoment, 'startSeconds' | 'endSeconds'>, b: Pick<StoryMoment, 'startSeconds' | 'endSeconds'>): number {
+  return Math.max(0, Math.min(a.endSeconds, b.endSeconds) - Math.max(a.startSeconds, b.startSeconds))
+}
 /** A slide's words, as the style's text boxes take them. */
 const HEADLINE_MAX = 60
 const BODY_MAX = 200
@@ -162,10 +175,28 @@ export function readMoments(raw: unknown, slides: number, seconds: number, break
     // the slide) starts after it, rather than being lost (review of #1704). The cover's own moment
     // asked again is still dropped.
     if (slide && overlapsCover(slide) && item.start_seconds >= coverAsked.end_seconds) slide = fit(item, MOMENT_SLIDE_SECONDS, Math.max(floor, coverMoment.endSeconds))
-    if (!slide || overlapsCover(slide)) continue
+    // ENG-1440 — never the same seconds twice: a slide sharing more than a breath with any slide
+    // already kept is that moment again, whatever the model says it shows. It is dropped; the re-ask
+    // names the stretches no slide uses, and one short is still a carousel (`enoughMoments`).
+    if (!slide || overlapsCover(slide) || kept.some((k) => sharedSeconds(k, slide) > MOMENT_OVERLAP_MAX_SECONDS)) continue
     kept.push(slide)
   }
   return [coverMoment, ...kept].slice(0, slides)
+}
+
+/**
+ * ENG-1440 — the stretches of the video no moment uses, each long enough for a slide (prod, 19 Oct: a
+ * 42 s video, no slide past 34.3 s), for the re-ask to take the missing slides from. PURE.
+ */
+export function unusedStretches(moments: ReadonlyArray<Pick<StoryMoment, 'startSeconds' | 'endSeconds'>>, seconds: number, min: number = MOMENT_SLIDE_SECONDS.min): Array<{ startSeconds: number; endSeconds: number }> {
+  const stretches: Array<{ startSeconds: number; endSeconds: number }> = []
+  let at = 0
+  for (const m of [...moments].sort((a, b) => a.startSeconds - b.startSeconds)) {
+    if (m.startSeconds - at >= min) stretches.push({ startSeconds: at, endSeconds: m.startSeconds })
+    at = Math.max(at, m.endSeconds)
+  }
+  if (seconds - at >= min) stretches.push({ startSeconds: at, endSeconds: seconds })
+  return stretches
 }
 
 /** The model's moments placed past the video's end, named for the re-ask ("moment 1 (the cover) at 106.5–112 s"). PURE. */
@@ -277,7 +308,11 @@ export async function pickStoryMoments(params: {
       if (best.length >= params.slides || (attempt > 0 && best.length >= enoughMoments(params.slides))) return { moments: best }
       lastError = `only ${best.length} of the ${params.slides} moments were inside the video, in order and without overlap`
       const pastEnd = pastTheEnd(reply, params.seconds)
+      // ENG-1440 — the unused part of the video is where the missing slides can come from.
+      const unused = unusedStretches(moments, params.seconds).map((u) => `${u.startSeconds.toFixed(1)}–${u.endSeconds.toFixed(1)} s`)
       correction = `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover at least ${MOMENT_COVER_SECONDS.min} s and not a moment another slide uses.`
+        + ' Never the same seconds of the video on two slides, even if you describe them differently.'
+        + (unused.length ? ` No usable slide covers ${unused.join(', ')} yet: take the missing slides from there when it holds a moment of the story (never the end card).` : '')
         + (pastEnd.length ? ` ${pastEnd.join('; ')} ${pastEnd.length === 1 ? 'is' : 'are'} past the video's end at ${length} s: take each moment's time from the transcript lines above, where its words are said.` : '')
       if (pastEnd.length) console.warn('[styled-moments] moments past the video\'s end', { seconds: params.seconds, pastEnd, firstLine: params.spoken?.[0]?.start ?? null, lastWord: params.spoken?.at(-1)?.end ?? null, words: params.spoken?.length ?? 0 })
     } catch (error) {

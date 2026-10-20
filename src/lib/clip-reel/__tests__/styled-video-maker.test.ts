@@ -240,6 +240,17 @@ describe('make', () => {
     expect(m.refund).not.toHaveBeenCalled()
   })
 
+  it('ENG-1440 — a one-video carousel planned one slide short of its hold (a repeat dropped) gives that slide\'s 55¢ back through the same settle', async () => {
+    const slides = Array.from({ length: 5 }, (_, i) => page({ role: i === 0 ? 'cover' : 'inside', headline: `S${i}`, clip: clip(1, { window: { startSeconds: i * 7, endSeconds: i * 7 + 6 } }) }))
+    const t = tables(request({ stories: [], hold: { videoPages: 6, cents: 330 }, plan: { status: 'approved', pages: slides, dropped: [] } }))
+    t.editorial_reels[0].chat_charge = { status: 'ok', chargedTo: 'pub-1', usageRef: 'dd:1', cents: 330 }
+    const makePage = vi.fn(async (_ctx: unknown, index: number) => made(index, 'video'))
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: makePage as never })
+    expect(makePage).toHaveBeenCalledTimes(5)
+    expect(m.rpc).toHaveBeenCalledWith('refund_usage_difference', expect.objectContaining({ p_amount: 55, p_dedupe_id: 'styled-video-settle:reel-1' }))
+    expect(m.refund).not.toHaveBeenCalled()
+  })
+
   it('carries on where an earlier slot stopped', async () => {
     const t = tables(request({ made: [made(0, 'video'), made(1, 'video')] }))
     const makePage = vi.fn(async (_ctx: unknown, index: number) => made(index, index === 2 ? 'photo' : 'text'))

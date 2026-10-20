@@ -163,7 +163,8 @@ export async function POST(request: NextRequest) {
     // ENG-1194 — kept so the product photo reuses this paid read instead of paying for another.
     let paidRead: ProxiedPageRead | null = null
     const blockedPageReader = { ...pageReader, read: async (pageUrl: string) => (paidRead = await pageReader.read(pageUrl)) }
-    const read = await readOperatorUrl(url, { trust: 'search', blockedPageReader })
+    // ENG-1261 — also when the shop answers with an empty JavaScript page (Shopee).
+    const read = await readOperatorUrl(url, { trust: 'search', productPage: true, blockedPageReader })
     if (!read.ok) {
       return NextResponse.json({ error: ugcReadFailureMessage(read.reason) }, { status: 422 })
     }

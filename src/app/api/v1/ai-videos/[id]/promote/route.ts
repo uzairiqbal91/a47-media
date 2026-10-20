@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
@@ -174,8 +174,12 @@ export async function POST(
     return NextResponse.json({ error: 'Could not start the 1080p video' }, { status: 500 })
   }
 
-  drainPendingJobs(serviceClient).catch(err =>
-    console.error('[ai-videos] promote drain failed:', err)
+  // ENG-1351: the send runs after the response. A fire-and-forget promise was cut off once the
+  // response went out, and only the production cron or a page watching the row would retry it.
+  after(() =>
+    drainPendingJobs(serviceClient).catch(err =>
+      console.error('[ai-videos] promote drain failed:', err)
+    ),
   )
   return NextResponse.json({ id: inserted.id, status: inserted.status, credits: creditCost }, { status: 202 })
 }

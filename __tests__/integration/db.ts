@@ -12,7 +12,7 @@
  */
 import { Pool, type PoolClient } from 'pg'
 
-export type DbRole = 'anon' | 'authenticated' | 'service_role'
+export type DbRole = 'anon' | 'authenticated' | 'service_role' | 'supabase_auth_admin'
 
 let pool: Pool | undefined
 

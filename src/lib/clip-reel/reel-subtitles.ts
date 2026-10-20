@@ -29,7 +29,7 @@ import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { recipeColour, type ReelBrandColors } from './render-brand-reel-overlay'
 import type { ReelStyleRecipe } from './reel-style-recipe'
 import { REEL_FRAME, REEL_SAFE_RECT, boxBottom, boxesOverlap, verticalOverlap, type ReelBox } from './reel-safe-zone'
-import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
+import { hasOwnSubtitles, showsBurnedInWords, type ReelCostRef, type TimedBand } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -109,9 +109,7 @@ export function subtitleSkipReason(analysis: {
   subtitles?: TimedBand[] | null
 } | null | undefined, window: { startSeconds: number; endSeconds: number }): 'no_speech' | 'already_captioned' | null {
   if (!analysis || !analysis.language || analysis.language.trim().toLowerCase() === 'none' || !(analysis.spoken_words ?? '').trim()) return 'no_speech'
-  const captioned = hasOwnSubtitles(analysis, window) || (analysis.clutter ?? []).some((item) => item.kind === 'captions'
-    && (item.from_seconds ?? 0) < window.endSeconds && (item.to_seconds ?? Number.POSITIVE_INFINITY) > window.startSeconds)
-  return captioned ? 'already_captioned' : null
+  return showsBurnedInWords(analysis, window) ? 'already_captioned' : null
 }
 
 /**
