@@ -129,7 +129,7 @@ export interface CarouselSlideChangeTarget {
     lessonCheck: LessonCheckRecord | null
   }
   /** ENG-1500 — redo with new words: the copy with the slide's words replaced, saved once the render is applied. */
-  rewritten?: { carouselCopy: Copy; photoSetAside?: boolean }
+  rewritten?: { carouselCopy: Copy; renderCopy?: Copy; photoSetAside?: boolean }
 }
 
 export type CarouselSlideChangeOutcome =
@@ -354,6 +354,20 @@ async function preparePhotoRequests(
   return { kind: operatorPhoto ? 'operator_photo' : 'search_again', requests, renderCopy: copyWithSlidePhotoRequests(context.copy, byPosition) }
 }
 
+/** ENG-1500 — the real photo slide `position` of a render shows (its photo desk's, or a kept one), if any. */
+function slideRealPhoto(renderMetadata: unknown, position: number): Extract<SlidePhotoRequest, { kind: 'keep_photo' }> | undefined {
+  const slides = (renderMetadata as { slides?: unknown } | null)?.slides
+  const slide = (Array.isArray(slides) ? slides : []).find((entry) => (entry as { position?: unknown })?.position === position) as Record<string, unknown> | undefined
+  if (!slide) return undefined
+  const desk = (slide.photo_desk ?? {}) as { outcome?: unknown; image_url?: unknown; source_url?: unknown }
+  const asset = (slide.content_asset ?? {}) as { asset_type?: unknown; source_url?: unknown; credit?: unknown }
+  const imageUrl = typeof slide.kept_photo_url === 'string' ? slide.kept_photo_url
+    : desk.outcome === 'placed' && typeof desk.image_url === 'string' ? desk.image_url : undefined
+  if (!imageUrl || !/^https:\/\//.test(imageUrl) || asset.asset_type !== 'real_photo') return undefined
+  const sourceUrl = typeof asset.source_url === 'string' ? asset.source_url : typeof desk.source_url === 'string' ? desk.source_url : imageUrl
+  return { kind: 'keep_photo', imageUrl, sourceUrl, ...(typeof asset.credit === 'string' && asset.credit ? { credit: asset.credit } : {}) }
+}
+
 /**
  * ENG-1500 — redo ONE slide with new words ("change slide 3's headline to …"). Before this, a redo could
  * only paint the slide again with the SAME words, so a one-line change came back unchanged (Amna, 20
@@ -409,13 +423,18 @@ async function prepareRewrite(
     }
     const saved = numbers ? numberCheckWithOperatorWords(next, [request.operatorWords]) : null
     if (saved) next = { ...next, number_check: saved.record }
+    // Staging, 21 Oct — a repaint searches the slide's photo again, so "keep everything else" swapped
+    // Maddison's photo for an AI picture. Unless a different picture was asked for, the slide's own
+    // real photo is placed again (on the copy the render paints with; never saved with the words).
+    const keptPhoto = request.differentPicture === true ? undefined : slideRealPhoto(variant.render_metadata, position)
+    const renderCopy = keptPhoto ? copyWithSlidePhotoRequests(next, new Map([[position, keptPhoto]])) : undefined
     return {
       ...base,
       action: 'redo',
       positions: [position],
       // "Change only the headline": the slide keeps its picture unless they asked for a different one.
       differentPicture: request.differentPicture === true,
-      rewritten: { carouselCopy: next, ...(photoSetAside ? { photoSetAside: true } : {}) },
+      rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}), ...(photoSetAside ? { photoSetAside: true } : {}) },
     }
   } catch (error) {
     await releaseRender(client, variant.id, request.owner)
@@ -653,7 +672,7 @@ async function paintAndApply(
       ...(target.added
         ? { added: { carouselCopy: target.added.carouselCopy, keptFrom: target.added.keptFrom } }
         : target.rewritten
-          ? { added: { carouselCopy: target.rewritten.carouselCopy, keptFrom: slidesOf(target.rewritten.carouselCopy).map((_, index) => (target.positions.includes(index + 1) ? null : index + 1)) } }
+          ? { added: { carouselCopy: target.rewritten.renderCopy ?? target.rewritten.carouselCopy, keptFrom: slidesOf(target.rewritten.carouselCopy).map((_, index) => (target.positions.includes(index + 1) ? null : index + 1)) } }
           : photoRender ? { added: photoRender } : {}),
       ...(target.action === 'redo' && target.differentPicture ? { avoidRedonePhotos: true } : {}),
       ...(target.artworkPositions?.length ? { artworkPositions: target.artworkPositions } : {}),
@@ -805,7 +824,7 @@ async function paintAndApply(
         ? ` ${named[0].toUpperCase()}${named.slice(1)} ${one ? 'is' : 'are'} now artwork in the deck's own style.`
         : ''
   const note = target.rewritten
-    ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : ', keeping its picture where it had a real photo'}; every other slide is exactly as it was.${target.rewritten.photoSetAside ? ' The photo arguments sent with the new words were not used: a different photo for the slide is its own change (redo with own_photo_path or search_again) if the operator wants one.' : ''} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
+    ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : target.rewritten.renderCopy ? (slidePhotoResults(variant.renderMetadata, target.positions).some((result) => result.placed) ? ', with the same real photo placed again' : '; its earlier photo could not be placed again, so its picture is new') : ''}; every other slide is exactly as it was.${target.rewritten.photoSetAside ? ' The photo arguments sent with the new words were not used: a different photo for the slide is its own change (redo with own_photo_path or search_again) if the operator wants one.' : ''} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : target.action === 'add'
     ? `Added ${named} to the carousel, which now has ${total} slides. Only the new ${one ? 'slide was' : 'slides were'} painted, in the deck's own style; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : `Redid ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted${target.differentPicture ? ' (the photo it showed is not reused)' : ''}; every other slide is exactly as it was.${photoNote} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`

@@ -63,3 +63,13 @@ describe('ENG-921 — a slide\'s photo request on a repaint\'s copy', () => {
       + 'Slide 4: still no real photo passed the checks (the search found no new photo to check).')
   })
 })
+
+describe('ENG-1500 — a kept photo request', () => {
+  it('reads an https photo with its page and credit', () => {
+    expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', credit: 'Photo: Example' } }))
+      .toEqual({ kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', credit: 'Photo: Example' })
+  })
+  it('refuses a photo that is not an https address', () => {
+    expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'data:image/png;base64,AAAA', sourceUrl: 'x' } })).toBeUndefined()
+  })
+})

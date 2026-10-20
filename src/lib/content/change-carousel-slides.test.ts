@@ -632,6 +632,39 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect(slide.content).toMatchObject({ headline: 'Spurs took control', highlight_phrase: 'took control' })
   })
 
+  it('staging 21 Oct — the slide\'s own real photo is placed again for its new words, and never saved with them', async () => {
+    const { client, tables } = world({
+      copy: storedCopy({ number_check: undefined }),
+      variant: {
+        render_metadata: {
+          copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })),
+          slides: [{
+            position: 3,
+            photo_desk: { outcome: 'placed', image_url: 'https://upload.example/maddison.jpg', source_url: 'https://commons.example/File:Maddison.jpg' },
+            content_asset: { asset_type: 'real_photo', source_url: 'https://commons.example/File:Maddison.jpg', credit: 'Photo: Wikimedia Commons' },
+          }],
+        },
+      },
+    })
+    const target = await prepareCarouselSlideChange(client, rewrite())
+    expect(target.rewritten?.renderCopy).toBeDefined()
+    await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    const painted = (mocks.render.mock.calls[0][0] as { repaint: { added: { carouselCopy: { slides: Array<Row> } } } }).repaint.added.carouselCopy.slides[2]
+    expect(painted.photo_request).toEqual({ kind: 'keep_photo', imageUrl: 'https://upload.example/maddison.jpg', sourceUrl: 'https://commons.example/File:Maddison.jpg', credit: 'Photo: Wikimedia Commons' })
+    const saved = (tables.content_outputs[0].carousel_copy as { slides: Array<Row> }).slides[2]
+    expect(saved.photo_request).toBeUndefined()
+    expect((saved.content as Row).headline).toBe('Costs jumped 6%')
+  })
+
+  it('no photo is pinned when they asked for a different picture', async () => {
+    const { client } = world({
+      copy: storedCopy({ number_check: undefined }),
+      variant: { render_metadata: { copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })), slides: [{ position: 3, photo_desk: { outcome: 'placed', image_url: 'https://upload.example/a.jpg' }, content_asset: { asset_type: 'real_photo' } }] } },
+    })
+    const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))
+    expect(target.rewritten?.renderCopy).toBeUndefined()
+  })
+
   it('a different picture too, only when they asked for one', async () => {
     const { client } = world({ copy: storedCopy({ number_check: undefined }) })
     const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))

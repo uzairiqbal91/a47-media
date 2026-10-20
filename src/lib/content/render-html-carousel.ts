@@ -1821,16 +1821,18 @@ async function resolveOperatorAsset(
   } catch {
     return null
   }
+  // ENG-1500 — a kept web photo is still the web photo it was: its credit goes in the caption.
+  const kept = assignment.candidate.kept === true
   return {
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: {
       assetType: 'real_photo',
-      reasonCode: 'operator_upload_selected',
+      reasonCode: kept ? 'web_search_relevant_image' : 'operator_upload_selected',
       sourceUrl: assignment.candidate.sourceUrl,
       credit: assignment.candidate.sourceName,
       candidateId: assignment.candidate.id,
       matchScore: assignment.totalScore > 0 ? assignment.totalScore : undefined,
-      reasonCodes: assignment.reasonCodes,
+      reasonCodes: kept ? Array.from(new Set([...(assignment.reasonCodes ?? []), 'web_photo_placed', 'kept_for_new_words'])) : assignment.reasonCodes,
       rationale: assignment.rationale,
       matcherModel,
       ...(desk?.record ? { photoDesk: desk.record } : {}),
@@ -2116,6 +2118,10 @@ export async function loadHtmlCarouselContext(
   const illustrationsOnly = photoPolicy === 'illustrations_only'
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
+        // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
+        if (request.kind === 'keep_photo') {
+          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const } }]
+        }
         if (request.kind !== 'operator_photo') return []
         const [row] = await signOperatorPhotos(sanitizeAdHocReferencePaths([request.ref], workspaceId), serviceClient)
         return row ? [{ position, row }] : []

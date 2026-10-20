@@ -20,6 +20,11 @@ import { photoRefusalPhrase } from '@/lib/content/piece-review-sources'
 export type SlidePhotoRequest =
   | { kind: 'operator_photo'; ref: string }
   | { kind: 'search_again'; subject?: string; excludePages: string[]; triedQueries: string[] }
+  /**
+   * ENG-1500 — the real photo the slide already showed, placed again untouched when the slide gets new
+   * words ("change only the headline, keep everything else"); its credit travels with it.
+   */
+  | { kind: 'keep_photo'; imageUrl: string; sourceUrl: string; credit?: string }
 
 /** The key a request rides under on a render copy's slide. */
 export const SLIDE_PHOTO_REQUEST_KEY = 'photo_request'
@@ -49,6 +54,14 @@ export function cleanPhotoSubject(value: unknown): string | undefined {
 export function readSlidePhotoRequest(slide: unknown): SlidePhotoRequest | undefined {
   const raw = record(record(slide)[SLIDE_PHOTO_REQUEST_KEY])
   if (raw.kind === 'operator_photo' && typeof raw.ref === 'string' && raw.ref.trim()) return { kind: 'operator_photo', ref: raw.ref.trim() }
+  if (raw.kind === 'keep_photo' && typeof raw.imageUrl === 'string' && /^https:\/\//.test(raw.imageUrl) && typeof raw.sourceUrl === 'string') {
+    return {
+      kind: 'keep_photo',
+      imageUrl: raw.imageUrl,
+      sourceUrl: raw.sourceUrl,
+      ...(typeof raw.credit === 'string' && raw.credit.trim() ? { credit: raw.credit.trim().slice(0, 300) } : {}),
+    }
+  }
   if (raw.kind === 'search_again') {
     const subject = cleanPhotoSubject(raw.subject)
     return {
