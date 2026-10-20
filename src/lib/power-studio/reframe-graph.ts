@@ -33,7 +33,7 @@ export function reframeBoardGraph(): PowerGraphState | null {
     version: GRAPH_STATE_VERSION,
     nodes: [
       { id: 'upload-1', type: 'uploadVideo', position: { x: 40, y: 120 }, data: createDataFromCatalogEntry(upload) },
-      ...(cropData ? [{ id: 'crop-1', type: 'reframe', position: { x: 420, y: -60 }, data: cropData }] : []),
+      ...(cropData ? [{ id: 'crop-1', type: 'reframe' as const, position: { x: 420, y: -60 }, data: cropData }] : []),
       { id: 'reframe-1', type: 'reframe', position: { x: 420, y: cropData ? 260 : 80 }, data: reframeData },
     ],
     edges: [
