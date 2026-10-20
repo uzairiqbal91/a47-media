@@ -20,6 +20,7 @@ import { PieceBrandClaims } from './PieceBrandClaims'
 import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
 import { ContentLog } from './client-view/ContentLog'
+import { FeedbackTranscript } from './client-view/FeedbackTranscript'
 import { versionPageLinks, type ContentLogEntry } from '@/lib/content/content-log'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
@@ -642,6 +643,7 @@ export function ContentDetailPanel({
             })} />
           </div>
         ) : null}
+        {detail && !loading ? <FeedbackTranscript pieceId={detail.id} className="mb-4" /> : null}
         {detail && !loading && (
           <DetailBody
             detail={detail}

@@ -13,6 +13,7 @@ import {
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
 import { approveCarouselWithVideo, carouselApprovedWithVideo, type CarouselWithVideo } from '@/lib/clip-reel/video-carousel-approval'
+import { startClientFeedbackTurn } from '@/lib/content/client-feedback'
 import { recordVersionRejection } from '@/lib/content/content-log'
 
 type RouteParams = { params: Promise<{ id: string }> }
@@ -219,7 +220,31 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (withVideo.kind === 'with_carousel') startAcceptedSlideshowAfterResponse(serviceClient, withVideo.carouselId)
 
   if (action === 'reject') {
-    await recordVersionRejection(serviceClient, id, String(rejection_reason))
+    const reason = String(rejection_reason)
+    await recordVersionRejection(serviceClient, id, reason)
+    // A client's request starts the staff desk on this same piece. A staff reject does not.
+    // A failed start must not undo the reject.
+    if (contentOutput.client_workspace_id) {
+      const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
+      const publisherId = typeof (run as { publisher_id?: unknown } | null)?.publisher_id === 'string'
+        ? (run as { publisher_id: string }).publisher_id
+        : null
+      try {
+        await startClientFeedbackTurn({
+          client: serviceClient,
+          requesterId: user.id,
+          workspaceId: contentOutput.client_workspace_id as string,
+          pieceId: id,
+          feedback: reason,
+          publisherId,
+        })
+      } catch (error) {
+        console.error('[content-feed/review] client feedback turn failed', {
+          pieceId: id,
+          error: error instanceof Error ? error.message : error,
+        })
+      }
+    }
   }
 
   if (contentOutput.client_workspace_id && action === 'reject') {

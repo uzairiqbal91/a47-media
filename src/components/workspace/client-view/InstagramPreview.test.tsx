@@ -43,6 +43,17 @@ describe('InstagramPreview', () => {
     expect(screen.getByText('1/2')).toBeInTheDocument()
   })
 
+  it('starts at the first slide when the pictures change', () => {
+    const { rerender } = render(<InstagramPreview {...base} images={['a.png', 'b.png', 'c.png']} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Next slide' }))
+    expect(screen.getByText('2/3')).toBeInTheDocument()
+
+    rerender(<InstagramPreview {...base} images={['d.png', 'e.png', 'f.png']} />)
+    expect(screen.getByText('1/3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Slide 1 of 3: Cans are here' })).toHaveAttribute('src', 'd.png')
+    expect(screen.queryByRole('button', { name: 'Previous slide' })).not.toBeInTheDocument()
+  })
+
   it('shows a single image with no carousel controls, at the real aspect ratio', () => {
     const { container } = render(<InstagramPreview {...base} aspectRatio="1 / 1" images={['a.png']} />)
     expect(screen.getByRole('img', { name: 'Cans are here' })).toBeInTheDocument()

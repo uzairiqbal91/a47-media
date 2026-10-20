@@ -44,7 +44,13 @@ export function InstagramPreview({
   title,
   faded,
 }: InstagramPreviewProps) {
+  const pictureKey = images.join('\n')
   const [index, setIndex] = useState(0)
+  const [pictureKeySeen, setPictureKeySeen] = useState(pictureKey)
+  if (pictureKey !== pictureKeySeen) {
+    setPictureKeySeen(pictureKey)
+    setIndex(0)
+  }
   const count = images.length
   const current = Math.min(index, Math.max(count - 1, 0))
   const isCarousel = count > 1

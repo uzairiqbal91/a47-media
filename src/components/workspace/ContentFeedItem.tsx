@@ -92,12 +92,14 @@ export interface FeedItem {
   hasImages: boolean
   heroImage: Record<string, unknown> | null
   versionNumber: number
-  /** ENG-1256 — versions of this piece. The chat list turns each one into its own card. */
+  /** Versions of this piece. The chat list turns each one into its own card. */
   contentLog?: Array<{
     version: number
+    generatedAt?: string | null
     changed?: string | null
     variantId?: string
     imageUrls?: string[]
+    rejection?: { issue?: string | null; feedback?: string | null } | null
   }>
   /** Set when this row is one version in the "From this chat" list. */
   versionChip?: number

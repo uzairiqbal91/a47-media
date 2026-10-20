@@ -9,9 +9,11 @@ import {
   readPieceLogSnapshot,
   recordVersionRejection,
   splitRejectionReason,
+  storedFeedbackConversationId,
   versionsInWorkspace,
   versionVariantIds,
   withVersionImages,
+  withFeedbackConversation,
   withNextVersion,
   withRejection,
   type PieceLogSnapshot,
@@ -172,6 +174,37 @@ describe('content log', () => {
     expect(creatorLabel({ isStaff: true })).toEqual({ createdBy: 'Staff', createdByKind: 'staff' })
     expect(creatorLabel({ name: 'Ada', isStaff: true })).toEqual({ createdBy: 'Ada', createdByKind: 'staff' })
     expect(creatorLabel({ name: 'Sam' })).toEqual({ createdBy: 'Sam', createdByKind: 'person' })
+  })
+
+  it('keeps a feedback conversation id through a later parse, a new version, and a reject', () => {
+    const conversationId = '11111111-1111-4111-8111-111111111111'
+    const stored = [{
+      version: 1,
+      generatedAt: previous.generatedAt,
+      createdBy: 'The agent',
+      createdByKind: 'agent' as const,
+      rejection: { issue: 'Too long', feedback: 'cut the last line' },
+      changed: null,
+      feedbackConversationId: conversationId,
+    }]
+    expect(parseContentLog(stored)).toEqual(stored)
+    expect(parseContentLog([{ ...stored[0], feedbackConversationId: 'not-a-chat' }])[0].feedbackConversationId).toBeUndefined()
+
+    const next = withNextVersion(parseContentLog(stored), previous, creatorLabel({ unattended: true }), {
+      createdBy: 'Ada',
+      createdByKind: 'staff',
+      changed: 'Cut the last line.',
+      generatedAt: '2026-10-14T09:00:00.000Z',
+      key: 'variant:v-2',
+    })
+    expect(next[0].feedbackConversationId).toBe(conversationId)
+    expect(next[1].feedbackConversationId).toBeUndefined()
+    const rejected = withRejection(next, { ...previous, versionNumber: 2, contentLog: next }, creatorLabel({ name: 'Ada', isStaff: true }), 'Show the can')
+    expect(rejected[0].feedbackConversationId).toBe(conversationId)
+    const attached = withFeedbackConversation(rejected, conversationId)
+    expect(attached[1].feedbackConversationId).toBe(conversationId)
+    expect(parseContentLog(attached)).toEqual(attached)
+    expect(storedFeedbackConversationId(parseContentLog(attached))).toBe(conversationId)
   })
 
   it('a reject writes the reason onto the stored content_log', async () => {
