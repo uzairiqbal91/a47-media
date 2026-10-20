@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { PricingExplorer } from '@/components/pricing/PricingExplorer'
 import { META, FAQ, PLANS, MISSION_CONTROL, STUDIO, EVERY_PLAN_INCLUDES } from '@/components/pricing/pricing-content'
+import { NOT_FOUND_METADATA } from '@/components/site/not-found-content'
 import { isPricingPageEnabled } from '@/lib/site/pricing-page'
 import '@/components/pricing/pricing.css'
 
@@ -11,11 +12,14 @@ import '@/components/pricing/pricing.css'
 
 export const dynamic = 'force-dynamic' // the gate reads the environment at request time
 
-export const metadata: Metadata = {
-  title: { absolute: META.title },
-  description: META.description,
-  alternates: { canonical: '/pricing' },
-  openGraph: { title: META.title, description: META.description, url: '/pricing' },
+export async function generateMetadata(): Promise<Metadata> {
+  if (!isPricingPageEnabled()) return NOT_FOUND_METADATA
+  return {
+    title: { absolute: META.title },
+    description: META.description,
+    alternates: { canonical: '/pricing' },
+    openGraph: { title: META.title, description: META.description, url: '/pricing' },
+  }
 }
 
 const SITE = 'https://a47media.com'

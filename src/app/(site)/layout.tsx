@@ -30,7 +30,7 @@ export default function SiteLayout({ children }: { children: React.ReactNode }) 
     <div className={`${fraunces.variable} site-r5`}>
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:z-[100] focus:m-2 focus:rounded-md focus:bg-[#973126] focus:px-4 focus:py-2 focus:text-white"
+        className="sr-only focus:not-sr-only focus:z-[100] focus:m-2 focus:inline-block focus:self-start focus:rounded-md focus:bg-[#973126] focus:px-4 focus:py-2 focus:text-white"
       >
         Skip to content
       </a>
