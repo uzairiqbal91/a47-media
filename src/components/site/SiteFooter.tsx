@@ -1,11 +1,13 @@
 import Link from 'next/link'
-import { Wordmark } from '@/components/landing/LandingMarks'
+import { SocialLinks, Wordmark } from '@/components/landing/LandingMarks'
 import { isPricingPageEnabled } from '@/lib/site/pricing-page'
+import { SiteFooterClip } from './SiteFooterClip'
+import { SiteFooterSoon } from './SiteFooterSoon'
 
-// The landing's dark masthead for the content pages. It stands on the footer clip's still
-// frame (no video, no newsletter: both need the landing runtime). Links go to real pages only,
-// so the "coming soon" items and the social icons stay on the landing. No Use cases or Product
-// column (Fish, 9 Oct: redundant).
+// The landing's footer for the content pages, the same as the live landing (Fish, 19 Oct: "follow it
+// exactly"): its clip as the ground (SiteFooterClip), the masthead with the social icons, Company and
+// Legal. Instagram, TikTok and X stay "coming soon"; SiteFooterSoon gives them the landing's toast.
+// LinkedIn is a real link. No newsletter signup. No Use cases or Product column (Fish, 9 Oct).
 export const FOOTER_COLUMNS: { heading: string; links: { label: string; href: string }[] }[] = [
   {
     heading: 'Company',
@@ -35,14 +37,14 @@ export function SiteFooter() {
   return (
     <footer className="foot">
       <div className="foot-media" aria-hidden="true">
-        {/* eslint-disable-next-line @next/next/no-img-element -- decorative ground, sized by CSS */}
-        <img src="/landing/footer.jpg" alt="" loading="lazy" decoding="async" />
+        <SiteFooterClip />
       </div>
       <div className="foot-ghost" aria-hidden="true"><Wordmark decorative /></div>
       <div className="wrap foot-grid">
         <div className="masthead">
           <Link className="wordmark" href="/"><Wordmark /></Link>
           <p className="cright">Copyright © 2026 A47 Media<br />All rights reserved.</p>
+          <SocialLinks />
         </div>
         {footerColumns().map((col) => (
           <nav className="col" key={col.heading} aria-label={col.heading}>
@@ -55,6 +57,9 @@ export function SiteFooter() {
           </nav>
         ))}
       </div>
+      {/* Fish, 19 Oct: no newsletter signup, as on the landing. The rule and the room for the ghost wordmark stay. */}
+      <div className="wrap foot-base" aria-hidden="true"></div>
+      <SiteFooterSoon />
     </footer>
   )
 }

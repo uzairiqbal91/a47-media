@@ -204,13 +204,12 @@ describe('Landing — signed-out homepage', () => {
     expect(within(footer).getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy-policy')
   })
 
-  it('does not claim to save a newsletter email', () => {
-    const { container } = render(<Landing />)
-    fireEvent.input(screen.getByRole('textbox', { name: 'Email for product updates' }), {
-      target: { value: 'maya@example.com' },
-    })
-    fireEvent.submit(container.querySelector('#news')!)
-    expect(screen.getByRole('status')).toHaveTextContent('Product updates by email are coming soon.')
+  it('has no newsletter signup and links LinkedIn', () => {
+    render(<Landing />)
+    const footer = screen.getByRole('contentinfo')
+    expect(within(footer).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(within(footer).queryByRole('button', { name: 'Subscribe' })).not.toBeInTheDocument()
+    expect(within(footer).getByRole('link', { name: 'A47 Media on LinkedIn (opens in a new tab)' })).toHaveAttribute('href', 'https://www.linkedin.com/company/a47media')
   })
 
   it('moves focus to a visible wall card before hiding the one that leaves', () => {

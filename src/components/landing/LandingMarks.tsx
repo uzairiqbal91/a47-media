@@ -22,6 +22,8 @@ export function SocialLinks() {
       <a href="#" data-soon="Instagram" aria-label="A47 on Instagram"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.15" y="3.15" width="17.7" height="17.7" rx="5.2" stroke="currentColor" strokeWidth="1.7" /><circle cx="12" cy="12" r="4.1" stroke="currentColor" strokeWidth="1.7" /><circle cx="17.2" cy="6.8" r="1.2" fill="currentColor" /></svg></a>
       <a href="#" data-soon="TikTok" aria-label="A47 on TikTok"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14.1 2.8v11.5a4 4 0 1 1-4-4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /><path d="M14.1 2.8c.3 2.5 2.2 4.4 4.7 4.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg></a>
       <a href="#" data-soon="X" aria-label="A47 on X"><svg className="solid" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.24 2.25h3.31l-7.23 8.26 8.5 11.24h-6.65l-5.22-6.82-5.96 6.82H1.68l7.73-8.84L1.25 2.25h6.82l4.71 6.23 5.46-6.23Zm-1.16 17.52h1.83L7.01 4.13H5.04l12.04 15.64Z" fill="currentColor" /></svg></a>
+      {/* Fish, 19 Oct: LinkedIn is live, so it links out (the other three are still "coming soon"). */}
+      <a href="https://www.linkedin.com/company/a47media" target="_blank" rel="noopener noreferrer" aria-label="A47 Media on LinkedIn (opens in a new tab)"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.15" y="3.15" width="17.7" height="17.7" rx="3.4" stroke="currentColor" strokeWidth="1.7" /><path d="M8.2 10.6v6M11.8 16.6v-6M11.8 13.2c0-1.6 1-2.6 2.3-2.6 1.3 0 2.1.9 2.1 2.5v3.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /><circle cx="8.2" cy="7.7" r="1.15" fill="currentColor" /></svg></a>
     </div>
   )
 }

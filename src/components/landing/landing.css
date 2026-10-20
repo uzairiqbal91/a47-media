@@ -551,22 +551,15 @@
 .landing-r5 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 /* .72, not .62: the ground moves now, so the text has to sit on top of it (v35). Worst case 5.1:1 over the clip's brightest frame. */
 .landing-r5 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
-/* The strip that carries the one thing the footer still does. The prototype's credit line ("Every example on this
-   page was made with A47") is gone: the team's clips aren't traced to A47 yet, and Café rush credits no model. So
-   the newsletter keeps its place on the right, under the link columns. */
+/* The rule under the link columns. The prototype's credit line is gone (the team's clips aren't traced to A47
+   yet), and so is the newsletter signup (Fish, 19 Oct). The strip stays empty: the rule and the room for the
+   ghost wordmark. */
 .landing-r5 .foot-base { display: flex; flex-wrap: wrap; align-items: start; justify-content: flex-end; gap: 18px 40px;
              margin-top: clamp(40px, 4.6vw, 60px); padding-top: 20px; padding-bottom: clamp(96px, 12vw, 168px);
              border-top: 1px solid rgba(247, 248, 249, .2); }
-.landing-r5 .news { display: grid; gap: 10px; justify-items: end; }
-.landing-r5 .news-label { font-size: 13px; color: rgba(247, 248, 249, .72); }
-.landing-r5 .news form { display: flex; align-items: center; gap: 8px; }
-.landing-r5 .news input { width: 210px; height: 36px; border: 1px solid rgba(247, 248, 249, .3); border-radius: 6px; background: rgba(28, 28, 28, .45); color: var(--bg); outline: none; font-size: 14px; padding: 0 14px; transition: border-color .15s ease; }
-.landing-r5 .news input::placeholder { color: rgba(247, 248, 249, .62); }
-.landing-r5 .news input:focus { border-color: rgba(247, 248, 249, .6); }
 .landing-r5 .foot :focus-visible { outline-color: var(--bg); }
 @media (hover: hover) and (pointer: fine) {
   .landing-r5 .col a:hover, .landing-r5 .social a:hover { color: var(--bg); }
-  .landing-r5 .foot .pill:hover { background: var(--bg); border-color: var(--bg); color: var(--ink); }
 }
 
 /* ── Dialogs: fade + slight scale in, instant out ────────────────── */
@@ -654,10 +647,6 @@
   .landing-r5 .qs { grid-template-columns: 1fr; }
   .landing-r5 .foot-grid { grid-template-columns: 1fr 1fr; gap: 34px 24px; }
   .landing-r5 .foot-ghost { left: -10%; right: -10%; transform: translateY(18%); }
-  .landing-r5 .foot-base { flex-direction: column; align-items: stretch; }
-  .landing-r5 .news { justify-items: start; }
-  .landing-r5 .news form { width: 100%; }
-  .landing-r5 .news input { flex: 1; width: auto; min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   /* The app's global reduced-motion rule gives every element a 0.01ms transition, which holds the flat

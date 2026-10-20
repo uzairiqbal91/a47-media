@@ -22,7 +22,8 @@ describe('sitemap', () => {
 describe('SiteFooter', () => {
   it('links only to real pages', () => {
     render(<SiteFooter />)
-    const hrefs = screen.getAllByRole('link').map((a) => a.getAttribute('href'))
+    // The social icons are the landing's "coming soon" placeholders (data-soon): they toast, not navigate.
+    const hrefs = screen.getAllByRole('link').filter((a) => !a.hasAttribute('data-soon')).map((a) => a.getAttribute('href'))
     expect(hrefs.length).toBeGreaterThan(0)
     for (const href of hrefs) {
       expect(href).not.toBe('#')
@@ -30,5 +31,33 @@ describe('SiteFooter', () => {
     }
     expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy-policy')
     expect(screen.getByRole('link', { name: 'Contact' })).toHaveAttribute('href', '/contact')
+  })
+
+  it('grounds on the landing clip, silent and not loaded on render', () => {
+    const { container } = render(<SiteFooter />)
+    const video = container.querySelector('.foot-media video') as HTMLVideoElement
+    expect(video).not.toBeNull()
+    expect(video.muted).toBe(true)
+    expect(video.loop).toBe(true)
+    expect(video.playsInline).toBe(true)
+    expect(video).toHaveAttribute('poster', '/landing/footer.jpg')
+    expect(video).toHaveAttribute('data-src', '/landing/footer.mp4')
+    expect(video).toHaveAttribute('preload', 'none')
+    expect(video).not.toHaveAttribute('src')
+  })
+
+  it('matches the landing footer: social icons with LinkedIn, no newsletter', () => {
+    const { container } = render(<SiteFooter />)
+    expect(screen.getByRole('link', { name: 'A47 on Instagram' })).toHaveAttribute('data-soon', 'Instagram')
+    expect(screen.getByRole('link', { name: 'A47 on TikTok' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'A47 on X' })).toBeInTheDocument()
+    const linkedin = screen.getByRole('link', { name: 'A47 Media on LinkedIn (opens in a new tab)' })
+    expect(linkedin).toHaveAttribute('href', 'https://www.linkedin.com/company/a47media')
+    expect(linkedin).toHaveAttribute('target', '_blank')
+    expect(linkedin).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(linkedin).not.toHaveAttribute('data-soon')
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Subscribe' })).not.toBeInTheDocument()
+    expect(container.querySelector('.foot-base')).toBeInTheDocument()
   })
 })

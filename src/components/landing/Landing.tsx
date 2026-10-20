@@ -327,15 +327,8 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
             <li><Link href="/privacy-policy">Privacy</Link></li>
           </ul></div>
         </div>
-        <div className="wrap foot-base">
-          <div className="news">
-            <p className="news-label">Product updates and new recipes, now and then</p>
-            <form id="news">
-              <input type="email" id="newsEmail" required placeholder="Your email" aria-label="Email for product updates" />
-              <button className="pill sm" type="submit">Subscribe</button>
-            </form>
-          </div>
-        </div>
+        {/* Fish, 19 Oct: no newsletter signup. The rule and the room for the ghost wordmark stay. */}
+        <div className="wrap foot-base" aria-hidden="true"></div>
       </footer>
 
       <dialog id="recipe" aria-labelledby="recipeTitle">
