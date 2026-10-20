@@ -57,6 +57,7 @@ import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { deleteVideoFromStorage, uploadVideoToStorage, type StorageProvider } from '@/lib/storage/upload-video'
+import { dispatchReelPrep } from './reel-dispatch'
 import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
@@ -120,6 +121,27 @@ const RENDER_MS_PER_REEL_SECOND = 3_000
 export function renderLimitMs(reelSeconds: number, timeLeftMs: number): number {
   return Math.min(Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND)), timeLeftMs - AFTER_RENDER_MS)
 }
+/** ENG-1460 — the slot, not the reel, set this render's limit: it was cut below what the reel is given. PURE. */
+export function renderSqueezed(reelSeconds: number, timeLeftMs: number): boolean {
+  return renderLimitMs(reelSeconds, timeLeftMs) < Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND))
+}
+/** ENG-1460 — the pace production renders at (~2 s a second of reel); `RENDER_MS_PER_REEL_SECOND` is the limit's. */
+const RENDER_PACE_MS_PER_REEL_SECOND = 2_000
+/**
+ * ENG-1460 — what must be left after the watch for a reel of this length: the copy, its render at
+ * production's pace (never less than `RENDER_NEEDS_MS`), the cover and the store. A long reel needs
+ * more than `AFTER_WATCH_MS` (prod, 20 Oct: the late keep of an 86 s full-HD clip took the slot down
+ * to 150 s, the copy took ~45 s, and the render was given 63 s). PURE.
+ */
+export function afterWatchNeedsMs(reelSeconds: number): number {
+  return Math.max(AFTER_WATCH_MS, COPY_NEEDS_MS + Math.max(RENDER_NEEDS_MS, Math.ceil(reelSeconds * RENDER_PACE_MS_PER_REEL_SECOND) + AFTER_RENDER_MS))
+}
+/**
+ * ENG-1460 — a morning reel that runs out of time is queued again and handed to a fresh slot to be
+ * made from the start (the sweep takes it if that hand-off is lost) — once. A second run out of time
+ * fails it.
+ */
+const MORNING_REEL_MAX_ATTEMPTS = 2
 /** ENG-1180 — the transcription's own share: cut, upload, Whisper, delete. */
 const SUBTITLES_NEED_MS = 30_000
 /** What must be left once the join is done: keeping the joined file, the copy and the render. */
@@ -240,6 +262,8 @@ function readRenderClutter(analysis: unknown): ClutterItem[] {
 export type PrepareReelOutcome =
   | { status: 'ready'; reelId: string; contentOutputId: string }
   | { status: 'skipped' | 'failed'; reelId: string; reason: string }
+  /** ENG-1460 — out of time on its first attempt: queued again and handed to a fresh slot, nothing failed. */
+  | { status: 'requeued'; reelId: string; reason: string }
   | { status: 'not_claimed'; reelId: string }
 
 interface ItemContext {
@@ -339,7 +363,8 @@ export async function prepareReel(
   const rescue = !reel.content_output_id && reel.edit?.kind === 'swap' ? reel.edit : null
   const swap = edit?.kind === 'swap' ? edit : rescue
   // A rescue keeps the failed attempt's recorded costs: they count toward the day's cap and the audit.
-  const costRefs: ReelCostRef[] = [...(edit || rescue ? readCostRefs(reel.cost_refs) : [])]
+  // ENG-1460 — so does a morning reel's second attempt after the first ran out of time.
+  const costRefs: ReelCostRef[] = [...(edit || rescue || (!chat && (reel.attempts ?? 1) > 1) ? readCostRefs(reel.cost_refs) : [])]
   let stored: StoredReel | null = null
   let ownerUserId: string | null = null
   /** ENG-1144 — this attempt's charge, given back (same ref) if no reel comes of it. */
@@ -374,6 +399,43 @@ export async function prepareReel(
     // ENG-1176 — the montage's other clips were kept only for this reel.
     await freeMontageClips(service, reel)
     return { status, reelId: reel.id, reason }
+  }
+  /** ENG-1460 — a clip this attempt kept itself (never a watched candidate's, which it only borrows). */
+  let ownKept: KeptSource | null = null
+  /** ENG-1460 — this attempt freed the watched candidate's (and its montage's) files: no other attempt can reuse them. */
+  let usedUpWatchedClips = false
+  /** ENG-1460 — the last render started with less time than the reel is given (the slot ran short). */
+  let renderWasSqueezed = false
+  /**
+   * ENG-1460 — a morning reel out of time on its first attempt is queued again, not failed (prod,
+   * 20 Oct: A47 News lost its morning reel to a 63 s render on a slow morning), and handed to a slot
+   * of its own to be made from the start. This attempt's charge is given back (the next is charged
+   * under its own key), its costs stay on the row, and only a clip it kept itself is deleted: a
+   * watched candidate's clip, cleaned and trimmed, stays for the next attempt. Once this attempt has
+   * freed those clips (its own cropped or joined copy replaced them), the next could only start from
+   * the raw post, so it fails as before.
+   */
+  const outOfTime = async (reason: string): Promise<PrepareReelOutcome> => {
+    if (chat || edit || rescue || usedUpWatchedClips || (reel.attempts ?? 1) >= MORNING_REEL_MAX_ATTEMPTS) return finish('failed', reason)
+    console.warn('[prepare-reel] out of time; queued to be made again', { reelId: reel.id, attempt: reel.attempts, reason })
+    if (stored) await removeStored(service, reel.id, stored)
+    if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
+      if (chargeOnRow) await refundChatReel(service, { id: reel.id, chat_charge: reelCharge }, 'requeued', 'Morning video reel')
+      else await refundWorkspaceCharge(service, reelCharge, 'Morning video reel refund — requeued')
+      reelCharge = null
+    }
+    if (ownKept) await deleteVideoFromStorage(ownKept.source_storage_path, ownKept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+    await updateReel(service, reel.id, {
+      status: 'queued',
+      claimed_at: null,
+      cost_refs: costRefRows(costRefs),
+      source_storage_path: null,
+      source_storage_provider: null,
+      source_video_url: null,
+    })
+    // A fresh slot now; if the hand-off is lost, the sweep takes the row once its grace has passed.
+    await dispatchReelPrep([reel.id]).catch(() => undefined)
+    return { status: 'requeued', reelId: reel.id, reason }
   }
   // Written after every paid step, so a slot that dies part-way leaves the costs it caused on the row
   // for the cap and the audit — never an empty list that reads as $0.
@@ -643,10 +705,12 @@ export async function prepareReel(
           ? { durationSeconds: probed.durationSeconds, window: null, budgetMs: () => timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS, onCompute: recordKeep }
           : undefined)
         kept = keeping.kept
+        ownKept = keeping.kept
         keepAfterWatch = !keeping.kept && keeping.why === 'too_large' && !prewatched
       }
       // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
       if (prewatched && keepOwnSource && kept && (reel.candidate_id || chat)) {
+        usedUpWatchedClips = true
         if (reel.candidate_id) await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
         await deleteVideoFromStorage(prewatched.kept.source_storage_path, prewatched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
         // ENG-1176 — the montage's other clips live on only inside the joined file.
@@ -669,7 +733,7 @@ export async function prepareReel(
       //     from what is left of the slot, so the steps after it still fit; with no room for even one
       //     honest attempt, the video is stopped here rather than killed mid-step by the platform.
       if (!prewatched) {
-        if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+        if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return outOfTime('Making this video took too long, so it was stopped.')
         const watched = await watchReel({
           service,
           workspaceId: reel.client_workspace_id,
@@ -697,14 +761,17 @@ export async function prepareReel(
         if (keepAfterWatch) {
           // ENG-1230 — kept cut to the chosen window (plus a margin), and the reel is made from that
           // copy, so the row's times and its kept file share one timeline for every later change.
+          // ENG-1460 — the copy is optional; it stops in time for THIS reel's render, a long one's too.
+          const afterKeep = afterWatchNeedsMs(Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds)
           const late = await keepSource(service, context.ownerUserId, keepName(), source.path, {
             durationSeconds: probed.durationSeconds,
             window,
-            budgetMs: () => timeLeft() - AFTER_WATCH_MS,
+            budgetMs: () => timeLeft() - afterKeep,
             onCompute: recordKeep,
           })
           if (late.kept) {
             kept = late.kept
+            ownKept = late.kept
             if (late.cut) {
               ({ window, analysis } = rebaseOntoCut(window, analysis, late.cut))
               source = { ...source, path: late.path, bytes: (await stat(late.path)).size }
@@ -871,12 +938,13 @@ export async function prepareReel(
       ? [prewatched, ...montage.members].some((clip, i) =>
         hasOwnSubtitles(clip.analysis, { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds }))
       : !montage && (reel.montage_clips ?? []).length > 1 && (analysis as { words_unplaced?: unknown } | null)?.words_unplaced === true
-    if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+    if (timeLeft() < RENDER_NEEDS_MS) return outOfTime('Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
     const composeKey = `${costKey}:reel-compose:${reel.version}:${reel.attempts}`
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
+      renderWasSqueezed = renderSqueezed(renderSeconds, timeLeft())
       try {
         return context.kit
           ? await renderKitReel(context.kit, {
@@ -1218,6 +1286,9 @@ export async function prepareReel(
     return { status: 'ready', reelId: reel.id, contentOutputId }
   } catch (error) {
     console.error('[prepare-reel] failed', { reelId: reel.id, owner: ownerUserId, error: error instanceof Error ? error.message : String(error) })
+    // ENG-1460 — a render stopped by its limit when the slot had cut that limit short is out of time,
+    // not broken. One that timed out with all the time a reel is given would only fail again.
+    if (!edit && renderWasSqueezed && isRenderTimeout(error)) return outOfTime('The video could not be made.')
     return finish('failed', edit ? 'The change could not be made. The previous video is kept.' : 'The video could not be made.')
   } finally {
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined)

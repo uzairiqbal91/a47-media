@@ -68,6 +68,8 @@ vi.mock('../reel-style-store', async (orig) => {
 })
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: cropMock }))
 vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async (_s: unknown, id: string) => memberRows.value[id] ?? candidateRow.value }))
+const dispatchMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ started: [] as string[], failed: [] as string[] })))
+vi.mock('../reel-dispatch', async (orig) => ({ ...(await orig<typeof import('../reel-dispatch')>()), dispatchReelPrep: dispatchMock }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
 const chatMocks = vi.hoisted(() => ({ claim: vi.fn(), refund: vi.fn(async (..._a: unknown[]) => undefined), settle: vi.fn(async (..._a: unknown[]) => undefined) }))
 vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: chatMocks.claim, refundChatReel: chatMocks.refund, settleChatReelCharge: chatMocks.settle }))
@@ -108,7 +110,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: usage.refund,
 }))
 
-import { montageClipsLeftOut, prepareReel, renderLimitMs, wordSpans } from '../prepare-reel'
+import { afterWatchNeedsMs, montageClipsLeftOut, prepareReel, renderLimitMs, renderSqueezed, wordSpans } from '../prepare-reel'
 import { ComposeError } from '../compose-seventy-thirty'
 
 const REEL = {
@@ -933,7 +935,7 @@ describe('prepareReel', () => {
     expect(last.cost_refs.map((r) => r.provider)).toContain('ffmpeg')
   })
 
-  it('ENG-1154 — two timeouts in a row: failed, with both renders recorded', async () => {
+  it('ENG-1154 — two timeouts in a row with all the time a reel is given: failed, with both renders recorded (ENG-1460: never queued again)', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     mocks.render.mockReset()
     mocks.render.mockRejectedValue(new ComposeError('Video composition timed out.'))
@@ -941,6 +943,121 @@ describe('prepareReel', () => {
     expect((await prepareReel(svc, 'reel-1')).status).toBe('failed')
     expect(mocks.render).toHaveBeenCalledTimes(2)
     expect((ledgerInserts as Array<{ operation?: string }>).filter((row) => row.operation === 'reel_compose')).toHaveLength(2)
+    expect(dispatchMock).not.toHaveBeenCalled()
+  })
+
+  // ENG-1460 — a 60 s reel with 215 s left: the watch may start (210 s), and the render's limit is
+  // cut by the slot (174 s, below the 180 s a 60 s reel is given).
+  const squeezed = () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } })
+    mocks.render.mockReset()
+    mocks.render.mockRejectedValue(new ComposeError('The video timed out after 63 s and was stopped.'))
+    return { deadlineMs: Date.now() + 215_000 }
+  }
+
+  it('ENG-1460 — a morning reel whose render the slot cut short is queued again in a slot of its own: charge given back, costs kept, the clip it kept deleted (prod, 20 Oct: A47 News lost its reel to a 63 s render)', async () => {
+    const out = await prepareReel(service().svc, 'reel-1', new Date(), squeezed())
+    expect(out).toEqual({ status: 'requeued', reelId: 'reel-1', reason: 'The video could not be made.' })
+    expect(chatMocks.refund).toHaveBeenCalledWith(expect.anything(), { id: 'reel-1', chat_charge: expect.objectContaining({ usageRef: 'dd:x' }) }, 'requeued', 'Morning video reel')
+    // The download it kept itself (o/src.mp4) is no one's: the next attempt keeps its own.
+    expect(mocks.del).toHaveBeenCalledWith('o/src.mp4', 'supabase', expect.anything())
+    const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(last).toMatchObject({ status: 'queued', claimed_at: null, source_storage_path: null, source_storage_provider: null, source_video_url: null })
+    expect(last).not.toHaveProperty('error')
+    expect((last.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(expect.arrayContaining(['apify', 'openrouter', 'ffmpeg']))
+    // Never marked failed, so the card waits; and handed straight to a fresh slot.
+    expect(mocks.update.mock.calls.some((call) => ((call as unknown[])[2] as { status?: string }).status === 'failed')).toBe(false)
+    expect(dispatchMock).toHaveBeenCalledWith(['reel-1'])
+  })
+
+  it('ENG-1460 — a watched candidate\'s clip is only borrowed: queued again, it is never deleted, so the next attempt reuses it cleaned and trimmed (review)', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'own caption',
+      analysis: okWatch.analysis, window_start: 0, window_end: 60, window_reason: 'watched', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.render.mockReset()
+    mocks.render.mockRejectedValue(new ComposeError('Video composition timed out.'))
+    try {
+      // 214 s left: the render's limit (174 s) is under the 180 s a 60 s reel is given.
+      const { svc, itemUpdates } = service()
+      const out = await prepareReel(svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 214_000 })
+      expect(out.status).toBe('requeued')
+      expect(mocks.del).not.toHaveBeenCalled()
+      // The candidate still holds its clip for the next attempt.
+      expect(itemUpdates.some((u) => (u as { table: string }).table === 'editorial_video_candidates')).toBe(false)
+      expect(dispatchMock).toHaveBeenCalledWith(['reel-1'])
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1460 — once its own cropped copy has replaced the watched clip, an attempt out of time fails as before: the next could only start from the raw post (review)', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@cluttered', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, clean_plan: { kind: 'crop', top: 0, bottom: 0.22, note: 'n' } },
+      window_start: 0, window_end: 60, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.render.mockReset()
+    mocks.render.mockRejectedValue(new ComposeError('Video composition timed out.'))
+    try {
+      const out = await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 214_000 })
+      expect(out.status).toBe('failed')
+      expect(dispatchMock).not.toHaveBeenCalled()
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1460 — the second attempt keeps the first one\'s costs on the row, is charged under its own key, and cut short again it fails', async () => {
+    const firstCosts = [{ provider: 'openrouter', external_id: 'gen-first', cost_usd: 0.006, recorded: true }]
+    mocks.claim.mockResolvedValueOnce({ ...REEL, attempts: 2, cost_refs: firstCosts })
+    const out = await prepareReel(service().svc, 'reel-1', new Date(), squeezed())
+    expect(out).toMatchObject({ status: 'failed', reason: 'The video could not be made.' })
+    expect(usage.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ dedupeKey: 'reel:reel-1:2' }))
+    const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as { status: string; cost_refs: Array<{ external_id: string | null }> }
+    expect(last.status).toBe('failed')
+    expect(last.cost_refs[0]).toMatchObject({ external_id: 'gen-first' })
+    expect(last.cost_refs.length).toBeGreaterThan(1)
+    expect(dispatchMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1460 — a rescue (a clip swapped into a failed video) cut short is never queued again', async () => {
+    const opts = squeezed()
+    mocks.claim.mockResolvedValueOnce({ ...REEL, edit: { kind: 'swap', link: 'https://www.instagram.com/reel/y/' } })
+    expect((await prepareReel(service().svc, 'reel-1', new Date(), opts)).status).toBe('failed')
+    expect(mocks.update.mock.calls.some((call) => ((call as unknown[])[2] as { status?: string }).status === 'queued')).toBe(false)
+  })
+
+  it('ENG-1460 — a long reel keeps its render time after the watch (150 s short, 220 s for 60 s); a render is squeezed only when the slot cut its limit', () => {
+    expect(afterWatchNeedsMs(24)).toBe(150_000)
+    expect(afterWatchNeedsMs(60)).toBe(220_000)
+    expect(afterWatchNeedsMs(0)).toBe(150_000)
+    expect(renderSqueezed(60, 214_000)).toBe(true)
+    expect(renderSqueezed(60, 280_000)).toBe(false)
+    expect(renderSqueezed(24, 280_000)).toBe(false)
+    expect(renderSqueezed(24, 103_000)).toBe(true)
+  })
+
+  it('ENG-1460 — with too little time for both, the optional smaller copy is skipped and the long reel is still made', async () => {
+    fileSizes.set('/tmp/x.mp4', 56_532_141)
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, window: { startSeconds: 20, endSeconds: 80, reason: 'r', trimChecked: true, adjustments: [] } })
+    try {
+      // 230 s left after the watch: the copy (~26 s) would leave the 60 s reel less than its 220 s.
+      const out = await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 230_000 })
+      expect(out.status).toBe('ready')
+      expect(shrinkMock).not.toHaveBeenCalled()
+      const limit = (mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs
+      expect(limit).toBeGreaterThan(120_000)
+    } finally {
+      fileSizes.clear()
+    }
   })
 
   it('no retry when the slot has no room left for it', async () => {
@@ -970,7 +1087,9 @@ describe('prepareReel', () => {
   it('a slot with no room left for an honest watch is stopped before it, not killed during it', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     const out = await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 100_000 })
-    expect(out).toMatchObject({ status: 'failed', reason: 'Making this video took too long, so it was stopped.' })
+    // ENG-1460 — a first attempt is queued to be made again with a slot of its own.
+    expect(out).toMatchObject({ status: 'requeued', reason: 'Making this video took too long, so it was stopped.' })
+    expect(dispatchMock).toHaveBeenCalledWith(['reel-1'])
     expect(mocks.watch).not.toHaveBeenCalled()
   })
 

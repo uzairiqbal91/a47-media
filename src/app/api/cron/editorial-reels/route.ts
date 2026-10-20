@@ -295,6 +295,9 @@ export async function GET(request: Request) {
     .eq('origin', 'morning')
     .eq('status', 'queued')
     .lt('created_at', new Date(now.getTime() - QUEUED_GRACE_MS).toISOString())
+    // ENG-1460 — a reel queued again after running out of time was handed to a slot of its own; the
+    // sweep (whose slot may be half spent) takes it only if that hand-off never started it.
+    .lt('updated_at', new Date(now.getTime() - QUEUED_GRACE_MS).toISOString())
     .order('created_at', { ascending: true })
     .limit(5)
   let made = 0
