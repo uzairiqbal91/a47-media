@@ -3,6 +3,8 @@ import {
   closestLumaRatio,
   cropFollowFilter,
   fitInside,
+  LUMA_MAX_FRAMES,
+  lumaFrameRate,
   parseRatio,
   reframeOutputSize,
   resolutionAllowed,
@@ -54,6 +56,30 @@ describe('shapes', () => {
   it('knows when a clip is already the shape', () => {
     expect(sameShape(1920, 1080, '16:9')).toBe(true)
     expect(sameShape(1920, 1080, '9:16')).toBe(false)
+  })
+})
+
+describe('frame rate sent to Luma (it keeps at most 241 frames)', () => {
+  it('sends a clip that fits in 241 frames at its own rate', () => {
+    expect(lumaFrameRate(10, 24)).toBe(24)
+    expect(lumaFrameRate(8, 30)).toBe(30)
+    expect(lumaFrameRate(4, 60)).toBe(60)
+    expect(lumaFrameRate(10, 23.976)).toBe(23.976)
+    expect(lumaFrameRate(10.05, 23.976)).toBe(23.976)
+  })
+  it('re-times a clip over 241 frames to 24 fps', () => {
+    expect(lumaFrameRate(10, 30)).toBe(24)
+    expect(lumaFrameRate(6, 60)).toBe(24)
+    expect(lumaFrameRate(10, 29.97)).toBe(24)
+  })
+  it('re-encodes the 10.05 s slack edge at 24 fps (241.2 frames), where -frames:v 241 trims it', () => {
+    expect(lumaFrameRate(10.05, 24)).toBe(24)
+    expect(10.05 * 24).toBeGreaterThan(LUMA_MAX_FRAMES)
+  })
+  it('keeps every clip up to 10 s plus slack within 241 frames once re-timed', () => {
+    for (const rate of [24, 25, 30, 50, 60, 120]) {
+      expect(Math.floor(10 * lumaFrameRate(10, rate))).toBeLessThanOrEqual(LUMA_MAX_FRAMES)
+    }
   })
 })
 

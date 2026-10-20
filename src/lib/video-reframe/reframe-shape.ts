@@ -18,6 +18,18 @@ export const REFRAME_PRESETS = ['9:16', '1:1', '4:5', '16:9'] as const
 export const REFRAME_MAX_SOURCE_SECONDS = 10
 export const REFRAME_SECONDS_SLACK = 0.05
 
+/**
+ * Luma renders at most 241 frames, at the source's own frame rate (paid test, 20 Oct 2026: a 10 s
+ * clip came back 10 s at 24 fps, 8 s at 30, 4 s at 60). A clip with more frames is re-timed to 24 fps.
+ */
+export const LUMA_MAX_FRAMES = 241
+export const LUMA_FRAME_RATE = 24
+
+/** The frame rate to send Luma: the source's own when it fits in 241 frames, 24 otherwise. */
+export function lumaFrameRate(durationSec: number, sourceFrameRate: number): number {
+  return durationSec * sourceFrameRate > LUMA_MAX_FRAMES ? LUMA_FRAME_RATE : sourceFrameRate
+}
+
 /** Crop and follow is free, so it is capped per person per day (UTC). */
 export const CROP_FOLLOW_DAILY_LIMIT = 100
 

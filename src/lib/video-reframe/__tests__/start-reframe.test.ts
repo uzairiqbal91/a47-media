@@ -6,9 +6,10 @@ vi.mock('@/lib/ai/luma-reframe', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ai/luma-reframe')>()
   return { ...actual, submitLumaReframe: (...a: unknown[]) => submitLumaReframe(...a) }
 })
+const probeMedia = vi.fn()
 vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
   ffmpegBinaryPath: () => null,
-  probeMedia: vi.fn(async () => ({ durationSeconds: 8, width: 608, height: 1080, frameRate: 24, hasAudio: true })),
+  probeMedia: (...a: unknown[]) => probeMedia(...a),
 }))
 vi.mock('@/lib/storage/studio-signed-playback', () => ({
   AI_VIDEO_BUCKET: 'ai_videos',
@@ -58,6 +59,7 @@ const choice: ReframeChoice = { mode: 'ai_fill', aspectRatio: '16:9', resolution
 
 beforeEach(() => {
   vi.clearAllMocks()
+  probeMedia.mockResolvedValue({ durationSeconds: 8, width: 608, height: 1080, frameRate: 24, hasAudio: true })
   vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0, 0, 0, 1]), { status: 200 })))
 })
 
@@ -69,6 +71,30 @@ describe('startReframe (AI fill)', () => {
     expect(result).toMatchObject({ kind: 'started', status: 'processing', cents: 216 })
     expect(db.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 216 }))
     expect(db.rows[0]).toMatchObject({ status: 'processing', fal_request_id: 'req-9', provider_aspect_ratio: '16:9', output_width: 1280, output_height: 720 })
+  })
+
+  it('sends a 24 fps source to fal as it is', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockResolvedValue('req-9')
+    await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(submitLumaReframe).toHaveBeenCalledWith(expect.objectContaining({ videoUrl: 'https://s.test/sign/ai_videos/user-1/uploads/a.mp4?token=t' }))
+  })
+
+  it('sends an 8 s 30 fps source (240 frames) to fal as it is', async () => {
+    probeMedia.mockResolvedValue({ durationSeconds: 8, width: 608, height: 1080, frameRate: 30, hasAudio: true })
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockResolvedValue('req-9')
+    await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(submitLumaReframe).toHaveBeenCalledWith(expect.objectContaining({ videoUrl: 'https://s.test/sign/ai_videos/user-1/uploads/a.mp4?token=t' }))
+  })
+
+  it('never charges when a 10 s 30 fps source cannot be re-timed to 24', async () => {
+    probeMedia.mockResolvedValue({ durationSeconds: 10, width: 608, height: 1080, frameRate: 30, hasAudio: true })
+    const db = fakeDb({ error: null })
+    await expect(startReframe(db.client, 'user-1', ref, choice, 270)).rejects.toMatchObject({ code: 'prepare_failed' })
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(db.rows).toHaveLength(0)
+    expect(submitLumaReframe).not.toHaveBeenCalled()
   })
 
   it('asks again, without charging, when the price is above what was shown', async () => {

@@ -34,6 +34,8 @@ import {
   cropDirection,
   cropFollowFilter,
   fillDirection,
+  LUMA_MAX_FRAMES,
+  lumaFrameRate,
   REFRAME_MAX_SOURCE_SECONDS,
   REFRAME_PROMPT_MAX_CHARS,
   REFRAME_SECONDS_SLACK,
@@ -97,7 +99,10 @@ export interface ReframeSource {
   signedUrl: string
   bytes: Buffer
   container: 'mp4' | 'mov'
+  /** Billed length, capped at 10 s. */
   durationSec: number
+  /** The file's real length (up to 10 s plus slack), for Luma's frame count. */
+  probedDurationSec: number
   frameRate: number
   width: number
   height: number
@@ -249,6 +254,7 @@ export async function inspectReframeSource(service: SupabaseClient, storagePath:
       bytes,
       container,
       durationSec: Math.min(durationSeconds, REFRAME_MAX_SOURCE_SECONDS),
+      probedDurationSec: durationSeconds,
       frameRate,
       width,
       height,
@@ -467,6 +473,26 @@ export function reframeWebhookUrl(reframeId: string): string | null {
 }
 
 /**
+ * The link Luma reads. A clip over 241 frames is re-timed to 24 fps (Luma keeps only 241, so 10 s
+ * at 30 fps would lose its last 2 s) and stored beside the uploads; one that fits goes as it is.
+ */
+async function lumaSourceUrl(service: SupabaseClient, userId: string, id: string, source: ReframeSource): Promise<string> {
+  const rate = lumaFrameRate(source.probedDurationSec, source.frameRate)
+  if (rate === source.frameRate) return source.signedUrl
+  const bytes = await withTmp(async dir => {
+    const file = join(dir, `source.${source.container}`)
+    await writeFile(file, source.bytes)
+    const out = join(dir, 'luma-source.mp4')
+    await run(['-i', file, '-vf', `fps=${rate}`, '-frames:v', String(LUMA_MAX_FRAMES), ...H264_OUT, out])
+    return readFile(out)
+  })
+  const path = `${userId}/reframe-sources/${id}.mp4`
+  const { error } = await service.storage.from(AI_VIDEO_BUCKET).upload(path, bytes, { contentType: 'video/mp4', upsert: true })
+  if (error) throw new Error(`Luma source upload failed: ${error.message}`)
+  return studioSignedResponseUrl(service, AI_VIDEO_BUCKET, path, VIDEO_SIGNED_TTL_SECONDS)
+}
+
+/**
  * Re-prices, charges that price, then sends the job to fal. The charge happens before the send,
  * so a failed charge never reaches fal. A price above what the person was shown is returned to
  * them to confirm again, never charged silently.
@@ -483,6 +509,15 @@ async function startAiFill(
   if (quote.cents > shownCents) return { kind: 'price_changed', quote }
   const prompt = quote.prompt ?? ''
   const id = randomUUID()
+
+  // Before the charge: a conversion that fails costs the person nothing.
+  let videoUrl: string
+  try {
+    videoUrl = await lumaSourceUrl(service, userId, id, source)
+  } catch (error) {
+    console.error(`[video-reframe] 24 fps copy for ${id} failed:`, error)
+    throw new ReframeError('Could not prepare this video. Try again.', 500, 'prepare_failed')
+  }
 
   const { error: insertError } = await service.from('video_reframes').insert({
     ...baseRow(id, userId, ref, source, quote),
@@ -517,7 +552,7 @@ async function startAiFill(
   let requestId: string
   try {
     requestId = await submitLumaReframe({
-      videoUrl: source.signedUrl,
+      videoUrl,
       aspectRatio: quote.providerAspectRatio!,
       resolution: quote.resolution!,
       prompt,
