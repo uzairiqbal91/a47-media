@@ -74,6 +74,8 @@ export interface KeptCopyPlan {
   fromSeconds: number
   seconds: number
   videoKbps: number
+  /** ENG-1468 — the copy's shorter side, when it is scaled down (a cheaper copy kept after the reel is made). */
+  shortSide?: number
 }
 
 /**
@@ -108,6 +110,8 @@ export async function shrinkForKeeping(srcPath: string, destPath: string, plan: 
     '-ss', plan.fromSeconds.toFixed(3), '-t', plan.seconds.toFixed(3),
     '-i', srcPath,
     '-map', '0:v:0', '-map', '0:a:0?',
+    // ENG-1468 — scaled so its shorter side is `shortSide` (both sides even); its timeline is unchanged.
+    ...(plan.shortSide ? ['-vf', `scale='if(gt(iw,ih),-2,${plan.shortSide})':'if(gt(iw,ih),${plan.shortSide},-2)'`] : []),
     '-c:v', 'libx264', '-preset', 'veryfast',
     '-b:v', `${plan.videoKbps}k`, '-maxrate', `${plan.videoKbps}k`, '-bufsize', `${plan.videoKbps * 2}k`,
     '-c:a', 'aac', '-b:a', `${AUDIO_KBPS}k`,

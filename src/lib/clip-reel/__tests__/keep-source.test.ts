@@ -152,6 +152,23 @@ describeIfFfmpeg('shrinkForKeeping — real ffmpeg', () => {
     expect(data[2]).toBeGreaterThan(150)
     expect(data[0]).toBeLessThan(80)
   }, 60_000)
+
+  it('ENG-1468 — a copy with a shorter side of 720 px keeps the frame\'s shape and the whole timeline', async () => {
+    const wide = join(dir, 'wide.mp4')
+    const tall = join(dir, 'tall.mp4')
+    for (const [path, size] of [[wide, '1920x1080'], [tall, '1080x1920']] as const) {
+      await execFileAsync(binary!, ['-hide_banner', '-nostdin', '-y', '-f', 'lavfi', '-i', `color=c=green:s=${size}:r=25:d=3`, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', path], { timeout: 60_000 })
+    }
+    await shrinkForKeeping(wide, join(dir, 'wide-720.mp4'), { fromSeconds: 0, seconds: 3, videoKbps: 800, shortSide: 720 }, 60_000)
+    await shrinkForKeeping(tall, join(dir, 'tall-720.mp4'), { fromSeconds: 0, seconds: 3, videoKbps: 800, shortSide: 720 }, 60_000)
+    const w = await probeMedia(join(dir, 'wide-720.mp4'))
+    const t = await probeMedia(join(dir, 'tall-720.mp4'))
+    expect([w.width, w.height]).toEqual([1280, 720])
+    expect([t.width, t.height]).toEqual([720, 1280])
+    expect(w.durationSeconds).toBeGreaterThan(2.8)
+    expect(w.hasAudio).toBe(true)
+  }, 90_000)
 })
 
 describe('ENG-1294 — a clip\'s own subtitles move onto the cut copy too', () => {

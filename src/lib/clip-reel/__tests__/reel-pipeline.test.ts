@@ -124,6 +124,8 @@ const kitStyle: { value: string | null } = { value: null }
 /** Saved styles the database still holds (ENG-1175: a style deleted mid-render is not recorded). */
 const savedStyles = new Set<string>(['style-9'])
 const linkFails = { value: false }
+/** ENG-1468 — the reel changed (a swap) before the copy kept after it was recorded. */
+const guardedMiss = { value: false }
 
 function service() {
   const itemUpdates: unknown[] = []
@@ -148,7 +150,13 @@ function service() {
           itemUpdates.push({ table, patch })
           // Chainable (`.eq().eq()`) and awaitable; a story link can be made to fail (ENG-1289).
           const failed = table === 'daily_plan_items' && linkFails.value
-          const result = { eq: () => result, then: (resolve: (v: unknown) => void) => resolve({ error: failed ? { message: 'down' } : null }) }
+          // ENG-1468 — a guarded update (`.is().select().maybeSingle()`) can find the row changed.
+          const result = {
+            eq: () => result,
+            is: () => result,
+            select: () => ({ maybeSingle: async () => ({ data: guardedMiss.value ? null : { id: 'row' }, error: null }) }),
+            then: (resolve: (v: unknown) => void) => resolve({ error: failed ? { message: 'down' } : null }),
+          }
           return result
         },
         insert: async (row: unknown) => { ledgerInserts.push(row); return { error: null } },
@@ -172,6 +180,18 @@ const okWatch = {
   analysis: { story_point: 's', payoff_seconds: null, outro_starts_seconds: null, sentence_end_seconds: [], language: 'English', spoken_words: 'w', on_screen_text: '', english_translation: '', has_own_headline: false, keepClear: [] },
   costRefs: [{ provider: 'openrouter', externalId: 'gen-w', costUsd: 0.006, recorded: true }],
   attempts: 1,
+}
+
+/**
+ * ENG-1468 — no copy was made before the render: any copy is the cheaper one kept after the reel is
+ * made (whole, its shorter side at 720 px).
+ */
+function expectNoCopyBeforeRender() {
+  const firstRender = Math.min(...[...mocks.render.mock.invocationCallOrder, ...kitRender.mock.invocationCallOrder])
+  shrinkMock.mock.calls.forEach((call, i) => {
+    expect(shrinkMock.mock.invocationCallOrder[i]).toBeGreaterThan(firstRender)
+    expect((call as unknown[])[2]).toMatchObject({ fromSeconds: 0, shortSide: 720 })
+  })
 }
 
 describe('prepareReel', () => {
@@ -326,7 +346,7 @@ describe('prepareReel', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
       try {
         expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
-        expect(shrinkMock).not.toHaveBeenCalled()
+        expectNoCopyBeforeRender()
         // The late keep was reached, and refused: a server could not finish this copy.
         expect(warn).toHaveBeenCalledWith('[prepare-reel] a smaller copy of this clip could not finish in time; not kept', expect.objectContaining({ bytes: 56_532_141 }))
       } finally {
@@ -351,7 +371,7 @@ describe('prepareReel', () => {
     try {
       // A slot of its own: 110 s for the copy, enough at the old estimate (20 s), not at a server's (165 s).
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
-      expect(shrinkMock).not.toHaveBeenCalled()
+      expectNoCopyBeforeRender()
     } finally {
       candidateRow.value = null
       fileSizes.clear()
@@ -383,6 +403,124 @@ describe('prepareReel', () => {
       warn.mockRestore()
       styleMock.resolve = null
     }
+  })
+
+  // ENG-1468 — production's 86 s full-HD clip: no copy fits before the render, so one is kept after it.
+  const tooLargeToKeepFirst = () => {
+    fileSizes.set('/tmp/x.mp4', 56_532_141)
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+    mocks.watch.mockReset()
+    mocks.watch.mockResolvedValueOnce({ ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } })
+  }
+
+  it('ENG-1468 — a clip too large to keep before the render is kept once the reel is made: whole, its shorter side at 720 px, on the row for later edits', async () => {
+    tooLargeToKeepFirst()
+    try {
+      const { svc, ledgerInserts, itemUpdates } = service()
+      expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+      // One copy, made after the reel: the whole clip (no cut, so no re-timing), scaled to 720 px.
+      expect(shrinkMock).toHaveBeenCalledTimes(1)
+      expect(shrinkMock).toHaveBeenCalledWith('/tmp/x.mp4', '/tmp/x.mp4.kept.mp4', expect.objectContaining({ fromSeconds: 0, seconds: 85.73, shortSide: 720 }), expect.any(Number))
+      // Made first (ready), then recorded only onto this version while it keeps nothing.
+      expect(mocks.update.mock.calls.some((c) => ((c as unknown[])[2] as Record<string, unknown>).status === 'ready')).toBe(true)
+      expect(mocks.update.mock.calls.some((c) => typeof ((c as unknown[])[2] as Record<string, unknown>).source_storage_path === 'string')).toBe(false)
+      const recorded = (itemUpdates as Array<{ table: string; patch: Record<string, unknown> }>).find((u) => u.table === 'editorial_reels' && u.patch.source_storage_path === 'o/src.mp4')
+      expect(recorded?.patch).toMatchObject({ source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' })
+      expect(mocks.del).not.toHaveBeenCalled()
+      // Its compute is recorded under its own key.
+      expect(ledgerInserts.some((row) => String((row as { external_id: string }).external_id).includes(':reel-keep-after:'))).toBe(true)
+    } finally {
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1468 — a copy kept after the reel never costs the reel: a failed copy leaves it made, with no clip recorded on it', async () => {
+    tooLargeToKeepFirst()
+    shrinkMock.mockRejectedValueOnce(new Error('ffmpeg killed'))
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(mocks.update.mock.calls.some((c) => typeof ((c as unknown[])[2] as Record<string, unknown>).source_storage_path === 'string')).toBe(false)
+    } finally {
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1468 — with too little of its own slot left, no copy is started after the reel, and it says so', async () => {
+    tooLargeToKeepFirst()
+    const realNow = Date.now.bind(Date)
+    let spent = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const rendered = await mocks.render()
+    // The render takes 280 s of the 420: ~120 s of copy plus 25 s no longer fits.
+    mocks.render.mockImplementationOnce(async () => { spent += 280_000; return rendered })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(shrinkMock).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledWith('[prepare-reel] no time to make a smaller copy of a large clip', expect.objectContaining({ bytes: 56_532_141 }))
+    } finally {
+      clock.mockRestore()
+      warn.mockRestore()
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1468 review — never inside the shared sweep\'s slot: a reel made there keeps no copy after it', async () => {
+    tooLargeToKeepFirst()
+    try {
+      expect((await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 280_000 })).status).toBe('ready')
+      expect(shrinkMock).not.toHaveBeenCalled()
+    } finally {
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1468 review — a clip swapped in while the copy was made keeps its own: the copy is not recorded and its file is deleted', async () => {
+    tooLargeToKeepFirst()
+    guardedMiss.value = true
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(shrinkMock).toHaveBeenCalledTimes(1)
+      expect(mocks.del).toHaveBeenCalledWith('o/src.mp4', 'supabase', expect.anything())
+      expect(warn).toHaveBeenCalledWith('[prepare-reel] the clip kept after the reel was not recorded', expect.objectContaining({ error: 'the reel changed meanwhile' }))
+    } finally {
+      guardedMiss.value = false
+      warn.mockRestore()
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1468 review — a watched clip\'s own cropped copy too large to keep first is kept after the reel, and the candidate\'s uncropped file is then freed', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@cluttered', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, clean_plan: { kind: 'crop', top: 0, bottom: 0.22, note: 'n' } },
+      window_start: 0, window_end: 60, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.probe.mockResolvedValue({ durationSeconds: 66, width: 1920, height: 1080, hasAudio: true })
+    fileSizes.set('cropped.mp4', 60_000_000)
+    try {
+      const { svc, itemUpdates } = service()
+      expect((await prepareReel(svc, 'reel-1')).status).toBe('ready')
+      expect(shrinkMock).toHaveBeenCalledTimes(1)
+      expect(String((shrinkMock.mock.calls[0] as unknown[])[0])).toMatch(/cropped\.mp4$/)
+      expect((shrinkMock.mock.calls[0] as unknown[])[2]).toMatchObject({ fromSeconds: 0, shortSide: 720 })
+      expect((itemUpdates as Array<{ table: string; patch: Record<string, unknown> }>).some((u) => u.table === 'editorial_video_candidates' && u.patch.source_storage_path === null)).toBe(true)
+      expect(mocks.del).toHaveBeenCalledWith('owner-1/vet-src.mp4', 'supabase', expect.anything())
+    } finally {
+      candidateRow.value = null
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1468 — a clip kept before the render (under the limit) is not copied again after it', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect(shrinkMock).not.toHaveBeenCalled()
+    expect(mocks.keep).toHaveBeenCalledTimes(1)
   })
 
   it('ENG-1180 — no subtitles in the style, no transcription', async () => {
@@ -1228,7 +1366,7 @@ describe('prepareReel', () => {
     fileSizes.set('cropped.mp4', 60_000_000)
     try {
       expect((await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 300_000 })).status).toBe('ready')
-      expect(shrinkMock).not.toHaveBeenCalled()
+      expectNoCopyBeforeRender()
     } finally {
       candidateRow.value = null
       fileSizes.clear()
@@ -1244,7 +1382,7 @@ describe('prepareReel', () => {
       // 230 s left after the watch: the copy (~26 s) would leave the 60 s reel less than its 220 s.
       const out = await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 230_000 })
       expect(out.status).toBe('ready')
-      expect(shrinkMock).not.toHaveBeenCalled()
+      expectNoCopyBeforeRender()
       const limit = (mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs
       expect(limit).toBeGreaterThan(120_000)
     } finally {
