@@ -673,6 +673,43 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       expect(coverCalls().some((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toBe(true)
     })
 
+    // ENG-1499 — prod, 20 Oct (Tottenham, slide 2): the paint's words read clean; the composite's re-read
+    // saw "ON YOU SPURS" — a fan banner in the PHOTO — cut at the edge, and the carousel was held as
+    // "words cut off". The paste never moves the paint's words, so their edge verdict is the paint's.
+    it('a cut only the composite re-read sees (the photo\'s own text) does not hold the slide as words cut off', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        return coverChecks === 2 ? { status: 'match', cutAtEdge: ['ON YOU SPURS'] } : { status: 'match', cutAtEdge: [] }
+      })
+      const { slides } = await render()
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite' })
+      // The re-read is still on the record for a reviewer…
+      const attempts = (slides[0].word_check as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts).toContainEqual(expect.objectContaining({ attempt: 'full_bleed_composite', cut_at_edge: ['ON YOU SPURS'] }))
+      // …but it does not make the slide "words cut off".
+      expect(slides[0].reason_codes).not.toContain('painted_text_cut_at_edge')
+    })
+
+    it('a line the paint itself cut at the edge still holds the slide after the composite', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => (
+        params.expected.includes('Blue Line opens')
+          ? { status: 'match', cutAtEdge: ['Blue Line opens'] }
+          : { status: 'match', cutAtEdge: [] }
+      ))
+      const { slides } = await render()
+      expect(slides[0].reason_codes).toContain('painted_text_cut_at_edge')
+    })
+
     it('a composite whose words could not be re-read is not shipped (review, round 1)', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()

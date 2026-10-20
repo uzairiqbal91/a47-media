@@ -844,6 +844,19 @@ export function settlePaintedWordCheck(
   return { check: { ...check, unexpectedText, ...(repeated.length ? { repeated } : {}) } }
 }
 
+/**
+ * ENG-1499 — the words that ship after a real photo is pasted onto a paint (spot, full-bleed or hard
+ * composite). The paste puts the photo under or beside the paint's words without moving them, so
+ * whether a line is cut at the slide's edge is the PAINT's reading. A cut that only the pasted read
+ * sees is the photo's own text or its contrast: on 20 Oct "ON YOU SPURS" (a fan banner in the
+ * photo) and a headline the first read had cleared each held a morning carousel as "words cut off".
+ * A paint that could not be read leaves the pasted read as it is.
+ */
+export function pastedWordCheck(pasted: GraphicWordCheck, paint: GraphicWordCheck | null): GraphicWordCheck {
+  if (pasted.status === 'unavailable' || !paint || paint.status === 'unavailable') return pasted
+  return { ...pasted, cutAtEdge: paint.cutAtEdge }
+}
+
 function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
   const { check } = settled
   return {
@@ -2681,7 +2694,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             photoWindowRecord = { ...photoWindowRecord, outcome: 'template', spot_refused: 'words_after_paste' }
             throw new PhotoPlacedInTemplate('the photo spot paste covered or changed the copy')
           }
-          if (pasted.check.status !== 'mismatch') wordCheck = pasted.check
+          if (pasted.check.status !== 'mismatch') wordCheck = pastedWordCheck(pasted.check, wordCheck)
           wordChecked = normalized
           windowFinish = spotFinish
           photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record }
@@ -2730,7 +2743,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           }
           if (fullBleed) {
             // Words the photo itself carries (a sign, a shirt) are not the copy's: the paint's verdict stands.
-            if (fullBleed.words.check.status !== 'mismatch') wordCheck = fullBleed.words.check
+            if (fullBleed.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(fullBleed.words.check, wordCheck)
             wordChecked = normalized
             // What sent the slide here: a window that failed the gate, or one that passed but fell short.
             windowFinish = { ...fullBleed.finish, record: { ...fullBleed.finish.record, full_bleed_trigger: firstCheck.gate.usable ? 'short' : 'gate_failed' } }
@@ -2876,7 +2889,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 painted = result
                 // The shipped words: the pasted slide's, just read, unless the only complaint was the
                 // photo's own words — then the paint's own verdict stands.
-                if (pastedWords && pastedWords.check.status !== 'mismatch') wordCheck = pastedWords.check
+                if (pastedWords && pastedWords.check.status !== 'mismatch') wordCheck = pastedWordCheck(pastedWords.check, base.words?.check ?? wordCheck)
                 else if (base.words) wordCheck = base.words.check
                 wordChecked = normalized
                 windowFinish = hard
