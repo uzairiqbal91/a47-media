@@ -528,9 +528,9 @@ export function createAgentToolRegistry(
         + 'outside it — when it is true, say so in one short line before the list.',
       inputSchema: z.object({
         platform: z.enum(SCAN_PLATFORMS).describe(
-          'Which platform to read. Trending scans run on x and reddit ONLY — those are the two that '
-          + 'measurably work. linkedin, tiktok and instagram will each tell you they are not scanned '
-          + 'and why. Ask for whichever the operator named — the tool answers honestly for all five, '
+          'Which platform to read. Trending scans run on x, reddit, instagram and tiktok (ENG-1369: '
+          + 'instagram and tiktok topics carry real view and like counts). linkedin will tell you it is '
+          + 'not scanned and why. Ask for whichever the operator named — the tool answers honestly for all five, '
           + 'and you must never decide from your own knowledge that a platform cannot be read.',
         ),
         // Same scar as research_topic's `topic`: no date, ever. The server derives the window from

@@ -42,6 +42,8 @@
  *       transcript
  *   - clients/first-topics.ts (ENG-477 U6, first-article topic suggestion):
  *       topics_covered
+ *   - agent/scan-trending.ts and agent/scan-social-video.ts (ENG-482 / ENG-1369 trend scans):
+ *       topics_covered
  *   - editorial/morning-prompt.ts (the daily routine's planner):
  *       candidates, chatter, footage, recent_output — feed titles and Instagram captions, feeding a
  *       prompt whose picks auto-publish on silence.

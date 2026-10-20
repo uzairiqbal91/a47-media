@@ -218,8 +218,8 @@ export async function buildAgentSystemPromptWithManifest(
   if (canScanTrending) {
     capabilityLines.push(
       '- Read what a social platform is DISCUSSING right now (scan_trending) — ANSWER EVERY '
-      + '"what\'s trending" QUESTION WITH THIS, NOT with research. X and Reddit ONLY; '
-      + 'LinkedIn, TikTok and Instagram will each tell you they are not scanned and why. '
+      + '"what\'s trending" QUESTION WITH THIS, NOT with research. X, Reddit, Instagram and TikTok; '
+      + 'LinkedIn will tell you it is not scanned and why. '
       + 'Its results are LEADS, never sources: they carry no article id and '
       + 'nothing in them may be cited. To pursue one, pass its topic string to research_topic. '
       + 'Never claim a platform is unreadable from your own knowledge — call the tool and repeat '

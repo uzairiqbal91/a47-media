@@ -38,9 +38,11 @@
  *   TikTok    — honest refusal; its videos are not readable as text.        UNREADABLE
  *   Instagram — honest refusal.                                             UNREADABLE
  *
- * TikTok and Instagram are kept in the enum ON PURPOSE. Dropping them would leave the model to
- * answer "can you check TikTok?" from its own memory, which is a guess; this way the refusal is a
- * fact the tool returned. It costs no API call — `platform_unreadable` short-circuits.
+ * ENG-1369 (20 Oct): TikTok and Instagram are now searched another way — Monid's TikHub keyword
+ * search, which returns the posts themselves with their dates and numbers (`scan-social-video.ts`).
+ * LinkedIn stays refused, and stays in the enum for the reason it always did: dropping it would leave
+ * the model to answer "can you check LinkedIn?" from its own memory, which is a guess; this way the
+ * refusal is a fact the tool returned. It costs no API call — `platform_unreadable` short-circuits.
  *
  * ── Why the model's URLs are checked against the search envelope ──
  * The single most dangerous measured behaviour: a scan that correctly answered "nothing found"
@@ -58,6 +60,7 @@ import {
 import { sanitizeForPrompt, wrapUserContent } from '@/lib/ai/prompt-safety'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { BEAT_MAX_CHARS } from '@/lib/agent/workspace-beat'
+import { scanSocialVideo, type SocialVideoScanDeps } from '@/lib/agent/scan-social-video'
 
 /** The window every scan asks about. Hours, derived from the clock — never from the model. */
 export const SCAN_WINDOW_HOURS = 48
@@ -104,7 +107,8 @@ const PLATFORMS: Readonly<Record<ScanPlatform, PlatformSpec>> = {
     windowEnforced: false,
   },
   /**
-   * DROPPED as a searchable platform by Andre, 2026-09-03: trending scans are X and Reddit only.
+   * DROPPED as a searchable platform by Andre, 2026-09-03 (and again 20 Oct, ENG-1369: about 45¢ a
+   * client a morning through Monid). Trending scans are X, Reddit, Instagram and TikTok.
    *
    * It is kept in the enum rather than deleted, for the same reason TikTok and Instagram are: remove
    * it and the model answers "can you check LinkedIn?" from its own memory, which is a guess. This
@@ -123,44 +127,27 @@ const PLATFORMS: Readonly<Record<ScanPlatform, PlatformSpec>> = {
     unreadable:
       'LinkedIn is not used for trending scans. It answered inconsistently when measured — five '
       + 'topics one day, nothing the next — and its results could not be held to a recent window, so '
-      + 'months-old posts came back looking like current conversation. Trending scans run on X and '
-      + 'Reddit only. A specific LinkedIn post can still be read if the operator pastes its link.',
+      + 'months-old posts came back looking like current conversation. Trending scans run on X, '
+      + 'Reddit, Instagram and TikTok. A specific LinkedIn post can still be read if the operator pastes its link.',
   },
   /**
-   * ⚠ Both refusals below say "cannot be SEARCHED", never "cannot be read".
-   *
-   * ENG-594 made the stronger sentence false. The watch list reads named Instagram and TikTok
-   * accounts every morning through a scraper, and on a card that says "Watched accounts: 22 topics"
-   * two lines above, "TikTok cannot be read for story discovery" is a flat contradiction the client
-   * has no way to resolve — found on prod 2026-09-10, on the same panel.
-   *
-   * The measured fact is narrower than the old wording: SEARCHING these platforms for what is
-   * trending returns no usable text. Reading an account somebody named still works, and is a
-   * different mechanism. Both halves belong in the sentence, because a client who only reads the
-   * first half concludes we are not looking at social at all.
+   * ENG-1369 (Andre, 20 Oct) — searchable through Monid's TikHub search (`scan-social-video.ts`),
+   * not live search, which returned no usable text for them on every measured attempt (3 Sep): their
+   * posts are video. The search returns each post's own date and numbers, so the window is ENFORCED
+   * and the traction is counted, not guessed. Named accounts on a watch list are still read
+   * separately (ENG-594), and their posts reach the morning as before.
    */
   tiktok: {
     label: 'TikTok',
     hosts: ['tiktok.com'],
     searchHint: 'TikTok videos',
-    windowEnforced: false,
-    unreadable:
-      'TikTok cannot be searched for what is trending. Its posts are video, and live search returns '
-      + 'no usable text for them — a measured check returned nothing on every attempt. Trending '
-      + 'TikTok HASHTAGS are available from a different data source, but a hashtag like #forex is a '
-      + 'content tag, not a story. Named TikTok accounts on your watch list are read separately, and '
-      + 'those posts do reach the morning.',
+    windowEnforced: true,
   },
   instagram: {
     label: 'Instagram',
     hosts: ['instagram.com'],
-    searchHint: 'Instagram posts and reels',
-    windowEnforced: false,
-    unreadable:
-      'Instagram cannot be searched for what is trending. Its posts are images and video behind a '
-      + 'login, and live search returns no usable text for them — a measured check returned nothing. '
-      + 'Named Instagram accounts on your watch list are read separately, and those posts do reach '
-      + 'the morning.',
+    searchHint: 'Instagram reels',
+    windowEnforced: true,
   },
 }
 
@@ -476,6 +463,10 @@ export interface ScanTrendingInput {
   beat?: string | null
   /** ENG-1141 — the run / workspace / user the live search is charged to. Recording only. */
   attribution?: CostAttribution
+  /** ENG-1369 — the routine's audience region (`editorial_routines.audience_region`): TikTok's search region. */
+  region?: string | null
+  /** ENG-1369 — test seam for the Instagram / TikTok search. */
+  socialDeps?: SocialVideoScanDeps
 }
 
 /**
@@ -521,6 +512,20 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
   // `nothing_found` — see the ScanStatus docblock. The executor checks this BEFORE charging.
   if (!subjectScanned) {
     return { ...base, status: 'no_subject', topics: [] }
+  }
+
+  // ENG-1369 — Instagram and TikTok are searched through Monid: every topic is built from the posts
+  // the search returned (their links, their numbers), so there is nothing to corroborate after.
+  if (input.platform === 'instagram' || input.platform === 'tiktok') {
+    const { topics, unbacked } = await scanSocialVideo({
+      platform: input.platform, subject: subjectScanned, beat, hours: SCAN_WINDOW_HOURS,
+      region: input.region ?? null, ...(input.attribution ? { attribution: input.attribution } : {}), ...(input.socialDeps ? { deps: input.socialDeps } : {}),
+    })
+    if (topics.length) return { ...base, status: 'found', topics: topics.map((t, i) => ({ rank: i + 1, ...t })) }
+    // Topics named with no post behind them are not a quiet platform (the `uncorroborated` rule).
+    return unbacked > 0
+      ? { ...base, status: 'uncorroborated', topics: [], discarded_uncorroborated: unbacked }
+      : { ...base, status: 'nothing_found', topics: [] }
   }
 
   const now = new Date()

@@ -829,7 +829,7 @@ describe('the review page', () => {
     expect(screen.getByText(/I will weigh UAE business alongside the beat I already know/)).toBeInTheDocument()
     expect(
       screen.getByText(
-        /Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story a major news outlet, or two other reputable ones, has reported; Khaleej Times — UAE are my safety net/,
+        /Each morning I will read the accounts you watch, check X, Reddit, Instagram and TikTok for what is trending, and only pick a story a major news outlet, or two other reputable ones, has reported; Khaleej Times — UAE are my safety net/,
       ),
     ).toBeInTheDocument()
     expect(

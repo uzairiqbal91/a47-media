@@ -1488,6 +1488,18 @@ export const MAX_PIECES_PER_DAY = 10
 export const TREND_SCAN_CREDITS = TREND_SCAN_CENTS
 
 /**
+ * ENG-1369 (Andre, 20 Oct: no price change) — scanned in the morning only, inside the morning run's
+ * own price: a "Refresh today's card" (charged a scan per platform) still scans X and Reddit alone,
+ * and the setup screen's quote counts only the platforms a refresh charges.
+ */
+export const MORNING_ONLY_SCAN_PLATFORMS: readonly string[] = Object.freeze(['instagram', 'tiktok'])
+
+/** The scans a refresh runs, and charges: the routine's, less the morning-only ones. PURE. */
+export function chargedScanPlatforms(scanPlatforms: readonly string[]): string[] {
+  return scanPlatforms.filter((platform) => !MORNING_ONLY_SCAN_PLATFORMS.includes(platform))
+}
+
+/**
  * ENG-1007 — what the deadline does with picks nobody approved.
  *
  *   `publish` — silence approves the day (D5, the default and the only behaviour before ENG-1007)
@@ -1515,7 +1527,8 @@ export const ROUTINE_DEFAULTS = Object.freeze({
   weekend_max_pieces: 2,
   publish_enabled: true,
   platforms: Object.freeze(['instagram']) as readonly string[],
-  scan_platforms: Object.freeze(['x', 'reddit']) as readonly string[],
+  // ENG-1369 — Instagram and TikTok are searched too (every routine, `20261020_03_scan_instagram_tiktok.sql`).
+  scan_platforms: Object.freeze(['x', 'reddit', 'instagram', 'tiktok']) as readonly string[],
   format_preferences: Object.freeze({ prefer_clip_reel: true }) as FormatPreferences,
   // Built from OFF_LIMITS_KEYS, not retyped: a fifth topic class added to that list is off by
   // default here too, rather than silently arriving switched on.

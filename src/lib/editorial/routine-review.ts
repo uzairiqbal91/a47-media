@@ -27,7 +27,7 @@ import { CAROUSEL_SLIDE_CENTS, PIECE_CENTS } from '@/lib/usage/prices'
 
 import { IN_REGION, type AudienceRegion } from './brand-audience'
 import { DEFAULT_SLIDES } from './morning-prompt'
-import { OFF_LIMITS_KEYS, TREND_SCAN_CREDITS, clipReelsEnabled, type DeadlineSilenceAction, type OffLimits, type RoutineStatus } from './types'
+import { OFF_LIMITS_KEYS, TREND_SCAN_CREDITS, chargedScanPlatforms, clipReelsEnabled, type DeadlineSilenceAction, type OffLimits, type RoutineStatus } from './types'
 import { normalizeOffLimitsExtra, OFF_LIMITS_PROMPTS } from './off-limits'
 
 /** Which screen a sentence came from, so "change this" knows where to go. */
@@ -180,7 +180,8 @@ export function joinPlainList(items: readonly string[]): string {
  * fewer slides, a clip reel none.
  */
 export function dailyCreditEstimate(pieces: number, scanPlatforms: readonly string[]): number {
-  return pieces * (PIECE_CENTS.carousel + DEFAULT_SLIDES * CAROUSEL_SLIDE_CENTS) + scanPlatforms.length * TREND_SCAN_CREDITS
+  // ENG-1369 — Instagram and TikTok are inside the morning's price: never quoted as a scan charge.
+  return pieces * (PIECE_CENTS.carousel + DEFAULT_SLIDES * CAROUSEL_SLIDE_CENTS) + chargedScanPlatforms(scanPlatforms).length * TREND_SCAN_CREDITS
 }
 
 /**
@@ -206,8 +207,8 @@ export function slotShortfall(
   }
 }
 
-/** `x` → `X`, `reddit` → `Reddit`. The two platforms the trending scan can actually read. */
-const SCAN_PLATFORM_LABELS: Record<string, string> = { x: 'X', reddit: 'Reddit' }
+/** `x` → `X`, `tiktok` → `TikTok`. The platforms the trending scan can actually read (ENG-1369: Instagram and TikTok too). */
+const SCAN_PLATFORM_LABELS: Record<string, string> = { x: 'X', reddit: 'Reddit', instagram: 'Instagram', tiktok: 'TikTok' }
 
 function scanLabel(platform: string): string {
   const key = platform.trim().toLowerCase()

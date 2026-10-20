@@ -92,7 +92,7 @@ import {
 import { normalizeFootageHandle } from './footage-accounts'
 import { loadVideoCandidates } from './video-candidates'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
-import { TREND_SCAN_CREDITS, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
+import { MORNING_ONLY_SCAN_PLATFORMS, TREND_SCAN_CREDITS, chargedScanPlatforms, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
@@ -863,6 +863,9 @@ interface ScanOutcome {
  * second has already spent. A failure is recorded and the morning continues — a dead platform is
  * not a dead day.
  */
+/** ENG-1369 — Instagram and TikTok topics a morning offers the planner, each (its strongest). */
+const MORNING_SOCIAL_TOPICS = 3
+
 async function runScans(
   client: SupabaseClient,
   params: { routine: EditorialRoutineRow; planId: string; attempt: number; refreshKey?: string; attribution?: CostAttribution },
@@ -872,7 +875,10 @@ async function runScans(
   const summaries: PlanScanSummary[] = []
   let creditsCharged = 0
 
-  for (const platform of routine.scan_platforms ?? []) {
+  // ENG-1369 (Andre, 20 Oct: no price change) — a refresh is charged per scan: it scans X and Reddit
+  // alone, as before; Instagram and TikTok are the morning's own.
+  const platforms = refreshKey ? chargedScanPlatforms(routine.scan_platforms ?? []) : routine.scan_platforms ?? []
+  const scanOne = async (platform: string): Promise<{ summary: PlanScanSummary; leads: MorningLead[]; charged: boolean }> => {
     const outcome = await scanTrendingForWorkspace(client, {
       workspaceId: routine.client_workspace_id,
       // The routine's owner is who the run acts as. ENG-1144: the charge goes to whoever pays for the
@@ -884,6 +890,8 @@ async function runScans(
       ...(params.attribution ? { attribution: params.attribution } : {}),
       // Never a subject: the workspace's own beat IS the subject of a morning scan.
       subject: null,
+      // ENG-1369 — TikTok searches the routine's own audience.
+      region: routine.audience_region ?? null,
       // One charge per platform per ATTEMPT. A reclaimed day is a genuinely new vendor call and
       // pays for itself; a retry inside one attempt cannot double-charge.
       idempotencyKey: refreshKey
@@ -892,17 +900,19 @@ async function runScans(
     })
 
     if (!outcome.ok) {
-      summaries.push({
-        platform,
-        platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
-        status: `error:${outcome.reason}`,
-        note: outcome.message,
-      })
-      continue
+      return {
+        summary: {
+          platform,
+          platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
+          status: `error:${outcome.reason}`,
+          note: outcome.message,
+        },
+        leads: [],
+        charged: false,
+      }
     }
-    if (outcome.charged) creditsCharged += TREND_SCAN_CREDITS
 
-    summaries.push({
+    const summary: PlanScanSummary = {
       platform,
       // ENG-556 — recorded, not re-derived. The card cannot import `SCAN_PLATFORM_SPECS` (that
       // module pulls in OpenRouter and `node:crypto`), and title-casing the platform key on the
@@ -918,17 +928,32 @@ async function runScans(
         ?? (outcome.result.discarded_uncorroborated
           ? `${outcome.result.discarded_uncorroborated} topic(s) had no post behind them`
           : undefined),
-    })
-
-    for (const topic of outcome.result.topics) {
-      leads.push({
-        platform,
-        rank: topic.rank,
-        topic: topic.topic,
-        whyTrending: topic.why_trending,
-        traction: topic.traction,
-      })
     }
+    // ENG-1369 — an Instagram or TikTok scan offers its strongest few: the planner's chatter block
+    // drops from its end, and the watch list's own leads come after the scans'.
+    const kept = MORNING_ONLY_SCAN_PLATFORMS.includes(platform) ? outcome.result.topics.slice(0, MORNING_SOCIAL_TOPICS) : outcome.result.topics
+    return {
+      summary,
+      leads: kept.map((topic) => ({ platform, rank: topic.rank, topic: topic.topic, whyTrending: topic.why_trending, traction: topic.traction })),
+      charged: outcome.charged,
+    }
+  }
+
+  // ENG-1369 — the morning's own (unbilled) Instagram and TikTok scans run side by side, beside the
+  // others: each is several calls, and in series they would push the pack past its time. The charged
+  // scans stay one after another (an "insufficient usage" answer must arrive before the next spends).
+  const social = Promise.all(platforms.filter((p) => !refreshKey && MORNING_ONLY_SCAN_PLATFORMS.includes(p)).map(scanOne))
+  // Handled even if a scan below throws first (it is still awaited, and still rejects, after the loop).
+  social.catch(() => undefined)
+  const done = new Map<string, Awaited<ReturnType<typeof scanOne>>>()
+  for (const platform of platforms.filter((p) => refreshKey || !MORNING_ONLY_SCAN_PLATFORMS.includes(p))) done.set(platform, await scanOne(platform))
+  for (const result of await social) done.set(result.summary.platform, result)
+  for (const platform of platforms) {
+    const result = done.get(platform)
+    if (!result) continue
+    summaries.push(result.summary)
+    leads.push(...result.leads)
+    if (result.charged) creditsCharged += TREND_SCAN_CREDITS
   }
 
   return { leads, summaries, creditsCharged }

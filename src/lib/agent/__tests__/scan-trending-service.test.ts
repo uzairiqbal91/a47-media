@@ -161,12 +161,12 @@ describe('scanTrendingForWorkspace — nothing is charged for work that never ha
 
   it('a KNOWN-UNREADABLE platform is answered from the table, free', async () => {
     const { client: db, calls } = client()
-    scanTrending.mockResolvedValue({ ...found('tiktok'), status: 'platform_unreadable', topics: [] })
+    scanTrending.mockResolvedValue({ ...found('linkedin'), status: 'platform_unreadable', topics: [] })
 
     const outcome = await scanTrendingForWorkspace(db, {
       workspaceId: WS,
       publisherUserId: PUBLISHER,
-      platform: 'tiktok',
+      platform: 'linkedin',
     })
 
     expect(outcome).toMatchObject({ ok: true, charged: false })
@@ -284,9 +284,17 @@ describe('scanTrendingForWorkspace — the beat is loaded server-side', () => {
       platform: 'x',
       subject: null,
       beat: 'UAE business and daily life',
+      // ENG-1369 — only TikTok's search takes a region.
+      region: null,
       // ENG-1141 — the live search's cost is charged to the workspace and the paying publisher.
       attribution: { workspaceId: WS, publisherId: PUBLISHER },
     })
+  })
+
+  it('ENG-1369 — a TikTok scan searches the region the morning passes; a chat scan reads the routine\'s', async () => {
+    const { client: db } = client()
+    await scanTrendingForWorkspace(db, { workspaceId: WS, publisherUserId: PUBLISHER, platform: 'tiktok', region: 'MY' })
+    expect(scanTrending).toHaveBeenLastCalledWith(expect.objectContaining({ platform: 'tiktok', region: 'MY' }))
   })
 
   it('a subject shorter than three characters is treated as absent', async () => {

@@ -273,6 +273,8 @@ describe('what a day costs (ENG-645)', () => {
     expect(dailyCreditEstimate(10, ['x', 'reddit'])).toBe(10 * 161 + 2 * 10)
     expect(dailyCreditEstimate(1, [])).toBe(161)
     expect(dailyCreditEstimate(0, ['x'])).toBe(10)
+    // ENG-1369 (Andre, 20 Oct: no price change) — Instagram and TikTok are inside the morning's price.
+    expect(dailyCreditEstimate(3, ['x', 'reddit', 'instagram', 'tiktok'])).toBe(3 * 161 + 2 * 10)
   })
 })
 
