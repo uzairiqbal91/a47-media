@@ -12,7 +12,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from '../compose-seventy-thirty'
-import { KEPT_CUT_MARGIN_SECONDS, planKeptCopy, rebaseOntoCut, shrinkForKeeping } from '../keep-source'
+import { KEPT_CUT_MARGIN_SECONDS, SHRINK_MIN_MS, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs } from '../keep-source'
 
 const MB = 1024 * 1024
 
@@ -39,6 +39,20 @@ describe('planKeptCopy', () => {
 
   it('a span so long that no watchable picture would fit is not planned', () => {
     expect(planKeptCopy({ bytes: 500 * MB, durationSeconds: 3_000 }, null)).toBeNull()
+  })
+})
+
+describe('shrinkNeedsMs', () => {
+  it('ENG-1463 — a full-HD copy is costed at a server\'s pace (staging, 20 Oct: 85.7 s at 1920×1080 still running after 168 s), scaled by the frame', () => {
+    expect(shrinkNeedsMs({ seconds: 85.73 }, 1920 * 1080)).toBe(214_325)
+    expect(shrinkNeedsMs({ seconds: 90 }, 960 * 720)).toBe(75_000)
+    expect(shrinkNeedsMs({ seconds: 2 }, 1920 * 1080)).toBe(SHRINK_MIN_MS)
+  })
+
+  it('a caller that does not know the frame keeps the old estimate (0.3 s a second, at least 20 s)', () => {
+    expect(shrinkNeedsMs({ seconds: 90 })).toBe(27_000)
+    expect(shrinkNeedsMs({ seconds: 90 }, null)).toBe(27_000)
+    expect(shrinkNeedsMs({ seconds: 10 })).toBe(SHRINK_MIN_MS)
   })
 })
 

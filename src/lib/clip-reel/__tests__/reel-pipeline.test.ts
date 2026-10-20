@@ -110,7 +110,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: usage.refund,
 }))
 
-import { afterWatchNeedsMs, montageClipsLeftOut, prepareReel, renderLimitMs, renderSqueezed, wordSpans } from '../prepare-reel'
+import { afterWatchNeedsMs, montageClipsLeftOut, prepareReel, renderLimitMs, renderNeedsMs, renderSqueezed, wordSpans } from '../prepare-reel'
 import { ComposeError } from '../compose-seventy-thirty'
 
 const REEL = {
@@ -278,6 +278,109 @@ describe('prepareReel', () => {
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
       expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: null })
     } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1463 — the subtitles\' transcript leaves THIS reel its render: after 100 s, a 60 s reel\'s transcript may take ~95 s, not ~240 s (staging, 20 Oct: the render was left 91 s)', async () => {
+    const realNow = Date.now.bind(Date)
+    let spent = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'word_highlight' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    try {
+      mocks.acquire.mockResolvedValue(okAcquire)
+      mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+      mocks.watch.mockReset()
+      mocks.watch.mockImplementationOnce(async () => {
+        spent += 100_000
+        return { ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } }
+      })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      const budget = (subtitleMock.mock.calls[0] as unknown as [unknown, { budgetMs: number }])[1].budgetMs
+      // 320 s left, less this reel's 220 s render and 5 s.
+      expect(budget).toBeLessThanOrEqual(95_000)
+      expect(budget).toBeGreaterThan(85_000)
+    } finally {
+      clock.mockRestore()
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1463 — a full-HD clip\'s late copy is not started when a server could not finish it in the time left (staging, 20 Oct: it ran 168 s, failed, and took the render\'s time)', async () => {
+    const realNow = Date.now.bind(Date)
+    let spent = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
+    fileSizes.set('/tmp/x.mp4', 56_532_141)
+    try {
+      mocks.acquire.mockResolvedValue(okAcquire)
+      mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+      mocks.watch.mockReset()
+      // A 60 s reel after a 60 s download and watch: 360 s left, 310 s kept for after the copy, so 50 s
+      // for a copy of the whole 85.7 s: enough at the old 0.3 s estimate (26 s), not at a server's (~214 s).
+      mocks.watch.mockImplementationOnce(async () => {
+        spent += 60_000
+        return { ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } }
+      })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+        expect(shrinkMock).not.toHaveBeenCalled()
+        // The late keep was reached, and refused: a server could not finish this copy.
+        expect(warn).toHaveBeenCalledWith('[prepare-reel] a smaller copy of this clip could not finish in time; not kept', expect.objectContaining({ bytes: 56_532_141 }))
+      } finally {
+        warn.mockRestore()
+      }
+    } finally {
+      clock.mockRestore()
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1463 review — the reel\'s own cropped full-HD copy is costed by its frame too: a copy no server finishes in ffmpeg\'s limit is never started, even with room', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@cluttered', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, clean_plan: { kind: 'crop', top: 0, bottom: 0.22, note: 'n' } },
+      window_start: 0, window_end: 60, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.probe.mockResolvedValue({ durationSeconds: 66, width: 1920, height: 1080, hasAudio: true })
+    fileSizes.set('cropped.mp4', 60_000_000)
+    try {
+      // A slot of its own: 110 s for the copy, enough at the old estimate (20 s), not at a server's (165 s).
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(shrinkMock).not.toHaveBeenCalled()
+    } finally {
+      candidateRow.value = null
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1463 review — with no time left for the transcript, the reel is made without subtitles and says why', async () => {
+    const realNow = Date.now.bind(Date)
+    let spent = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'word_highlight' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    try {
+      mocks.acquire.mockResolvedValue(okAcquire)
+      mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+      mocks.watch.mockReset()
+      // 250 s spent: 170 s left, under a 60 s reel's 220 s render plus the transcript's 30 s.
+      mocks.watch.mockImplementationOnce(async () => {
+        spent += 250_000
+        return { ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } }
+      })
+      await prepareReel(service().svc, 'reel-1')
+      expect(subtitleMock).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledWith('[prepare-reel] no subtitles: no time left for the transcript', expect.objectContaining({ reelId: 'reel-1', renderSeconds: 60 }))
+    } finally {
+      clock.mockRestore()
+      warn.mockRestore()
       styleMock.resolve = null
     }
   })
@@ -1035,11 +1138,13 @@ describe('prepareReel', () => {
     expect(mocks.update.mock.calls.some((call) => ((call as unknown[])[2] as { status?: string }).status === 'queued')).toBe(false)
   })
 
-  it('ENG-1460 — a long reel keeps its render time after the watch (172 s for 24 s, 280 s for 60 s); a render is squeezed only when the slot cut its limit', () => {
-    // ENG-1463 — at the measured full-HD pace (3 s a second of reel).
-    expect(afterWatchNeedsMs(24)).toBe(172_000)
-    expect(afterWatchNeedsMs(60)).toBe(280_000)
-    expect(afterWatchNeedsMs(0)).toBe(150_000)
+  it('ENG-1460 — a long reel keeps its render time after the watch (202 s for 24 s, 310 s for 60 s); a render is squeezed only when the slot cut its limit', () => {
+    // ENG-1463 — at the measured full-HD pace (3 s a second of reel), the subtitles' transcript included.
+    expect(afterWatchNeedsMs(24)).toBe(202_000)
+    expect(afterWatchNeedsMs(60)).toBe(310_000)
+    expect(afterWatchNeedsMs(0)).toBe(165_000)
+    expect(renderNeedsMs(60)).toBe(220_000)
+    expect(renderNeedsMs(10)).toBe(75_000)
     expect(renderSqueezed(60, 214_000)).toBe(true)
     expect(renderSqueezed(60, 280_000)).toBe(false)
     expect(renderSqueezed(24, 280_000)).toBe(false)

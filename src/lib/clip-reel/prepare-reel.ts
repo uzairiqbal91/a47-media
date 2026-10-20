@@ -135,14 +135,18 @@ export function renderSqueezed(reelSeconds: number, timeLeftMs: number): boolean
 }
 /** ENG-1460 / ENG-1463 — the pace a full-HD clip renders at (~3 s a second of reel); `RENDER_MS_PER_REEL_SECOND` is the limit's. */
 const RENDER_PACE_MS_PER_REEL_SECOND = 3_000
+/** ENG-1463 — what a render of this reel needs: its pace, never less than `RENDER_NEEDS_MS`, and the cover and store after it. PURE. */
+export function renderNeedsMs(reelSeconds: number): number {
+  return Math.max(RENDER_NEEDS_MS, Math.ceil(reelSeconds * RENDER_PACE_MS_PER_REEL_SECOND) + AFTER_RENDER_MS)
+}
 /**
- * ENG-1460 — what must be left after the watch for a reel of this length: the copy, its render at
- * production's pace (never less than `RENDER_NEEDS_MS`), the cover and the store. A long reel needs
+ * ENG-1460 — what must be left after the watch for a reel of this length: the copy, the subtitles'
+ * transcript (ENG-1463), its render at the full-HD pace, the cover and the store. A long reel needs
  * more than `AFTER_WATCH_MS` (prod, 20 Oct: the late keep of an 86 s full-HD clip took the slot down
  * to 150 s, the copy took ~45 s, and the render was given 63 s). PURE.
  */
 export function afterWatchNeedsMs(reelSeconds: number): number {
-  return Math.max(AFTER_WATCH_MS, COPY_NEEDS_MS + Math.max(RENDER_NEEDS_MS, Math.ceil(reelSeconds * RENDER_PACE_MS_PER_REEL_SECOND) + AFTER_RENDER_MS))
+  return Math.max(AFTER_WATCH_MS, COPY_NEEDS_MS + SUBTITLES_NEED_MS + renderNeedsMs(reelSeconds))
 }
 /**
  * ENG-1460 — a morning reel that runs out of time is queued again and handed to a fresh slot to be
@@ -713,7 +717,7 @@ export async function prepareReel(
         // ENG-1463 — the copy is optional; it stops in time for THIS reel's copy step and render.
         const afterOwnKeep = keepOwnSource ? afterWatchNeedsMs(Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds) : 0
         const keeping = await keepSource(service, context.ownerUserId, keepName(), source.path, keepOwnSource
-          ? { durationSeconds: probed.durationSeconds, window: null, budgetMs: () => timeLeft() - afterOwnKeep, onCompute: recordKeep }
+          ? { durationSeconds: probed.durationSeconds, pixels: (probed.width ?? 0) * (probed.height ?? 0) || null, window: null, budgetMs: () => timeLeft() - afterOwnKeep, onCompute: recordKeep }
           : undefined)
         kept = keeping.kept
         ownKept = keeping.kept
@@ -776,6 +780,7 @@ export async function prepareReel(
           const afterKeep = afterWatchNeedsMs(Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds)
           const late = await keepSource(service, context.ownerUserId, keepName(), source.path, {
             durationSeconds: probed.durationSeconds,
+            pixels: (probed.width ?? 0) * (probed.height ?? 0) || null,
             window,
             budgetMs: () => timeLeft() - afterKeep,
             onCompute: recordKeep,
@@ -855,7 +860,7 @@ export async function prepareReel(
     // and every clip is checked for captions it still shows.
     let spokenWords: SpokenWord[] | null = null
     const showSubtitles = context.kit ? context.kit.kit.subtitles.show : context.style.recipe?.subtitles?.show
-    if (showSubtitles && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
+    if (showSubtitles) {
       // A change to a finished montage re-renders the kept joined file with only the lead's watch on the
       // row: it never decides afresh — it uses what the first make kept (words, or none), else none.
       const montageEdit = !montage && (reel.montage_clips ?? []).length > 1
@@ -875,6 +880,10 @@ export async function prepareReel(
         if (montage && keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, []) }).catch(() => undefined)
       } else if (cached) {
         spokenWords = cached
+      } else if (timeLeft() <= renderNeedsMs(renderSeconds) + SUBTITLES_NEED_MS) {
+        // ENG-1463 — the transcript leaves THIS reel its render (staging, 20 Oct: it left a 60 s reel
+        // 91 s); kept words above cost no time and are always used.
+        console.warn('[prepare-reel] no subtitles: no time left for the transcript', { reelId: reel.id, timeLeftMs: timeLeft(), renderSeconds })
       } else {
         try {
           const heard = await transcribeReelWindow(service, {
@@ -889,7 +898,7 @@ export async function prepareReel(
             language: analysis?.language ?? null,
             forSubtitles: true,
             // The render must still fit: whatever the transcription does not use is the render's.
-            budgetMs: timeLeft() - RENDER_NEEDS_MS - 5_000,
+            budgetMs: timeLeft() - renderNeedsMs(renderSeconds) - 5_000,
           })
           if (heard.costs.length) {
             costRefs.push(...heard.costs)
@@ -1623,6 +1632,8 @@ export async function keepSource(
   path: string,
   fit?: {
     durationSeconds: number
+    /** ENG-1463 — the frame's pixels: a full-HD copy is costed at a server's pace. Unknown: the old estimate. */
+    pixels?: number | null
     window: { startSeconds: number; endSeconds: number } | null
     /** How long the copy may take, its wait for the render slot included. */
     budgetMs: () => number
@@ -1638,7 +1649,13 @@ export async function keepSource(
       const plan = fit ? planKeptCopy({ bytes, durationSeconds: fit.durationSeconds }, fit.window) : null
       if (!fit || !plan) return { kept: null, why: 'too_large' }
       const copyPath = `${path}.kept.mp4`
-      const needs = shrinkNeedsMs(plan)
+      const needs = shrinkNeedsMs(plan, fit.pixels)
+      // ENG-1463 review — a copy that cannot finish inside ffmpeg's own limit is never started
+      // (staging, 20 Oct: an 85.7 s full-HD copy ran 168 s and 120 s, and both failed).
+      if (needs > FFMPEG_TIMEOUT_MS) {
+        console.warn('[prepare-reel] a smaller copy of this clip could not finish in time; not kept', { bytes, seconds: plan.seconds, needsMs: needs })
+        return { kept: null, why: 'too_large' }
+      }
       let startedAt: number | null = null
       try {
         const made = await withRenderSlot(fit.budgetMs() - needs, async () => {
