@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Send } from 'lucide-react'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { postAgentTaskInput } from '@/lib/agent/client/post-task-input'
@@ -12,23 +12,27 @@ interface AgentTaskInputCardProps {
   onSubmitted?: () => void
 }
 
+interface DelayedTaskInputCardProps extends AgentTaskInputCardProps {
+  /** True when this wait is `ask_operator` and the question buttons have not landed yet. */
+  questionsComing?: boolean
+}
+
+export function isAskOperatorHold(currentStage: string | null | undefined): boolean {
+  return currentStage === 'ask_operator'
+}
+
 /**
- * ENG-491 — do not flash "Agent needs input" while the question set is still landing.
- *
- * `beginWait` flips the task to `user_input` before `createQuestionSet` writes the questions, so a
- * poll in that window used to paint the July textarea for a beat and then swap it for the card.
- * Hold a quiet line first; if no questions arrive, the textarea is still the real fallback.
+ * ENG-1253 — an `ask_operator` park writes `user_input` before the question set exists. Do not
+ * mount Reply to continue in that window: the buttons are coming. A genuine free-text continue
+ * still gets the textarea.
  */
-export function DelayedTaskInputCard(props: AgentTaskInputCardProps) {
-  const [showFallback, setShowFallback] = useState(false)
-  useEffect(() => {
-    setShowFallback(false)
-    const timer = window.setTimeout(() => setShowFallback(true), 1_200)
-    return () => window.clearTimeout(timer)
-  }, [props.taskId, props.waitSequence])
-  if (!showFallback) {
+export function DelayedTaskInputCard({ questionsComing = false, ...props }: DelayedTaskInputCardProps) {
+  if (questionsComing) {
     return (
-      <p className="mx-4 mt-3 text-[12px] leading-snug text-muted-foreground">
+      <p
+        className="mx-4 mt-3 text-[12px] leading-snug text-muted-foreground"
+        data-testid="questions-ready-hold"
+      >
         Getting the questions ready…
       </p>
     )
