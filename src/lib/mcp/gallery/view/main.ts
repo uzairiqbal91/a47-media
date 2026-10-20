@@ -44,6 +44,7 @@ let filterLimit: number | undefined
 let selectedId: string | null = null
 let busy = false
 let note = ''
+let sawResult = false
 
 function isType(value: unknown): value is MediaType {
   return value === 'image' || value === 'video' || value === 'voice'
@@ -189,6 +190,13 @@ function selected(): ViewItem | undefined {
 function render() {
   if (!root) return
   root.replaceChildren()
+  if (!sawResult && items.length === 0 && !note) {
+    const loading = document.createElement('p')
+    loading.className = 'empty'
+    loading.textContent = 'Loading library…'
+    root.append(loading)
+    return
+  }
   const current = selected()
   if (current) {
     root.append(detail(current))
@@ -263,7 +271,7 @@ function card(item: ViewItem): HTMLButtonElement {
 }
 
 function statusLine(item: ViewItem): string | null {
-  if (item.status === 'failed') return 'Failed'
+  if (item.status === 'failed' || item.status === 'cancelled') return 'Failed'
   if (item.status !== 'completed') return 'Processing'
   if (item.broken || !item.src) {
     return item.type === 'video' ? 'File link expired' : 'Not ready.'
@@ -462,6 +470,7 @@ app.ontoolinput = (params) => {
 }
 
 app.ontoolresult = (result) => {
+  sawResult = true
   selectedId = null
   applyPage(result, false)
   render()
@@ -481,4 +490,5 @@ app.onteardown = async () => ({})
 
 void app.connect().then(() => {
   applyHost(app.getHostContext())
+  render()
 })

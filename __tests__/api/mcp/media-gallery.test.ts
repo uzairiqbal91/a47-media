@@ -238,6 +238,18 @@ describe('gallery page data', () => {
     expect(JSON.stringify(page.structuredContent)).not.toContain('http')
   })
 
+  it('counts processing rows instead of saying there are no ready files', async () => {
+    installClient(libraryTables([{
+      ...imageRow(IMAGE_ID, '2026-08-02T00:00:00Z', null),
+      status: 'processing',
+    }]))
+    const page = await loadGalleryPage(PUBLISHER_ID, {}, new Headers({ host: 'localhost:3000' }))
+    expect(page.kind).toBe('ok')
+    if (page.kind !== 'ok') return
+    expect(page.text).toBe('1 file is still processing.')
+    expect(page.structuredContent.items).toHaveLength(1)
+  })
+
   it('pages ready files and keeps the list_library_links text', async () => {
     installClient(libraryTables([
       imageRow(IMAGE_ID, '2026-08-02T00:00:00Z'),

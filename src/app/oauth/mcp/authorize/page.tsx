@@ -68,7 +68,7 @@ export default async function McpAuthorizePage({
             Allow {parsed.value.client.clientName} to use your A47 media?
           </h1>
           <p className="type-body-md text-muted-foreground">
-            This connection can list your files. Create starts an image, video, or sound scene and uses credits.
+            This connection can list your files. Create starts an image, video, or sound scene and uses usage.
           </p>
         </div>
         <form action={MCP_OAUTH_CONSENT_PATH} method="post" className="flex flex-col gap-3">

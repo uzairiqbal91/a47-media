@@ -25,6 +25,7 @@ import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
 export const LINK_NONE = 'No ready files.'
+export const LINK_SERVER_ERROR = 'Something went wrong. Try again.'
 
 /**
  * MCP tool payload. Text is always present.
@@ -46,6 +47,8 @@ export type MediaLinkResult = {
   audio?: McpAudioBlock
   /** App hosts read this from `_meta`. It is not structuredContent. */
   item?: GenerationViewItem
+  /** Tool failures. A missing row stays a normal result whose text is LINK_NOT_FOUND. */
+  error?: boolean
 }
 
 type McpContentBlock =
@@ -106,7 +109,7 @@ function textOnly(text: string): MediaLinkResult {
 export const MCP_REPLY_GUIDE = [
   'How to answer the person:',
   'Lead with one plain sentence.',
-  'Show each file as a clickable link, with its type (Image, Video, or Voice) as the label.',
+  'Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label.',
   'Put the id on the next line.',
   'If a picture appears in the tool result, leave it visible; still show the link and id.',
   'If audio appears in the tool result, leave it playable; still show the link and id.',

@@ -136,6 +136,10 @@ ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the s
 
 ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add custom connector, and paste the same server URL. Sign in on A47 when asked. Developer mode draws the gallery. The Codex CLI does not.
 
+## Video
+
+\`list_video_models\` lists Seedance 2.5, Kling 3.0, Kling 3.0 Turbo, and Kling 3.0 Omni. \`estimate_video_cost\` quotes usage in dollars and returns \`confirmedUsageCents\`. A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. Any other option needs that quote. References are library ids, never a public URL. Pass the same \`idempotencyKey\` when retrying a start.
+
 ## Gallery
 
 \`show_media_gallery\` draws the library inside the chat on claude.ai, Claude Desktop, ChatGPT, and Cursor. Those hosts send UI initialize and deliver the tool result to the view. Codex CLI and Claude Code do not draw UI. They read \`structuredContent\` for title, id, type, and status. That JSON has no file URLs, and it can include rows that are not ready yet. The tool text is the same ready-file list as \`list_library_links\`. Ask \`get_generation_link\` for one file.

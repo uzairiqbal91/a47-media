@@ -5,6 +5,7 @@ import { z } from 'zod'
 import {
   generationResultMeta,
   LINK_NOT_FOUND,
+  LINK_SERVER_ERROR,
   MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
   type GenerationViewItem,
@@ -79,7 +80,7 @@ function galleryUi() {
  */
 const SHOW_DESCRIPTION = [
   "Show this person's library as a gallery of images, video, and voice.",
-  'Optional type: image, video, or voice. Optional limit from 1 to 12. Optional cursor for the next page. Free.',
+  'Filter name is type (image, video, or voice), the same name as list_library_links. Limit is 1 to 12. The library list uses that type filter and returns up to 10. Optional cursor for the next page. Free.',
   'claude.ai, Claude Desktop, ChatGPT, and Cursor render the gallery in the chat.',
   'Codex and Claude Code have no gallery. Read structuredContent for ids, titles, and status, then call get_generation_link for one file.',
   MCP_REPLY_GUIDE,
@@ -167,7 +168,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
     },
     async (input, ctx) => {
       const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-      if (!publisherId) return errorText(LINK_NOT_FOUND)
+      if (!publisherId) return errorText(LINK_SERVER_ERROR)
       try {
         const page = await runPage(publisherId, input, ctx, 'page')
         if (page === 'rate') return errorText(GALLERY_RATE_LIMITED)
@@ -175,7 +176,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
         return galleryToolResult(page)
       } catch (error) {
         if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] media gallery failed')
-        return errorText(LINK_NOT_FOUND)
+        return errorText(LINK_SERVER_ERROR)
       }
     },
   )
@@ -193,7 +194,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
     },
     async (input, ctx) => {
       const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-      if (!publisherId) return errorText(LINK_NOT_FOUND)
+      if (!publisherId) return errorText(LINK_SERVER_ERROR)
       try {
         const page = await runPage(publisherId, input, ctx, 'page')
         if (page === 'rate') return errorText(GALLERY_RATE_LIMITED)
@@ -201,7 +202,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
         return galleryToolResult(page)
       } catch (error) {
         if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] gallery page failed')
-        return errorText(LINK_NOT_FOUND)
+        return errorText(LINK_SERVER_ERROR)
       }
     },
   )
@@ -219,7 +220,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
     },
     async ({ items }, ctx) => {
       const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-      if (!publisherId) return errorText(LINK_NOT_FOUND)
+      if (!publisherId) return errorText(LINK_SERVER_ERROR)
       if (!galleryCallAllowed(publisherId, 'refresh')) return errorText(GALLERY_RATE_LIMITED)
       try {
         const page = await refreshGalleryUrls(publisherId, items, await headerStore(ctx))
@@ -227,7 +228,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
         return galleryToolResult(page)
       } catch (error) {
         if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] gallery refresh failed')
-        return errorText(LINK_NOT_FOUND)
+        return errorText(LINK_SERVER_ERROR)
       }
     },
   )
@@ -244,7 +245,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
     },
     async ({ id, type }, ctx) => {
       const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-      if (!publisherId) return errorText(LINK_NOT_FOUND)
+      if (!publisherId) return errorText(LINK_SERVER_ERROR)
       if (!statusCallAllowed(publisherId)) return errorText(STATUS_RATE_LIMITED)
       try {
         const supabase = await createServiceClient()
@@ -256,7 +257,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
         }
       } catch (error) {
         if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] generation status failed')
-        return errorText(LINK_NOT_FOUND)
+        return errorText(LINK_SERVER_ERROR)
       }
     },
   )

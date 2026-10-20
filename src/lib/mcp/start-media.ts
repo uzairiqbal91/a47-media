@@ -27,18 +27,20 @@ import {
   getGenerationLink,
   LINK_NOT_FOUND,
   LINK_NOT_READY,
+  MediaLinkUnavailable,
   withCheckLink,
   type MediaLinkResult,
 } from '@/lib/mcp/b2c-media-links'
-import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
+import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO } from '@/lib/mcp/public-tools'
+import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
+import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
+import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { createServiceClient } from '@/lib/supabase/server'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 export const RECONNECT_FOR_WRITE = 'This connection can view files but cannot create them. Reconnect and allow creating media.'
 
 const IMAGE_MODEL: ImageModelId = DEFAULT_GPT_IMAGE_MODEL
-const VIDEO_MODEL = MCP_VIDEO.model
-const VIDEO_SECONDS = MCP_VIDEO.seconds
 const SOUND_SECONDS = MCP_SOUND_SECONDS
 
 /** ENG-1142: usage cents → "$0.62 of usage". */
@@ -195,8 +197,36 @@ function imageRequest(input: ImageStart): { error: string } | { body: Record<str
   return { body }
 }
 
-function startText(text: string): MediaLinkResult {
-  return { text }
+function startText(text: string, error = false): MediaLinkResult {
+  return error ? { text, error: true } : { text }
+}
+
+async function quotedVideo(publisherId: string, input: McpVideoStartInput) {
+  const modelId = input.model?.trim() || MCP_VIDEO.model
+  if (!isMcpV1VideoModel(modelId)) {
+    return { ok: false as const, message: 'That video model is not available. Call list_video_models.' }
+  }
+  const references = input.references ?? []
+  const roleError = validateReferenceRoles(modelId, references)
+  if (roleError) return { ok: false as const, message: roleError }
+  const resolved = references.length === 0
+    ? { ok: true as const, options: {} }
+    : await resolveMcpVideoReferences(publisherId, references, modelId)
+  if (!resolved.ok) return resolved
+  return prepareMcpVideoQuote(input, resolved.options)
+}
+
+export async function listVideoModels(): Promise<MediaLinkResult> {
+  return { text: listVideoModelsText() }
+}
+
+export async function estimateVideoCost(
+  publisherId: string,
+  input: McpVideoStartInput,
+): Promise<MediaLinkResult> {
+  const quote = await quotedVideo(publisherId, input)
+  if (!quote.ok) return startText(quote.message, true)
+  return { text: estimateQuoteText(quote) }
 }
 
 export async function startImage(
@@ -205,16 +235,16 @@ export async function startImage(
 ): Promise<MediaLinkResult> {
   const input = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
   const request = imageRequest(input)
-  if ('error' in request) return startText(request.error)
+  if ('error' in request) return startText(request.error, true)
   const started = await runPublisherImagePost(requestFor(request.body), publisherId)
   const { status, body } = await readResponse(started)
-  if (status >= 400) return startText(errorText(body) ?? 'The image did not start.')
+  if (status >= 400) return startText(errorText(body) ?? 'The image did not start.', true)
   const images = Array.isArray(body?.images) ? body.images : []
   const row = images[0]
-  if (!row || typeof row !== 'object') return startText('The image did not start.')
+  if (!row || typeof row !== 'object') return startText('The image did not start.', true)
   const id = (row as { id?: unknown }).id
   const imageStatus = (row as { status?: unknown }).status
-  if (typeof id !== 'string') return startText('The image did not start.')
+  if (typeof id !== 'string') return startText('The image did not start.', true)
   const model = typeof request.body.model === 'string' ? request.body.model : IMAGE_MODEL
   const spent = imageUsagePhrase(model, imageCreditsPerImage(model, typeof request.body.quality === 'string' ? request.body.quality : null))
   const item = generationViewItem({
@@ -239,27 +269,26 @@ export async function startImage(
   return { text: `Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`, item }
 }
 
-export async function startVideo(publisherId: string, prompt: string): Promise<MediaLinkResult> {
-  const credits = MCP_VIDEO_CENTS
-  const started = await runPublisherVideoPost(requestFor({
-    prompt,
-    model: VIDEO_MODEL,
-    options: {
-      duration: VIDEO_SECONDS,
-      resolution: MCP_VIDEO.resolution,
-      ratio: '16:9',
-      quantity: 1,
-      generateAudio: MCP_VIDEO.generateAudio,
-    },
-  }), publisherId)
+export async function startVideo(
+  publisherId: string,
+  promptOrInput: string | McpVideoStartInput,
+): Promise<MediaLinkResult> {
+  const input: McpVideoStartInput = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  const quote = await quotedVideo(publisherId, input)
+  if (!quote.ok) return startText(quote.message, true)
+  const confirmed = input.confirmedUsageCents
+  const mustMatch = !quote.historicalDefault || confirmed !== undefined
+  if (mustMatch && confirmed !== quote.usageCents) return startText(freshQuoteText(quote), true)
+  const started = await runPublisherVideoPost(requestFor(quote.body), publisherId)
   const { status, body } = await readResponse(started)
-  if (status >= 400) return startText(errorText(body) ?? 'The video did not start.')
+  if (status >= 400) return startText(errorText(body) ?? 'The video did not start.', true)
   const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
   const id = ids[0]
-  if (!id) return startText('The video did not start.')
+  if (!id) return startText('The video did not start.', true)
+  const jobStatus = body?.status === 'completed' ? 'completed' : 'processing'
   return {
-    text: await withCheckLink(`Video started. This used ${usagePhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id),
-    item: generationViewItem({ id, type: 'video', status: 'processing', title: prompt }),
+    text: await withCheckLink(`Video started. This used ${usagePhrase(quote.usageCents)}.\n${LINK_NOT_READY}\nid: ${id}`, id),
+    item: generationViewItem({ id, type: 'video', status: jobStatus, title: input.prompt }),
   }
 }
 
@@ -276,11 +305,11 @@ export async function startSoundScene(publisherId: string, prompt: string): Prom
     config: { speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 },
   }), publisherId, { actorAlreadyAuthorized: true })
   const { status, body } = await readResponse(started)
-  if (status === 404) return startText('Sound Scene is not turned on for this server.')
-  if (status >= 400) return startText(errorText(body) ?? 'The sound scene did not start.')
+  if (status === 404) return startText('Sound Scene is not turned on for this server.', true)
+  if (status >= 400) return startText(errorText(body) ?? 'The sound scene did not start.', true)
   const generation = body?.generation
   const id = generation && typeof generation === 'object' ? (generation as { id?: unknown }).id : null
-  if (typeof id !== 'string') return startText('The sound scene did not start.')
+  if (typeof id !== 'string') return startText('The sound scene did not start.', true)
   return {
     text: await withCheckLink(`Sound scene started. This used ${usagePhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id),
     item: generationViewItem({ id, type: 'voice', status: 'processing', title: prompt }),
@@ -294,7 +323,7 @@ export async function getSoundSceneLink(publisherId: string, id: string): Promis
     .select('*')
     .eq('id', id)
     .maybeSingle()
-  if (error) return startText(LINK_NOT_FOUND)
+  if (error) throw new MediaLinkUnavailable()
   if (!data || data.publisher_id !== publisherId) return startText(LINK_NOT_FOUND)
   const scene = await publicAudioScene(supabase, publisherId, data as AudioSceneRow)
   const item = generationViewItem({

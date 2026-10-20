@@ -45,7 +45,7 @@ describe('MCP OAuth scopes', () => {
   })
 
   it('offers create on the consent screen and grants write only when the user leaves it on', () => {
-    expect(MCP_CONSENT_CREATE_LABEL).toBe('View and create media (uses credits)')
+    expect(MCP_CONSENT_CREATE_LABEL).toBe('View and create media (uses usage)')
     expect(consentCreateDefault(['media:read', 'media:write'])).toBe(true)
     expect(consentCreateDefault(['media:read'])).toBe(false)
     expect(grantedMediaScopes(['media:read', 'media:write'], true)).toEqual(['media:read', 'media:write'])

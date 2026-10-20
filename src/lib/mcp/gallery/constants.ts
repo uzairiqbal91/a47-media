@@ -7,6 +7,8 @@ export const ITEM_META_KEY = 'a47/item'
 export const GALLERY_PAGE_DEFAULT = 12
 export const GALLERY_PAGE_MAX = 12
 export const GALLERY_THUMB_EDGE = 384
+export const GALLERY_THUMB_CONCURRENCY = 4
+export const GALLERY_THUMB_TIME_BUDGET_MS = 8_000
 /** A finished image can be larger than this and still needs a grid thumbnail. */
 export const GALLERY_THUMB_DOWNLOAD_MAX_BYTES = 12_000_000
 /** Sum of inline thumbnail base64 strings on one page. */

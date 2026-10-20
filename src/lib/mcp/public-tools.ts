@@ -32,7 +32,9 @@ export const MCP_SOUND_PRICE_LINE = `Uses ${formatUsageDollars(MCP_SOUND_CENTS)}
 /** Shown in Settings and in the downloadable skill. The MCP route must register these names. */
 export const MCP_PUBLIC_TOOLS = [
   { name: 'start_image', line: `Makes one image. ${MCP_IMAGE_PRICE_LINE}. Ask shape, model, quality, and how many first. Auto is a choice.` },
-  { name: 'start_video', line: `Starts a ${MCP_VIDEO.seconds}-second video. ${MCP_VIDEO_PRICE_LINE}.` },
+  { name: 'list_video_models', line: 'Lists the video models you can start, with durations, shapes, resolutions, audio, and reference roles. Free.' },
+  { name: 'estimate_video_cost', line: 'Quotes the usage for one video. Free. Pass confirmedUsageCents to start_video when the call is not the default.' },
+  { name: 'start_video', line: `Starts a video. A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}.` },
   { name: 'start_sound_scene', line: `Starts a ${MCP_SOUND_SECONDS}-second sound scene. ${MCP_SOUND_PRICE_LINE}.` },
   { name: 'list_library_links', line: 'Links to your newest images, videos and voice files. Free.' },
   { name: 'show_media_gallery', line: 'Shows your library in the chat when the app can draw it. Codex CLI and Claude Code read structuredContent for titles and ids, then call get_generation_link. Free.' },
@@ -49,6 +51,9 @@ const SKILL_PATH: Record<McpHarness, string> = {
   codex: '~/.codex/skills/a47-generate/SKILL.md',
 }
 
+export const MCP_IMAGE_SHAPE_OPTIONS = 'Square (1:1), Portrait (9:16), Landscape (16:9), or Auto'
+export const MCP_IMAGE_MODEL_OPTIONS = 'Auto, Seedream 5.0, Seedream 5.0 Pro, GPT Image 2.5 Flare, GPT Image 2.5 Sunburst, Nano Banana Flash, or Nano Banana Pro'
+export const MCP_IMAGE_QUALITY_OPTIONS = 'Low, Medium, High, or Auto'
 const SHAPE_OPTIONS = 'Square (1:1) · Portrait (9:16) · Landscape (16:9) · Auto'
 const MODEL_OPTIONS = 'Auto · Seedream 5.0 · Seedream 5.0 Pro · GPT Image 2.5 Flare · GPT Image 2.5 Sunburst · Nano Banana Flash · Nano Banana Pro'
 const QUALITY_OPTIONS = 'Low · Medium · High · Auto'
@@ -170,7 +175,7 @@ ${askCards(harness)}
 ## After you start something
 
 - Image: after the cards (or answers), call \`start_image\`. The call waits. Leave any picture the tool returns visible, and still show the link and id. Do not stop before that link.
-- Video: show the Check link from the first reply. That opens the job in the app.
+- Video: a prompt alone still starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other model or option, call \`list_video_models\`, then \`estimate_video_cost\` with the same arguments, then \`start_video\` with that \`confirmedUsageCents\`. References are \`[{ id, role }]\` from this library, never a public URL. Quantity is 1. Pass the same \`idempotencyKey\` if you retry. Show the Check link from the first reply.
 - Sound scene: show the Check link from the first reply. That opens the job in the app.
 
 Publishing is out of scope.
