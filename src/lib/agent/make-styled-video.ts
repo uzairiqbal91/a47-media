@@ -138,7 +138,7 @@ export function asksForHighlightReel(message: string): boolean {
 }
 
 /** Words that point at the operator's own video, never at a topic ("the operator's linked X video"). */
-const THEIR_VIDEO_WORDS = new Set(['operator', 'operators', "operator's", 'user', "user's", 'linked', 'pasted', 'provided', 'supplied', 'shared', 'given', 'sent', 'earlier'])
+const THEIR_VIDEO_WORDS = new Set(['operator', 'operators', "operator's", 'user', "user's", 'linked', 'pasted', 'provided', 'supplied', 'shared', 'given', 'sent', 'earlier', 'saved'])
 const VIDEO_ONLY_WORDS = new Set([...ASK_WORDS, ...THEIR_VIDEO_WORDS, 'highlight', 'highlights', 'with', 'by', 'in', 'link', 'url', 'x', 'twitter', 'instagram', 'tiktok', 'youtube', 'their'])
 
 /**
@@ -262,7 +262,15 @@ export async function executeMakeStyledVideo(
   if (slides !== null) {
     if (slides < STYLED_MOMENT_SLIDES.min || slides > STYLED_MOMENT_SLIDES.max) return { success: false, error: `A carousel from one video has ${STYLED_MOMENT_SLIDES.min} to ${STYLED_MOMENT_SLIDES.max} slides.` }
     const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
-    const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
+    let url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
+    // ENG-1348 (staging, 20 Oct: "make a video carousel about that" was sent as 7 slides of the post the
+    // operator pasted a message before, and refused) — a link they pasted EARLIER, no video made from it
+    // yet: the reel's rule (ENG-1236), used once they answered our question about it, nothing before.
+    if (!url && offeredClip && !turnLinks.length) {
+      const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, made: 'video carousel' })
+      if ('refusal' in choice) return choice.refusal
+      url = choice.postUrl
+    }
     // ENG-1326 (Andre, 15 Oct) — "find Garry Tan's YC talk and make a carousel of it": no link, the video
     // is searched for (YouTube and X) and shown in the plan to confirm.
     slidesFind = url ? '' : text(args.find_video).slice(0, 300)
@@ -317,7 +325,8 @@ export async function executeMakeStyledVideo(
   // ENG-1326 — what the operator wants the slides to be about ("his best advice for founders"): the
   // storyboard's focus, never a story to research.
   // A follow-up ("make it longer") is not what the slides are about (review of #1750).
-  const momentsFocus = slides !== null ? (stories[0] || brief || (slidesLinkInMessage ? turn?.message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '') || '').slice(0, 300) : ''
+  // A brief that only describes their video ("the saved X post") names no focus (ENG-1348).
+  const momentsFocus = slides !== null ? ([stories[0], brief].find((s) => s && !storyOnlyDescribesTheirVideo(s)) || (slidesLinkInMessage ? turn?.message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '') || '').slice(0, 300) : ''
   if (storyLink || slides !== null) {
     stories = []
     brief = ''
