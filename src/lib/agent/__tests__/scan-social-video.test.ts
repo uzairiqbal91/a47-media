@@ -13,6 +13,7 @@ import {
   readGroupedTopics,
   readKeywords,
   scanSocialVideo,
+  tiktokIdSeconds,
   tiktokRegion,
   tractionOf,
   type SocialVideoPost,
@@ -45,7 +46,14 @@ describe('reading the searches', () => {
     const posts = parseTikTokSearch(tiktokReply)
     expect(posts).toHaveLength(2)
     expect(posts[0]).toMatchObject({ url: 'https://www.tiktok.com/@drmalarss/video/7698588129078398229', account: '@drmalarss', views: 4224, likes: 161, comments: 4 })
-    expect(posts[0].postedAt.toISOString()).toBe('2026-10-20T04:00:00.000Z')
+    // The earlier of the search's time (04:00) and the id's upload time.
+    expect(posts[0].postedAt.toISOString()).toBe('2026-10-20T03:33:49.000Z')
+  })
+  it('staging, 20 Oct — a TikTok video re-dated by the search is dated by its id: a week-old upload stays out of the window', () => {
+    // 7695979178910371093 was uploaded 13 Oct 02:49 UTC; the search said 19 Oct 04:00.
+    expect(new Date(tiktokIdSeconds('7695979178910371093') * 1000).toISOString()).toBe('2026-10-13T02:49:45.000Z')
+    const redated = { search_item_list: [{ aweme_info: { aweme_id: '7695979178910371093', create_time: Date.parse('2026-10-19T04:00:00Z') / 1000, desc: 'x', author: { unique_id: 'madeinvietnam.kvh' }, statistics: {} } }] }
+    expect(postsInWindow(parseTikTokSearch(redated), NOW, 48)).toEqual([])
   })
   it('Instagram: each reel as a post, from `data.items`', () => {
     const posts = parseInstagramReelSearch(instagramReply)

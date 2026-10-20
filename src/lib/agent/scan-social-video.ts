@@ -86,7 +86,20 @@ const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {})
 
-/** TikHub's TikTok search reply (`search_item_list[].aweme_info`), as posts. PURE. */
+/**
+ * When a TikTok video was made, from its id (its top 32 bits are the upload's unix seconds). Staging,
+ * 20 Oct: a video uploaded 13 Oct came back with `create_time` 19 Oct 04:00:00 (a round, re-dated time)
+ * and passed the 48 h window; the id's time is the true one. PURE.
+ */
+export function tiktokIdSeconds(id: string): number {
+  try {
+    return Number(BigInt(id) >> BigInt(32))
+  } catch {
+    return Number.POSITIVE_INFINITY
+  }
+}
+
+/** TikHub's TikTok search reply (`search_item_list[].aweme_info`), as posts; dated by the earlier of `create_time` and the id's time. PURE. */
 export function parseTikTokSearch(output: unknown): SocialVideoPost[] {
   const root = record(record(output).data ?? output)
   const items = Array.isArray(root.search_item_list) ? root.search_item_list : []
@@ -101,7 +114,7 @@ export function parseTikTokSearch(output: unknown): SocialVideoPost[] {
     return [{
       url: `https://www.tiktok.com/@${handle}/video/${id}`,
       account: `@${handle}`,
-      postedAt: new Date(created * 1000),
+      postedAt: new Date(Math.min(created, tiktokIdSeconds(id)) * 1000),
       caption: text(aweme.desc, 400),
       views: num(stats.play_count),
       likes: num(stats.digg_count),
