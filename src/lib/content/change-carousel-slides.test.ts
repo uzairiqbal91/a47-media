@@ -606,6 +606,16 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect(outcome.note).toContain('Changed the words on slide 3')
   })
 
+  it('staging 21 Oct — a photo argument sent beside the new words does not refuse the change; it is set aside and named', async () => {
+    const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite({ own_photo_path: 'https://img/3.png', photo_subject: 'the same photo' }))
+    expect(target).toMatchObject({ action: 'redo', positions: [3], differentPicture: false, rewritten: { photoSetAside: true } })
+    expect(target.photo).toBeUndefined()
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('rendered')
+    expect(outcome.note).toMatch(/photo arguments sent with the new words were not used/)
+  })
+
   it('a different picture too, only when they asked for one', async () => {
     const { client } = world({ copy: storedCopy({ number_check: undefined }) })
     const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))

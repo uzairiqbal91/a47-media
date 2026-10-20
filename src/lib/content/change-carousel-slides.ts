@@ -129,7 +129,7 @@ export interface CarouselSlideChangeTarget {
     lessonCheck: LessonCheckRecord | null
   }
   /** ENG-1500 — redo with new words: the copy with the slide's words replaced, saved once the render is applied. */
-  rewritten?: { carouselCopy: Copy }
+  rewritten?: { carouselCopy: Copy; photoSetAside?: boolean }
 }
 
 export type CarouselSlideChangeOutcome =
@@ -368,9 +368,10 @@ async function prepareRewrite(
 ): Promise<CarouselSlideChangeTarget> {
   const { slides, copy, variant, base } = context
   if (slides.length !== 1) throw new CarouselSlideChangeRefusal('New words go on one slide per call: name that one slide (slides), then change the next.')
-  if (request.operatorPhoto || request.searchAgain || request.photoSubject || request.paintArtwork) {
-    throw new CarouselSlideChangeRefusal('Change the slide\'s words and its photo in two calls: first the words (new_copy), then the photo. Nothing was painted.')
-  }
+  // Staging, 21 Oct — "change only the headline, keep everything else" came with a photo argument
+  // beside new_copy (the model's way of saying "keep this picture"), and refusing it refused the whole
+  // change twice. With new words the slide keeps its picture; a photo argument is set aside and named.
+  const photoSetAside = Boolean(request.operatorPhoto || request.searchAgain || request.photoSubject || request.paintArtwork)
   const position = slides[0]
   const wordsFor = { position, words: request.newCopy!, operatorWords: request.operatorWords }
   const problems = rewrittenSlideProblems(copy, wordsFor)
@@ -414,7 +415,7 @@ async function prepareRewrite(
       positions: [position],
       // "Change only the headline": the slide keeps its picture unless they asked for a different one.
       differentPicture: request.differentPicture === true,
-      rewritten: { carouselCopy: next },
+      rewritten: { carouselCopy: next, ...(photoSetAside ? { photoSetAside: true } : {}) },
     }
   } catch (error) {
     await releaseRender(client, variant.id, request.owner)
@@ -804,7 +805,7 @@ async function paintAndApply(
         ? ` ${named[0].toUpperCase()}${named.slice(1)} ${one ? 'is' : 'are'} now artwork in the deck's own style.`
         : ''
   const note = target.rewritten
-    ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : ', keeping its picture where it had a real photo'}; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
+    ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : ', keeping its picture where it had a real photo'}; every other slide is exactly as it was.${target.rewritten.photoSetAside ? ' The photo arguments sent with the new words were not used: a different photo for the slide is its own change (redo with own_photo_path or search_again) if the operator wants one.' : ''} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : target.action === 'add'
     ? `Added ${named} to the carousel, which now has ${total} slides. Only the new ${one ? 'slide was' : 'slides were'} painted, in the deck's own style; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : `Redid ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted${target.differentPicture ? ' (the photo it showed is not reused)' : ''}; every other slide is exactly as it was.${photoNote} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
