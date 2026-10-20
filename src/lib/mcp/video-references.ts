@@ -1,0 +1,213 @@
+import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
+import { createServiceClient } from '@/lib/supabase/server'
+import {
+  referenceCapsForModel,
+  type McpVideoReferenceRole,
+} from '@/lib/mcp/video-catalog'
+
+const VIDEO_BUCKET = 'ai_videos'
+const SAFE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov', 'mp3', 'wav', 'm4a'])
+
+type LibraryRow = {
+  id: string
+  storagePath: string | null
+  durationSec: number | null
+  deleted: boolean
+}
+
+export type ReferenceLibrary = {
+  images: (publisherId: string, ids: string[]) => Promise<LibraryRow[] | 'error'>
+  videos: (publisherId: string, ids: string[]) => Promise<LibraryRow[] | 'error'>
+  audios: (publisherId: string, ids: string[]) => Promise<LibraryRow[] | 'error'>
+  copyToUploads: (
+    publisherId: string,
+    source: { bucket: string; path: string },
+    destPath: string,
+  ) => Promise<boolean>
+}
+
+type AskedReference = { id: string; role: McpVideoReferenceRole }
+
+function mediaForRole(role: McpVideoReferenceRole): 'image' | 'video' | 'audio' {
+  if (role === 'reference_video') return 'video'
+  if (role === 'reference_audio') return 'audio'
+  return 'image'
+}
+
+function ownedPath(publisherId: string, storagePath: string | null): string | null {
+  if (!storagePath) return null
+  const path = storagePath.replace(/^\/+/, '')
+  if (!path.startsWith(`${publisherId}/`)) return null
+  if (path.includes('..') || path.includes('//') || path.includes('\\')) return null
+  return path
+}
+
+function extensionOf(path: string): string | null {
+  const ext = path.split('.').pop()?.toLowerCase() ?? ''
+  return SAFE_EXT.has(ext) ? ext : null
+}
+
+export function publicUploadUrl(objectPath: string): string | null {
+  const base = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, '')
+  if (!base) return null
+  return `${base}/storage/v1/object/public/ai_videos/${objectPath}`
+}
+
+function optionsFromResolved(
+  modelId: string,
+  resolved: { role: McpVideoReferenceRole; url: string; durationSec?: number }[],
+): Record<string, unknown> {
+  if (modelId === 'seedance-2-5') {
+    return {
+      references: resolved.map((reference) => ({
+        type: mediaForRole(reference.role),
+        url: reference.url,
+        role: reference.role,
+        ...(reference.durationSec !== undefined ? { durationSec: reference.durationSec } : {}),
+      })),
+    }
+  }
+  const first = resolved.find((reference) => reference.role === 'first_frame')
+  const last = resolved.find((reference) => reference.role === 'last_frame')
+  const images = resolved.filter((reference) => reference.role === 'reference_image')
+  return {
+    ...(first ? { firstFrameUrl: first.url } : {}),
+    ...(last ? { lastFrameUrl: last.url } : {}),
+    ...(images.length > 0 ? { referenceImageUrls: images.map((reference) => reference.url) } : {}),
+  }
+}
+
+/**
+ * Turns owned library ids into `ai_videos/{publisher}/uploads/` URLs.
+ * A missing or foreign id returns before any storage read.
+ */
+export async function resolveMcpVideoReferencesWith(
+  publisherId: string,
+  references: readonly AskedReference[],
+  modelId: string,
+  library: ReferenceLibrary,
+): Promise<{ ok: true; options: Record<string, unknown> } | { ok: false; message: string }> {
+  if (references.length === 0) return { ok: true, options: {} }
+  const caps = referenceCapsForModel(modelId)
+  const ids = [...new Set(references.map((reference) => reference.id))]
+  const [images, videos, audios] = await Promise.all([
+    library.images(publisherId, ids),
+    library.videos(publisherId, ids),
+    library.audios(publisherId, ids),
+  ])
+  if (images === 'error' || videos === 'error' || audios === 'error') {
+    return { ok: false, message: 'Could not read that library file. Try again.' }
+  }
+  const byKind = {
+    image: new Map(images.filter((row) => !row.deleted).map((row) => [row.id, row])),
+    video: new Map(videos.filter((row) => !row.deleted).map((row) => [row.id, row])),
+    audio: new Map(audios.filter((row) => !row.deleted).map((row) => [row.id, row])),
+  }
+  const resolved: { role: McpVideoReferenceRole; url: string; durationSec?: number }[] = []
+  for (const reference of references) {
+    const media = mediaForRole(reference.role)
+    const cap = caps.find((item) => item.role === reference.role)
+    if (!cap || cap.media !== media) {
+      return { ok: false, message: 'That reference role is not available for this model.' }
+    }
+    const row = byKind[media].get(reference.id)
+    if (!row) return { ok: false, message: 'That file is not in this library.' }
+    const path = ownedPath(publisherId, row.storagePath)
+    if (!path) return { ok: false, message: 'That file is not ready to use as a reference.' }
+    const ext = extensionOf(path)
+    if (!ext) return { ok: false, message: 'That file type cannot be used as a reference.' }
+    let objectPath = path
+    const alreadyUpload = media === 'video' && path.startsWith(`${publisherId}/uploads/`)
+    if (!alreadyUpload) {
+      const bucket = media === 'image' ? AI_IMAGE_BUCKET : media === 'audio' ? AI_VOICE_BUCKET : VIDEO_BUCKET
+      objectPath = `${publisherId}/uploads/mcp-ref-${reference.id}.${ext}`
+      const copied = await library.copyToUploads(publisherId, { bucket, path }, objectPath)
+      if (!copied) return { ok: false, message: 'That file could not be used as a reference.' }
+    }
+    const url = publicUploadUrl(objectPath)
+    if (!url || !isOwnSupabaseUpload(url, publisherId)) {
+      return { ok: false, message: 'That file could not be used as a reference.' }
+    }
+    if (reference.role === 'reference_video') {
+      if (typeof row.durationSec !== 'number' || !Number.isFinite(row.durationSec) || row.durationSec <= 0) {
+        return { ok: false, message: 'That video has no duration, so it cannot be priced.' }
+      }
+      resolved.push({ role: reference.role, url, durationSec: row.durationSec })
+      continue
+    }
+    resolved.push({ role: reference.role, url })
+  }
+  return { ok: true, options: optionsFromResolved(modelId, resolved) }
+}
+
+type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
+
+function rowsFrom(data: unknown): LibraryRow[] {
+  if (!Array.isArray(data)) return []
+  return data.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') return []
+    const row = entry as Record<string, unknown>
+    if (typeof row.id !== 'string') return []
+    return [{
+      id: row.id,
+      storagePath: typeof row.storage_path === 'string' ? row.storage_path : null,
+      durationSec: typeof row.duration_sec === 'number' ? row.duration_sec : null,
+      deleted: row.deleted_at != null,
+    }]
+  })
+}
+
+async function readOwned(
+  client: ServiceClient,
+  table: 'ai_image_generations' | 'ai_video_generations' | 'ai_voice_generations',
+  publisherId: string,
+  ids: string[],
+  columns: string,
+): Promise<LibraryRow[] | 'error'> {
+  const { data, error } = await client.from(table).select(columns).in('id', ids).eq('publisher_id', publisherId)
+  if (error) return 'error'
+  return rowsFrom(data)
+}
+
+export function referenceLibraryFrom(client: ServiceClient): ReferenceLibrary {
+  return {
+    images: (publisherId, ids) => readOwned(
+      client,
+      'ai_image_generations',
+      publisherId,
+      ids,
+      'id,publisher_id,storage_path,deleted_at',
+    ),
+    videos: (publisherId, ids) => readOwned(
+      client,
+      'ai_video_generations',
+      publisherId,
+      ids,
+      'id,publisher_id,storage_path,duration_sec',
+    ),
+    audios: (publisherId, ids) => readOwned(
+      client,
+      'ai_voice_generations',
+      publisherId,
+      ids,
+      'id,publisher_id,storage_path,duration_sec',
+    ),
+    copyToUploads: async (_publisherId, source, destPath) => {
+      const downloaded = await client.storage.from(source.bucket).download(source.path)
+      if (downloaded.error || !downloaded.data) return false
+      const uploaded = await client.storage.from(VIDEO_BUCKET).upload(destPath, downloaded.data, { upsert: true })
+      return !uploaded.error
+    },
+  }
+}
+
+export async function resolveMcpVideoReferences(
+  publisherId: string,
+  references: readonly AskedReference[],
+  modelId: string,
+): Promise<{ ok: true; options: Record<string, unknown> } | { ok: false; message: string }> {
+  const client = await createServiceClient()
+  return resolveMcpVideoReferencesWith(publisherId, references, modelId, referenceLibraryFrom(client))
+}

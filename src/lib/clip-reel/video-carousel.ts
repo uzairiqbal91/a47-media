@@ -17,7 +17,7 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { CLIP_REEL_KIND, VIDEO_CAROUSEL_KIND, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
-import { formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
 import type { Source } from '@/lib/content/sources'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
@@ -92,10 +92,16 @@ export function reelCreditLines(reelContent: unknown): string[] {
   return [creditLine(handle, known.includes(platform as ReelPlatform) ? platform as ReelPlatform : 'instagram')]
 }
 
-/** The caption a video carousel posts with: the carousel's, its web photos' credits, then the video's creators. */
-export function videoCarouselCaption(carouselCaption: string, photoCredits: string, reelCredits: string[]): string {
+/**
+ * The caption a video carousel posts with: the carousel's, its web photos' credits, then the video's
+ * creators. ENG-1358 — and "Some images are AI-generated." once (`aiPictureLines`), after the photo
+ * credits, when the carousel's slides carry a photo-style AI picture.
+ */
+export function videoCarouselCaption(carouselCaption: string, photoCredits: string, reelCredits: string[], aiPictureLines: string[] = []): string {
   let caption = carouselCaption.trimEnd()
   if (photoCredits && !caption.includes(photoCredits)) caption = `${caption}\n\n${photoCredits}`
+  const aiMissing = aiPictureLines.filter((line) => !caption.includes(line))
+  if (aiMissing.length) caption = `${caption}${photoCredits && caption.endsWith(photoCredits) ? '\n' : '\n\n'}${aiMissing.join('\n')}`
   const missing = reelCredits.filter((line) => !caption.includes(line))
   return missing.length ? `${caption}\n\n${missing.join('\n')}` : caption
 }
@@ -241,7 +247,7 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
       workspaceId: params.workspaceId,
       ownerUserId: params.ownerUserId,
       headline: carouselHeadline(carousel) ?? params.headlineFallback,
-      caption: videoCarouselCaption(carouselCaption, formatPhotoCreditBlock(webPhotoCreditLines(carousel.carousel_copy)), params.credits),
+      caption: videoCarouselCaption(carouselCaption, formatPhotoCreditBlock(webPhotoCreditLines(carousel.carousel_copy)), params.credits, aiPictureCaptionLines(carousel.carousel_copy)),
       videoCarouselOf: { carouselId: params.carouselId, reelPieceId: params.reelPieceId },
       imageUrls: carousel.generated_image_urls ?? [],
       // The carousel's copy too: its slide checks (painted words, invented numbers, QA holds) gate this post as they gate the carousel's.

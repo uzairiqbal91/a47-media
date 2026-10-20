@@ -16,6 +16,8 @@ import {
   isShareAlikePhoto,
   parseStyleSummary,
   photoArtworkPromptRules,
+  photographicRepaintPromptRules,
+  photorealRepaintPromptRules,
   photoSpotFades,
   photoSpotPromptRules,
   photoWindowPromptRules,
@@ -35,6 +37,13 @@ import {
 import { photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
 import {
   fitPhotoToWindow,
+  PHOTO_DESK_ARTWORK_RULE,
+  PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE,
+  PHOTO_DESK_PHOTOGRAPHIC_RULE,
+  PHOTOGRAPHIC_REPAINT_CLOSING_NOTE,
+  PHOTOGRAPHIC_REPAINT_RULE,
+  PHOTOREAL_REPAINT_RULE,
+  SIMPLIFIED_REPAINT_RULE,
   PHOTO_WINDOW_KEYS,
   providerWindowBox,
   readReferencePhotoSpot,
@@ -260,6 +269,33 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     // Review, round 1: nothing reads as "drop STYLE's typography".
     expect(rules.closingNote).toContain('Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.')
     expect(photoArtworkPromptRules({ figureBan: true }).closingNote).toBe(rules.closingNote)
+  })
+
+  it('ENG-1358 — in the photographic register the desk\'s no-photo slide is a photo-style picture of a thing', () => {
+    const rules = photoArtworkPromptRules({ register: 'photographic' })
+    expect(rules.picture).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(rules.picture).toContain('no people or faces of any kind (not anonymous, incidental, distant or from behind)')
+    expect(rules.picture).toContain('no writing, signs, logos, labels or screens')
+    expect(rules.picture).toContain('no buildings, streets, skylines, landmarks or recognisable places')
+    expect(rules.picture).not.toContain(PHOTO_DESK_ARTWORK_RULE)
+    expect(rules.picture).not.toContain('NEVER A FAKE PHOTO')
+    expect(rules.closingNote).toBe(PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE)
+    // The illustration register is untouched.
+    expect(photoArtworkPromptRules({ register: 'illustration' })).toEqual(photoArtworkPromptRules())
+  })
+
+  it('ENG-1358 — the photographic repaint is one photographed object; the flat icon after it is today\'s illustrated one', () => {
+    const photographed = photographicRepaintPromptRules()
+    expect(photographed.picture).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(photographed.picture).toContain(PHOTOGRAPHIC_REPAINT_RULE)
+    expect(photographed.picture).not.toContain(PHOTOREAL_REPAINT_RULE)
+    expect(photographed.closingNote).toBe(PHOTOGRAPHIC_REPAINT_CLOSING_NOTE)
+    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('Absolutely no people')
+    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('No writing')
+    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('No places')
+    const icon = photorealRepaintPromptRules({ simplified: true })
+    expect(icon.picture).toContain(PHOTO_DESK_ARTWORK_RULE)
+    expect(icon.picture).toContain(SIMPLIFIED_REPAINT_RULE)
   })
 
   it('a CC BY-SA photo is never redrawn: placed in a window where there is one, else by the template (review, 1 Oct)', () => {

@@ -10,6 +10,7 @@ import {
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 import {
   carouselArtworkBoxes,
   compositeGeneratedRegions,
@@ -218,7 +219,7 @@ const PROBE_MAX_TOKENS = 2048
 
 async function detectPrimaryMedia(
   source: Buffer,
-  options: { probe?: boolean; timeoutMs?: number },
+  options: { probe?: boolean; timeoutMs?: number; attribution?: CostAttribution },
 ): Promise<PrimaryMediaDetection> {
   const image = await sharp(source)
     .resize({ width: 768, height: 960, fit: 'inside', withoutEnlargement: true })
@@ -243,6 +244,8 @@ If there is no separable primary visual, return found=false with a valid zero-co
       timeout: options.timeoutMs ?? 60_000,
       responseFormat: { type: 'json_object' },
       ...(options.probe ? { maxRetries: 1, tag: 'carousel.style-media-probe' } : {}),
+      // ENG-1358 — the run and workspace the probe served, on its usage row.
+      ...(options.attribution ? { attribution: options.attribution } : {}),
     },
   )
   const reply = parseAIResponse(raw) as { found?: unknown; box?: unknown } | null
@@ -293,11 +296,11 @@ export type CarouselSlideMediaProbe =
  */
 export async function probeCarouselSlideMedia(
   source: Buffer,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; attribution?: CostAttribution } = {},
 ): Promise<CarouselSlideMediaProbe> {
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
   try {
-    const detection = await detectPrimaryMedia(source, { probe: true, timeoutMs: options.timeoutMs })
+    const detection = await detectPrimaryMedia(source, { probe: true, timeoutMs: options.timeoutMs, ...(options.attribution ? { attribution: options.attribution } : {}) })
     if (detection.kind === 'unreadable') return { status: 'unavailable', reason: 'media detector reply could not be read' }
     if (detection.kind === 'none') return { status: 'none' }
     const { candidate } = detection
@@ -391,7 +394,7 @@ different subjects. A slide with no picture shares no subject. Return one compac
 /** ENG-889 — {@link probeCarouselSlideMedia} on an image at a URL (a style-set reference). */
 export async function probeCarouselSlideMediaAt(
   url: string,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; attribution?: CostAttribution } = {},
 ): Promise<CarouselSlideMediaProbe> {
   // Before the download: an environment that cannot run the detector fetches nothing.
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }

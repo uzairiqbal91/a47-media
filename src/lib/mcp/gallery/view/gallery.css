@@ -13,6 +13,7 @@
 
 html, body {
   margin: 0;
+  height: 100%;
   background: var(--gallery-bg);
   color: var(--gallery-fg);
   font: 14px/1.4 var(--gallery-font);
@@ -20,7 +21,12 @@ html, body {
 
 body { overflow: hidden; }
 
-#root { padding: 12px; }
+#root {
+  height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 12px;
+}
 
 .bar, .row, .detail-head {
   display: flex;
@@ -47,6 +53,11 @@ body { overflow: hidden; }
   padding: 8px;
   text-align: left;
   cursor: pointer;
+}
+
+.card:focus-visible, .text-button:focus-visible, .back:focus-visible {
+  outline: 2px solid var(--gallery-fg);
+  outline-offset: 2px;
 }
 
 .card { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

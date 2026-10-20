@@ -17,6 +17,7 @@ import {
   LINK_NONE,
   LINK_NOT_FOUND,
   LINK_NOT_READY,
+  LINK_SERVER_ERROR,
   listLibraryLinks,
   MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
@@ -892,6 +893,22 @@ describe('POST /api/mcp', () => {
     await expect(toolText(res)).resolves.toBe(LINK_NOT_FOUND)
   })
 
+  it('returns a server error instead of not found when the library read fails', async () => {
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({ data: null, error: { message: 'db down' } }),
+    })
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('get_generation_link', { kind: 'image', id: JOB_ID }),
+    )
+    expect(res.status).toBe(200)
+    const body = await toolContent(res)
+    expect(body?.isError).toBe(true)
+    expect(body?.content?.[0]?.text).toBe(LINK_SERVER_ERROR)
+    expect(body?.content?.[0]?.text).not.toBe(LINK_NOT_FOUND)
+  })
+
   it('returns the owner link from the key even when a header names someone else', async () => {
     installClient({
       api_keys: keyRow(),
@@ -1003,7 +1020,7 @@ describe('POST /api/mcp', () => {
       issuer: 'http://localhost:3000',
       audience: 'http://localhost:3000/api/mcp',
     })
-    for (const name of ['start_image', 'start_video', 'start_sound_scene'] as const) {
+    for (const name of ['start_image', 'start_video', 'start_speech', 'start_sound_scene'] as const) {
       const res = await post(
         {
           Authorization: `Bearer ${token}`,
@@ -1064,7 +1081,7 @@ describe('POST /api/mcp', () => {
     expect(res.headers.get('www-authenticate') ?? '').not.toContain('insufficient_scope')
   })
 
-  it('puts the reply guide on every tool', async () => {
+  it('shows the model the same tools as MCP_PUBLIC_TOOLS (hosts hide visibility app)', async () => {
     installClient({ api_keys: keyRow() })
     const res = await post(
       { Authorization: `Bearer ${RAW_KEY}` },
@@ -1072,6 +1089,8 @@ describe('POST /api/mcp', () => {
     )
     expect(res.status).toBe(200)
     const tools = (await rpcPayload(res)).result?.tools ?? []
+    // Hosts should treat a tool as model-visible when _meta.ui.visibility is missing
+    // or includes "model". visibility: ["app"] is for the gallery and item views only.
     const modelTools = tools.filter((tool) => {
       const visibility = tool._meta?.ui?.visibility
       if (!Array.isArray(visibility) || visibility.length === 0) return true

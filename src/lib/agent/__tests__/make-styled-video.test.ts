@@ -252,7 +252,7 @@ describe('ENG-1297 — slides cut from ONE video (Andre, 14 Oct)', () => {
       from: (table: string) => {
         const chain: Record<string, unknown> = {}
         const self = () => chain
-        for (const name of ['select', 'eq', 'gte', 'order', 'limit', 'like', 'lt']) chain[name] = self
+        for (const name of ['select', 'eq', 'gte', 'order', 'limit', 'like', 'lt', 'ilike']) chain[name] = self
         chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-14T05:00:00Z' } : null, error: null })
         chain.insert = (row: Record<string, unknown>) => {
           m.inserted.push(row)
@@ -518,6 +518,31 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
     expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55 }))
   })
 
+  it('ENG-1341 — a highlight reel is cut from the video\'s 3–5 strongest moments, inside the limit asked, for one reel\'s 55¢', async () => {
+    const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: x }, SCOPE, chat(`create a 30 secs max highlight reel of this video ${x}`), 'key-1341-x', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55 } })
+    expect(lastStyled()).toMatchObject({ format: 'reel', pastedUrls: [x], findVideo: 'Highlights of the clip', hold: { videoPages: 1, cents: 55 }, moments: { url: x, slides: 5, highlight: { maxSeconds: 30 }, focus: 'create a 30 secs max highlight reel of this video' } })
+    // With no length named it is 60 s.
+    const ig = 'https://www.instagram.com/reel/DeeYd64MWi2/'
+    await executeMakeStyledVideo({ post_url: ig }, SCOPE, chat(`make the highlights of ${ig}`), 'key-1341-ig', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled()).toMatchObject({ pastedUrls: [ig], moments: { url: ig, highlight: { maxSeconds: 60 } } })
+    // A reel of their clip with no highlight words is one clip, as before.
+    await executeMakeStyledVideo({ story: 'A reel from the Instagram video the operator provided', post_url: ig }, SCOPE, chat(`make a reel with ${ig}`), 'key-1341-plain', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled().moments).toBeUndefined()
+  })
+
+  it('ENG-1341 — "find that video and make a highlight reel": its highlights wait for the search; never a story to research', async () => {
+    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
+    try {
+      const ask = 'find the Tesla Roadster unveiling video and make a highlight reel of it'
+      const out = await executeMakeStyledVideo({ find_video: 'Tesla Roadster unveiling event' }, SCOPE, chat(ask), 'key-1341-find', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: true })
+      expect(lastStyled()).toMatchObject({ format: 'reel', stories: [], pastedUrls: [], findVideo: 'Tesla Roadster unveiling event', moments: { url: '', find: 'Tesla Roadster unveiling event', highlight: { maxSeconds: 60 } } })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('the same for Instagram and TikTok, and whatever the model calls the story', async () => {
     for (const [i, link] of ['https://www.instagram.com/reel/DeeYd64MWi2/', 'https://www.tiktok.com/@user/video/7300000000000000000'].entries()) {
       const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: link }, SCOPE, chat(`make me the highlights of this ${link}`), `key-1380-${i}`, 'conv-1', 'task-1', { dispatch: dispatch() })
@@ -551,6 +576,8 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
     const { asksForHighlightReel, storyOnlyDescribesTheirVideo } = await import('@/lib/agent/make-styled-video')
     expect(asksForHighlightReel(`create a highlight reel from this video: ${x}`)).toBe(true)
     expect(asksForHighlightReel('the highlights of this clip please')).toBe(true)
+    // "The best bits" stays a news reel with their clip (review of ENG-1341: a story was dropped unresearched).
+    expect(asksForHighlightReel('a reel about the Fed rate cut using the best bits of this clip')).toBe(false)
     expect(asksForHighlightReel('make a reel about the budget and highlight the tax changes')).toBe(false)
     expect(asksForHighlightReel('make a reel from https://x.com/highlights/status/1')).toBe(false)
     expect(storyOnlyDescribesTheirVideo("A highlight reel from the operator's linked X video")).toBe(true)
@@ -561,5 +588,124 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
     expect(storyOnlyDescribesTheirVideo('Verstappen wins the Singapore Grand Prix')).toBe(false)
     expect(storyOnlyDescribesTheirVideo('A reel about this video')).toBe(false)
     expect(storyOnlyDescribesTheirVideo('')).toBe(false)
+  })
+})
+
+describe('ENG-1348 — "make a video carousel about that": the link was pasted in an EARLIER message', () => {
+  const x = 'https://x.com/videoclaw/status/2100262282878202360'
+  /** The operator's earlier message carried `x`; `answered` = they answered our question about it in this turn. */
+  function chat(message: string, opts: { pasted: boolean; answered: boolean }) {
+    return {
+      from: (table: string) => {
+        const filters: Record<string, unknown> = {}
+        const chain: Record<string, unknown> = {}
+        for (const name of ['select', 'gte', 'order', 'limit', 'like', 'lt', 'ilike']) chain[name] = () => chain
+        chain.eq = (column: string, value: unknown) => { filters[column] = value; return chain }
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-20T05:00:00Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => {
+          const rows = table !== 'agent_messages' ? []
+            : filters.role === 'user' ? (opts.pasted ? [{ content: `look at this ${x}` }] : [])
+              : filters.message_type === 'structured_choice' && opts.answered
+                ? [{ content: `Asked and answered: Should I make the video carousel from the video you pasted earlier (${x}), or search for a clip of the story? → The video I pasted earlier` }]
+                : []
+          return resolve({ data: rows, error: null })
+        }
+        return chain
+      },
+    } as never
+  }
+  const dispatch = () => vi.fn(async () => ({ started: ['r'], failed: [] }))
+
+  it('not asked yet: asks which video, before anything is started or charged', async () => {
+    const out = await executeMakeStyledVideo({ format: 'carousel', brief: "A video carousel about the operator's linked X post", post_url: x }, SCOPE, chat('make a video carousel about that', { pasted: true, answered: false }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, data: { needsOperatorChoice: true }, error: expect.stringContaining('make the video carousel from the video you pasted earlier') })
+    expect(m.charge).not.toHaveBeenCalled()
+    expect(m.inserted).toHaveLength(0)
+  })
+
+  it('answered: the earlier post is the story (never a style, never a search for the paraphrase)', async () => {
+    const out = await executeMakeStyledVideo({ format: 'carousel', brief: "A video carousel about the operator's linked X post", post_url: x }, SCOPE, chat('make a video carousel about that', { pasted: true, answered: true }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out.success).toBe(true)
+    const styled = m.inserted[0].styled as { stories: string[]; brief?: string; pastedUrls: string[]; referenceUrl?: string; storyLink?: string }
+    expect(styled).toMatchObject({ stories: [], pastedUrls: [x], storyLink: x })
+    expect(styled.brief).toBeUndefined()
+    expect(styled.referenceUrl).toBeUndefined()
+  })
+
+  it('answered in a new message ("yes, that one"): still the story, never researched', async () => {
+    const out = await executeMakeStyledVideo({ format: 'carousel', brief: "A video carousel about the operator's linked X post", post_url: x }, SCOPE, chat('yes, the one I pasted earlier', { pasted: true, answered: true }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { stories: [], pastedUrls: [x], storyLink: x } })
+    expect((m.inserted[0].styled as { brief?: string }).brief).toBeUndefined()
+  })
+
+  it('a story of its own keeps the earlier post as its clip, and is researched', async () => {
+    const out = await executeMakeStyledVideo({ format: 'carousel', brief: 'VideoClaw raises a seed round', post_url: x }, SCOPE, chat('yes, the one I pasted earlier', { pasted: true, answered: true }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { pastedUrls: [x], brief: 'VideoClaw raises a seed round' } })
+    expect((m.inserted[0].styled as { storyLink?: string }).storyLink).toBeUndefined()
+  })
+
+  it('a link nobody pasted is ignored, as before: the story is searched', async () => {
+    const out = await executeMakeStyledVideo({ format: 'carousel', brief: 'the top 3 AI stories this week', post_url: x }, SCOPE, chat('make a video carousel of the top 3 AI stories this week', { pasted: false, answered: false }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out.success).toBe(true)
+    expect(m.inserted[0]).toMatchObject({ styled: { pastedUrls: [], brief: 'the top 3 AI stories this week' } })
+    expect((m.inserted[0].styled as { storyLink?: string }).storyLink).toBeUndefined()
+  })
+})
+
+describe('ENG-1348 — slides cut from a post pasted in an EARLIER message (staging, 20 Oct)', () => {
+  const x = 'https://x.com/videoclaw/status/2100262282878202360'
+  function chat(message: string, opts: { pasted: boolean; answered: boolean }) {
+    return {
+      from: (table: string) => {
+        const filters: Record<string, unknown> = {}
+        const chain: Record<string, unknown> = {}
+        for (const name of ['select', 'gte', 'order', 'limit', 'like', 'lt', 'ilike']) chain[name] = () => chain
+        chain.eq = (column: string, value: unknown) => { filters[column] = value; return chain }
+        chain.maybeSingle = async () => ({ data: table === 'agent_tasks' ? { message, created_at: '2026-10-20T07:30:00Z' } : null, error: null })
+        chain.insert = (row: Record<string, unknown>) => {
+          m.inserted.push(row)
+          return { select: () => ({ single: async () => ({ data: { ...row }, error: null }) }) }
+        }
+        chain.then = (resolve: (v: unknown) => unknown) => {
+          const rows = table !== 'agent_messages' ? []
+            : filters.role === 'user' ? (opts.pasted ? [{ content: `Saving this post for later, don't make anything yet: ${x}` }] : [])
+              : filters.message_type === 'structured_choice' && opts.answered
+                ? [{ content: `Asked and answered: Should I make the video carousel from the video you pasted earlier (${x}), or search for a clip of the story? → The video I pasted earlier` }]
+                : []
+          return resolve({ data: rows, error: null })
+        }
+        return chain
+      },
+    } as never
+  }
+  // The call the model really sent on staging, 20 Oct.
+  const call = { story: 'A video carousel about the X post the operator saved earlier', post_url: x, stories: [], format: 'carousel', brief: 'A video carousel about the saved X post', story_count: 1, slides_from_video: 7, subtitles: true, find_video: '', reference_url: x }
+  const dispatch = () => vi.fn(async () => ({ started: ['r'], failed: [] }))
+
+  it('not asked yet: asks which video, before anything is started or charged', async () => {
+    const out = await executeMakeStyledVideo(call, SCOPE, chat('make a video carousel about that', { pasted: true, answered: false }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, data: { needsOperatorChoice: true }, error: expect.stringContaining('make the video carousel from the video you pasted earlier') })
+    expect(m.charge).not.toHaveBeenCalled()
+  })
+
+  it('answered: the slides are cut from that post, with no made-up focus', async () => {
+    const out = await executeMakeStyledVideo(call, SCOPE, chat('make a video carousel about that', { pasted: true, answered: true }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out.success).toBe(true)
+    const styled = m.inserted[0].styled as Record<string, unknown>
+    expect(styled).toMatchObject({ format: 'carousel', stories: [], pastedUrls: [x], moments: { url: x, slides: 7 } })
+    expect(styled.referenceUrl).toBeUndefined()
+    expect((styled.moments as { focus?: string }).focus ?? '').not.toMatch(/saved X post/)
+  })
+
+  it('a link nobody pasted is still refused', async () => {
+    const out = await executeMakeStyledVideo(call, SCOPE, chat('make a video carousel about that', { pasted: false, answered: false }), KEY, 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: false, error: expect.stringMatching(/say which video/) })
+    expect(m.charge).not.toHaveBeenCalled()
   })
 })

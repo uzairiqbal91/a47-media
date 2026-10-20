@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
+import { photoPolicyAfterLatestAsk } from './format-intent'
 import {
   buildCarouselQaSnapshot,
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
+  ILLUSTRATIONS_BY_REQUEST_CODE,
+  NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
+  NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
+  NO_REAL_PHOTO_TEXT_ONLY_CODE,
+  noPhotoPictureRegister,
+  PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE,
   noRealPhotoTextOnlyNote,
   paintedSlideReviewNote,
   readCarouselQaFromCarouselCopy,
@@ -689,5 +696,46 @@ describe('ENG-889 — the painted slides a reviewer must look at, by name', () =
   it('the no-real-photo note reads as it did', () => {
     expect(noRealPhotoTextOnlyNote([3, 1])).toBe('No suitable real photo for slides 1 and 3, so they are text-only (no illustrations, as asked).')
     expect(slideListLabel([5, 2, 9])).toEqual({ label: 'slides 2, 5 and 9', count: 3 })
+  })
+})
+
+describe('ENG-1358 — the register of a no-photo slide\'s AI picture', () => {
+  it('is photographic for every deck, with or without a photo ask', () => {
+    expect(noPhotoPictureRegister({})).toBe('photographic')
+    expect(noPhotoPictureRegister({ photoPolicy: 'real_photos' })).toBe('photographic')
+    expect(noPhotoPictureRegister({ photoPolicy: 'real_photos_with_people', reasonCodes: ['photo_desk_no_photo_artwork'] })).toBe('photographic')
+  })
+
+  it('"illustrations only" keeps illustrations, by its policy or its slide code', () => {
+    expect(noPhotoPictureRegister({ photoPolicy: 'illustrations_only' })).toBe('illustration')
+    expect(noPhotoPictureRegister({ reasonCodes: [ILLUSTRATIONS_BY_REQUEST_CODE] })).toBe('illustration')
+  })
+
+  it('ENG-1162 — a later chat photo ask turns an illustrations-only deck photographic', () => {
+    expect(noPhotoPictureRegister({ photoPolicy: photoPolicyAfterLatestAsk('illustrations_only', 1) })).toBe('photographic')
+    expect(noPhotoPictureRegister({ photoPolicy: photoPolicyAfterLatestAsk('illustrations_only', 0) })).toBe('illustration')
+    // A slide kept from the illustrations-only render still carries its code: the current policy wins.
+    expect(noPhotoPictureRegister({ photoPolicy: photoPolicyAfterLatestAsk('illustrations_only', 1), reasonCodes: [ILLUSTRATIONS_BY_REQUEST_CODE] })).toBe('photographic')
+  })
+
+  it('ENG-856 / ENG-917 — a "no illustrations" deck keeps today\'s artwork or text-only', () => {
+    expect(noPhotoPictureRegister({ photoPolicy: 'real_photos', noIllustrations: true })).toBe('illustration')
+    expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE] })).toBe('illustration')
+    expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE] })).toBe('illustration')
+    expect(noPhotoPictureRegister({ reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY_CODE] })).toBe('illustration')
+    // A layered story picture the check swapped for an illustration stays one on the painted path.
+    expect(noPhotoPictureRegister({ reasonCodes: [PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE] })).toBe('illustration')
+  })
+
+  it('a layered snapshot keeps the photographic register on the slide', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-1',
+      contentOutputId: 'output-1',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['u1'],
+      renderMetadata: { asset_decisions: [{ position: 1, asset_type: 'ai_fallback', reason_code: 'no_semantic_image_match', image_register: 'photographic' }] },
+    })
+    expect(snapshot.slides[0].asset.imageRegister).toBe('photographic')
   })
 })

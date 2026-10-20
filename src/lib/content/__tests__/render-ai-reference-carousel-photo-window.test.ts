@@ -90,7 +90,7 @@ import {
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
-import { PHOTO_DESK_ARTWORK_CLOSING_NOTE } from '@/lib/content/carousel-photo-window'
+import { PHOTO_DESK_ARTWORK_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_RULE } from '@/lib/content/carousel-photo-window'
 import { NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
 import { photoWindowFit, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 
@@ -154,6 +154,11 @@ function setup(options: {
   logo?: true
   /** A deck with no photo ask (the desk ran for its photo-spot slides only). */
   noAsk?: true
+  /**
+   * ENG-1358 — with `noAsk`, the operator asked for illustrations only: the register that keeps the
+   * desk's artwork illustrated (without it, a no-ask deck's artwork slide is photographic).
+   */
+  illustrationsOnly?: true
   /** The operator attached their own photos (no policy): the loader reads that as a photo ask. */
   operatorAsk?: true
   /** The cover photo's credit (a Commons CC BY-SA photo, say). */
@@ -219,7 +224,7 @@ function setup(options: {
       model: 'test', status: 'matched', scores: [], gateResults: [], assignments: [],
       analyses: [{ candidateId: 'visual-search-image-1', visualSummary: '', subjects: [], entities: [], depictsIdentifiablePeople: options.cover === 'photo_named_person', textDensity: 0, editorialPhoto: true, cropSuitability: 1 }],
     },
-    ...(options.noAsk ? {} : { photoPolicy: 'real_photos', noIllustrations: true }),
+    ...(options.noAsk ? (options.illustrationsOnly ? { photoPolicy: 'illustrations_only' } : {}) : { photoPolicy: 'real_photos', noIllustrations: true }),
     // The loader's one reading of the ask (`carouselPhotoAsk`): the operator's own photos count too.
     ...(options.operatorAsk ? { photoAsk: true } : {}),
     photoDesk: { scope: options.noAsk ? 'photo_spots' : 'photo_ask', desk_slides: [1], windows: {}, candidates: 3, measured: 3, web_searches: [], commons: { status: 'completed', queries: [], photos: 1 }, pairs_checked: 3, pairs_passed: 1, duplicate_groups: 0, subject_repeat_penalties: [] },
@@ -270,7 +275,9 @@ beforeEach(() => {
   mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint })
   mocks.recognize.mockResolvedValue({ data: { blocks: null } })
   mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
-  mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
+  // ENG-1358 — a clean read by default (a made picture, no people, signs or buildings): an unread
+  // photographic paint never ships, so the tests that need one say so.
+  mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: false })
   mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
   // ENG-976 — a stored deck anchor (a repaint's anchor) is there to read; nothing else is.
   mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL
@@ -1019,7 +1026,8 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
 
   for (const noAsk of [true, false]) {
     it(`${noAsk ? 'no photo ask' : 'a photo ask'}: the painter is told again after the STYLE description, and a photoreal result is held for review`, async () => {
-      setup({ second: 'artwork', ...(noAsk ? { noAsk: true as const } : {}) })
+      // ENG-1358 — the illustrated artwork register: "illustrations only", or a "no illustrations" ask.
+      setup({ second: 'artwork', ...(noAsk ? { noAsk: true as const, illustrationsOnly: true as const } : {}) })
       // The probe calls it generated (run 3b546bef's slide 3 read `generated_illustration`), but photoreal.
       mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: true })
       const { completed, slides } = await render()
@@ -1038,7 +1046,7 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
   }
 
   it('an artwork slide the probe reads as an editorial photo is held too', async () => {
-    setup({ second: 'artwork', noAsk: true })
+    setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })
     mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5 })
     const { slides } = await render()
     expect(slides[1]).toMatchObject({ picture_repaint: { first: [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] } })
@@ -1047,7 +1055,7 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
   })
 
   it('artwork that reads as made is not held, nor is an unread probe', async () => {
-    setup({ second: 'artwork', noAsk: true })
+    setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })
     mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: false })
     const made = await render()
     expect(made.slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
@@ -1069,7 +1077,7 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
       })
       mocks.probeAt.mockResolvedValue(reference)
       mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: true })
-      setup({ second: 'artwork', noAsk: true })
+      setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })
       const { slides } = await render()
       expect(slides[1]).toMatchObject({ picture_repaint: { first: [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] } })
       // An unknown reference is no text-only verdict.
@@ -1079,7 +1087,7 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
   })
 
   it('an unreadable probe on an artwork slide flags nothing, and the record says it went unread', async () => {
-    setup({ second: 'artwork', noAsk: true })
+    setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })
     mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'media detector reply could not be read' })
     const { slides } = await render()
     expect(slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
@@ -1091,6 +1099,44 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
     mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: true })
     const { slides } = await render()
     expect(slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+  })
+})
+
+describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture on a deck with no ask', () => {
+  beforeEach(() => {
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.96, area: 0.7 })
+  })
+  const artworkCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+  type WithNote = PaintOptions & { closingNote?: string }
+
+  it('painted with the photographic rules and last word; a photo-like read of a thing ships, labelled', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false })
+    const { slides } = await render()
+    const prompt = promptOf(artworkCall())
+    expect(prompt).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(prompt).not.toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE)
+    expect(slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+    expect(slides[1]).not.toHaveProperty('picture_repaint')
+    expect(slides[1]).toMatchObject({
+      photo_window: { mode: 'artwork' },
+      style_media: { made_picture: { kind: 'photographic', reads_as_photo: true } },
+      picture_register: 'photographic',
+    })
+    // The cover is a real photo in its window: never labelled.
+    expect(slides[0]).not.toHaveProperty('picture_register')
+  })
+
+  it('a photo-like read with a building buys the photographed-object repaint', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: true })
+    const { slides } = await render()
+    expect(slides[1]).toMatchObject({ picture_repaint: { first: ['painted_photoreal_people_or_signs'] } })
+    const tags = mocks.generate.mock.calls.map((call) => (optionsOf(call) as { usageTag?: string }).usageTag)
+    expect(tags).toContain('carousel.photographic-repaint')
+    // Still a building after both repaints: text-only, so no photo-style label.
+    expect(slides[1]).not.toHaveProperty('picture_register')
   })
 })
 
@@ -1587,6 +1633,9 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     // Painted as the desk's artwork: its rule and last word, never a photograph.
     const artworkCall = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
     expect(promptOf(artworkCall)).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    // ENG-1358 — a "no illustrations" deck's allowed artwork stays illustrated: no photographic rule, no label.
+    expect(promptOf(artworkCall)).not.toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(completed.renderMetadata.slides[1]).not.toHaveProperty('picture_register')
   })
 
   it('a chat run leaves the context load as it was (text-only, and the chat asks)', async () => {

@@ -39,7 +39,16 @@ const MIN_VIDEO_KBPS = 250
  * 285 s, 60 MB clip of ENG-1230: a 90 s cut took 3.5 s on a laptop; a server is allowed ~8× that.
  */
 export const SHRINK_MIN_MS = 20_000
-export function shrinkNeedsMs(plan: Pick<KeptCopyPlan, 'seconds'>): number {
+/**
+ * ENG-1463 — a server's pace for a full-HD copy, scaled by the frame's pixels when the caller knows
+ * them: staging, 20 Oct, an 85.7 s 1920×1080 copy was still running after 168 s (and 120 s) when its
+ * time ran out, so well over 2 s a second, not the laptop-based 0.3 s. A copy that cannot finish is
+ * not started (it took the render's time with it).
+ */
+const SHRINK_MS_PER_FULL_HD_SECOND = 2_500
+const FULL_HD_PIXELS = 1920 * 1080
+export function shrinkNeedsMs(plan: Pick<KeptCopyPlan, 'seconds'>, pixels?: number | null): number {
+  if (pixels && pixels > 0) return Math.max(SHRINK_MIN_MS, Math.ceil((plan.seconds * SHRINK_MS_PER_FULL_HD_SECOND * pixels) / FULL_HD_PIXELS))
   return Math.max(SHRINK_MIN_MS, Math.ceil(plan.seconds * 300))
 }
 
@@ -65,6 +74,8 @@ export interface KeptCopyPlan {
   fromSeconds: number
   seconds: number
   videoKbps: number
+  /** ENG-1468 — the copy's shorter side, when it is scaled down (a cheaper copy kept after the reel is made). */
+  shortSide?: number
 }
 
 /**
@@ -99,6 +110,8 @@ export async function shrinkForKeeping(srcPath: string, destPath: string, plan: 
     '-ss', plan.fromSeconds.toFixed(3), '-t', plan.seconds.toFixed(3),
     '-i', srcPath,
     '-map', '0:v:0', '-map', '0:a:0?',
+    // ENG-1468 — scaled so its shorter side is `shortSide` (both sides even); its timeline is unchanged.
+    ...(plan.shortSide ? ['-vf', `scale='if(gt(iw,ih),-2,${plan.shortSide})':'if(gt(iw,ih),${plan.shortSide},-2)'`] : []),
     '-c:v', 'libx264', '-preset', 'veryfast',
     '-b:v', `${plan.videoKbps}k`, '-maxrate', `${plan.videoKbps}k`, '-bufsize', `${plan.videoKbps * 2}k`,
     '-c:a', 'aac', '-b:a', `${AUDIO_KBPS}k`,
