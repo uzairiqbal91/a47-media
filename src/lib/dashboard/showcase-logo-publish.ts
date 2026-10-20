@@ -173,6 +173,7 @@ export async function publishStoredShowcaseLogo(
     if (error || !data) return 'waiting'
     return 'published'
   } catch (error) {
+    console.error('[showcase-logo] burn failed', { id: row.id, error: clip(error) })
     await service
       .from('showcase_intake')
       .update({ generation_error: clip(error), generation_claimed_at: null })
