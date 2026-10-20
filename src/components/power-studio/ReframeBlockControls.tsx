@@ -341,7 +341,7 @@ export function ReframeBlockControls({
       ) : null}
       {tooLong ? (
         <p className="text-xs text-destructive">
-          Reframe takes clips up to {REFRAME_MAX_SOURCE_SECONDS} seconds. This one is {Math.round(sourceDurationSec! * 10) / 10} seconds — trim it first.
+          Reframe takes clips up to {REFRAME_MAX_SOURCE_SECONDS} seconds. This one is {Math.round(sourceDurationSec! * 10) / 10} seconds. Upload a clip of {REFRAME_MAX_SOURCE_SECONDS} seconds or less.
         </p>
       ) : null}
       {quote && quote.mode === 'crop_follow' ? (

@@ -239,7 +239,7 @@ export async function inspectReframeSource(service: SupabaseClient, storagePath:
     if (!durationSeconds || !width || !height || !frameRate) throw new ReframeError('Could not read this video', 422, 'unreadable')
     if (durationSeconds > REFRAME_MAX_SOURCE_SECONDS + REFRAME_SECONDS_SLACK) {
       throw new ReframeError(
-        `Reframe takes clips up to ${REFRAME_MAX_SOURCE_SECONDS} seconds. This one is ${Math.round(durationSeconds * 10) / 10} seconds — trim it first.`,
+        `Reframe takes clips up to ${REFRAME_MAX_SOURCE_SECONDS} seconds. This one is ${Math.round(durationSeconds * 10) / 10} seconds. Upload a clip of ${REFRAME_MAX_SOURCE_SECONDS} seconds or less.`,
         422,
         'too_long',
       )
