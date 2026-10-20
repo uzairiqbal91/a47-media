@@ -17,6 +17,7 @@ const {
   getGenerationStatus,
   studioUrlForVendorFetch,
   getKeyForAccount,
+  reportOpsAlert,
 } = vi.hoisted(() => ({
   generateGptImage: vi.fn(),
   submitSeedance2Job: vi.fn(),
@@ -34,6 +35,7 @@ const {
   getGenerationStatus: vi.fn(),
   studioUrlForVendorFetch: vi.fn((url: string) => Promise.resolve(url)),
   getKeyForAccount: vi.fn((index: number) => `key-${index}`),
+  reportOpsAlert: vi.fn(),
 }))
 
 vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage }))
@@ -50,6 +52,7 @@ vi.mock('@/lib/ai/ai-video-providers', async () => {
   }
 })
 vi.mock('@/lib/ai/byteplus-accounts', () => ({ getKeyForAccount }))
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert }))
 vi.mock('@/lib/ai/image-storage', () => ({ uploadImageToStorage }))
 vi.mock('@/lib/ai/byteplus-library', async () => {
   const actual = await vi.importActual<typeof import('@/lib/ai/byteplus-library')>('@/lib/ai/byteplus-library')
@@ -174,6 +177,7 @@ describe('showcase recreation', () => {
     }))
     uploadVideoToStorage.mockResolvedValue({ videoUrl: 'https://cdn.example/logo.mp4' })
     burnShowcaseLogo.mockResolvedValue(Buffer.from('mp4'))
+    reportOpsAlert.mockResolvedValue({ outcome: 'inserted' })
   })
 
   it('submits a 480p draft from every source still and does not publish', async () => {
@@ -410,6 +414,76 @@ describe('showcase recreation', () => {
     const result = await advanceShowcaseRecreations(client([stored]) as never)
     expect(result.failed).toBe(0)
     expect(stored.status).toBe('generating')
+  })
+
+  it('does not let an older post stuck on its 1080p hold up a newer approval', async () => {
+    pollSeedanceJob.mockResolvedValue({ status: 'processing' })
+    const stuck = row({
+      id: 'stuck',
+      status: 'finalizing',
+      byteplus_task_id: 'final-task-old',
+      draft_task_id: 'draft-old',
+      reviewed_at: '2026-10-15T07:22:00.000Z',
+    })
+    const fresh = row({
+      id: 'fresh',
+      reference_image_url: null,
+      settings: { aspectRatio: '9:16', prefillDuration: 9, generateAudio: true },
+      reviewed_at: '2026-10-20T03:44:00.000Z',
+    })
+    await advanceShowcaseRecreations(client([fresh, stuck]) as never)
+    expect(pollSeedanceJob).toHaveBeenCalledWith('final-task-old', undefined)
+    expect(submitSeedance2Job).toHaveBeenCalledTimes(1)
+    expect(fresh.byteplus_task_id).toBe('draft-task-1')
+    expect(stuck.status).toBe('finalizing')
+  })
+
+  it('notes the first wait, then alerts ops once after two hours without failing or refunding', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    pollSeedanceJob.mockResolvedValue({ status: 'succeeded', videoUrl: 'https://vendor.example/final.mp4' })
+    downloadAndUploadVideo.mockResolvedValue({ ok: false, reason: 'Failed to download video (HTTP 403)' })
+    const stuck = row({
+      status: 'finalizing',
+      byteplus_task_id: 'final-task-1',
+      draft_task_id: 'draft-task-1',
+      settings: { aspectRatio: '9:16', creditCost: 30 },
+    })
+    const db = client([stuck])
+
+    await advanceShowcaseRecreations(db as never)
+    const since = (stuck.settings as { taskWait?: { taskId: string; since: string } }).taskWait
+    expect(since).toEqual({ taskId: 'final-task-1', since: expect.any(String) })
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('final-task-1'), 'Failed to download video (HTTP 403)')
+    expect(reportOpsAlert).not.toHaveBeenCalled()
+
+    stuck.settings = { ...(stuck.settings as object), taskWait: { taskId: 'final-task-1', since: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString() } }
+    await advanceShowcaseRecreations(db as never)
+    await advanceShowcaseRecreations(db as never)
+
+    expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+    expect(reportOpsAlert).toHaveBeenCalledWith(db, expect.objectContaining({
+      kind: 'showcase_recreation_stuck',
+      dedupeKey: 'row-1:final-task-1',
+      context: expect.objectContaining({ lastError: 'Failed to download video (HTTP 403)' }),
+    }))
+    expect(stuck.status).toBe('finalizing')
+    expect(String(stuck.generation_error)).toContain('Ops was alerted')
+    expect(db.rpc).not.toHaveBeenCalled()
+    errors.mockRestore()
+  })
+
+  it('starts the 2-hour clock again for a new task on the same post', async () => {
+    pollSeedanceJob.mockResolvedValue({ status: 'processing' })
+    const old = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()
+    const rerun = row({
+      status: 'finalizing',
+      byteplus_task_id: 'final-task-2',
+      draft_task_id: 'draft-task-1',
+      settings: { aspectRatio: '9:16', taskWait: { taskId: 'final-task-1', since: old, alertedAt: old } },
+    })
+    await advanceShowcaseRecreations(client([rerun]) as never)
+    expect(reportOpsAlert).not.toHaveBeenCalled()
+    expect((rerun.settings as { taskWait?: { taskId: string } }).taskWait?.taskId).toBe('final-task-2')
   })
 
   it('publishes only after the logo settings are stored and the mark is burned', async () => {

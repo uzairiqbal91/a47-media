@@ -27,6 +27,7 @@ import { isGenjutsuModel, genjutsuToolOf, type GenjutsuTool } from '@/lib/ai/gen
 import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 const GENJUTSU_ENDPOINTS: Record<GenjutsuTool, string> = {
   'motion-transfer': 'higgsfield/genjutsu/motion-transfer/v1.0',
@@ -37,6 +38,12 @@ const GENJUTSU_ENDPOINTS: Record<GenjutsuTool, string> = {
 const CLAIM_MS = 6 * 60 * 1000
 const SEEDANCE_MODEL_ID = AI_VIDEO_MODELS['seedance-2-5'].modelId
 const ACTIVE = ['generating', 'finalizing'] as const
+/** A vendor task with no result this long after its first poll is handed to a person. */
+const STUCK_MS = 2 * 60 * 60 * 1000
+/** Active posts read per run. Posts already handed to ops go last. */
+const BATCH = 25
+/** Stop starting new posts after this much of the run. The rest go next minute. */
+const RUN_BUDGET_MS = 150_000
 
 type WorkStatus = 'generating' | 'finalizing' | 'held'
 
@@ -382,6 +389,57 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
   if (error || !data) throw new Error('Unable to save the 1080p job')
 }
 
+function currentTaskWait(row: WorkRow): NonNullable<WorkRow['settings']['taskWait']> | null {
+  const wait = row.settings?.taskWait
+  return wait && wait.taskId === row.byteplus_task_id ? wait : null
+}
+
+async function saveTaskWait(
+  service: SupabaseClient,
+  row: WorkRow,
+  taskWait: NonNullable<WorkRow['settings']['taskWait']>,
+  generationError?: string,
+): Promise<boolean> {
+  const settings = { ...row.settings, taskWait }
+  const { data } = await service
+    .from('showcase_intake')
+    .update({ settings, ...(generationError ? { generation_error: generationError } : {}) })
+    .eq('id', row.id)
+    .eq('status', row.status)
+    .eq('byteplus_task_id', taskWait.taskId)
+    .select('id')
+    .maybeSingle()
+  if (data) row.settings = settings
+  return Boolean(data)
+}
+
+/**
+ * The vendor has no usable result yet. Logs why, notes the first wait, and after STUCK_MS raises
+ * one ops alert and says so on the card. Never fails or refunds: the vendor may still deliver.
+ */
+async function waitOn(service: SupabaseClient, row: WorkRow, reason: string | null): Promise<Outcome> {
+  const taskId = row.byteplus_task_id
+  if (reason) console.error(`[showcase-recreation] ${row.id} waiting on ${taskId}:`, reason)
+  if (!taskId) return 'waiting'
+  const wait = currentTaskWait(row)
+  if (!wait) {
+    await saveTaskWait(service, row, { taskId, since: new Date().toISOString() })
+    return 'waiting'
+  }
+  if (wait.alertedAt || Date.now() - Date.parse(wait.since) < STUCK_MS) return 'waiting'
+  const alert = await reportOpsAlert(service, {
+    kind: 'showcase_recreation_stuck',
+    dedupeKey: `${row.id}:${taskId}`,
+    message: `Showcase post "${row.title}" has had no usable ${row.status === 'finalizing' ? '1080p' : 'draft'} video for over 2 hours. `
+      + 'It is not failed or refunded. Check the task with the vendor, then use Run Again or reject the post.',
+    context: { showcaseId: row.id, taskId, status: row.status, modelKey: row.model_key ?? null, since: wait.since, lastError: reason },
+  })
+  if (alert.outcome === 'dropped') return 'waiting'
+  const note = `No usable video from the vendor for over 2 hours${reason ? ` (${reason})` : ''}. Ops was alerted; nothing was refunded. Check it, then Run Again or reject.`
+  await saveTaskWait(service, row, { ...wait, alertedAt: new Date().toISOString() }, note.slice(0, 400))
+  return 'waiting'
+}
+
 async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome> {
   if (!row.byteplus_task_id) return 'waiting'
   const modelKey = row.model_key || ''
@@ -390,15 +448,15 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
     let polled: HiggsfieldStatusResult
     try {
       polled = await getGenerationStatus(row.byteplus_task_id)
-    } catch {
-      return 'waiting'
+    } catch (err) {
+      return waitOn(service, row, clip(err))
     }
     if (polled.status === 'failed' || polled.status === 'nsfw' || polled.status === 'canceled') {
       await failRow(service, row, polled.error || 'Genjutsu 1080p generation failed', row.status)
       return 'failed'
     }
     const outputUrl = polled.outputUrls[0]
-    if (polled.status !== 'completed' || !outputUrl || !isAllowedVideoUrl(outputUrl)) return 'waiting'
+    if (polled.status !== 'completed' || !outputUrl || !isAllowedVideoUrl(outputUrl)) return waitOn(service, row, null)
     if (!row.reviewed_by) {
       await failRow(service, row, 'Showcase video has no staff owner', row.status)
       return 'failed'
@@ -412,7 +470,7 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
       serviceClient: service,
       upsert: true,
     })
-    if (!stored.ok) return 'waiting'
+    if (!stored.ok) return waitOn(service, row, stored.reason)
     const phase = row.status
     if (phase === 'finalizing') {
       await mirrorShowcaseToLibrary(service, row, stored)
@@ -440,14 +498,14 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
   let polled: Awaited<ReturnType<typeof pollSeedanceJob>>
   try {
     polled = await pollSeedanceJob(row.byteplus_task_id, row.status === 'finalizing' ? draftApiKey(row) : undefined)
-  } catch {
-    return 'waiting'
+  } catch (err) {
+    return waitOn(service, row, clip(err))
   }
   if (polled.status === 'failed') {
     await failRow(service, row, polled.errorMessage || 'Our video failed', row.status)
     return 'failed'
   }
-  if (polled.status !== 'succeeded' || !polled.videoUrl || !isAllowedVideoUrl(polled.videoUrl)) return 'waiting'
+  if (polled.status !== 'succeeded' || !polled.videoUrl || !isAllowedVideoUrl(polled.videoUrl)) return waitOn(service, row, null)
   if (!row.reviewed_by) {
     await failRow(service, row, 'Showcase video has no staff owner', row.status)
     return 'failed'
@@ -461,7 +519,7 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
     serviceClient: service,
     upsert: true,
   })
-  if (!stored.ok) return 'waiting'
+  if (!stored.ok) return waitOn(service, row, stored.reason)
   const phase = row.status
   if (phase === 'finalizing') {
     await mirrorShowcaseToLibrary(service, row, stored)
@@ -572,40 +630,61 @@ async function publishWithLogo(service: SupabaseClient, row: WorkRow): Promise<O
   return publishStoredShowcaseLogo(service, row, showcaseFfmpegPath())
 }
 
+function add(a: ShowcaseAdvance, b: ShowcaseAdvance): ShowcaseAdvance {
+  return { published: a.published + b.published, failed: a.failed + b.failed, preview: a.preview + b.preview, held: a.held + b.held }
+}
+
+async function publishNextHeld(service: SupabaseClient): Promise<ShowcaseAdvance> {
+  const held = await service
+    .from('showcase_intake')
+    .select(WORK_COLUMNS)
+    .eq('status', 'held')
+    .not('logo_corner', 'is', null)
+    .order('reviewed_at', { ascending: true })
+    .limit(5)
+  if (held.error) {
+    if (missingTable(held.error) || missingColumn(held.error)) return IDLE
+    throw new Error('Unable to read showcase recreation')
+  }
+  const ready = ((held.data ?? []) as WorkRow[]).find((candidate) =>
+    showcaseLogoReady(candidate) && candidate.final_video_url?.startsWith('https://') && !candidate.owned_video_url?.startsWith('https://'))
+  return ready ? tally(await publishWithLogo(service, ready)) : IDLE
+}
+
 /**
- * One post per run. The 480p draft stays off Home. 1080p stays off Home until the logo
- * corner, width, and margin are all stored. A thrown submit is marked failed and is not sent again.
+ * Every active post per run, oldest first, so one post stuck on its vendor never holds up the
+ * ones behind it (ENG-1454). Posts already handed to ops go last. The 480p draft stays off Home.
+ * 1080p stays off Home until the logo corner, width, and margin are all stored. A thrown submit
+ * is marked failed and is not sent again.
  */
 export async function advanceShowcaseRecreations(service: SupabaseClient): Promise<ShowcaseAdvance> {
+  const started = Date.now()
   const { data, error } = await service
     .from('showcase_intake')
     .select(WORK_COLUMNS)
     .in('status', [...ACTIVE])
     .order('reviewed_at', { ascending: true })
-    .limit(1)
-    .maybeSingle()
+    .limit(BATCH)
   if (error) {
     if (missingTable(error)) return IDLE
     throw new Error('Unable to read showcase recreation')
   }
-  const row = data as WorkRow | null
-  if (!row) {
-    const held = await service
-      .from('showcase_intake')
-      .select(WORK_COLUMNS)
-      .eq('status', 'held')
-      .not('logo_corner', 'is', null)
-      .order('reviewed_at', { ascending: true })
-      .limit(5)
-    if (held.error) {
-      if (missingTable(held.error) || missingColumn(held.error)) return IDLE
-      throw new Error('Unable to read showcase recreation')
+  const rows = (data ?? []) as WorkRow[]
+  const queue = [...rows.filter((row) => !currentTaskWait(row)?.alertedAt), ...rows.filter((row) => currentTaskWait(row)?.alertedAt)]
+  let total = IDLE
+  for (const row of queue) {
+    if (Date.now() - started > RUN_BUDGET_MS) return total
+    try {
+      total = add(total, await advanceRow(service, row))
+    } catch (err) {
+      console.error(`[showcase-recreation] ${row.id} step failed:`, err)
     }
-    const ready = ((held.data ?? []) as WorkRow[]).find((candidate) =>
-      showcaseLogoReady(candidate) && candidate.final_video_url?.startsWith('https://') && !candidate.owned_video_url?.startsWith('https://'))
-    return ready ? tally(await publishWithLogo(service, ready)) : IDLE
   }
+  if (Date.now() - started > RUN_BUDGET_MS) return total
+  return add(total, await publishNextHeld(service))
+}
 
+async function advanceRow(service: SupabaseClient, row: WorkRow): Promise<ShowcaseAdvance> {
   if (row.byteplus_task_id) return tally(await finishJob(service, row))
 
   const claimed = await claimRow(service, row.id, row.status === 'finalizing' ? 'finalizing' : 'generating')
