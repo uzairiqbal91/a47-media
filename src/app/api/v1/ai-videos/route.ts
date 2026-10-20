@@ -1178,11 +1178,26 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // Attach Kling execution metadata AFTER this assignment. The normalizer does not know Fal vs
   // direct; attaching earlier on the discarded builder left production rows as provider=fal
   // with no transport, then submitted them to the empty direct-Kling pack.
-  providerOpts = provider === 'kling'
-    ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
-    : provider === 'minimax'
-      ? attachMinimaxH3ExecutionMetadata(submission.providerOptions, model)
-      : submission.providerOptions
+  try {
+    providerOpts = provider === 'kling'
+      ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
+      : provider === 'minimax'
+        ? attachMinimaxH3ExecutionMetadata(submission.providerOptions, model)
+        : submission.providerOptions
+  } catch (err) {
+    // This runs after deduct_credits and before a generation row exists. A config
+    // rejection here used to return 500 and keep the charge plus the idempotency key.
+    const message = (err instanceof Error ? err.message : 'This video could not start.').slice(0, 200)
+    const { error: refundErrResult } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: publisherId,
+      p_amount: totalCost,
+      p_description: `AI Video refund — did not start — ${totalCost} cents of usage`,
+      p_media_request_id: mediaRequest.id,
+    })
+    if (refundErrResult) console.error('[ai-videos] pre-insert refund failed:', refundErrResult.message)
+    if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
+    return NextResponse.json({ error: message }, { status: 400 })
+  }
   if (higgsfieldJob) {
     providerOpts = {
       ...providerOpts,

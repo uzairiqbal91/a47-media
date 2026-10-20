@@ -29,6 +29,8 @@ export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/4k/image-to-video'
   | 'fal-ai/kling-video/v3/turbo/standard/text-to-video'
   | 'fal-ai/kling-video/v3/turbo/pro/text-to-video'
+  | 'fal-ai/kling-video/v3/turbo/standard/image-to-video'
+  | 'fal-ai/kling-video/v3/turbo/pro/image-to-video'
   | 'fal-ai/kling-video/o3/standard/reference-to-video'
   | 'fal-ai/kling-video/o3/pro/reference-to-video'
   | 'fal-ai/kling-video/o3/4k/reference-to-video'
@@ -49,6 +51,8 @@ const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'fal-ai/kling-video/v3/4k/image-to-video',
   'fal-ai/kling-video/v3/turbo/standard/text-to-video',
   'fal-ai/kling-video/v3/turbo/pro/text-to-video',
+  'fal-ai/kling-video/v3/turbo/standard/image-to-video',
+  'fal-ai/kling-video/v3/turbo/pro/image-to-video',
   'fal-ai/kling-video/o3/standard/reference-to-video',
   'fal-ai/kling-video/o3/pro/reference-to-video',
   'fal-ai/kling-video/o3/4k/reference-to-video',
@@ -159,10 +163,11 @@ export function resolveFalKlingEndpoint(
     return `fal-ai/kling-video/o3/${quality}/reference-to-video` as FalKlingEndpointId
   }
   if (modelSlug === 'kling-3-0-turbo') {
-    if (options.firstFrameUrl || options.lastFrameUrl || (options.referenceImageUrls?.length ?? 0) > 0) {
-      throw new FalKlingApiError('Kling 3.0 Turbo on FAL currently supports text-to-video only', 'config')
+    if (options.lastFrameUrl || (options.referenceImageUrls?.length ?? 0) > 0) {
+      throw new FalKlingApiError('Kling 3.0 Turbo does not take a last frame or reference images', 'config')
     }
-    return `fal-ai/kling-video/v3/turbo/${quality}/text-to-video` as FalKlingEndpointId
+    const kind = options.firstFrameUrl ? 'image-to-video' : 'text-to-video'
+    return `fal-ai/kling-video/v3/turbo/${quality}/${kind}` as FalKlingEndpointId
   }
   if (modelSlug === 'kling-3-0') {
     return `fal-ai/kling-video/v3/${quality}/${options.firstFrameUrl ? 'image-to-video' : 'text-to-video'}` as FalKlingEndpointId
@@ -214,7 +219,9 @@ export function buildFalKlingInput(
 
   if (endpointId.endsWith('/image-to-video')) {
     if (!options.firstFrameUrl) throw new FalKlingApiError('Image-to-video requires a start image', 'config')
-    input.start_image_url = options.firstFrameUrl
+    // Turbo's image-to-video schema names the first frame image_url. V3 uses start_image_url.
+    if (isTurbo) input.image_url = options.firstFrameUrl
+    else input.start_image_url = options.firstFrameUrl
     if (options.lastFrameUrl) input.end_image_url = options.lastFrameUrl
     delete input.aspect_ratio
   }
