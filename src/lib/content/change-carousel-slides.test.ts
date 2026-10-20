@@ -616,6 +616,13 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect(outcome.note).toMatch(/photo arguments sent with the new words were not used/)
   })
 
+  it('staging 21 Oct — an empty body sent beside the new headline keeps the body', async () => {
+    const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'Costs jumped 6%', body: '' } }))
+    const slide = (target.rewritten!.carouselCopy.slides as Array<{ content: Row }>)[2]
+    expect(slide.content).toMatchObject({ headline: 'Costs jumped 6%', body: 'Body 3.' })
+  })
+
   it('a different picture too, only when they asked for one', async () => {
     const { client } = world({ copy: storedCopy({ number_check: undefined }) })
     const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))

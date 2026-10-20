@@ -833,8 +833,10 @@ function newCopyArg(raw: unknown): Pick<CarouselSlideChangeRequest, 'newCopy'> {
   if (!raw || typeof raw !== 'object') return {}
   const value = raw as Record<string, unknown>
   const newCopy: RewrittenSlideCopy = {}
-  if (typeof value.headline === 'string') newCopy.headline = value.headline.trim()
-  if (typeof value.body === 'string') newCopy.body = value.body.trim()
+  // Staging, 21 Oct — "change slide 3's headline" came with `body: ""`, and the slide was painted with
+  // no body (the painter then set the old headline there). An empty field is "keep it", never "clear it".
+  if (typeof value.headline === 'string' && value.headline.trim()) newCopy.headline = value.headline.trim()
+  if (typeof value.body === 'string' && value.body.trim()) newCopy.body = value.body.trim()
   return newCopy.headline === undefined && newCopy.body === undefined ? {} : { newCopy }
 }
 

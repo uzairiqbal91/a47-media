@@ -838,7 +838,7 @@ export function createAgentToolRegistry(
         different_picture: z.boolean().optional().describe('action "redo" only: false keeps the slide\'s earlier photo available; default true (a different picture).'),
         new_copy: z.object({
           headline: z.string().max(300).optional().describe('The slide\'s new headline. Leave it out to keep the headline as it is.'),
-          body: z.string().max(2_000).optional().describe('The slide\'s new body text. Leave it out to keep the body as it is.'),
+          body: z.string().max(2_000).optional().describe('The slide\'s new body text. Leave it out (or empty) to keep the body as it is.'),
         }).optional().describe('action "redo" on ONE slide only (ENG-1500): the slide\'s new words. Only the fields given change; with it the slide keeps its picture unless different_picture is true.'),
         // ENG-921 — optional widenings: every recorded call still validates.
         // Staging 2 Oct — named `photo`, the model filled it with what the photo should show: it is a PATH.
