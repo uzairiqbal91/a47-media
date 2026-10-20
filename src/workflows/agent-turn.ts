@@ -86,6 +86,11 @@ import {
   rememberDeskHabitHandledInMessages,
   shouldRunPassiveNap,
 } from '@/lib/chat-preferences/detect'
+import {
+  clearPassiveNapStamp,
+  passiveNapRanRecently,
+  stampPassiveNap,
+} from '@/lib/chat-preferences/dream-state'
 import { countConversationUserMessages } from '@/lib/chat-preferences/store'
 import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
 import {
@@ -963,6 +968,8 @@ async function enqueuePreferenceNapFromStep(
       const client = await createServiceClient()
       const count = await countConversationUserMessages(client, input.conversationId)
       if (!shouldRunPassiveNap(count)) return { started: false }
+      if (await passiveNapRanRecently(client, input.conversationId)) return { started: false }
+      await stampPassiveNap(client, input.workspaceId, input.conversationId)
       kind = 'passive'
     } catch {
       return { started: false }
@@ -972,6 +979,14 @@ async function enqueuePreferenceNapFromStep(
     await start(preferenceNapWorkflow, [{ ...input, kind }])
     return { started: true }
   } catch (error) {
+    if (kind === 'passive' && input.conversationId) {
+      try {
+        const client = await createServiceClient()
+        await clearPassiveNapStamp(client, input.conversationId)
+      } catch {
+        // Leave the stamp. The next passive slot waits out the interval instead of starting twice.
+      }
+    }
     throw new RetryableError(
       error instanceof Error ? error.message : 'preference nap start failed',
     )

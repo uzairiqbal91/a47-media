@@ -90,6 +90,7 @@ import {
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
 import { ChatPieceLinks } from './ChatPieceLinks'
+import { DeskLearnedHabitsButton } from './DeskLearnedHabitsButton'
 import { readChatComposer, writeChatComposer, type UnsentChatSend } from './chat-composer-storage'
 import type { ChatPieceLink } from '@/lib/agent/chat-piece-links'
 
@@ -2621,6 +2622,8 @@ export function ChatPanel() {
             <div className="px-4 pb-3">{switcherPanel}</div>
           </BottomSheet>
         )}
+
+        <DeskLearnedHabitsButton />
 
         {/* New Chat button (always visible) */}
         <button

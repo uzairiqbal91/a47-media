@@ -18,8 +18,19 @@ const EXPLICIT_REMEMBER = /\b(?:remember(?:\s+this)?|from now on)\b/i
 const DIRECTIVE_ALWAYS_NEVER =
   /(?:^|[.!?;:,\n]\s*)(?:(?:and|but|so|please)\s+)*(?:always|never)\s+(?!mind\b)[a-z]/i
 
-/** Count of user text messages between passive glances. Ticket says 3–4; 4 is the quieter bound. */
-export const PASSIVE_NAP_EVERY = 4
+/** User text messages between passive glances. Quieter than the old every-4th cadence. */
+export const PASSIVE_NAP_EVERY = 10
+
+/** At most one passive distill per chat inside this window. Explicit remember is not gated. */
+export const PASSIVE_NAP_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000
+
+export function passiveNapIsRecent(nappedAtIso: string | null, nowMs: number): boolean {
+  if (!nappedAtIso) return false
+  const at = Date.parse(nappedAtIso)
+  if (Number.isNaN(at)) return false
+  const age = nowMs - at
+  return age >= 0 && age < PASSIVE_NAP_MIN_INTERVAL_MS
+}
 
 export function looksLikeExplicitRemember(message: string): boolean {
   const trimmed = message.trim()

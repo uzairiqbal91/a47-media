@@ -327,13 +327,30 @@ export const RELEVANCE_JUDGE_MODEL = 'openai/gpt-5.6-terra'
  * - **article tagging** (n=25): 1.23× faster, 0.36× cost, 100% valid tag arrays.
  * - **needs-search** (n=25): 1.09× faster, 0.26× cost, 100% well-formed, agrees 80%.
  *
- * ⚠ Deliberately NOT a change to `HAIKU_MODEL`. It had seven readers; these three moved and the
- * other FOUR were never measured, so they stay on Haiku: chat-preference distillation
- * (`chat-preferences/distill.ts`), rule proposal (`learning/propose-rule.ts`), carousel copy fit
- * (`content/carousel-copy-fit.ts`) and span rewriting (`content/slop/rewrite-span.ts`). Editing the
- * shared constant would have moved all seven on evidence covering three.
+ * ⚠ Deliberately NOT a change to `HAIKU_MODEL`. These three moved off it. Chat-preference
+ * distillation later moved on its own constant ({@link PREFERENCE_DISTILL_MODEL}). These still
+ * pass `HAIKU_MODEL`: rule proposal (`learning/propose-rule.ts`), lesson check
+ * (`learning/lesson-check.ts`), lesson distillation (`learning/lessons.ts`), carousel copy fit
+ * (`content/carousel-copy-fit.ts`), span rewriting (`content/slop/rewrite-span.ts`), source-number
+ * rewrite (`content/source-numbers.ts`), and reader notes (`content/reader-notes.ts`). Editing
+ * the shared constant would move them too.
  */
 export const SMALL_JOB_MODEL = 'google/gemini-3.5-flash-lite'
+
+/**
+ * Desk habit distillation. `src/lib/chat-preferences/distill.ts` only.
+ *
+ * This job used to read the shared `HAIKU_MODEL` (`anthropic/claude-haiku-4.5`). That constant
+ * still serves the readers named above. ENG-1449 moves this job alone to Haiku 5.5.
+ * OpenRouter lists the id as `anthropic/claude-haiku-5.5` (checked 2026-10-20).
+ *
+ * Reasoning is off so the token budget is the JSON answer. The old 256-token cap cut off about
+ * 4% of replies, which were then thrown away. 384 is the replacement cap. The timeout stays
+ * short: this is one small JSON object, not a draft.
+ */
+export const PREFERENCE_DISTILL_MODEL = 'anthropic/claude-haiku-5.5'
+export const PREFERENCE_DISTILL_MAX_TOKENS = 384
+export const PREFERENCE_DISTILL_TIMEOUT_MS = 20_000
 
 /**
  * Image Enhance, prompt condensing, and the UGC brief. Video Enhance is

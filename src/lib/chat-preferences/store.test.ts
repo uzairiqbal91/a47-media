@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatChatPreferencesForPrompt, preferExplicitChatPreferences } from './store'
+import { formatChatPreferencesForPrompt, preferExplicitChatPreferences, selectPromptChatPreferences } from './store'
 
 describe('formatChatPreferencesForPrompt', () => {
   it('returns null for an empty list', () => {
@@ -16,6 +16,15 @@ describe('formatChatPreferencesForPrompt', () => {
     )
     expect(block).toBe('- Default to LinkedIn carousel.')
     expect(block).not.toContain('Keep replies short')
+  })
+
+  it('marks the same rows the prompt formatter keeps', () => {
+    const rows = [
+      { id: 'a', rule_text: 'Default to LinkedIn carousel.', signature: 'a' },
+      { id: 'b', rule_text: 'Keep replies short.', signature: 'b' },
+    ]
+    expect(selectPromptChatPreferences(rows, 40).map((row) => row.id)).toEqual(['a'])
+    expect(formatChatPreferencesForPrompt(rows, 40)).toBe('- Default to LinkedIn carousel.')
   })
 })
 

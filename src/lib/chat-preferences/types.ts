@@ -1,4 +1,4 @@
-export const CHAT_PREFERENCE_SOURCES = ['explicit', 'dreamed', 'elicited'] as const
+export const CHAT_PREFERENCE_SOURCES = ['explicit', 'dreamed', 'elicited', 'passive'] as const
 export type ChatPreferenceSource = (typeof CHAT_PREFERENCE_SOURCES)[number]
 
 export interface ChatPreferenceRow {
