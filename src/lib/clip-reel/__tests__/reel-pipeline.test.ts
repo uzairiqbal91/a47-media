@@ -89,7 +89,7 @@ vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.cre
 vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep, deleteVideoFromStorage: mocks.del }))
 // ENG-1230 — a file's size on disk, by path (1234 bytes unless a test says otherwise).
 const fileSizes = vi.hoisted(() => new Map<string, number>())
-vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4'), stat: async (p: unknown) => ({ size: fileSizes.get(String(p)) ?? 1234 }) }))
+vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4'), stat: async (p: unknown) => ({ size: fileSizes.get(String(p)) ?? [...fileSizes].find(([k]) => String(p).endsWith(k))?.[1] ?? 1234 }) }))
 const shrinkMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => undefined))
 vi.mock('../keep-source', async (orig) => ({ ...(await orig<typeof import('../keep-source')>()), shrinkForKeeping: shrinkMock }))
 vi.mock('../reel-brand', async (orig) => ({
@@ -908,9 +908,11 @@ describe('prepareReel', () => {
     expect(composes.map((row) => row.external_id)).toEqual([expect.stringMatching(/:reel-compose:\d+:\d+$/), expect.stringMatching(/:reel-compose:\d+:\d+:retry$/)])
   })
 
-  it('a long reel gets 3 s of render a second (a 60 s chat reel timed out at 120 s, 10 Oct), never past the slot', () => {
+  it('a long reel gets 4 s of render a second (a 60 s chat reel timed out at 120 s, 10 Oct; ENG-1463: full HD at ~3 s), never past the slot', () => {
     expect(renderLimitMs(20, 270_000)).toBe(120_000)
-    expect(renderLimitMs(60, 270_000)).toBe(180_000)
+    // ENG-1463 — 4 s a second (a full-HD clip renders at ~3 s): 240 s for a 60 s reel, inside the slot.
+    expect(renderLimitMs(60, 420_000)).toBe(240_000)
+    expect(renderLimitMs(60, 270_000)).toBe(230_000)
     expect(renderLimitMs(60, 150_000)).toBe(110_000)
   })
 
@@ -1033,14 +1035,99 @@ describe('prepareReel', () => {
     expect(mocks.update.mock.calls.some((call) => ((call as unknown[])[2] as { status?: string }).status === 'queued')).toBe(false)
   })
 
-  it('ENG-1460 — a long reel keeps its render time after the watch (150 s short, 220 s for 60 s); a render is squeezed only when the slot cut its limit', () => {
-    expect(afterWatchNeedsMs(24)).toBe(150_000)
-    expect(afterWatchNeedsMs(60)).toBe(220_000)
+  it('ENG-1460 — a long reel keeps its render time after the watch (172 s for 24 s, 280 s for 60 s); a render is squeezed only when the slot cut its limit', () => {
+    // ENG-1463 — at the measured full-HD pace (3 s a second of reel).
+    expect(afterWatchNeedsMs(24)).toBe(172_000)
+    expect(afterWatchNeedsMs(60)).toBe(280_000)
     expect(afterWatchNeedsMs(0)).toBe(150_000)
     expect(renderSqueezed(60, 214_000)).toBe(true)
     expect(renderSqueezed(60, 280_000)).toBe(false)
     expect(renderSqueezed(24, 280_000)).toBe(false)
     expect(renderSqueezed(24, 103_000)).toBe(true)
+  })
+
+  it('ENG-1463 — a reel in a slot of its own gets 420 s: after a 100 s download and watch, a 60 s reel from a full-HD clip still gets its whole 240 s render (staging, 20 Oct: 50.8 s took ~150 s; a 280 s slot did not fit)', async () => {
+    const realNow = Date.now.bind(Date)
+    let spent = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
+    try {
+      mocks.acquire.mockResolvedValue(okAcquire)
+      mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+      // A fresh watch: an earlier test's unused one-off answer must not stand in for this slow one.
+      mocks.watch.mockReset()
+      mocks.watch.mockImplementationOnce(async () => {
+        spent += 100_000
+        return { ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } }
+      })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect((mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs).toBe(240_000)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('ENG-1463 — inside the sweep\'s shared slot (280 s from its start), after the same 100 s, the reel\'s render is cut to what is left', async () => {
+    const realNow = Date.now.bind(Date)
+    let spent = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
+    try {
+      mocks.acquire.mockResolvedValue(okAcquire)
+      mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+      // A fresh watch: an earlier test's unused one-off answer must not stand in for this slow one.
+      mocks.watch.mockReset()
+      mocks.watch.mockImplementationOnce(async () => {
+        spent += 100_000
+        return { ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } }
+      })
+      await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 280_000 })
+      // 180 s left, less the 40 s after the render.
+      const limit = (mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs
+      expect(limit).toBeLessThanOrEqual(140_000)
+      expect(limit).toBeGreaterThan(130_000)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('ENG-1463 review — a render that timed out with its whole limit is broken, not out of time: its shorter retry timing out too fails the reel, never queues it again', async () => {
+    const realNow = Date.now.bind(Date)
+    let spent = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + spent)
+    try {
+      mocks.acquire.mockResolvedValue(okAcquire)
+      mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+      mocks.watch.mockReset()
+      mocks.watch.mockResolvedValueOnce({ ...okWatch, window: { startSeconds: 0, endSeconds: 60, reason: 'r', trimChecked: true, adjustments: [] } })
+      mocks.render.mockReset()
+      // The first render uses its full 240 s; the retry starts with ~140 s left and is cut short.
+      mocks.render.mockImplementationOnce(async () => { spent += 240_000; throw new ComposeError('The video timed out after 240 s and was stopped.') })
+        .mockRejectedValueOnce(new ComposeError('The video timed out after 100 s and was stopped.'))
+      const out = await prepareReel(service().svc, 'reel-1')
+      expect(mocks.render).toHaveBeenCalledTimes(2)
+      expect(out.status).toBe('failed')
+      expect(dispatchMock).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('ENG-1463 review — keeping the reel\'s own cropped copy leaves THIS reel its render time: with 300 s left, a 60 s reel skips the optional copy', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@cluttered', caption: 'c', source_caption: 'c',
+      analysis: { ...okWatch.analysis, clean_plan: { kind: 'crop', top: 0, bottom: 0.22, note: 'n' } },
+      window_start: 0, window_end: 60, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.probe.mockResolvedValue({ durationSeconds: 66, width: 1920, height: 1080, hasAudio: true })
+    fileSizes.set('cropped.mp4', 60_000_000)
+    try {
+      expect((await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 300_000 })).status).toBe('ready')
+      expect(shrinkMock).not.toHaveBeenCalled()
+    } finally {
+      candidateRow.value = null
+      fileSizes.clear()
+    }
   })
 
   it('ENG-1460 — with too little time for both, the optional smaller copy is skipped and the long reel is still made', async () => {

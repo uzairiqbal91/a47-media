@@ -84,11 +84,18 @@ const GUIDELINES_MAX_CHARS = 3_000
 const KEPT_SOURCE_BUCKET = 'ai_videos'
 
 /**
- * The slot is 300 s; this leaves room to record the outcome. A retry is only started while enough of
- * the slot is left for it AND the steps after it — a retry that the slot kills loses the costs it
- * caused and leaves the video stuck "making" (review of ENG-1032).
+ * A video made inside the per-minute sweep's slot, which does other work first; this leaves room to
+ * record the outcome. A retry is only started while enough of the slot is left for it AND the steps
+ * after it — a retry that the slot kills loses the costs it caused and leaves the video stuck
+ * "making" (review of ENG-1032).
  */
 export const PREPARE_BUDGET_MS = 280_000
+/**
+ * ENG-1463 — a video handed to a slot of its own (the hand-off POST, a chat make): the route runs up
+ * to 450 s since ENG-1323, so it gets 420 s like a long video's planning slot, under the 8-minute
+ * stale line. Staging, 20 Oct: a 50.8 s reel from a full-HD clip rendered in ~150 s and did not fit 280 s.
+ */
+export const OWN_SLOT_BUDGET_MS = 420_000
 /**
  * A download retry starts only when the first attempt failed fast (Phase 0's "fetch failed" came back
  * in seconds): 200 s left covers a second attempt that also fails fast plus watch, copy and compose.
@@ -114,10 +121,11 @@ const COPY_RETRY_NEEDS_MS = 150_000
 const AFTER_RENDER_MS = 40_000
 const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
 /**
- * A render's ffmpeg limit grows with the reel: production renders at ~2 s per second of reel (a
- * 60 s chat reel timed out at 120 s, 10 Oct), so a long reel gets 3 s a second, still inside the slot.
+ * A render's ffmpeg limit grows with the reel, still inside the slot: a 60 s chat reel timed out at
+ * 120 s (10 Oct). ENG-1463 — a full-HD clip renders at ~3 s per second of reel (staging, 20 Oct: 50.8 s
+ * in ~150 s, and 161 s timed out once), so a long reel gets 4 s a second.
  */
-const RENDER_MS_PER_REEL_SECOND = 3_000
+const RENDER_MS_PER_REEL_SECOND = 4_000
 export function renderLimitMs(reelSeconds: number, timeLeftMs: number): number {
   return Math.min(Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND)), timeLeftMs - AFTER_RENDER_MS)
 }
@@ -125,8 +133,8 @@ export function renderLimitMs(reelSeconds: number, timeLeftMs: number): number {
 export function renderSqueezed(reelSeconds: number, timeLeftMs: number): boolean {
   return renderLimitMs(reelSeconds, timeLeftMs) < Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND))
 }
-/** ENG-1460 — the pace production renders at (~2 s a second of reel); `RENDER_MS_PER_REEL_SECOND` is the limit's. */
-const RENDER_PACE_MS_PER_REEL_SECOND = 2_000
+/** ENG-1460 / ENG-1463 — the pace a full-HD clip renders at (~3 s a second of reel); `RENDER_MS_PER_REEL_SECOND` is the limit's. */
+const RENDER_PACE_MS_PER_REEL_SECOND = 3_000
 /**
  * ENG-1460 — what must be left after the watch for a reel of this length: the copy, its render at
  * production's pace (never less than `RENDER_NEEDS_MS`), the cover and the store. A long reel needs
@@ -344,7 +352,8 @@ export async function prepareReel(
   now = new Date(),
   options: { deadlineMs?: number; chat?: boolean } = {},
 ): Promise<PrepareReelOutcome> {
-  const deadline = options.deadlineMs ?? Date.now() + PREPARE_BUDGET_MS
+  // ENG-1463 — no deadline given: the video has this slot to itself.
+  const deadline = options.deadlineMs ?? Date.now() + OWN_SLOT_BUDGET_MS
   const timeLeft = () => deadline - Date.now()
   // ENG-1182 — a chat reel's make step: the same maker, its clip already found and watched (B1).
   const reel = options.chat ? await claimChatReelForMake(service, reelId, now) : await claimReel(service, reelId, now)
@@ -701,8 +710,10 @@ export async function prepareReel(
           delete (analysis as Record<string, unknown>).kept_cut
         }
         // A cropped or joined file is already short: a large one is re-encoded whole (its times stay).
+        // ENG-1463 — the copy is optional; it stops in time for THIS reel's copy step and render.
+        const afterOwnKeep = keepOwnSource ? afterWatchNeedsMs(Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds) : 0
         const keeping = await keepSource(service, context.ownerUserId, keepName(), source.path, keepOwnSource
-          ? { durationSeconds: probed.durationSeconds, window: null, budgetMs: () => timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS, onCompute: recordKeep }
+          ? { durationSeconds: probed.durationSeconds, window: null, budgetMs: () => timeLeft() - afterOwnKeep, onCompute: recordKeep }
           : undefined)
         kept = keeping.kept
         ownKept = keeping.kept
@@ -944,7 +955,9 @@ export async function prepareReel(
     const composeKey = `${costKey}:reel-compose:${reel.version}:${reel.attempts}`
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
-      renderWasSqueezed = renderSqueezed(renderSeconds, timeLeft())
+      // ENG-1463 review — judged on the FIRST render: one that had its full limit and still timed out
+      // is broken or too slow, and its shorter retry is no reason to make the reel again.
+      if (keySuffix === '') renderWasSqueezed = renderSqueezed(renderSeconds, timeLeft())
       try {
         return context.kit
           ? await renderKitReel(context.kit, {
