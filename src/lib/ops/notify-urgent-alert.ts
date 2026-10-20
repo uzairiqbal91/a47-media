@@ -13,7 +13,7 @@ import {
 } from '@/lib/ops/urgent-alerts'
 
 /**
- * ENG-1321 — tell people about URGENT ops alerts: one email (Resend) to the three recipients plus
+ * ENG-1321 — tell people about URGENT ops alerts: one email (Resend) to the recipients plus
  * one bell notification each, then one reminder a day (at most {@link MAX_URGENT_REMINDERS}) while
  * the alert is still `open`. Noted, Resolve, or a vendor check that reads fine again all stop it.
  *
@@ -67,7 +67,7 @@ export function buildUrgentAlertEmail(alert: Pick<AlertForNotice, 'kind' | 'mess
 }
 
 /**
- * Emails are the three addresses in {@link URGENT_ALERT_RECIPIENTS}. Bell rows need the Supabase
+ * Emails are the addresses in {@link URGENT_ALERT_RECIPIENTS}. Bell rows need the Supabase
  * auth id for that address in THIS database. `PING_USERS` ids are Linear mention ids and are not
  * auth ids, so a bell insert with them fails the `notifications.publisher_id` foreign key and
  * `getUserById` finds nobody to email.
