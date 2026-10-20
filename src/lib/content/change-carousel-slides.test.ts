@@ -573,3 +573,55 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     expect(target.photo).toBeUndefined()
   })
 })
+
+// ENG-1500 — Amna (20 Oct): "a minor slide change isn't adhered to". A redo only ever painted the slide
+// again with the SAME words, so "change slide 3's headline" came back with the old one.
+describe('ENG-1500 — new words for one slide: only that slide changes', () => {
+  const rewrite = (overrides: Record<string, unknown> = {}) => carouselSlideChangeRequest({
+    content_output_id: PIECE,
+    action: 'redo',
+    slides: [3],
+    new_copy: { headline: 'Costs jumped 6%' },
+    operator_words: 'change only slide 3: make its headline say "Costs jumped 6%". Keep everything else.',
+    ...overrides,
+  }, WORKSPACE, OWNER)
+
+  it('paints slide 3 with its new headline, keeps its body, picture and every other slide, then saves the words', async () => {
+    const { client, tables } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite())
+    expect(target).toMatchObject({ action: 'redo', positions: [3], differentPicture: false })
+
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(mocks.render).toHaveBeenCalledWith(expect.objectContaining({
+      repaint: expect.objectContaining({ positions: [3], added: expect.objectContaining({ keptFrom: [1, 2, null] }) }),
+    }))
+    const repaint = (mocks.render.mock.calls[0][0] as { repaint: { added: { carouselCopy: { slides: Array<{ content: Row }> } }; avoidRedonePhotos?: boolean } }).repaint
+    expect(repaint.added.carouselCopy.slides[2].content).toMatchObject({ headline: 'Costs jumped 6%', body: 'Body 3.' })
+    // "Keep everything else": the slide's photo is not thrown away.
+    expect(repaint.avoidRedonePhotos).toBeUndefined()
+    const saved = tables.content_outputs[0].carousel_copy as { slides: Array<{ content: Row }> }
+    expect(saved.slides[2].content).toMatchObject({ headline: 'Costs jumped 6%', body: 'Body 3.' })
+    expect(saved.slides.slice(0, 2)).toEqual(storedCopy().slides.slice(0, 2))
+    expect(outcome).toMatchObject({ status: 'rendered', variantId: NEW_VARIANT })
+    expect(outcome.note).toContain('Changed the words on slide 3')
+  })
+
+  it('a different picture too, only when they asked for one', async () => {
+    const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))
+    expect(target.differentPicture).toBe(true)
+  })
+
+  it('refuses new words for two slides in one call, and words longer than the slide holds', async () => {
+    const { client } = world()
+    expect(await refusal(prepareCarouselSlideChange(client, rewrite({ slides: [2, 3] })))).toMatch(/one slide per call/)
+    expect(await refusal(prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'one two three four five six seven eight' } })))).toMatch(/holds at most 6/)
+  })
+
+  it('refuses a figure that is in neither the sources nor the operator\'s words, before anything is painted', async () => {
+    const { client } = world()
+    const message = await refusal(prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'Costs jumped 9%' } })))
+    expect(message).toMatch(/figure/)
+    expect(mocks.render).not.toHaveBeenCalled()
+  })
+})
