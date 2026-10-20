@@ -169,7 +169,7 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
-import { ReframeBlockControls, ReframeInspectorFields, reframeSourceForNode } from './ReframeBlockControls'
+import { ReframeBlockControls, ReframeInspectorFields, reframeModeOf, reframeSourceForNode } from './ReframeBlockControls'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
@@ -893,7 +893,8 @@ function UploadVideoWell({
 
 function providerForNode(data: PowerNodeData): string | null {
   if (data.kind === 'upscale') return 'topaz'
-  if (data.kind === 'reframe') return 'luma'
+  // Smart crop runs on our own servers; only AI fill goes to Luma.
+  if (data.kind === 'reframe') return reframeModeOf(data) === 'ai_fill' ? 'luma' : null
   if (data.modelId && data.modelId in AI_IMAGE_MODELS) {
     return AI_IMAGE_MODELS[data.modelId as ImageModelId].provider
   }
@@ -3668,7 +3669,7 @@ export function PowerStudioCanvas({
             <div>
               <h2 className="type-heading-sm text-foreground">{faceTitleFor(selected.data)}</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                {BLOCK_KIND_LABEL[selected.data.kind]} · {selected.data.status === 'running' ? 'Running' : selected.data.status === 'done' ? 'Done' : selected.data.status === 'error' ? "Didn't work" : 'Ready'}
+                {selected.data.kind === 'reframe' && reframeModeOf(selected.data) === 'crop_follow' ? 'Smart crop block' : BLOCK_KIND_LABEL[selected.data.kind]} · {selected.data.status === 'running' ? 'Running' : selected.data.status === 'done' ? 'Done' : selected.data.status === 'error' ? "Didn't work" : 'Ready'}
               </p>
             </div>
             {(() => {

@@ -111,3 +111,11 @@ describe('startReframe (AI fill)', () => {
     expect(db.rpc).not.toHaveBeenCalled()
   })
 })
+
+describe('smartCropEnabled', () => {
+  it('is off unless its own switch is on, even with Reframe on', async () => {
+    const { smartCropEnabled } = await import('@/lib/video-reframe/reframe-service')
+    expect(smartCropEnabled({ VIDEO_REFRAME_ENABLED: 'true' })).toBe(false)
+    expect(smartCropEnabled({ VIDEO_REFRAME_ENABLED: 'true', VIDEO_SMART_CROP_ENABLED: 'true' })).toBe(true)
+  })
+})

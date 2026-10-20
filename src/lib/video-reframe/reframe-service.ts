@@ -53,6 +53,14 @@ export function videoReframeEnabled(env: Record<string, string | undefined> = pr
   return env.VIDEO_REFRAME_ENABLED === 'true'
 }
 
+/**
+ * Smart crop (crop and follow) has its own switch, off by default: it runs ffmpeg inside our Vercel
+ * function, and that load is not sized yet. AI fill does not need it.
+ */
+export function smartCropEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.VIDEO_SMART_CROP_ENABLED === 'true'
+}
+
 const MAX_SOURCE_BYTES = 300 * 1024 * 1024
 const MAX_RESULT_BYTES = 300 * 1024 * 1024
 /** A copy that started this long ago and never finished may be claimed again. */

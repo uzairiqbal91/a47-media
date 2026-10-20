@@ -145,14 +145,30 @@ const UPSCALE_ENTRY: CatalogEntry = {
   provider: 'Topaz',
 }
 
-/** ENG-1249 — Reframe. Wire a video in, pick a shape; crop and follow is free, AI fill fills the new space. */
+/** ENG-1249 — Reframe: AI fill on Luma. Wire a video in, pick a shape; new picture fills the extra space. */
+export const REFRAME_CATALOG_ID = 'tool-reframe'
 const REFRAME_ENTRY: CatalogEntry = {
-  id: 'tool-reframe',
+  id: REFRAME_CATALOG_ID,
   category: 'tools',
   boxKind: 'reframe',
   title: POWER_NODE_KIND_LABEL.reframe,
-  subtitle: 'Change a video’s shape',
+  subtitle: 'AI fill a video into a new shape',
   provider: 'Luma',
+}
+
+/** ENG-1249 — Smart crop: the same block in crop and follow mode. Free, our own crop, no Luma. */
+export const SMART_CROP_CATALOG_ID = 'tool-smart-crop'
+
+/** Smart crop stays hidden until its own switch is on (its ffmpeg load on Vercel is not sized yet). */
+export function smartCropTileEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.NEXT_PUBLIC_VIDEO_REFRAME_ENABLED === 'true' && env.NEXT_PUBLIC_VIDEO_SMART_CROP_ENABLED === 'true'
+}
+const SMART_CROP_ENTRY: CatalogEntry = {
+  id: SMART_CROP_CATALOG_ID,
+  category: 'tools',
+  boxKind: 'reframe',
+  title: 'Smart crop',
+  subtitle: 'Free crop that follows the face',
 }
 
 /** ENG-1191 — "Keep it consistent" blocks: image gen blocks that write their own prompt. */
@@ -278,6 +294,7 @@ export function getPowerStudioCatalog(): CatalogEntry[] {
       ...TOOL_ENTRIES,
       ...(seedanceReference ? [cyberCastingEntry(seedanceReference)] : []),
       ...(process.env.NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED === 'true' ? [UPSCALE_ENTRY] : []),
+      ...(smartCropTileEnabled() ? [SMART_CROP_ENTRY] : []),
       ...(process.env.NEXT_PUBLIC_VIDEO_REFRAME_ENABLED === 'true' ? [REFRAME_ENTRY] : []),
     ]
     cachedCatalog = [...tools, ...CONSISTENT_ENTRIES, ...imageEntries(), ...videos].map(entry => ({
@@ -359,7 +376,12 @@ export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
     runStartedAt: null,
     runProblem: null,
     uploadError: null,
-    options: entry.boxKind === 'videoGen' ? defaultOptionsForModel(modelId) : {},
+    options:
+      entry.boxKind === 'videoGen'
+        ? defaultOptionsForModel(modelId)
+        : entry.boxKind === 'reframe'
+          ? { reframeMode: entry.id === SMART_CROP_CATALOG_ID ? 'crop_follow' : 'ai_fill' }
+          : {},
     mode,
     catalogId: entry.id,
     referenceSlotCount:

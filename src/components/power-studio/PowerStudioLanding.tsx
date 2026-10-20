@@ -57,7 +57,7 @@ const TEMPLATES = [
   {
     id: 'reframe',
     title: 'Reframe',
-    line: 'Change a clip’s shape: tall, square or wide. Free crop that follows the person, or AI fill.',
+    line: 'Change a clip’s shape: tall, square or wide. AI fill keeps the whole picture and adds new picture to fit.',
     src: '/power-studio/showreel/reframe-tall.mp4',
     poster: '/power-studio/showreel/reframe-tall.jpg',
     video: true,

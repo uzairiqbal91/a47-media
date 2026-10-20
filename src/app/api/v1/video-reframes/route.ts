@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { parseReframeBody, reframeErrorResponse } from '@/lib/video-reframe/reframe-request'
-import { resolveReframeSource, startReframe, videoReframeEnabled } from '@/lib/video-reframe/reframe-service'
+import { resolveReframeSource, smartCropEnabled, startReframe, videoReframeEnabled } from '@/lib/video-reframe/reframe-service'
 
 // A crop runs inside the request: probe, a subject look, one ffmpeg pass over ≤10 s.
 export const maxDuration = 300
@@ -20,6 +20,9 @@ export async function POST(request: Request) {
 
   const parsed = parseReframeBody(await request.json().catch(() => null))
   if (!parsed) return NextResponse.json({ error: 'Pick a video, a mode and a shape' }, { status: 400 })
+  if (parsed.choice.mode === 'crop_follow' && !smartCropEnabled()) {
+    return NextResponse.json({ error: 'Smart crop is not available yet' }, { status: 404 })
+  }
   if (parsed.choice.mode === 'ai_fill' && !parsed.shownCents) {
     return NextResponse.json({ error: 'Get a price first' }, { status: 400 })
   }

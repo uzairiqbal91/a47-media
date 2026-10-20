@@ -25,6 +25,7 @@ import {
   type ReframeResolution,
 } from '@/lib/video-reframe/reframe-shape'
 import { cn } from '@/lib/utils'
+import { SMART_CROP_CATALOG_ID, smartCropTileEnabled } from './power-studio-catalog'
 import { prependOutputRun, type PowerNodeData, type PowerNodeOptionValue } from './power-studio-graph'
 
 /** ENG-1249 — saved on the Reframe block: the choice, the job in flight (a reload resumes it). */
@@ -42,8 +43,14 @@ function text(data: Pick<PowerNodeData, 'options'>, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
-export function reframeChoiceOf(data: Pick<PowerNodeData, 'options'>): ReframeRequestChoice {
-  const mode: ReframeMode = isReframeMode(data.options[MODE_OPTION]) ? (data.options[MODE_OPTION] as ReframeMode) : 'crop_follow'
+/** Smart crop and Reframe are two Tools tiles on one block kind; the tile sets the mode for good. */
+export function reframeModeOf(data: Pick<PowerNodeData, 'options' | 'catalogId'>): ReframeMode {
+  if (isReframeMode(data.options[MODE_OPTION])) return data.options[MODE_OPTION] as ReframeMode
+  return data.catalogId === SMART_CROP_CATALOG_ID ? 'crop_follow' : 'ai_fill'
+}
+
+export function reframeChoiceOf(data: Pick<PowerNodeData, 'options' | 'catalogId'>): ReframeRequestChoice {
+  const mode = reframeModeOf(data)
   const aspectRatio = parseRatio(data.options[RATIO_OPTION]) ? text(data, RATIO_OPTION) : '9:16'
   const wanted: ReframeResolution = data.options[RESOLUTION_OPTION] === '1080p' ? '1080p' : '720p'
   const resolution = resolutionAllowed(aspectRatio, wanted) ? wanted : '720p'
@@ -261,7 +268,7 @@ export function ReframeBlockControls({
   }, [quotedPrompt])
 
   if (!source && !jobId) {
-    return <p className="mt-2 text-xs text-stage-muted">Wire in a video to reframe it.</p>
+    return <p className="mt-2 text-xs text-stage-muted">Wire in a video to {choice.mode === 'crop_follow' ? 'crop' : 'reframe'} it.</p>
   }
 
   const tooLong = sourceDurationSec != null && sourceDurationSec > REFRAME_MAX_SOURCE_SECONDS + REFRAME_SECONDS_SLACK
@@ -273,14 +280,6 @@ export function ReframeBlockControls({
 
   return (
     <div className="mt-2 flex flex-col gap-1.5" aria-label="Reframe settings">
-      <div className="flex gap-1" role="group" aria-label="Reframe mode">
-        <Chip active={choice.mode === 'crop_follow'} disabled={locked} onClick={() => setOptions({ [MODE_OPTION]: 'crop_follow' })}>
-          Crop and follow · Free
-        </Chip>
-        <Chip active={choice.mode === 'ai_fill'} disabled={locked} onClick={() => setOptions({ [MODE_OPTION]: 'ai_fill' })}>
-          AI fill
-        </Chip>
-      </div>
       <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Shape">
         {REFRAME_PRESETS.map(ratio => (
           <Chip key={ratio} active={choice.aspectRatio === ratio} disabled={locked} onClick={() => setOptions({ [RATIO_OPTION]: ratio })}>
@@ -316,8 +315,13 @@ export function ReframeBlockControls({
           >
             1080p · $0.81/s
           </Chip>
-          {tallOnly720 ? <span className="text-[11px] text-stage-muted">Tall shapes: 720p only</span> : null}
         </div>
+      ) : null}
+      {choice.mode === 'ai_fill' && tallOnly720 ? (
+        <p className="text-[11px] text-stage-muted">
+          <span className="text-stage-foreground">Tall videos come out in 720p.</span>
+          {smartCropTileEnabled() ? ' For a sharper tall video, use Smart crop — it’s free.' : null}
+        </p>
       ) : null}
       <p className="text-xs text-stage-muted">
         {quote
@@ -331,9 +335,9 @@ export function ReframeBlockControls({
             : `Keeps the whole picture and adds new picture to fill the shape.${estimate ? ` About ${formatUsageDollars(estimate)}.` : ''}`}
       </p>
       {quote && quote.mode === 'crop_follow' && quote.direction === 'shorter' ? (
-        <p className="text-xs text-stage-accent">Going wider? AI fill is recommended: it keeps the whole picture instead of cutting top and bottom.</p>
-      ) : quote && quote.mode === 'ai_fill' && quote.direction === 'above and below' ? (
-        <p className="text-xs text-stage-accent">Going taller? Crop and follow is recommended: it is free and keeps the person in frame.</p>
+        <p className="text-xs text-stage-accent">Going wider? A Reframe block is recommended: AI fill keeps the whole picture instead of cutting top and bottom.</p>
+      ) : quote && quote.mode === 'ai_fill' && quote.direction === 'above and below' && smartCropTileEnabled() ? (
+        <p className="text-xs text-stage-accent">Going taller? A Smart crop block is recommended: it is free and keeps the person in frame.</p>
       ) : null}
       {tooLong ? (
         <p className="text-xs text-destructive">
@@ -395,7 +399,7 @@ export function ReframeBlockControls({
       ) : quote ? (
         <button
           type="button"
-          aria-label={quote.cents > 0 ? `Reframe · ${formatUsageDollars(quote.cents)}` : 'Reframe · Free'}
+          aria-label={quote.cents > 0 ? `Reframe · ${formatUsageDollars(quote.cents)}` : 'Crop · Free'}
           className={runButtonClass}
           disabled={phase.kind === 'starting'}
           onClick={event => {
@@ -406,7 +410,7 @@ export function ReframeBlockControls({
         >
           <span className="inline-flex items-center gap-1.5">
             {phase.kind === 'starting' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
-            {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Starting…') : 'Reframe'}
+            {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Starting…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
           </span>
           <span className="opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
         </button>

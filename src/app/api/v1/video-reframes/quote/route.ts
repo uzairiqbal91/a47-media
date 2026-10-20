@@ -8,6 +8,7 @@ import {
   inspectReframeSource,
   quoteReframe,
   resolveReframeSource,
+  smartCropEnabled,
   sourcePoster,
   videoReframeEnabled,
 } from '@/lib/video-reframe/reframe-service'
@@ -27,6 +28,9 @@ export async function POST(request: Request) {
 
   const parsed = parseReframeBody(await request.json().catch(() => null))
   if (!parsed) return NextResponse.json({ error: 'Pick a video, a mode and a shape' }, { status: 400 })
+  if (parsed.choice.mode === 'crop_follow' && !smartCropEnabled()) {
+    return NextResponse.json({ error: 'Smart crop is not available yet' }, { status: 404 })
+  }
 
   try {
     const ref = await resolveReframeSource(service, user.id, parsed.source)
