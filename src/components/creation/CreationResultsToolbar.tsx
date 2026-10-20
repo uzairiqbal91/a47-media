@@ -44,7 +44,7 @@ export function CreationResultsToolbar({
           >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent align="end" className="rounded-lg border-border bg-popover shadow-lg">
+          <SelectContent align="end" className="theme-creator rounded-lg border-border bg-popover shadow-lg">
             <SelectItem value="newest" className="rounded-md text-xs">Newest</SelectItem>
             <SelectItem value="oldest" className="rounded-md text-xs">Oldest</SelectItem>
           </SelectContent>

@@ -128,6 +128,7 @@ describe("ImagePreviewDialog", () => {
       screen.queryByRole("menuitem", { name: "Copy URL" }),
     ).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.getByRole("menu")).toHaveClass("theme-creator");
     expect(
       screen.getByRole("menuitem", { name: "Copy URL" }),
     ).toBeInTheDocument();

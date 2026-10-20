@@ -41,7 +41,7 @@ export function LibraryToolbar({ filters, onChange, view, onViewChange }: { filt
           <SelectTrigger aria-label="Sort library" className="h-9 w-[7.25rem] rounded-lg border-border bg-card px-3 text-xs text-foreground shadow-none">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent align="start" className="rounded-lg border-border bg-popover shadow-lg">
+          <SelectContent align="start" className="theme-creator rounded-lg border-border bg-popover shadow-lg">
             <SelectItem value="newest" className="rounded-md text-xs">Newest</SelectItem>
             <SelectItem value="oldest" className="rounded-md text-xs">Oldest</SelectItem>
           </SelectContent>

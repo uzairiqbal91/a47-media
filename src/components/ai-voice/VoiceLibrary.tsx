@@ -664,7 +664,7 @@ export function VoiceLibrary({
                           {busyId === voice.id ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <MoreHorizontal className="h-4 w-4" aria-hidden="true" />}
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
+                      <DropdownMenuContent align="end" className="theme-creator">
                         <DropdownMenuItem onSelect={() => openRename(voice)} className="min-h-[44px]"><Pencil aria-hidden="true" /> Rename</DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => { setError(null); setDeleteVoice(voice) }} className="min-h-[44px] text-destructive focus:text-destructive"><Trash2 aria-hidden="true" /> Delete</DropdownMenuItem>
                       </DropdownMenuContent>

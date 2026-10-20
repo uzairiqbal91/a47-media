@@ -358,7 +358,7 @@ export function YouTubePostModal({
                 <SelectTrigger className="h-11">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator">
                   <SelectItem value="unlisted">Unlisted — Accessible via link only</SelectItem>
                   <SelectItem value="public">Public — Visible to everyone</SelectItem>
                   <SelectItem value="private">Private — Only you can see it</SelectItem>

@@ -139,9 +139,9 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="theme-creator rounded-2xl sm:max-w-md sm:rounded-2xl">
+      <DialogContent className="theme-creator sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-sans text-xl font-bold">
+          <DialogTitle className="flex items-center gap-2 font-sans text-xl font-semibold">
             <Lock className="h-5 w-5" />
             {mode === 'add' ? 'Add password' : 'Change password'}
           </DialogTitle>
@@ -268,7 +268,7 @@ export function ChangePasswordModal({ open, onOpenChange, mode, userEmail, onPas
                 || (mode === 'change' && !challenge.ready)
                 || (mode === 'add' && verificationSent && !verificationCode.trim())
               }
-              className="rounded-lg bg-primary font-sans font-bold text-white hover:bg-primary/85"
+              className="rounded-lg font-sans"
             >
               {isLoading
                 ? mode === 'add' && !verificationSent ? 'Sending...' : 'Saving...'

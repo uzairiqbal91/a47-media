@@ -272,7 +272,7 @@ export function InstagramPostModal({
                 <SelectTrigger>
                   <SelectValue placeholder={loadingAccounts ? 'Loading...' : accounts.length ? 'Select account' : 'No accounts found'} />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator">
                   {accounts.map(a => (
                     <SelectItem key={a.instagram_account_id} value={a.instagram_account_id}>
                       {a.page_name}

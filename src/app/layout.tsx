@@ -57,7 +57,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable}` : ''}`}>
+    <html lang="en" className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable} theme-a47` : ''}`}>
       <body className={`${inter.className} antialiased`}>
         {children}
         <Analytics />

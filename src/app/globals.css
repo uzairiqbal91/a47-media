@@ -824,16 +824,30 @@
     /* Images (public/studio/*, CODE.md › Assets). Stand-ins until Fish sends the final art (README open question 6). */
     --stage-texture: url("/studio/stage-texture.png");
     --hero-halftone: url("/studio/hero-halftone.png");
+
+    /* ENG-1444: shadcn text tokens that the token table does not name, mapped to their A47 twins so
+       portalled menus and dialogs match the page. */
+    --card-foreground: 0 0% 14%;     /* text/primary         #242424 */
+    --popover-foreground: 0 0% 14%;  /* text/primary         #242424 */
+    --accent-foreground: 6 60% 37%;  /* accent/brand         #973126 on the rust wash */
   }
+}
+
+/* Sonner injects an unlayered stylesheet, so this stays outside @layer or its gray (#171717)
+   wins. Scoped to the A47 shell: Mission Control's toaster is not inside .theme-creator. */
+.theme-a47 .theme-creator [data-sonner-toaster][data-sonner-theme='light'] {
+  --normal-bg: hsl(var(--card));
+  --normal-text: hsl(var(--foreground));
+  --normal-border: hsl(var(--border));
+  --border-radius: var(--radius);
+  font-family: var(--font-inter), system-ui, sans-serif;
 }
 
 /*
  * TBC: not in the token table, so left at the Live value in A47 mode. Each is used by existing shadcn
  * components inside `.theme-creator`, so they will look slightly off next to the A47 values until
  * Fish picks them:
- *   --card-foreground, --popover-foreground  (Live #171717; text/primary is #242424 in A47)
  *   --popover                                 (#FFFFFF, probably fine)
- *   --accent-foreground                       (Live #BC4410 on the rust wash; the new components use accent/brand instead)
  *   --secondary-foreground                    (#FFFFFF, probably fine)
  *   --input-background                        (Live #F7F7F8)
  *   --destructive-foreground                  (inherits #FFFFFF from :root)
