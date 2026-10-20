@@ -39,11 +39,13 @@ async function copyOne(
 ): Promise<boolean> {
   const { data, error } = await supabase
     .from('ai_video_generations')
-    .select('id,publisher_id,status,video_url,provider_video_url,storage_path')
+    .select('id,publisher_id,status,video_url,provider_video_url,storage_path,reupload_status')
     .eq('id', id)
     .eq('publisher_id', publisherId)
     .maybeSingle()
   if (error || !data || data.status !== 'completed') return false
+  // The reupload cron or the status check is copying this clip now (ENG-1497).
+  if (data.reupload_status === 'uploading') return false
   const storagePath = typeof data.storage_path === 'string' ? data.storage_path : ''
   if (storagePath.startsWith(`${publisherId}/`)) return false
 
