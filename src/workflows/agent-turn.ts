@@ -4,7 +4,7 @@ import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } f
 import { start } from 'workflow/api'
 import { z } from 'zod'
 import { agentModelFor, executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
-import { shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
+import { isStandaloneGreeting, shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
 
 import {
   AGENT_RUNTIME,
@@ -209,6 +209,10 @@ export type LoadedAgentSystemPrompt = {
   enabledTools: AgentToolName[]
 }
 
+/** ENG-1260 — a hello skips House Lens and the tool list. Real briefs never use this. */
+export const GREETING_FAST_PATH_INSTRUCTION =
+  'Reply in one short friendly sentence. Do not call tools. Do not start work.'
+
 export type LoadedProductionAgentTurn = {
   task: ProductionTaskRow
   systemPrompt: string
@@ -216,6 +220,8 @@ export type LoadedProductionAgentTurn = {
   messages: ModelMessage[]
   inputMessageCount: number
   userInstruction: string
+  /** Set only when the message is nothing but a greeting or thanks. */
+  greetingFastPath?: boolean
 }
 
 export type WorkflowAgentStep = Pick<
@@ -1006,6 +1012,29 @@ async function runWorkflowAgentStream(
     : formatMissing
       ? { hold: FORMAT_MISSING_HOLD, completionHold: FORMAT_MISSING_COMPLETION_HOLD }
       : undefined
+  // ENG-1260 — a greeting does not build the tool adapters. Every other turn keeps this list,
+  // in this order, so the cached prefix on a real brief stays stable.
+  const tools = loaded.greetingFastPath
+    ? {}
+    : preview
+      ? createPreviewWorkflowToolAdapters(loaded.task)
+      : observeToolResults(guardRepeatedFailures(holdPieceToolsUntilAsked(observeSoleCompletions(carryOperatorAnswersIntoPipeline(createWorkflowToolAdapters({
+        task: {
+          id: loaded.task.id,
+          workspaceId: loaded.task.workspaceId,
+          actorUserId: loaded.task.actorUserId,
+          conversationId: loaded.task.conversationId,
+          executionProfile: loaded.task.executionProfile,
+        },
+        enabledTools: new Set(loaded.enabledTools),
+        forbiddenTools,
+        executeLocalTool: executeLocalWorkflowToolThenLearn,
+        sendEffectCommand: sendWorkflowEffectCommandFromStep,
+        prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
+        waitForSubmittedEffect: loaded.waitForSubmittedEffect,
+        requestApproval: loaded.requestApproval,
+        askOperator: loaded.askOperator,
+      })), soleCompletionCallIds), mustAskBeforeMaking, askHoldCopy), loaded.repeatedFailures), loaded.finishLine)
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(turnModel.modelId, {
@@ -1020,23 +1049,7 @@ async function runWorkflowAgentStream(
       ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(guardRepeatedFailures(holdPieceToolsUntilAsked(observeSoleCompletions(carryOperatorAnswersIntoPipeline(createWorkflowToolAdapters({
-      task: {
-        id: loaded.task.id,
-        workspaceId: loaded.task.workspaceId,
-        actorUserId: loaded.task.actorUserId,
-        conversationId: loaded.task.conversationId,
-        executionProfile: loaded.task.executionProfile,
-      },
-      enabledTools: new Set(loaded.enabledTools),
-      forbiddenTools,
-      executeLocalTool: executeLocalWorkflowToolThenLearn,
-      sendEffectCommand: sendWorkflowEffectCommandFromStep,
-      prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
-      waitForSubmittedEffect: loaded.waitForSubmittedEffect,
-      requestApproval: loaded.requestApproval,
-      askOperator: loaded.askOperator,
-    })), soleCompletionCallIds), mustAskBeforeMaking, askHoldCopy), loaded.repeatedFailures), loaded.finishLine)) as any,
+    tools: tools as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
       : [
@@ -1927,8 +1940,19 @@ async function loadProductionAgentTurn(
   })
   const modelInstruction = policy.allowAttachments ? attachmentManifestFor(instruction, attachments, carried) : instruction
 
+  // ENG-1260 — a chat message that is only a greeting or thanks. A brief ("hi, make a reel"),
+  // a confirmation ("ok"), a capability question, an attachment, or an unattended run stays on
+  // the full prompt and the current tool list.
+  const greetingFastPath = !preview
+    && task.triggerType === 'chat'
+    && ownAttachments.length === 0
+    && isStandaloneGreeting(persistedUserContent)
   const [promptBundle, historyRows] = await Promise.all([
-    preview ? Promise.resolve({ prompt: previewPrompt!, enabledTools: [] }) : runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
+    preview
+      ? Promise.resolve({ prompt: previewPrompt!, enabledTools: [] as AgentToolName[] })
+      : greetingFastPath
+        ? Promise.resolve({ prompt: GREETING_FAST_PATH_INSTRUCTION, enabledTools: [] as AgentToolName[] })
+        : runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
     preview ? runtime.loadHistory(task.conversationId, policy.historyLimit) : runtime.loadHistory(task.conversationId),
   ])
   const systemPrompt = promptBundle.prompt
@@ -1972,6 +1996,7 @@ async function loadProductionAgentTurn(
     messages,
     inputMessageCount: messages.length,
     userInstruction: persistedUserContent,
+    ...(greetingFastPath ? { greetingFastPath: true } : {}),
   }
 }
 
