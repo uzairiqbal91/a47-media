@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyCaptionSources, type SourcedOutput } from '../publish-sources'
-import { webPhotoCreditLines } from '../photo-credits'
+import { AI_PICTURE_CAPTION_LINE, aiPictureCaptionLines, webPhotoCreditLines } from '../photo-credits'
 import { buildCarouselQaSnapshot } from '../carousel-qa-snapshot'
 
 /** A layered (`html_css`) QA snapshot slide, as `buildCarouselQaSnapshot` writes it. */
@@ -192,5 +192,63 @@ describe('ENG-845 — applyCaptionSources prints the photo credit in the caption
     const out: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([webLayered(1, 'Photo: a.com')]) }
     const once = applyCaptionSources(out, 'Caption.', 'instagram').caption
     expect(applyCaptionSources(out, once, 'instagram').caption).toBe(once)
+  })
+})
+
+describe('ENG-1358 — "Some images are AI-generated." once, when a shipped slide is a photo-style AI picture', () => {
+  const SOURCES = [{ url: 'https://reuters.com/a', source_name: 'Reuters' }]
+  const photoStyleLayered = (position: number) => layeredSlide(position, { type: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic' }, ['ai_fallback_used'])
+  const photoStylePainted = (position: number) => ({ ...paintedSlide(position, { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['photo_desk_no_photo_artwork'] }), picture_register: 'photographic' })
+
+  it('reads both snapshot shapes, and only a shipped photo-style picture', () => {
+    expect(aiPictureCaptionLines(carousel([photoStyleLayered(2)]))).toEqual([AI_PICTURE_CAPTION_LINE])
+    expect(aiPictureCaptionLines(carousel([photoStylePainted(2)]))).toEqual([AI_PICTURE_CAPTION_LINE])
+    // An illustration, a real photo, a photo-style picture that never reached the slide, a failed slide: none.
+    expect(aiPictureCaptionLines(carousel([
+      layeredSlide(1, { type: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration' }),
+      layeredSlide(2, { type: 'real_photo', reasonCode: 'verified_source_relevant_image' }),
+      layeredSlide(3, { type: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic', rendered: false }),
+      { ...photoStylePainted(4), status: 'failed' },
+      paintedSlide(5, { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match' }),
+    ]))).toEqual([])
+    expect(aiPictureCaptionLines(null)).toEqual([])
+  })
+
+  it('added once, however many slides carry one, under every class, after the Sources line', () => {
+    const creative: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([photoStylePainted(1), photoStylePainted(2)]) }
+    const r = applyCaptionSources(creative, 'Caption.', 'instagram')
+    expect(r.caption).toBe('Caption.\n\nSome images are AI-generated.')
+    expect(r.aiPictureLine).toBe(AI_PICTURE_CAPTION_LINE)
+    const factual: SourcedOutput = { content_class: 'factual', sources: SOURCES, carousel_copy: carousel([photoStyleLayered(2)]) }
+    expect(applyCaptionSources(factual, 'Gold is up.', 'instagram').caption).toBe('Gold is up.\n\nSources: reuters.com\nSome images are AI-generated.')
+    expect(applyCaptionSources(factual, 'Gold is up.', 'instagram', { includeSources: false }).caption).toBe('Gold is up.\n\nSome images are AI-generated.')
+  })
+
+  it('beside a photo credit, the line follows it in the same paragraph', () => {
+    const out: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([webLayered(1, 'Photo: a.com'), photoStylePainted(2)]) }
+    const r = applyCaptionSources(out, 'Caption.', 'instagram')
+    expect(r.caption).toBe('Caption.\n\nPhoto: a.com\nSome images are AI-generated.')
+    expect(r).toMatchObject({ photoCreditBlock: 'Photo: a.com', aiPictureLine: AI_PICTURE_CAPTION_LINE })
+  })
+
+  it('never twice: a caption that already carries it (a re-publish, a re-render of the same deck) gets no second line', () => {
+    const out: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([webLayered(1, 'Photo: a.com'), photoStyleLayered(2)]) }
+    const once = applyCaptionSources(out, 'Caption.', 'instagram').caption
+    const again = applyCaptionSources(out, once, 'instagram').caption
+    expect(again).toBe(once)
+    expect(again.match(/Some images are AI-generated\./g)).toHaveLength(1)
+    // The credit already there, the line not yet: only the line is added.
+    const creditOnly = applyCaptionSources(out, 'Caption.\n\nPhoto: a.com', 'instagram').caption
+    expect(creditOnly).toBe('Caption.\n\nPhoto: a.com\nSome images are AI-generated.')
+    // A re-render with no photo-style slide adds nothing.
+    const plain: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([layeredSlide(1, { type: 'real_photo', reasonCode: 'verified_source_relevant_image' })]) }
+    expect(applyCaptionSources(plain, 'Caption.', 'instagram')).toEqual({ caption: 'Caption.', blocked: false })
+  })
+
+  it('refuses when the line is what pushes the caption over the platform limit', () => {
+    const out: SourcedOutput = { content_class: 'creative', carousel_copy: carousel([photoStyleLayered(1)]) }
+    const r = applyCaptionSources(out, 'a'.repeat(270), 'x')
+    expect(r.blocked).toBe(true)
+    expect(r.reason).toMatch(/AI-generated/)
   })
 })

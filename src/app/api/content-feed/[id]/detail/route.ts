@@ -28,7 +28,7 @@ import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
-import { webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { aiPictureCaptionLines, webPhotoCreditLines } from '@/lib/content/photo-credits'
 import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
 import { pieceReaderText, reviewBrandClaims, withKitClaims } from '@/lib/content/brand-claims-review'
 import { labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
@@ -492,7 +492,8 @@ export async function GET(
     // ENG-845 — the "Photo: outlet" lines the publish gate appends to the caption for the web-found
     // photos on the carousel that ships. Same helper, same server-owned record, so the review panel
     // and the publish composer show exactly what `applyCaptionSources` will add.
-    photoCredits: webPhotoCreditLines(row.carousel_copy),
+    // ENG-1358 — and "Some images are AI-generated." when a slide that ships has a photo-style AI picture.
+    photoCredits: [...webPhotoCreditLines(row.carousel_copy), ...aiPictureCaptionLines(row.carousel_copy)],
     // ENG-1000 — the cited articles (the stored list the claim check reads, ENG-1003's normaliser)
     // and, slide by slide, where each photo came from and why — from the shipping variant's records.
     // Plain sentences, outlets and links only: external reviewers read this (ENG-925).

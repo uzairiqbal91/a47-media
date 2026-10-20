@@ -5,7 +5,7 @@ import type {
   CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
-import { paintsNoPictureByRequest } from '@/lib/content/carousel-qa-snapshot'
+import { paintsNoPictureByRequest, type NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import { slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
@@ -663,6 +663,15 @@ function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
 }
 
 /**
+ * ENG-1358 (Andre, 20 Oct) — a slide with no real photo carries a PHOTOGRAPHIC-style AI picture, not an
+ * illustration, for every client; never a news photo of anything real. Decision 2 word for word: no
+ * people or faces of any kind (not anonymous, incidental or from behind), no writing, signs, logos or
+ * screens, no buildings, streets, skylines, landmarks or recognisable places. Objects, materials,
+ * nature details and close-ups only. The ENG-985 picture checks still read every paint.
+ */
+export const NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE = '- PHOTOGRAPHIC STYLE, NOTHING REAL — HARD CONSTRAINT: there is no real photograph behind this slide, so its picture is an AI-made image with a realistic photographic look, in STYLE\'s light and colour. Its subject is an object, a material, a texture, a detail of nature or a close-up that stands for the VISIBLE COPY, never a news scene. NO PEOPLE AT ALL: no person, face, hand, body, silhouette, crowd or figure, not even anonymous, at a distance or seen from behind. NO WRITING: no words, letters, numbers, signs, labels, logos, trademarks, packaging text or screens. NO PLACES: no building, street, skyline, landmark or any recognisable real place.'
+
+/**
  * ENG-889 — a slide with no CONTENT picture keeps STYLE's picture, with a subject of its own.
  *
  * The line this replaces told the painter to "use only abstract, typographic, data-led, architectural
@@ -674,7 +683,16 @@ function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
  * honesty rule; a painted "protest photo" and a photoreal minister with a Medicare card are in the
  * 28 Sep audit). On a slide whose figure ban holds, the picture has no people at all.
  */
-export function noContentPictureRule(options: { figureBan?: boolean } = {}): string {
+export function noContentPictureRule(options: { figureBan?: boolean; register?: NoPhotoPictureRegister } = {}): string {
+  // ENG-1358 — the photographic register: STYLE's picture is kept, as a photo-style image of things
+  // with no people at all (the figure ban is then always on), no writing and no real places.
+  if (options.register === 'photographic') {
+    return [
+      '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic.',
+      '- KEEP STYLE\'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE\'s light and colours, with a new subject drawn from the VISIBLE COPY: an object, material, texture, nature detail or close-up that stands for what it describes. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.',
+      NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE,
+    ].join('\n')
+  }
   return [
     '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic.',
     '- KEEP STYLE\'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE\'s colours and treatment, with a new subject drawn from the VISIBLE COPY: the setting, place, objects or activity it describes. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.',
@@ -1186,6 +1204,8 @@ export interface CarouselPictureSubject {
    * conditional and asserts no picture (review, round 3).
    */
   stylePicture?: boolean
+  /** ENG-1358 — a photographic picture's subject is a thing, never a setting or place. */
+  register?: NoPhotoPictureRegister
 }
 
 /**
@@ -1232,6 +1252,10 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   const coverPicture = subject.cover.subjects.length
     ? `The cover's picture shows ${subject.cover.subjects.slice(0, 5).map((item) => subjectText(item, 60)).join(', ')} (the cover is about "${subjectText(subject.cover.headline, 120)}").`
     : `The cover's picture is about "${subjectText(subject.cover.headline, 120)}".`
+  // ENG-1358 — a photographic picture shows a thing (no people, writing or places), not a setting.
+  const choose = subject.register === 'photographic'
+    ? 'Choose an object, material, nature detail or close-up from that: no people, writing or places.'
+    : 'Choose its setting, place, objects or activity from that.'
   if (subject.stylePicture === false) {
     return [
       'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
@@ -1243,14 +1267,14 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     // Unknown is not "a picture": whether this slide has one is STYLE's to say.
     return [
       'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
-      `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. Choose its setting, place, objects or activity from that. If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
+      `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose} If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
       `- ${coverPicture} Any picture on this slide is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
       '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
     ].join('\n')
   }
   return [
     'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
-    `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. Choose its setting, place, objects or activity from that.`,
+    `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose}`,
     `- ${coverPicture} This slide's picture is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
     '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
   ].join('\n')
@@ -1372,6 +1396,11 @@ export function buildCarouselAiRawReferencePrompt(params: {
   photoRules?: CarouselPhotoPromptRules
   /** Staging, 29 Sep (item 16) — a slide painted with no story picture under the anchor: its own subject. */
   pictureSubject?: CarouselPictureSubject
+  /**
+   * ENG-1358 — what the no-content picture rule asks for (`noPhotoPictureRegister`). Absent: the
+   * illustration rule, as before.
+   */
+  pictureRegister?: NoPhotoPictureRegister
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
@@ -1421,7 +1450,7 @@ ${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic 
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
 ${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
-  : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson })}
+  : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
 ${clientCorrectionsBlock(input)}
 ${params.deckConstants ? `${formatCarouselDeckConstants(params.deckConstants)}\n\n` : ''}${typeSizeLine ? `${typeSizeLine}\n\n` : ''}Slide position: ${slide.position} of ${input.slides.length}

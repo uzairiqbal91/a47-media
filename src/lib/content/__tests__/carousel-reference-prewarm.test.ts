@@ -30,6 +30,11 @@ const mocks = vi.hoisted(() => ({
 
 // The ladder's painting is faked; its reference warm-up (`createReferencePrewarm`) is REAL, so the
 // fetch, the face scan and the description below are the calls it actually makes.
+// ENG-1358 — the photo-style story picture's check reads every picture clean here: no model call.
+vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
+  ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
+  probeCarouselSlideMedia: async () => ({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }),
+}))
 vi.mock('@/lib/ai/generate-graphic-image', async (original) => ({
   ...(await original<typeof import('@/lib/ai/generate-graphic-image')>()),
   generateGraphicImage: mocks.generateGraphicImage,

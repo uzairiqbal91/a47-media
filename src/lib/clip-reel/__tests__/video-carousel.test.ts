@@ -79,6 +79,14 @@ describe('pure parts', () => {
     expect(videoCarouselCaption('Garden reopens.', '', credits)).toBe('Garden reopens.\n\n🎥 @dxbgarden on Instagram')
     expect(videoCarouselCaption('Garden reopens.\n\n🎥 @dxbgarden on Instagram', '', credits)).toBe('Garden reopens.\n\n🎥 @dxbgarden on Instagram')
   })
+  it('ENG-1358 — "Some images are AI-generated." once, after the photo credit and before the creators', () => {
+    const credits = reelCreditLines(REEL.content)
+    const line = 'Some images are AI-generated.'
+    expect(videoCarouselCaption('Garden reopens.', 'Photo: a.com', credits, [line])).toBe('Garden reopens.\n\nPhoto: a.com\nSome images are AI-generated.\n\n🎥 @dxbgarden on Instagram')
+    expect(videoCarouselCaption('Garden reopens.', '', credits, [line])).toBe('Garden reopens.\n\nSome images are AI-generated.\n\n🎥 @dxbgarden on Instagram')
+    const once = videoCarouselCaption('Garden reopens.', '', [], [line])
+    expect(videoCarouselCaption(once, '', [], [line])).toBe(once)
+  })
   it('an edited reel caption that lost the credit: the footage record credits the creator', () => {
     expect(reelCreditLines({ text: 'No credit here', footage: { owner_handle: 'dxbgarden', platform: 'tiktok' } })).toEqual(['🎥 @dxbgarden on TikTok'])
   })

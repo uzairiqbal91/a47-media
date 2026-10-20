@@ -3613,6 +3613,18 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Artwork that looks like a real photo',
     detail: 'This slide\'s picture was meant to be painted artwork, not a photo (no real photo passed the photo checks), but it came out looking like a real photograph. Retry the slide, or attach a real photo for it, before approving.',
   },
+  photo_style_unread_text_only: {
+    label: 'Drawn text-only: the photo-style picture could not be checked',
+    detail: 'This slide\'s AI photo-style picture could not be read by the check for people, signs or written text, and buildings or places, and no repaint was read clean, so it was drawn text-only with your template rather than shipped unchecked. Retry the slide or attach a photo before approving.',
+  },
+  photo_style_picture_illustrated: {
+    label: 'Photo-style picture redrawn as an illustration',
+    detail: 'The AI photo-style picture for this slide showed people, signs or written text, or a building or recognisable place, or its check could not give an answer, so it was drawn as an illustration instead. Check the illustration suits the slide.',
+  },
+  photo_style_picture_refused: {
+    label: 'Photo-style picture dropped',
+    detail: 'The AI photo-style picture for this slide failed its check for people, signs or places (or could not be checked), and there was no time or no success drawing an illustration instead, so the slide has no picture. Retry the slide or attach a photo before approving.',
+  },
   generated_figure_redrawn: {
     label: 'Illustration redrawn without people',
     detail: 'The first illustration showed a figure a reader could take for a person this story names, so it was redrawn once with objects and setting only, and the redraw passed the check. Check the picture suits the slide.',
