@@ -11,7 +11,16 @@ import {
 import { MCP_VIDEO } from '@/lib/mcp/public-tools'
 
 /** Consumer models this MCP server can start. Staff Studio models stay off this list. */
-export const MCP_V1_VIDEO_MODEL_IDS = ['seedance-2-5', 'kling-3-0', 'kling-3-0-turbo', 'kling-3-0-omni'] as const
+export const MCP_V1_VIDEO_MODEL_IDS = [
+  'seedance-2-5',
+  'kling-3-0',
+  'kling-3-0-turbo',
+  'kling-3-0-omni',
+  'gemini-omni-flash',
+  'wan3.0-t2v',
+  'happyhorse-1.1-t2v',
+  'minimax-h3-max',
+] as const
 
 export type McpV1VideoModelId = (typeof MCP_V1_VIDEO_MODEL_IDS)[number]
 
@@ -89,9 +98,17 @@ export function referenceCapsForModel(modelId: string): McpVideoReferenceCap[] {
             : limits.maxAudio,
     }))
   }
-  const caps: McpVideoReferenceCap[] = [{ role: 'first_frame', max: 1, media: 'image' }]
-  if ('supportsFirstLastFrame' in model && model.supportsFirstLastFrame === true) {
-    caps.push({ role: 'last_frame', max: 1, media: 'image' })
+  // No frame flag means text only (Gemini, Wan T2V, HappyHorse T2V). Kling Turbo sets the
+  // flag to false and still takes one first frame. MiniMax sets it true, so it gets both frames.
+  if (!('supportsFirstLastFrame' in model) && !('supportsReferenceImages' in model && model.supportsReferenceImages === true)) {
+    return []
+  }
+  const caps: McpVideoReferenceCap[] = []
+  if ('supportsFirstLastFrame' in model) {
+    caps.push({ role: 'first_frame', max: 1, media: 'image' })
+    if (model.supportsFirstLastFrame === true) {
+      caps.push({ role: 'last_frame', max: 1, media: 'image' })
+    }
   }
   const maxImages = 'maxReferenceImages' in model && typeof model.maxReferenceImages === 'number'
     ? model.maxReferenceImages

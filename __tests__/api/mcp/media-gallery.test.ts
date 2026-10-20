@@ -47,6 +47,7 @@ const LEGACY_TOOLS = [
   'list_library_links',
   'start_image',
   'start_sound_scene',
+  'start_speech',
   'start_video',
 ]
 

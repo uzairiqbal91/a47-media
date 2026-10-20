@@ -108,7 +108,7 @@ exports[`POST /api/mcp gallery > links generation tools to the item view and lea
     "annotations": {
       "readOnlyHint": false,
     },
-    "description": "Uses about $0.14 of usage (High quality holds up to $1.02; what it did not use comes back). Makes one image for this account. Ask first, unless they already answered or said to just make it. Shape: Square (1:1), Portrait (9:16), Landscape (16:9), or Auto. Model: Auto, Seedream 5.0, Seedream 5.0 Pro, GPT Image 2.5 Flare, GPT Image 2.5 Sunburst, Nano Banana Flash, or Nano Banana Pro. Quality: Low, Medium, High, or Auto. How many: 1, 2, 3, 4, or Auto. Pass auto when they choose Auto. The call waits until the file is ready. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "description": "Uses about $0.14 of usage (High quality holds up to $1.02; what it did not use comes back). A prompt alone makes the usual image. Optional references are library image ids, never a URL. Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -131,6 +131,24 @@ exports[`POST /api/mcp gallery > links generation tools to the item view and lea
           "maxLength": 20,
           "minLength": 1,
           "type": "string",
+        },
+        "references": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string",
+              },
+            },
+            "required": [
+              "id",
+            ],
+            "type": "object",
+          },
+          "maxItems": 14,
+          "type": "array",
         },
         "shape": {
           "maxLength": 20,
@@ -172,7 +190,42 @@ exports[`POST /api/mcp gallery > links generation tools to the item view and lea
     "annotations": {
       "readOnlyHint": false,
     },
-    "description": "Uses $0.62 of usage for a prompt alone (Kling 3.0, 3s, 720p, 16:9, silent). Optional model, duration, ratio, resolution, generateAudio, negativePrompt, and references by library id. Quantity is 1. A non-default call needs confirmedUsageCents from estimate_video_cost. The file is not ready in this reply. Poll get_video_job_link with the id. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "description": "Reads text in a stock voice. A plain request uses Maia. One yes: pass confirmedUsageCents. Pass the same idempotencyKey on retry. A long script returns an id. Poll get_generation_link. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "confirmedUsageCents": {
+          "type": "number",
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+        "model": {
+          "type": "string",
+        },
+        "text": {
+          "type": "string",
+        },
+        "voiceId": {
+          "type": "string",
+        },
+      },
+      "required": [
+        "text",
+      ],
+      "type": "object",
+    },
+    "name": "start_speech",
+    "title": "Start a voice reading",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": false,
+    },
+    "description": "A prompt alone is Kling 3.0, 3s, 720p, 16:9, silent. Uses $0.62 of usage. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. Poll get_video_job_link. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {

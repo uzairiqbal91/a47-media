@@ -13,7 +13,9 @@ import {
   VALID_GPT_SIZES,
   VALID_MODELS,
   isGptImageModelId,
+  isImageModelId,
   maxBatchFor,
+  maxReferenceImagesFor,
   resolveImageModelChoice,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
@@ -32,6 +34,11 @@ import {
   type MediaLinkResult,
 } from '@/lib/mcp/b2c-media-links'
 import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO } from '@/lib/mcp/public-tools'
+import {
+  imageReferenceCapMessage,
+  parseMcpImageReferences,
+  resolveMcpImageReferences,
+} from '@/lib/mcp/image-references'
 import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
 import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -84,6 +91,7 @@ export type ImageStart = {
   shape?: string
   quality?: string
   count?: number
+  references?: { id: string }[]
 }
 
 function imageAvailability() {
@@ -148,7 +156,17 @@ function resolveModel(value: string | undefined): { error: string } | { model: I
   return { model: text as ImageModelId }
 }
 
-function imageRequest(input: ImageStart): { error: string } | { body: Record<string, unknown> } {
+/** Owned-looking stand-ins so Auto can see how many references there are before the library lookup. */
+function planReferenceUrls(publisherId: string, count: number): string[] {
+  const base = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://example.supabase.co').replace(/\/$/, '')
+  return Array.from({ length: count }, (_, index) =>
+    `${base}/storage/v1/object/public/ai_videos/${publisherId}/uploads/mcp-img-plan-${index}.png`,
+  )
+}
+
+function imageRequest(input: ImageStart, publisherId = ''): { error: string } | { body: Record<string, unknown> } {
+  // References can change which Auto model fits. An empty list stays on the original request below.
+  if ((input.references?.length ?? 0) > 0) return imageRequestWithReferences(input, publisherId)
   const count = Math.min(4, Math.max(1, Math.floor(input.count ?? 1)))
   const shape = resolveAdvertised(
     input.shape,
@@ -174,6 +192,70 @@ function imageRequest(input: ImageStart): { error: string } | { body: Record<str
         { prompt: input.prompt, referenceImages: [], imageCount: count },
         imageAvailability(),
       )
+      if (!askedModel.model) model = plan.model
+      if (shape.value === null && listed(plan.aspectRatio, VALID_GPT_SIZES)) gptSize = plan.aspectRatio
+      if (quality.value === null && listed(plan.quality, VALID_GPT_QUALITIES)) gptQuality = plan.quality
+    } catch {
+      if (!askedModel.model) model = IMAGE_MODEL
+    }
+  }
+
+  const usesAspect = isGptImageModelId(model) || model === 'nano-banana-pro' || model === 'nano-banana-flash'
+  const body: Record<string, unknown> = {
+    prompt: input.prompt,
+    model,
+    count: Math.min(count, maxBatchFor(model)),
+  }
+  if (usesAspect) {
+    body.gpt_size = gptSize
+    if (isGptImageModelId(model)) body.quality = gptQuality
+  } else {
+    body.size = '2K'
+  }
+  return { body }
+}
+
+function imageRequestWithReferences(
+  input: ImageStart,
+  publisherId: string,
+): { error: string } | { body: Record<string, unknown> } {
+  const referenceCount = input.references?.length ?? 0
+  const count = Math.min(4, Math.max(1, Math.floor(input.count ?? 1)))
+  const shape = resolveAdvertised(
+    input.shape,
+    SHAPE_ALIASES,
+    'Shape must be Square (1:1), Portrait (9:16), Landscape (16:9), or Auto.',
+  )
+  if ('error' in shape) return shape
+  const quality = resolveAdvertised(
+    input.quality,
+    QUALITY_ALIASES,
+    'Quality must be Low, Medium, High, or Auto.',
+  )
+  if ('error' in quality) return quality
+  const askedModel = resolveModel(input.model)
+  if ('error' in askedModel) return askedModel
+
+  let model: ImageModelId = askedModel.model ?? IMAGE_MODEL
+  let gptSize = shape.value ?? '1:1'
+  let gptQuality = quality.value ?? 'low'
+  if (!askedModel.model || shape.value === null || quality.value === null) {
+    try {
+      const availability = imageAvailability()
+      let plan = deterministicAutoImagePlan(
+        { prompt: input.prompt, referenceImages: [], imageCount: count },
+        availability,
+      )
+      if (!askedModel.model && referenceCount > maxReferenceImagesFor(plan.model)) {
+        plan = deterministicAutoImagePlan(
+          {
+            prompt: input.prompt,
+            referenceImages: planReferenceUrls(publisherId, referenceCount),
+            imageCount: count,
+          },
+          availability,
+        )
+      }
       if (!askedModel.model) model = plan.model
       if (shape.value === null && listed(plan.aspectRatio, VALID_GPT_SIZES)) gptSize = plan.aspectRatio
       if (quality.value === null && listed(plan.quality, VALID_GPT_QUALITIES)) gptQuality = plan.quality
@@ -233,9 +315,30 @@ export async function startImage(
   publisherId: string,
   promptOrInput: string | ImageStart,
 ): Promise<MediaLinkResult> {
-  const input = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
-  const request = imageRequest(input)
+  const parsedReferences = parseMcpImageReferences(
+    typeof promptOrInput === 'string' ? undefined : promptOrInput.references,
+  )
+  if ('error' in parsedReferences) return startText(parsedReferences.error, true)
+  const input = typeof promptOrInput === 'string'
+    ? { prompt: promptOrInput }
+    : { ...promptOrInput, references: parsedReferences.references }
+  const request = imageRequest(input, publisherId)
   if ('error' in request) return startText(request.error, true)
+  if (parsedReferences.references.length > 0) {
+    const model = request.body.model
+    if (typeof model !== 'string' || !isImageModelId(model)) {
+      return startText('That model is not a choice. Use Auto or one of the listed models.', true)
+    }
+    if (parsedReferences.references.length > maxReferenceImagesFor(model)) {
+      return startText(imageReferenceCapMessage(model), true)
+    }
+    const resolved = await resolveMcpImageReferences(
+      publisherId,
+      parsedReferences.references.map((reference) => reference.id),
+    )
+    if (!resolved.ok) return startText(resolved.message, true)
+    request.body.reference_image_urls = resolved.urls
+  }
   const started = await runPublisherImagePost(requestFor(request.body), publisherId)
   const { status, body } = await readResponse(started)
   if (status >= 400) return startText(errorText(body) ?? 'The image did not start.', true)

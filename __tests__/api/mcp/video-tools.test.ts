@@ -10,7 +10,9 @@ import {
   getModelDurationBounds,
   getModelResolutionChoices,
   seedanceReferenceVideoHoldSeconds,
+  type ModelId,
 } from '@/lib/ai/ai-video-models'
+import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { coordinateVideoIdempotency } from '@/lib/ai/video-idempotency'
 import { estimateVideoCost, startVideo } from '@/lib/mcp/start-media'
@@ -18,9 +20,10 @@ import { MCP_PUBLIC_TOOLS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-t
 import {
   listMcpVideoModels,
   MCP_V1_VIDEO_MODEL_IDS,
+  validateReferenceRoles,
   type McpVideoStartInput,
 } from '@/lib/mcp/video-catalog'
-import { prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
+import { prepareMcpVideoQuote, type McpVideoQuote } from '@/lib/mcp/video-quote'
 import { resolveMcpVideoReferencesWith, type ReferenceLibrary } from '@/lib/mcp/video-references'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID } from '../v1/test-helpers'
@@ -75,10 +78,39 @@ describe('list_video_models', () => {
       expect(model.ratios.length).toBeGreaterThan(0)
       if (audio === undefined) expect(model.audio).toEqual({ mode: 'fixed', on: true })
       else expect(model.audio).toEqual({ mode: 'toggle', default: audio })
-      expect(model.references.length).toBeGreaterThan(0)
+      const textOnly = model.id === 'gemini-omni-flash' || model.id === 'wan3.0-t2v' || model.id === 'happyhorse-1.1-t2v'
+      if (textOnly) expect(model.references).toEqual([])
+      else expect(model.references.length).toBeGreaterThan(0)
+    }
+    expect(listed.map((model) => model.id)).toEqual(expect.arrayContaining([
+      'gemini-omni-flash',
+      'wan3.0-t2v',
+      'happyhorse-1.1-t2v',
+      'minimax-h3-max',
+    ]))
+    for (const hidden of [
+      'seedance-2-0',
+      'wan3.0-i2v',
+      'wan3.0-r2v',
+      'happyhorse-1.0-t2v',
+      'happyhorse-1.0-i2v',
+      'happyhorse-1.0-r2v',
+      'happyhorse-1.1-i2v',
+      'happyhorse-1.1-r2v',
+      'minimax-h3-max-reference',
+      'genjutsu-motion-transfer',
+      'genjutsu-object-swap',
+      'genjutsu-restyle',
+      'kling-3-0-motion',
+    ]) {
+      expect(listed.some((model) => model.id === hidden)).toBe(false)
     }
     expect(listed.find((model) => model.id === 'kling-3-0-turbo')?.references.map((cap) => cap.role)).toEqual(['first_frame'])
     expect(listed.find((model) => model.id === 'kling-3-0-omni')?.references.find((cap) => cap.role === 'reference_image')?.max).toBe(7)
+    expect(listed.find((model) => model.id === 'minimax-h3-max')?.references).toEqual([
+      { role: 'first_frame', max: 1, media: 'image' },
+      { role: 'last_frame', max: 1, media: 'image' },
+    ])
     expect(MCP_PUBLIC_TOOLS.map((tool) => tool.name)).toEqual(expect.arrayContaining([
       'list_video_models',
       'estimate_video_cost',
@@ -106,6 +138,19 @@ describe('estimate and start_video quotes', () => {
     })
     const quote = prepareMcpVideoQuote({ prompt: 'a red paper boat' }, {})
     expect(quote.ok && quote.usageCents).toBe(MCP_VIDEO_CENTS)
+    expect(quote.ok && quote.historicalDefault).toBe(true)
+    if (!quote.ok) return
+    expect(quote.body).toEqual({
+      prompt: 'a red paper boat',
+      model: MCP_VIDEO.model,
+      options: {
+        duration: MCP_VIDEO.seconds,
+        resolution: MCP_VIDEO.resolution,
+        ratio: '16:9',
+        quantity: 1,
+        generateAudio: MCP_VIDEO.generateAudio,
+      },
+    })
   })
 
   it('returns a fresh quote and does not start when confirmedUsageCents is missing or stale', async () => {
@@ -124,12 +169,11 @@ describe('estimate and start_video quotes', () => {
     const stale = await startVideo(PUBLISHER_ID, { ...input, confirmedUsageCents: quote.usageCents + 1 })
     expect(missing.error).toBe(true)
     expect(stale.error).toBe(true)
-    expect(missing.text).toContain(`confirmedUsageCents: ${quote.usageCents}`)
-    expect(missing.text).toContain('Nothing was charged')
+    expect(missing.text).toBe(`This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`)
     expect(runPublisherVideoPost).not.toHaveBeenCalled()
     const estimate = await estimateVideoCost(PUBLISHER_ID, input)
     expect(estimate.error).toBeUndefined()
-    expect(estimate.text).toContain(`confirmedUsageCents: ${quote.usageCents}`)
+    expect(estimate.text).toBe(`This would use ${quote.usageDollars}. confirmedUsageCents: ${quote.usageCents}.`)
     expect(quote.usageCents).toBe(calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '480p'))
   })
 
@@ -210,6 +254,100 @@ describe('estimate and start_video quotes', () => {
       seedanceReferenceVideoHoldSeconds('seedance-2-5'),
       '480p',
     ))
+  })
+
+  function expectNormalizedPrice(quote: McpVideoQuote, input: McpVideoStartInput) {
+    const normalized = normalizeVideoSubmission({
+      prompt: input.prompt,
+      model: input.model as ModelId,
+      options: quote.body.options as Record<string, unknown>,
+    }, { pricingMode: 'manual' })
+    expect(normalized.ok).toBe(true)
+    if (!normalized.ok) return
+    expect(quote.usageCents).toBe(normalized.value.totalCost)
+  }
+
+  it('rejects Gemini settings the registry does not offer and accepts the locked clip', () => {
+    const prompt = 'a red paper boat'
+    const duration = prepareMcpVideoQuote({ prompt, model: 'gemini-omni-flash', duration: 5 }, {})
+    const ratio = prepareMcpVideoQuote({ prompt, model: 'gemini-omni-flash', ratio: '1:1' }, {})
+    const resolution = prepareMcpVideoQuote({ prompt, model: 'gemini-omni-flash', resolution: '1080p' }, {})
+    const audioOn = prepareMcpVideoQuote({ prompt, model: 'gemini-omni-flash', generateAudio: true }, {})
+    const audioOff = prepareMcpVideoQuote({ prompt, model: 'gemini-omni-flash', generateAudio: false }, {})
+    expect(duration).toMatchObject({ ok: false, message: expect.stringMatching(/Duration/) })
+    expect(ratio).toMatchObject({ ok: false, message: 'That shape is not available for this model.' })
+    expect(resolution).toMatchObject({ ok: false, message: 'That resolution is not available for this model.' })
+    expect(audioOn).toEqual({ ok: false, message: 'This model always includes audio.' })
+    expect(audioOff).toEqual({ ok: false, message: 'This model always includes audio.' })
+
+    const input: McpVideoStartInput = {
+      prompt,
+      model: 'gemini-omni-flash',
+      duration: 10,
+      resolution: '720p',
+      ratio: '16:9',
+    }
+    const quote = prepareMcpVideoQuote(input, {})
+    expect(quote.ok).toBe(true)
+    if (!quote.ok) return
+    expect(quote.historicalDefault).toBe(false)
+    expect(quote.body.options).toEqual({
+      duration: 10,
+      resolution: '720p',
+      ratio: '16:9',
+      quantity: 1,
+    })
+    expectNormalizedPrice(quote, input)
+  })
+
+  it('prices the cheapest Wan, HappyHorse, and MiniMax settings from the registry', () => {
+    const prompt = 'a red paper boat'
+    const cases: McpVideoStartInput[] = [
+      { prompt, model: 'wan3.0-t2v', duration: 2, resolution: '720P' },
+      { prompt, model: 'happyhorse-1.1-t2v', duration: 2, resolution: '720P' },
+      { prompt, model: 'minimax-h3-max', duration: 2, resolution: '480p' },
+    ]
+    for (const input of cases) {
+      const quote = prepareMcpVideoQuote(input, {})
+      expect(quote.ok).toBe(true)
+      if (!quote.ok) return
+      expect(quote.body.options).toMatchObject({
+        duration: input.duration,
+        resolution: input.resolution,
+        ratio: '16:9',
+        quantity: 1,
+      })
+      expect(quote.body.options).not.toHaveProperty('generateAudio')
+      expectNormalizedPrice(quote, input)
+    }
+
+    const wanDefault = prepareMcpVideoQuote({ prompt, model: 'wan3.0-t2v' }, {})
+    expect(wanDefault.ok).toBe(true)
+    if (!wanDefault.ok) return
+    expect(wanDefault.body.options).toMatchObject({ duration: 5, resolution: '720P', ratio: '16:9' })
+  })
+
+  it('rejects a reference on Gemini or Wan before any lookup', async () => {
+    vi.mocked(createServiceClient).mockRejectedValue(new Error('should not read'))
+    for (const model of ['gemini-omni-flash', 'wan3.0-t2v'] as const) {
+      const result = await estimateVideoCost(PUBLISHER_ID, {
+        prompt: 'a red paper boat',
+        model,
+        references: [{ id: IMAGE_ID, role: 'first_frame' }],
+      })
+      expect(result.error).toBe(true)
+      expect(result.text).toMatch(/does not take a first frame/)
+    }
+    expect(createServiceClient).not.toHaveBeenCalled()
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
+  })
+
+  it('accepts one MiniMax first frame at the catalog layer', () => {
+    expect(validateReferenceRoles('minimax-h3-max', [{ role: 'first_frame' }])).toBeNull()
+    expect(validateReferenceRoles('minimax-h3-max', [
+      { role: 'first_frame' },
+      { role: 'first_frame' },
+    ])).toMatch(/allows 1/)
   })
 })
 

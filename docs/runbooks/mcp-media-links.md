@@ -87,7 +87,7 @@ Hosts should show a tool to the model when `_meta.ui.visibility` is missing or i
 
 `show_media_gallery` uses the same library read. Optional `type` (`image`, `video`, or `voice`), `limit` from 1 to 12, and `cursor`. The text is the same ready-file list as `list_library_links`. `structuredContent` has ids, types, titles, status, and dates, and no file URLs. It can include rows that are not ready yet. claude.ai, Claude Desktop, ChatGPT, and Cursor draw the gallery when the host sends UI initialize and the tool result. Codex CLI and Claude Code list title, id, type, and status from `structuredContent`.
 
-`start_image`, `start_video`, `start_sound_scene`, `get_generation_link`, `get_video_job_link`, and `get_sound_scene_link` also open one file in the chat on hosts that draw MCP Apps. The view shows Processing while the job runs, then the image, video, or audio. Codex CLI and Claude Code do not draw that view. They still get the text, the link, and, for a finished image, the picture in the tool result. Those six tools do not send `structuredContent`.
+`start_image`, `start_video`, `start_speech`, `start_sound_scene`, `get_generation_link`, `get_video_job_link`, and `get_sound_scene_link` also open one file in the chat on hosts that draw MCP Apps. The view shows Processing while the job runs, then the image, video, or audio. Codex CLI and Claude Code do not draw that view. They still get the text, the link, and, for a finished image, the picture in the tool result. Those six tools do not send `structuredContent`.
 
 Each tool description also tells the calling agent how to show that text: one plain sentence, a clickable link with the type as the label, and the id on the next line. Studio files are returned as a signed link that opens.
 
@@ -97,20 +97,22 @@ In a new chat, type `/a47-generate` and then the ask, for example `/a47-generate
 
 ## Starting a file
 
-These tools spend usage on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` token can still look files up, including `list_video_models` and `estimate_video_cost`. Calling a spend tool without `media:write` returns HTTP 403 and `WWW-Authenticate: Bearer error="insufficient_scope", scope="media:read media:write"` so the client can ask for create access again. The consent screen offers "View and create media (uses usage)", on when the client asked for write.
+These tools spend usage on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` token can still look files up, including `list_video_models`, `estimate_video_cost`, and `list_voices`. Calling a spend tool without `media:write` returns HTTP 403 and `WWW-Authenticate: Bearer error="insufficient_scope", scope="media:read media:write"` so the client can ask for create access again. The consent screen offers "View and create media (uses usage)", on when the client asked for write.
 
 Prices below are the current usage-dollar lines from `src/lib/usage/prices.ts`. A prompt-only video stays on the historical default.
 
 | Tool | You give it | You get back |
 |---|---|---|
-| `list_video_models` | Nothing. | The v1 models (Seedance 2.5, Kling 3.0, Kling 3.0 Turbo, Kling 3.0 Omni) with durations, shapes, resolutions, audio, and reference roles. Free. |
-| `estimate_video_cost` | The same arguments as `start_video`. | Usage dollars and `confirmedUsageCents`. A bad combination is an error. Free. |
-| `start_image` | A prompt, plus optional shape, model, quality, and count. | Waits. The default holds about $0.14 of usage (High quality holds up to about $1.02; unused usage comes back), then `Image ready` and the link. |
+| `list_video_models` | Nothing. | The v1 models (Seedance 2.5, Kling 3.0, Kling 3.0 Turbo, Kling 3.0 Omni, Gemini Omni Flash, Wan 3.0 T2V, HappyHorse 1.1 T2V, MiniMax H3 Max) with durations, shapes, resolutions, audio, and reference roles. Free. A plain video request does not need this list. |
+| `estimate_video_cost` | The same arguments as `start_video`. | One line with the dollar amount and `confirmedUsageCents`. A bad combination is an error. Free. |
+| `start_image` | A prompt. Optional shape, model, quality, count, and `references: [{ id }]`. | A prompt alone uses the usual picture. References are library image ids, never a URL. Waits. The default holds about $0.14 of usage (High quality holds up to about $1.02; unused usage comes back), then the link. |
 | `start_video` | A prompt. Optional model, duration, ratio, resolution, generateAudio, negativePrompt, references `[{ id, role }]`, confirmedUsageCents, idempotencyKey. | A prompt alone uses $0.62 of usage and starts Kling 3.0, 3 seconds, 720p, 16:9, silent. Any other option needs `confirmedUsageCents` from `estimate_video_cost` or nothing is charged. The same `idempotencyKey` returns the same generation and does not charge again. Poll `get_video_job_link`. |
-
-Staging already has `media_generation_requests.idempotency_key` (partial unique index on publisher + key). The SQL is `supabase/migrations/staging/20261020_mcp_video_idempotency.sql`. It is outside the production migration set. Do not apply it on production until this work is promoted and Andre has approved that billing-adjacent change.
+| `list_voices` | Nothing. | Stock voices for `ilmu-tts-v2` and `qwen3-tts-flash`. Free. A plain reading does not need this list. |
+| `start_speech` | `text`. Optional model, voiceId, confirmedUsageCents, idempotencyKey. | A plain request uses Maia. One line quotes the price. Pass `confirmedUsageCents` to spend. The same `idempotencyKey` returns the same reading and does not charge again. A long script returns an id. Poll `get_generation_link`. |
 | `start_sound_scene` | A prompt. | Uses $0.05 of usage and starts a 5-second sound scene. Poll `get_sound_scene_link`. |
 | `get_sound_scene_link` | The sound scene id. | `Sound scene ready` and the link, or `Not ready`. |
+
+Staging already has `media_generation_requests.idempotency_key` (partial unique index on publisher + key). The SQL is `supabase/migrations/staging/20261020_mcp_video_idempotency.sql`. It is outside the production migration set. Do not apply it on production until this work is promoted and Andre has approved that billing-adjacent change.
 
 ## What it does not do
 
@@ -118,4 +120,4 @@ Staging already has `media_generation_requests.idempotency_key` (partial unique 
 
 Still only on `/api/v1`, not on this MCP server:
 
-- Voiceover, music, credits balance, publishing, review, workspaces, and the feed
+- Music, credits balance, publishing, review, workspaces, and the feed. Voice readings are `list_voices` and `start_speech` (stock voices only).

@@ -35,13 +35,12 @@ import {
   startSoundScene,
   startVideo,
 } from '@/lib/mcp/start-media'
+import { mcpImageReferencesSchema } from '@/lib/mcp/image-references'
+import { listVoicesText, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
-  MCP_IMAGE_MODEL_OPTIONS,
   MCP_IMAGE_PRICE_LINE,
-  MCP_IMAGE_QUALITY_OPTIONS,
-  MCP_IMAGE_SHAPE_OPTIONS,
   MCP_SOUND_PRICE_LINE,
   MCP_SOUND_SECONDS,
   MCP_VIDEO,
@@ -125,23 +124,24 @@ const handler = createMcpHandler(
       'start_image',
       {
         title: 'Start an image',
-        description: `${MCP_IMAGE_PRICE_LINE}. Makes one image for this account. Ask first, unless they already answered or said to just make it. Shape: ${MCP_IMAGE_SHAPE_OPTIONS}. Model: ${MCP_IMAGE_MODEL_OPTIONS}. Quality: ${MCP_IMAGE_QUALITY_OPTIONS}. How many: 1, 2, 3, 4, or Auto. Pass auto when they choose Auto. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_IMAGE_PRICE_LINE}. A prompt alone makes the usual image. Optional references are library image ids, never a URL. Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           prompt: z.string().trim().min(1).max(4000),
           model: z.string().trim().min(1).max(40).optional(),
           shape: z.string().trim().min(1).max(20).optional(),
           quality: z.string().trim().min(1).max(20).optional(),
           count: z.number().int().min(1).max(4).optional(),
+          references: mcpImageReferencesSchema.optional(),
         }),
         annotations: { readOnlyHint: false },
         _meta: ITEM_UI,
       },
-      async ({ prompt, model, shape, quality, count }, ctx) => {
+      async ({ prompt, model, shape, quality, count, references }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count }), ctx)
+        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references }), ctx)
       },
     )
 
@@ -149,7 +149,7 @@ const handler = createMcpHandler(
       'list_video_models',
       {
         title: 'List video models',
-        description: `List the video models this account can start. Each row is taken from the video registry: id, label, prompt max, durations, ratios, resolutions, audio, and reference roles. Hidden and staff-only models are omitted. Free. ${MCP_REPLY_GUIDE}`,
+        description: `Lists the video models, durations, shapes, and reference roles. Free. Skip this for a plain video request. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({}),
         annotations: { readOnlyHint: true },
       },
@@ -164,7 +164,7 @@ const handler = createMcpHandler(
       'estimate_video_cost',
       {
         title: 'Estimate video cost',
-        description: `Quote one video before it starts. Same arguments as start_video. Returns usage dollars and confirmedUsageCents. A bad combination returns an error and charges nothing. Free. media:read is enough. ${MCP_REPLY_GUIDE}`,
+        description: `Quotes one video in one line and returns confirmedUsageCents. Same arguments as start_video. A bad combination returns an error and charges nothing. Free. ${MCP_REPLY_GUIDE}`,
         inputSchema: mcpVideoStartSchema,
         annotations: { readOnlyHint: true },
       },
@@ -180,7 +180,7 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `${MCP_VIDEO_PRICE_LINE} for a prompt alone (Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent). Optional model, duration, ratio, resolution, generateAudio, negativePrompt, and references by library id. Quantity is 1. A non-default call needs confirmedUsageCents from estimate_video_cost. The file is not ready in this reply. Poll get_video_job_link with the id. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. Poll get_video_job_link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
         inputSchema: mcpVideoStartSchema,
         annotations: { readOnlyHint: false },
         _meta: ITEM_UI,
@@ -191,6 +191,40 @@ const handler = createMcpHandler(
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startVideo(actor.publisherId, input), ctx)
+      },
+    )
+
+    server.registerTool(
+      'list_voices',
+      {
+        title: 'List voices',
+        description: `Lists stock voices for a reading. Free. A plain request uses Maia and does not need this list. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({}),
+        annotations: { readOnlyHint: true },
+      },
+      async (_args, ctx) => {
+        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
+        if (!publisherId) return serverError()
+        return readMedia({ text: listVoicesText() }, ctx)
+      },
+    )
+
+    registerAppTool(
+      server,
+      'start_speech',
+      {
+        title: 'Start a voice reading',
+        description: `Reads text in a stock voice. A plain request uses Maia. One yes: pass confirmedUsageCents. Pass the same idempotencyKey on retry. A long script returns an id. Poll get_generation_link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        inputSchema: speechStartSchema,
+        annotations: { readOnlyHint: false },
+        _meta: ITEM_UI,
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        return readMedia(startSpeech(actor.publisherId, input), ctx)
       },
     )
 

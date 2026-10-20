@@ -58,7 +58,9 @@ describe('MCP OAuth scopes', () => {
   it('names a spend tool call and builds the insufficient_scope challenge', () => {
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_image' } })).toBe('start_image')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_video' } })).toBe('start_video')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_speech' } })).toBe('start_speech')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'start_sound_scene' } })).toBe('start_sound_scene')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_voices' } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_library_links' } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).toBeNull()
     expect(spendToolName(null)).toBeNull()

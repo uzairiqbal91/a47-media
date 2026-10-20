@@ -123,9 +123,9 @@ export function prepareMcpVideoQuote(
 }
 
 export function freshQuoteText(quote: { usageCents: number; usageDollars: string }): string {
-  return `This video would use ${quote.usageDollars} of usage. confirmedUsageCents: ${quote.usageCents}. Nothing was charged. Call start_video again with the same options and this confirmedUsageCents.`
+  return `This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`
 }
 
 export function estimateQuoteText(quote: { usageCents: number; usageDollars: string }): string {
-  return `This video would use ${quote.usageDollars} of usage. confirmedUsageCents: ${quote.usageCents}.`
+  return `This would use ${quote.usageDollars}. confirmedUsageCents: ${quote.usageCents}.`
 }

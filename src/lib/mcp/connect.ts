@@ -138,7 +138,11 @@ ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add
 
 ## Video
 
-\`list_video_models\` lists Seedance 2.5, Kling 3.0, Kling 3.0 Turbo, and Kling 3.0 Omni. \`estimate_video_cost\` quotes usage in dollars and returns \`confirmedUsageCents\`. A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. Any other option needs that quote. References are library ids, never a public URL. Pass the same \`idempotencyKey\` when retrying a start.
+A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`estimate_video_cost\` returns one line and \`confirmedUsageCents\`. Any other option needs that quote. \`list_video_models\` is there when they ask which models exist. References are library ids, never a public URL. Pass the same \`idempotencyKey\` when retrying a start.
+
+## Voice
+
+\`start_speech\` reads text in a stock voice. A plain request uses Maia. The tool quotes the price in one line. Pass \`confirmedUsageCents\` to spend. \`list_voices\` is there when they ask which voices exist. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\`.
 
 ## Gallery
 
