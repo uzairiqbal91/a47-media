@@ -587,3 +587,28 @@ describe('Retract on a regulated published piece (ENG-147)', () => {
     expect(retract.className).toContain('lg:h-7')
   })
 })
+
+// ENG-1498 — Asad's 20 Oct post said "Published" in the feed and never reached Instagram: he had
+// pressed the label-only mark. A mark with no social post behind it says so.
+describe('a piece only marked published says it was not posted', () => {
+  const card = (over: Partial<FeedItem>) =>
+    render(
+      <ContentFeedItem item={item(over)} workspaceId="ws-1" onApprove={() => {}} onReject={() => {}} onOpen={() => {}} />,
+    )
+
+  it('reads "Marked published (not posted)" when no social post went out', () => {
+    card({ reviewStatus: 'published', sociallyPublished: false })
+    expect(screen.getByText('Marked published (not posted)')).toBeInTheDocument()
+    expect(screen.queryByText('Published')).toBeNull()
+  })
+
+  it('reads Published when a social post went out', () => {
+    card({ reviewStatus: 'published', sociallyPublished: true })
+    expect(screen.getByText('Published')).toBeInTheDocument()
+  })
+
+  it('reads Published when the check did not run — never invents "not posted"', () => {
+    card({ reviewStatus: 'published', sociallyPublished: null })
+    expect(screen.getByText('Published')).toBeInTheDocument()
+  })
+})

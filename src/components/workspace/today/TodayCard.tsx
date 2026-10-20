@@ -527,6 +527,23 @@ export function TodayCard({
           {heading}
         </h1>
         <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{status}</p>
+        {/* ENG-1498 — Asad: "I want to know exactly which is on." The deadline choice lived only in
+            Routine settings, so whether silence posts was guesswork from the card. */}
+        {!view.historical && routine.status === 'active' && (
+          <p data-testid="auto-post-line" className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+            {resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold' ? (
+              <>
+                <span className="font-semibold text-foreground">Auto-post is off.</span> Nothing posts until
+                someone approves it.
+              </>
+            ) : (
+              <>
+                <span className="font-semibold text-foreground">Auto-post is on.</span> If nobody approves
+                {deadline ? ` by ${deadline}` : ''}, today’s plan posts by itself.
+              </>
+            )}
+          </p>
+        )}
         {cardRefreshNote && (
           <p
             role="status"

@@ -1984,3 +1984,32 @@ describe('a pick with nothing to cite (ENG-606)', () => {
     expect(screen.queryByText(/watched accounts have it/i)).not.toBeInTheDocument()
   })
 })
+
+// ENG-1498 — Asad (20 Oct): "I want to know exactly which is on." Said on the card, every day.
+describe('the auto-post line', () => {
+  it('says auto-post is on, with the deadline, when silence posts', async () => {
+    serve(view())
+    await renderCard(view())
+    const line = await screen.findByTestId('auto-post-line')
+    expect(line.textContent).toMatch(/Auto-post is on\. If nobody approves by 11:00, today’s plan posts by itself\./)
+  })
+
+  it('says auto-post is off on a "don\'t post it" routine', async () => {
+    const holding = view({
+      routine: routine({ deadline_silence_action: 'hold' }),
+      preview: { willPublish: 0, willHold: 2, heldItemIds: ['pick-1', 'pick-2'] },
+    })
+    serve(holding)
+    await renderCard(holding)
+    const line = await screen.findByTestId('auto-post-line')
+    expect(line.textContent).toMatch(/Auto-post is off\. Nothing posts until someone approves it\./)
+  })
+
+  it('is not shown while the routine is paused', async () => {
+    const paused = view({ routine: routine({ status: 'paused' }) })
+    serve(paused)
+    await renderCard(paused)
+    await screen.findByText(/This routine is paused/)
+    expect(screen.queryByTestId('auto-post-line')).toBeNull()
+  })
+})
