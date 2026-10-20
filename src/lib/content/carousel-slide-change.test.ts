@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import {
+  followingHighlight,
   addedPositions,
   addedSlideProblems,
   copyWithAddedSlides,
@@ -130,5 +131,19 @@ describe('ENG-976 — the copy checks an added slide passes before anything is p
       const exactHere = addedSlideProblems(copy, { insertAfter: 1, slides: [{ headline: 'x', body: '' }], operatorWords: '' }).length > 0
       expect(exactHere).toBe(isExactCopyDeck(copy))
     }
+  })
+})
+
+describe('ENG-1500 — followingHighlight', () => {
+  it('keeps the phrase when the new headline still has it', () => {
+    expect(followingHighlight('took control', 'Spurs took control')).toBe('took control')
+  })
+  it('moves to the new headline\'s last words, as many as the old phrase had', () => {
+    expect(followingHighlight('regained control', 'Spurs took control')).toBe('took control')
+    expect(followingHighlight('equalised', 'Coventry pulled level')).toBe('level')
+  })
+  it('never highlights the whole headline', () => {
+    expect(followingHighlight('a long highlighted phrase', 'Two words')).toBe('words')
+    expect(followingHighlight('anything', 'Goal')).toBe('')
   })
 })

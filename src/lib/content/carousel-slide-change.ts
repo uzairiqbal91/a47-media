@@ -222,12 +222,29 @@ export function copyWithRewrittenSlide(copy: Copy, params: { position: number; w
   const slides = slidesOf(copy).map((slide, index) => {
     if (index + 1 !== params.position) return slide
     const changed: Record<string, string> = {}
-    if (params.words.headline !== undefined) changed.headline = params.words.headline
+    if (params.words.headline !== undefined) {
+      changed.headline = params.words.headline
+      // Staging, 21 Oct — the old headline's highlighted phrase stayed ("regained control"), and the
+      // painter set it under the new headline. It follows the new headline instead.
+      const highlight = slide.content?.highlight_phrase
+      if (typeof highlight === 'string' && highlight.trim()) changed.highlight_phrase = followingHighlight(highlight, params.words.headline)
+    }
     if (params.words.body !== undefined) changed.body = params.words.body
     const source = slide.source_content && typeof slide.source_content === 'object' ? slide.source_content as Record<string, unknown> : null
     return { ...slide, content: { ...(slide.content ?? {}), ...changed }, ...(source ? { source_content: { ...source, ...changed } } : {}) }
   })
   return { ...copy, slides }
+}
+
+/**
+ * ENG-1500 — the highlighted phrase for a slide's new headline: the old one when the new headline still
+ * has it, else the new headline's last words (as many as the old phrase had, never the whole headline).
+ */
+export function followingHighlight(previous: string, headline: string): string {
+  if (normalised(headline).includes(normalised(previous))) return previous
+  const headlineWords = headline.trim().split(/\s+/).filter(Boolean)
+  const count = Math.min(words(previous), headlineWords.length - 1)
+  return count > 0 ? headlineWords.slice(-count).join(' ') : ''
 }
 
 /**

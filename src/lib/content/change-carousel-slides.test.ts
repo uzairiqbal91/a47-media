@@ -623,6 +623,15 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect(slide.content).toMatchObject({ headline: 'Costs jumped 6%', body: 'Body 3.' })
   })
 
+  it('staging 21 Oct — the old headline\'s highlighted phrase follows the new headline', async () => {
+    const copy = storedCopy({ number_check: undefined })
+    ;(copy.slides as Array<{ content: Row }>)[2].content.highlight_phrase = 'Headline 3'
+    const { client } = world({ copy })
+    const target = await prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'Spurs took control' } }))
+    const slide = (target.rewritten!.carouselCopy.slides as Array<{ content: Row }>)[2]
+    expect(slide.content).toMatchObject({ headline: 'Spurs took control', highlight_phrase: 'took control' })
+  })
+
   it('a different picture too, only when they asked for one', async () => {
     const { client } = world({ copy: storedCopy({ number_check: undefined }) })
     const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))
