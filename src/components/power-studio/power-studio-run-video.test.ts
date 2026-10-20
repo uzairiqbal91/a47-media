@@ -1008,6 +1008,16 @@ describe('board clips as reference videos (ENG-1245)', () => {
     }))
   })
 
+  it.each(['upscale', 'reframe'] as const)('copies a finished %s clip too, not only Video gen', async kind => {
+    const { nodes, edges } = board([{ id: 'made', data: { kind, previewUrl: BOARD, generationId: 'job-2' } }])
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ url: COPY, durationSec: 5 }), { status: 200 }))
+    const result = await copyBoardClipsForReference('v', nodes, edges, fetchImpl as unknown as typeof fetch)
+    expect(result).toEqual({ ok: true, copies: new Map([[BOARD, { url: COPY, durationSec: 5 }]]) })
+    expect(fetchImpl).toHaveBeenCalledWith('/api/v1/ai-videos/upload-video', expect.objectContaining({
+      body: JSON.stringify({ sourceVideoId: 'job-2' }),
+    }))
+  })
+
   it('leaves an uploaded clip alone', async () => {
     const { nodes, edges } = board([{ id: 'up', data: { kind: 'uploadVideo', previewUrl: UPLOAD, durationSec: 5 } }])
     const fetchImpl = vi.fn()
