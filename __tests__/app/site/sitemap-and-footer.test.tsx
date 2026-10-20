@@ -8,13 +8,14 @@ import sitemap from '@/app/sitemap'
 import { SiteFooter } from '@/components/site/SiteFooter'
 
 describe('sitemap', () => {
-  it('lists exactly the landing, About us, Contact, Privacy and Terms', () => {
+  it('lists exactly the landing, About us, Contact, Privacy, Terms and Pricing', () => {
     expect(sitemap().map((e) => e.url)).toEqual([
       'https://a47media.com/',
       'https://a47media.com/about-us',
       'https://a47media.com/contact',
       'https://a47media.com/privacy-policy',
       'https://a47media.com/terms-of-service',
+      'https://a47media.com/pricing',
     ])
   })
 })

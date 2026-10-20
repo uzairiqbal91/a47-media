@@ -19,11 +19,11 @@ beforeAll(() => {
 })
 
 describe('isPricingPageEnabled', () => {
-  it('is on in dev, off in production builds, and the env var wins', () => {
+  it('is on everywhere unless PRICING_PAGE_ENABLED=false (Fish, 19 Oct)', () => {
     expect(isPricingPageEnabled({ NODE_ENV: 'development' })).toBe(true)
-    expect(isPricingPageEnabled({ NODE_ENV: 'production' })).toBe(false)
+    expect(isPricingPageEnabled({ NODE_ENV: 'production' })).toBe(true)
     expect(isPricingPageEnabled({ NODE_ENV: 'production', PRICING_PAGE_ENABLED: 'true' })).toBe(true)
-    expect(isPricingPageEnabled({ NODE_ENV: 'development', PRICING_PAGE_ENABLED: 'false' })).toBe(false)
+    expect(isPricingPageEnabled({ NODE_ENV: 'production', PRICING_PAGE_ENABLED: 'false' })).toBe(false)
   })
 })
 
@@ -37,35 +37,52 @@ describe('pricing copy', () => {
     expect(content.PLANS.find((p) => p.highlight)?.name).toBe('Producer')
   })
 
+  it('has no "How much does A47 Media cost?" question (Fish, 19 Oct)', () => {
+    expect(content.FAQ.map((f) => f.q)).not.toContain('How much does A47 Media cost?')
+    expect(content.FAQ).toHaveLength(5)
+  })
+
   it('uses no em or en dashes', () => {
     expect(JSON.stringify(content)).not.toMatch(/[–—]/)
   })
 })
 
 describe('PricingExplorer', () => {
-  it('puts every plan and both sides in the HTML, Creator Suite first', () => {
+  it('puts every plan and both sides in the HTML, Individual Plan first', () => {
     const { container } = render(<PricingExplorer />)
     for (const p of content.PLANS) {
       expect(container.querySelector(`#plan-${p.name.toLowerCase()}`)).not.toBeNull()
     }
     expect(container.textContent).toContain(content.MISSION_CONTROL.priceLine)
-    expect(screen.getByRole('button', { name: 'Creator Suite' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Individual Plan' })).toHaveAttribute('aria-pressed', 'true')
     expect(container.querySelector('#mission-control')).toHaveAttribute('hidden')
     expect(container.querySelector('#studio')).not.toHaveAttribute('hidden')
   })
 
-  it('switches to Business and between plans', () => {
+  it('shows all five plans side by side, each opening with All models (Fish, 19 Oct)', () => {
     const { container } = render(<PricingExplorer />)
-    expect(container.querySelector('#plan-producer')).not.toHaveAttribute('hidden')
-    fireEvent.click(screen.getByRole('button', { name: /^Editor/ }))
-    expect(container.querySelector('#plan-editor')).not.toHaveAttribute('hidden')
-    expect(container.querySelector('#plan-producer')).toHaveAttribute('hidden')
-    expect(within(container.querySelector('#plan-editor') as HTMLElement).getByRole('link', { name: 'Choose Editor' })).toHaveAttribute('href', '/auth/sign-up')
+    const cards = [...container.querySelectorAll('.plans .plan')] as HTMLElement[]
+    expect(cards).toHaveLength(5)
+    for (const card of cards) {
+      expect(card).not.toHaveAttribute('hidden')
+      expect(card.querySelector('.feats li')).toHaveTextContent('All models')
+    }
+    expect(within(container.querySelector('#plan-editor') as HTMLElement).getByRole('link', { name: 'Get Started with Editor' })).toHaveTextContent('Get Started')
+    expect(within(container.querySelector('#plan-free') as HTMLElement).getByRole('link', { name: 'Start For Free' })).toHaveAttribute('href', '/auth/sign-up')
+    expect(within(container.querySelector('#plan-free') as HTMLElement).getByText(/images a week/)).toHaveTextContent('~4 images a week')
+    expect(container.textContent).not.toContain('confirmed email')
+    expect(within(container.querySelector('#plan-producer') as HTMLElement).getByText(/images a week/)).toHaveTextContent('~79 images a week')
+    expect(container.querySelector('.models, .drawer, .tabs')).toBeNull() // the old one-at-a-time drawer and its Every plan includes block
+  })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Business' }))
+  it('switches to the Business Plan side', () => {
+    const { container } = render(<PricingExplorer />)
+    fireEvent.click(screen.getByRole('button', { name: 'Business Plan' }))
     expect(container.querySelector('#mission-control')).not.toHaveAttribute('hidden')
     expect(container.querySelector('#studio')).toHaveAttribute('hidden')
-    expect(screen.getByRole('link', { name: 'Get your first week, done for you' })).toHaveAttribute('href', '/contact')
+    expect(screen.getByRole('link', { name: 'Start your free week' })).toHaveAttribute('href', '/contact')
+    expect(screen.getByRole('link', { name: 'View demo' })).toHaveAttribute('href', '/mission-control/demo')
+    expect(container.querySelector('.mcband-title')).toHaveTextContent('Mission Control')
   })
 
   it('names every model maker for the logos', () => {

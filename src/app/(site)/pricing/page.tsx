@@ -7,8 +7,8 @@ import { isPricingPageEnabled } from '@/lib/site/pricing-page'
 import '@/components/pricing/pricing.css'
 
 // /pricing (ENG-1301): Fish's S2 "Night studio" from the pricing canvas (16 Oct), copy from Andre's
-// 12 Oct brief. Server-rendered; the switch, plan picker and reel are one client island. Off in
-// production until the ENG-1139 weekly-limits switch (see isPricingPageEnabled).
+// 12 Oct brief. Server-rendered; the switch, plan picker and reel are one client island. On in
+// production since Fish's 19 Oct call; PRICING_PAGE_ENABLED=false turns it off (see isPricingPageEnabled).
 
 export const dynamic = 'force-dynamic' // the gate reads the environment at request time
 
@@ -27,7 +27,7 @@ function JsonLd() {
   const graph = [
     {
       '@type': 'SoftwareApplication',
-      name: 'A47 Studio',
+      name: 'A47 Creator Suite',
       applicationCategory: 'MultimediaApplication',
       operatingSystem: 'Web',
       description: `${STUDIO.intro} Every plan includes ${EVERY_PLAN_INCLUDES}`,

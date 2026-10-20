@@ -495,22 +495,7 @@
 .landing-r5 .mc-copy .mc-cta { margin-top: 6px; }
 .landing-r5 .mc-cta svg { width: 15px; height: 15px; }
 
-/* build-mc-art.py writes the pieces into the MC-ART block, placed in percentages of this box,
-   which has the reference's shape, so the whole scene scales as one piece. */
-.landing-r5 .mc-art { position: relative; container-type: inline-size; aspect-ratio: 1566 / 808; width: 100%; }
-.landing-r5 .mc-art > * { position: absolute; }
-.landing-r5 .mc-p { height: auto; max-width: none; user-select: none; }
-/* The lines the cut-outs don't carry: a hairline across the sun, the first post's tick down to
-   the timeline, and the cable looping round the joystick. Drawn in the reference's own pixels,
-   in the cut-outs' own ink, between the blocks and the arm. */
-.landing-r5 .mc-wire { inset: 0; width: 100%; height: 100%; z-index: 35; overflow: visible; }
-.landing-r5 .mc-wire path { fill: none; stroke: #140A05; stroke-width: 3; stroke-linecap: round; }
-.landing-r5 .mc-wire .hair { stroke-width: 1.4; }
-.landing-r5 .mc-wire circle { fill: #F5EDE0; stroke: #140A05; stroke-width: 2.6; }
-/* The approve step, set on Fish's red block. On a phone-sized scene it's too small to read,
-   so it goes and the lede carries it. */
-.landing-r5 .mc-say { display: grid; place-items: center; z-index: 120; color: #fff; font: 600 1.3cqw/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
-@container (max-width: 560px) { .landing-r5 .mc-say { display: none; } }
+/* The collage (.mc-art) lives in mc-art.css. The landing is its only user. */
 
 /* ── FAQ ─────────────────────────────────────────────────────────── */
 .landing-r5 .faq-grid { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 2fr); gap: clamp(24px, 4vw, 56px); }
