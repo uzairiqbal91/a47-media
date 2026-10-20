@@ -461,13 +461,32 @@ describe('unlimited usage is its own switch, not staff (20261014_01/_02)', () =>
   })
 })
 
-describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02)', () => {
+describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02, 20261020_01)', () => {
   // Emails must be unique per run: one free allowance per inbox counts every earlier account.
   const run = Date.now().toString(36)
 
-  async function seedSignup(email: string, opts: { provider?: string; providers?: string[]; createdAt?: string; confirmed?: boolean } = {}) {
+  type SignupOpts = { provider?: string; providers?: string[]; createdAt?: string; confirmed?: boolean; plan?: 'free' }
+
+  // `legacyAlias`: an alias account that already existed when ENG-1448's mailbox guard
+  // (20261019135319) went in, so it skips the guard that now refuses new ones.
+  async function seedSignup(email: string, opts: SignupOpts & { legacyAlias?: boolean } = {}) {
     return asAdmin(async (db) => {
-      const id = await seedUser(db, { email })
+      let id: string
+      if (opts.legacyAlias) {
+        await db.query('BEGIN')
+        await db.query(`SET LOCAL session_replication_role = 'replica'`)
+        id = (await db.query<{ id: string }>('INSERT INTO auth.users (email) VALUES ($1) RETURNING id', [email])).rows[0].id
+        await db.query('COMMIT')
+        await db.query(`INSERT INTO publishers (id, name) VALUES ($1, 'Test User')`, [id])
+      } else {
+        id = await seedUser(db, { email })
+      }
+      if (opts.plan) {
+        await db.query(
+          `INSERT INTO usage_allowances (publisher_id, plan, weekly_limit_cents) VALUES ($1, $2, usage_plan_limit_cents($2))`,
+          [id, opts.plan],
+        )
+      }
       await db.query(
         `UPDATE auth.users
             SET email_confirmed_at = CASE WHEN $2 THEN now() END,
@@ -503,27 +522,45 @@ describe('free plan needs a trusted identity (ENG-1362, 20261016_01/_02)', () =>
     expect(await plan(await seedSignup(`unconfirmed${run}@gmail.com`, { confirmed: false }))).toBe('none')
   })
 
-  it('gives one free allowance per inbox: +tags, Gmail dots and googlemail.com count as the first account', async () => {
+  it('gives one free allowance per inbox: alias accounts made before the mailbox guard count as the first account', async () => {
     const first = await seedSignup(`janedoe${run}@gmail.com`)
     const copies = await Promise.all([
-      seedSignup(`janedoe${run}+farm@gmail.com`),
-      seedSignup(`jane.doe${run}@gmail.com`),
-      seedSignup(`JaneDoe${run}@googlemail.com`),
-      seedSignup(`jane.doe${run}+2@gmail.com`, { provider: 'google' }),
+      seedSignup(`janedoe${run}+farm@gmail.com`, { legacyAlias: true }),
+      seedSignup(`jane.doe${run}@gmail.com`, { legacyAlias: true }),
+      seedSignup(`JaneDoe${run}@googlemail.com`, { legacyAlias: true }),
+      seedSignup(`jane.doe${run}+2@gmail.com`, { provider: 'google', legacyAlias: true }),
     ])
     expect(await plan(first)).toBe('free')
     for (const copy of copies) expect(await plan(copy)).toBe('none')
   })
 
-  it('a +tag is fine on an inbox nobody has used yet', async () => {
-    expect(await plan(await seedSignup(`solo${run}+news@a47.ae`))).toBe('free')
+  it('a new +tag or Gmail-dot copy cannot be created at all (ENG-1448 mailbox guard)', async () => {
+    await seedSignup(`guarded${run}@gmail.com`)
+    await expect(seedSignup(`guarded${run}+2@gmail.com`)).rejects.toThrow(/without a \+ suffix/)
+    await expect(seedSignup(`g.uarded${run}@gmail.com`)).rejects.toThrow(/Unable to create an account/)
+  })
+
+  it('a +tag account made before the mailbox guard keeps free usage when nobody used its inbox first', async () => {
+    expect(await plan(await seedSignup(`solo${run}+news@a47.ae`, { legacyAlias: true }))).toBe('free')
   })
 
   it('keeps every account created before 10 Oct 2026, whatever its domain or alias', async () => {
     const old = await seedSignup(`legacy${run}@unknown-co.xyz`, { createdAt: '2026-03-28T10:00:00Z' })
-    const oldAlias = await seedSignup(`legacy${run}+2@unknown-co.xyz`, { createdAt: '2026-03-28T10:05:00Z' })
+    const oldAlias = await seedSignup(`legacy${run}+2@unknown-co.xyz`, { createdAt: '2026-03-28T10:05:00Z', legacyAlias: true })
     expect(await plan(old)).toBe('free')
     expect(await plan(oldAlias)).toBe('free')
+  })
+
+  it('takes a stale free plan away from an account the gate rejects (ENG-1448 downgrade + ENG-1362 gate)', async () => {
+    const burner = await seedSignup(`stale${run}@iconcubic.com`, { plan: 'free' })
+    expect(await plan(burner)).toBe('none')
+    expect(await state(burner)).toMatchObject({ plan: 'none', weekly_limit_cents: 0 })
+    expect(await call('SELECT usage_take($1, 1)', [burner])).toBe(-2)
+  })
+
+  it('still takes a stale free plan away from an unconfirmed email on an allowlisted domain', async () => {
+    const unconfirmed = await seedSignup(`stale${run}@gmail.com`, { confirmed: false, plan: 'free' })
+    expect(await plan(unconfirmed)).toBe('none')
   })
 
   it('unlocks an existing account as soon as its domain is allowlisted', async () => {
