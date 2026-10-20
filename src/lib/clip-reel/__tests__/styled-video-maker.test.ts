@@ -163,6 +163,15 @@ describe('pages and caption', () => {
     expect(skipped.map((w) => w.clip.postUrl)).toEqual([clip(2).postUrl])
   })
 
+  it('ENG-1341 — a highlight reel\'s clips share the operator\'s own limit, never more than 60 s', () => {
+    const kit = videoPreset('evolving_reel')
+    const moment = (n: number, ends: number[] = []) => clip(n, { window: { startSeconds: 0, endSeconds: 12 }, cleanEnds: ends })
+    const thirty = clipWindows([moment(1), moment(2), moment(3, [4])], 'reel', kit, false, 30)
+    expect(thirty.map(({ startSeconds, endSeconds }) => [startSeconds, endSeconds])).toEqual([[0, 12], [0, 12], [0, 4]])
+    expect(clipWindows([moment(1), moment(2), moment(3)], 'reel', kit, false, 90).length).toBe(3)
+    expect(clipWindows(Array.from({ length: 6 }, (_, i) => moment(i + 1)), 'reel', kit, false, 90).length).toBe(5)
+  })
+
   it('a photo page with no picture is drawn without an empty box', () => {
     const kit = videoPreset('cream_editorial')
     expect(kitPageOf(kit, carouselPages[2], false).media).toBeUndefined()
@@ -386,6 +395,23 @@ describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', ()
     const swapped = highlight({}, [reelPage({ clip: searchedClip })])
     expect(styledContentClass(swapped, swapped.plan.pages, [xSource])).toBe('factual_unverified')
     expect(pastedVideoIsTheSource(swapped, swapped.plan.pages)).toBe(false)
+  })
+
+  it('ENG-1341 — a highlight reel cut from the pasted video\'s moments is the same case; a one-video carousel is not', () => {
+    const moments = { url: X, slides: 5, subtitles: [], highlight: { maxSeconds: 60 } }
+    const second = clip(2, { postUrl: X, account: '@cb_doge' })
+    const reel = highlight({ moments }, [reelPage({ moreClips: [second, second] })])
+    expect(pastedVideoIsTheSource(reel, reel.plan.pages)).toBe(true)
+    expect(styledContentClass(reel, reel.plan.pages, [xSource])).toBe('pasted_video')
+    // A video found by search is not theirs: it stays unverified (review of ENG-1341).
+    const found = highlight({ moments: { ...moments, find: 'Tesla Roadster event' } }, [reelPage()])
+    expect(pastedVideoIsTheSource(found, found.plan.pages)).toBe(false)
+    // …also once a found long X video went on as one moment (its moments dropped).
+    const foundLongX = highlight({ foundUrl: X }, [reelPage()])
+    expect(pastedVideoIsTheSource(foundLongX, foundLongX.plan.pages)).toBe(false)
+    const { highlight: _h, ...carousel } = moments
+    const slides = highlight({ moments: carousel })
+    expect(pastedVideoIsTheSource(slides, slides.plan.pages)).toBe(false)
   })
 
   it('a pasted YouTube talk is the same case; another YouTube video is not', () => {

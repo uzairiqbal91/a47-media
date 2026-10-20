@@ -13,6 +13,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
+import { highlightLimitSeconds, HIGHLIGHT_MOMENTS } from '@/lib/clip-reel/highlight-reel'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -315,6 +316,13 @@ export async function executeMakeStyledVideo(
     stories = []
     brief = ''
   }
+  // ENG-1341 (Andre, 16 Oct) — "a 60 secs max highlight reel of this video": its 3–5 strongest moments, on
+  // any topic, joined in the order they happen inside the limit their words give (60 s at most), cut as a
+  // one-video carousel's slides are, for the price of any chat reel (one video page). The video is the
+  // operator's own link, or the one they asked to find.
+  const highlightFind = askedToFind && !pastedUrls.length ? findVideo : ''
+  const highlight = format === 'reel' && slides === null && asksForHighlightReel(message) && (pastedTalk || pastedClipIsTheStory || Boolean(highlightFind))
+  const highlightFocus = highlight ? message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) : ''
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
   // ENG-1348 — answered in a NEW message ("yes, that one"), this turn's words are the answer, not the
@@ -365,6 +373,8 @@ export async function executeMakeStyledVideo(
     ...(storyLink ? { storyLink } : {}),
     ...(findVideo ? { findVideo } : {}),
     ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
+    // Their own words guide the pick ("the best bits about the budget"); none, the strongest of the whole video.
+    ...(highlight ? { moments: { url: pastedUrls[0] ?? '', slides: HIGHLIGHT_MOMENTS.max, subtitles: [], highlight: { maxSeconds: highlightLimitSeconds(message) }, ...(highlightFocus ? { focus: highlightFocus } : {}), ...(highlightFind ? { find: highlightFind } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),

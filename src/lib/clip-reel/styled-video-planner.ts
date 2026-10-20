@@ -47,6 +47,7 @@ import { cleanEndsOf, storedBreaksOf } from './clip-edges'
 import { findCleanArea, wholeFrame, type CleanArea } from './styled-clean-area'
 import { pickStoryMoments } from './styled-moments'
 import { huntTalk } from './styled-talk-hunt'
+import { highlightReelPage } from './highlight-reel'
 import { sourceKindOf } from '@/lib/content/official-account'
 import { postAccount, postKeyOf } from '@/lib/content/own-post-source'
 export { sourceKindOf }
@@ -405,23 +406,30 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     // ENG-1297 — slides from one video: no research and no writer. The hunt watches and keeps the
     // video once; its storyboard picks the moments and writes the slides.
     if (request.moments) {
-      let m = request.moments
+      const m = request.moments
       // ENG-1326 (Andre, 15 Oct) — "find that talk and make a carousel of it": the video is searched for
       // first (YouTube and X, any date); the plan shows it, credited, for the operator to confirm.
       if (!m.url && m.find) {
         const found = await findSlidesVideo(m.find, { service, row, deps })
         if (!found) return failStyled(service, row, `No video matching "${m.find}" was found on YouTube or X. Paste its link and ask again.`, costRefs, request)
-        m = { ...m, url: found }
-        request = { ...request, moments: m, pastedUrls: [found] }
+        request = { ...request, moments: { ...m, url: found }, pastedUrls: [found] }
       }
+      // ENG-1341 — a highlight reel of a LONG X video (over the clip limit) cannot be watched whole: its one
+      // best moment is cut, as before (ENG-1382), by the one-video reel's hunt.
+      const url = request.moments!.url
+      if (m.highlight && await longPastedX(url, deps)) request = { ...request, moments: undefined, pastedUrls: [url], ...(m.find ? { foundUrl: url } : {}) }
+    }
+    if (request.moments) {
+      let m = request.moments
       // R4 (Andre, 16 Oct: plans in under 5 minutes) — the check runs beside the research, not in a slot before it.
       const sink = { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, taskId: reelLedgerLink(row).taskId }
       const checking = isTalkCarousel(request) && m.cutChecked === undefined
         ? (deps.checkCuttable ?? checkYouTubeCuttable)(m.url, { waitMs: CUT_CHECK_WAIT_MS, sink }).catch(() => ({ cuttable: null }))
         : null
       // ENG-1326 — a YouTube video's own words are its title (its transcript is read by the hunt).
+      const youtube = youtubeVideoId(m.url) ? await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null) : null
       const postText = youtubeVideoId(m.url)
-        ? (await (deps.youtubeInfo ?? youtubeOEmbed)(m.url).catch(() => null))?.title || null
+        ? youtube?.title || null
         : await (deps.readPost ?? readPostText)(m.url, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
       const handle = handleFromPostUrl(m.url) ?? ''
       // The slides' words come from the video, but a piece whose only source is one social post can never
@@ -430,10 +438,14 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       // does, pinned as its source, so the verified sources it finds (the launch's press release) ship with
       // the slides. Research that finds nothing leaves the post alone: the piece is made, and posting
       // says why it cannot go out.
+      // ENG-1341 (Andre, 18 Oct: ENG-1383) — a highlight reel of the operator's video is not researched:
+      // that video is its story and its only source, and it posts flagged as their footage.
       const [check, researched] = await Promise.all([
         checking,
-        research({ topic: postText ?? m.url, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - 20_000, recency: storyRecency, posture: 'current_news', sourceUrls: [m.url] })
-          .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message })),
+        m.highlight
+          ? { ok: false as const, error: 'a highlight reel is not researched' }
+          : research({ topic: postText ?? m.url, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - 20_000, recency: storyRecency, posture: 'current_news', sourceUrls: [m.url] })
+            .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message })),
       ])
       // ENG-1330 (Andre, 16 Oct: "check, then refuse plainly") — some YouTube videos cannot be cut into
       // parts affordably (staging: 3 s of Kalanick's a16z interview cost 84¢ and never arrived): 3 seconds
@@ -446,12 +458,19 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       }
       const sources = researched.ok && researched.article.sources.length
         ? researched.article.sources.map((s) => ({ url: s.url, title: s.title ?? '', source_name: s.source_name ?? '', ...(s.published_date ? { published_date: s.published_date } : {}) }))
-        : [{ url: m.url, title: '', source_name: handle }]
-      const slide = (role: 'cover' | 'inside'): StyledPage => ({ role, sources, ...(researched.ok ? { newsId: researched.article.news_id } : {}), headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } })
+        : [{ url: m.url, title: m.highlight ? (postText ?? '').slice(0, 200) : '', source_name: m.highlight ? handle || (postAccount(m.url) ? `@${postAccount(m.url)}` : youtube?.handle ?? '') : handle }]
+      const slide = (role: 'cover' | 'inside' | 'reel'): StyledPage => ({ role, sources, ...(researched.ok ? { newsId: researched.article.news_id } : {}), headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } })
       request = {
         ...request,
         moments: { ...m, ...(postText ? { postText } : {}) },
-        plan: { ...request.plan, status: 'hunting', pages: [slide('cover'), ...Array.from({ length: m.slides - 1 }, () => slide('inside'))] },
+        plan: {
+          ...request.plan,
+          status: 'hunting',
+          // ENG-1341 — a highlight reel is one page; its moments join on it once they are cut.
+          pages: m.highlight
+            ? [{ ...slide('reel'), story: request.findVideo || postText || m.url }]
+            : [slide('cover'), ...Array.from({ length: m.slides - 1 }, () => slide('inside'))],
+        },
       }
       if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
       await deps.dispatchHunt?.(reelId)
@@ -1143,6 +1162,15 @@ const CUT_CHECK_WAIT_MS = 120_000
 /** ENG-1330 (Andre, 16 Oct) — the chat's words for a YouTube video that cannot be cut into parts. */
 export const UNCUTTABLE_MESSAGE = 'YouTube won\'t let us cut this video into parts (even a 3-second piece didn\'t download in time). Nothing was made or charged. Paste the same video from X, TikTok or Instagram, or try a different YouTube video.'
 
+/** ENG-1341 — a pasted X video over the clip limit (it cannot be watched whole); unread: not long. */
+async function longPastedX(url: string, deps: Deps): Promise<boolean> {
+  const target = classifyReelSourceUrl(url)
+  if (!target.ok || target.platform !== 'x') return false
+  const post = await (deps.xPost ?? readXPost)(url).catch(() => null)
+  const seconds = post?.ok ? post.video?.durationSeconds : null
+  return seconds != null && seconds > REEL_MAX_SOURCE_SECONDS
+}
+
 /** ENG-1326 — a one-video carousel from a YouTube video that is not a Short: cut from its transcript's moments. PURE. */
 export function isTalkCarousel(request: Pick<StyledRequest, 'moments'>): boolean {
   const url = request.moments?.url
@@ -1259,8 +1287,9 @@ async function huntMoments(p: {
     videoPath: local.path, bytes: local.bytes, seconds, slides: moments.slides,
     account: base.account, ...(moments.postText ? { postText: moments.postText } : {}),
     ...(heard?.ok && heard.words.length ? { spoken: heard.words } : {}), costRefs, timeLeft,
+    ...(moments.highlight ? { highlight: { maxSeconds: moments.highlight.maxSeconds } } : {}),
   })
-  if ('failed' in picked) return failStyled(service, row, `The video could not be cut into slides: ${picked.failed}.`, costRefs, request)
+  if ('failed' in picked) return failStyled(service, row, `The video could not be cut into ${moments.highlight ? 'highlights' : 'slides'}: ${picked.failed}.`, costRefs, request)
   const { ownSubtitles: _whole, ownSubtitleRows: _wholeRows, ...clip } = base
   // ENG-1322 (Andre, 15 Oct) — each slide framed for what is on screen in its own moment, in parallel;
   // no time left: the whole frame (when unsure, nothing is cut).
@@ -1276,22 +1305,30 @@ async function huntMoments(p: {
   // Unframed slides show the whole picture on a blurred copy: nothing is cut, but nothing is cleaned either.
   if (unframed) console.warn('[styled-moments] slides not framed; shown whole', { reelId: row.id, unframed, of: framed.length, timeLeftMs: timeLeft() })
   const template = request.plan.pages[0]
-  const pages: StyledPage[] = picked.moments.map((moment, i) => {
+  const clipOf = (moment: (typeof picked.moments)[number], i: number): StyledClip => {
     const window = { startSeconds: moment.startSeconds, endSeconds: moment.endSeconds }
-    return {
-      ...template,
-      role: i === 0 ? 'cover' : 'inside',
-      kind: 'video',
-      headline: moment.headline,
-      body: moment.body,
-      clipMoment: moment.shows,
-      // Their own subtitles in this moment: ours stay off this slide (ENG-1294).
-      clip: { ...clip, ...framingOf(framed[i], base.width, base.height), window, shows: moment.shows, ...withOwnSubtitles({ subtitles: moments.subtitles }, window) },
-      moreClips: [],
-      alternates: [],
-      useClipOfPage: undefined,
-    }
-  })
+    // Their own subtitles in this moment: ours stay off this slide (ENG-1294).
+    return { ...clip, ...framingOf(framed[i], base.width, base.height), window, shows: moment.shows, ...withOwnSubtitles({ subtitles: moments.subtitles }, window) }
+  }
+  // ENG-1341 — a highlight reel: its moments (in the order they happen) joined on its one page.
+  if (moments.highlight) {
+    // A reply with no words of its own: the post's words are the headline.
+    const page = highlightReelPage(template, picked.moments.map(clipOf), { headline: picked.words?.headline || (moments.postText ?? '').slice(0, 60), body: picked.words?.body ?? '' })
+    await finishPlan(service, row, { ...request, plan: { ...request.plan, pages: [page] } }, costRefs, fresh, timeLeft)
+    return
+  }
+  const pages: StyledPage[] = picked.moments.map((moment, i) => ({
+    ...template,
+    role: i === 0 ? 'cover' : 'inside',
+    kind: 'video',
+    headline: moment.headline,
+    body: moment.body,
+    clipMoment: moment.shows,
+    clip: clipOf(moment, i),
+    moreClips: [],
+    alternates: [],
+    useClipOfPage: undefined,
+  }))
   await finishPlan(service, row, { ...request, plan: { ...request.plan, pages } }, costRefs, fresh, timeLeft)
 }
 
@@ -1302,6 +1339,8 @@ async function huntMoments(p: {
  * subject, or any outside source beside it: false (an outside source needs no exception). PURE.
  */
 export function companyPostOnly(request: Pick<StyledRequest, 'storyLink' | 'moments'>, pages: readonly Pick<StyledPage, 'sources' | 'headline' | 'body' | 'clip'>[]): boolean {
+  // ENG-1341 — a highlight reel of the operator's video is ENG-1383's `pastedVideoIsTheSource`, never this.
+  if (request.moments?.highlight) return false
   const pasted = request.moments?.url ?? request.storyLink
   if (!pasted) return false
   const sources = pages.flatMap((p) => p.sources)
@@ -1326,8 +1365,10 @@ export function companyPostOnly(request: Pick<StyledRequest, 'storyLink' | 'mome
  * client write policy), never from a request field. A searched clip (`findVideo` with no pasted link),
  * a news reel, a carousel, or a reel that also cites any other source is not this. PURE.
  */
-export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | 'findVideo' | 'pastedUrls' | 'storyLink' | 'moments'>, pages: readonly Pick<StyledPage, 'sources' | 'clip' | 'moreClips'>[]): boolean {
-  if (request.format !== 'reel' || !request.findVideo || request.pastedUrls.length !== 1 || request.storyLink || request.moments) return false
+export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | 'findVideo' | 'pastedUrls' | 'storyLink' | 'moments' | 'foundUrl'>, pages: readonly Pick<StyledPage, 'sources' | 'clip' | 'moreClips'>[]): boolean {
+  // ENG-1341 — a highlight reel cut from the moments of the video they PASTED is one too; one of a video
+  // found by search (`moments.find`: `pastedUrls` holds what was found) and a one-video carousel are not.
+  if (request.format !== 'reel' || !request.findVideo || request.pastedUrls.length !== 1 || request.storyLink || request.foundUrl || (request.moments && (!request.moments.highlight || request.moments.find))) return false
   // A YouTube link is keyed by its video id (`postKeyOf` drops the query, so every /watch link would match).
   const keyOf = (url: string) => youtubeVideoId(url) ?? postKeyOf(url)
   const pasted = keyOf(request.pastedUrls[0])

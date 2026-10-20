@@ -518,6 +518,31 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
     expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55 }))
   })
 
+  it('ENG-1341 — a highlight reel is cut from the video\'s 3–5 strongest moments, inside the limit asked, for one reel\'s 55¢', async () => {
+    const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: x }, SCOPE, chat(`create a 30 secs max highlight reel of this video ${x}`), 'key-1341-x', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55 } })
+    expect(lastStyled()).toMatchObject({ format: 'reel', pastedUrls: [x], findVideo: 'Highlights of the clip', hold: { videoPages: 1, cents: 55 }, moments: { url: x, slides: 5, highlight: { maxSeconds: 30 }, focus: 'create a 30 secs max highlight reel of this video' } })
+    // With no length named it is 60 s.
+    const ig = 'https://www.instagram.com/reel/DeeYd64MWi2/'
+    await executeMakeStyledVideo({ post_url: ig }, SCOPE, chat(`make the highlights of ${ig}`), 'key-1341-ig', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled()).toMatchObject({ pastedUrls: [ig], moments: { url: ig, highlight: { maxSeconds: 60 } } })
+    // A reel of their clip with no highlight words is one clip, as before.
+    await executeMakeStyledVideo({ story: 'A reel from the Instagram video the operator provided', post_url: ig }, SCOPE, chat(`make a reel with ${ig}`), 'key-1341-plain', 'conv-1', 'task-1', { dispatch: dispatch() })
+    expect(lastStyled().moments).toBeUndefined()
+  })
+
+  it('ENG-1341 — "find that video and make a highlight reel": its highlights wait for the search; never a story to research', async () => {
+    vi.stubEnv('YOUTUBE_LONG_VIDEOS_ENABLED', 'true')
+    try {
+      const ask = 'find the Tesla Roadster unveiling video and make a highlight reel of it'
+      const out = await executeMakeStyledVideo({ find_video: 'Tesla Roadster unveiling event' }, SCOPE, chat(ask), 'key-1341-find', 'conv-1', 'task-1', { dispatch: dispatch() })
+      expect(out).toMatchObject({ success: true })
+      expect(lastStyled()).toMatchObject({ format: 'reel', stories: [], pastedUrls: [], findVideo: 'Tesla Roadster unveiling event', moments: { url: '', find: 'Tesla Roadster unveiling event', highlight: { maxSeconds: 60 } } })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('the same for Instagram and TikTok, and whatever the model calls the story', async () => {
     for (const [i, link] of ['https://www.instagram.com/reel/DeeYd64MWi2/', 'https://www.tiktok.com/@user/video/7300000000000000000'].entries()) {
       const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: link }, SCOPE, chat(`make me the highlights of this ${link}`), `key-1380-${i}`, 'conv-1', 'task-1', { dispatch: dispatch() })
@@ -551,6 +576,8 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
     const { asksForHighlightReel, storyOnlyDescribesTheirVideo } = await import('@/lib/agent/make-styled-video')
     expect(asksForHighlightReel(`create a highlight reel from this video: ${x}`)).toBe(true)
     expect(asksForHighlightReel('the highlights of this clip please')).toBe(true)
+    // "The best bits" stays a news reel with their clip (review of ENG-1341: a story was dropped unresearched).
+    expect(asksForHighlightReel('a reel about the Fed rate cut using the best bits of this clip')).toBe(false)
     expect(asksForHighlightReel('make a reel about the budget and highlight the tax changes')).toBe(false)
     expect(asksForHighlightReel('make a reel from https://x.com/highlights/status/1')).toBe(false)
     expect(storyOnlyDescribesTheirVideo("A highlight reel from the operator's linked X video")).toBe(true)
