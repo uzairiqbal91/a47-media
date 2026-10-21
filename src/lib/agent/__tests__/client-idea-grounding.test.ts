@@ -54,8 +54,11 @@ describe('decideClientIdea', () => {
     const article = readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: decision.plan.fields.article_detail_json })
     expect(article?.draft).toBe('A script on who repairs a lantern when it breaks.')
     expect(isClientIdeaArticle(article)).toBe(true)
-    expect(decision.plan.fields.title).toMatch(/^Client idea: /)
+    // Staging 142034af — the subject (the run's protected topic) is the idea's first sentence, not three of its words.
+    expect(decision.plan.fields.title).toBe('Client idea: A script on who repairs a lantern when it breaks')
+    expect(decision.plan.fields.search_keyword).toBe('A script on who repairs a lantern when it breaks')
     expect(decision.plan.fields.deep_research_article).toMatch(/none of its facts or figures has been checked/)
+    expect(decision.plan.fields.deep_research_article).toMatch(/never mentions checking, verifying or confirming anything/)
     expect(decision.operator?.brief).toBe('A 60-second script for parents')
     // Read from THIS workspace only.
     expect(filters).toContainEqual(['client_workspace_id', WS])

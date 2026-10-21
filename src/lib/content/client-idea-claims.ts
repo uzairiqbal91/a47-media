@@ -9,7 +9,11 @@
  *     words — "first", "best", "award-winning" — checked in every sentence, as for own copy);
  *   - the names, dates and scale words the own-copy check finds unbacked (`writtenClaims`, computed by
  *     the caller with `ownCopyUnsupportedClaims` against the same support);
- *   - the idea's own unbacked claims.
+ *   - the idea's own unbacked claims that the written piece carries (one it left out cannot mislead a
+ *     reader; the idea's format words — "60-second" — would only be noise), except words of the brand's
+ *     own name.
+ * The brand's own names are not claims: "Torchlight 10" is a name, not a figure, so the written piece is
+ * read with them blanked out ({@link withoutBrandNames}).
  * Support is the supporting research (none: there is no news search), the cited sources and the
  * confirmed facts — never the knowledge brief, the shelf or the instructions, which are background.
  */
@@ -25,6 +29,26 @@ export interface ClientIdeaClaimsRecord {
 
 export const CLIENT_IDEA_CLAIMS_SHOWN = 40
 
+/**
+ * The text with each brand name (and its possessive: "Torchlight 10’s") blanked out, so a figure in the
+ * name is never read as a claim. Longest name first; a name is matched whole, ignoring case. PURE.
+ */
+export function withoutBrandNames(text: string, brandNames: readonly string[] | undefined): string {
+  const names = [...new Set((brandNames ?? []).map((name) => name.trim()).filter((name) => name.length >= 2))]
+    .sort((a, b) => b.length - a.length)
+  return names.reduce((out, name) => {
+    const words = name.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+    return out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${words}(?:['’]s)?(?![\\p{L}\\p{N}])`, 'giu'), ' ')
+  }, text)
+}
+
+/** Is this claim only words of a brand name ("10", "10’s", "Torchlight 10")? PURE. */
+function isPartOfBrandName(claim: string, brandNames: readonly string[] | undefined): boolean {
+  const words = claim.replace(/['’]s$/i, '').trim().toLocaleLowerCase()
+  if (!words) return false
+  return (brandNames ?? []).some((name) => ` ${name.trim().toLocaleLowerCase().replace(/\s+/g, ' ')} `.includes(` ${words} `))
+}
+
 export function clientIdeaClaims(input: {
   /** The written piece: its title and body. */
   written: string
@@ -38,11 +62,18 @@ export function clientIdeaClaims(input: {
   brandNames?: readonly string[]
   now: Date
 }): ClientIdeaClaimsRecord {
-  const written = input.written.trim()
-  const known = [...(input.ideaClaims ?? []), ...(input.writtenClaims ?? [])]
+  const written = withoutBrandNames(input.written, input.brandNames).trim()
   if (!written) {
+    const known = [...(input.ideaClaims ?? []), ...(input.writtenClaims ?? [])]
     return { version: 1, origin: 'knowledge_idea', status: 'unchecked', claims: [...new Set(known)].slice(0, CLIENT_IDEA_CLAIMS_SHOWN) }
   }
+  // Read against the piece as written (a name that holds the brand's, "Torchlight 10 Foundation", is
+  // kept); only a claim that is part of the brand's name ("10", "10’s") goes.
+  const carried = input.written.toLocaleLowerCase()
+  const known = [
+    ...(input.ideaClaims ?? []).filter((claim) => carried.includes(claim.toLocaleLowerCase()) && !isPartOfBrandName(claim, input.brandNames)),
+    ...(input.writtenClaims ?? []),
+  ]
   const support = { sources: input.sources, operatorTexts: [input.supportingResearch, input.confirmedFacts], brandNames: input.brandNames, ownCopy: true }
   const figures = inventedFigures({ caption: written }, buildNumberPool(support), allowedYearsAt(input.now), buildClaimWordPool(support))
     .map((figure) => figure.surface)

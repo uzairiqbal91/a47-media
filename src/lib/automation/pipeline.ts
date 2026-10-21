@@ -87,7 +87,7 @@ import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
-import { clientIdeaClaims } from '@/lib/content/client-idea-claims'
+import { clientIdeaClaims, withoutBrandNames } from '@/lib/content/client-idea-claims'
 import { brandClaimKind, brandNamesFor, textCarriesClaim, type BrandClaim } from '@/lib/content/brand-claims'
 import { claimsCarriedExactly, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { enforceReaderNotesOnCaption, enforceReaderNotesOnText, recheckReaderNotesOnText } from '@/lib/content/reader-notes'
@@ -274,15 +274,18 @@ function protectedTopicContext(
     ? generationContext.protectedTopic.trim()
     : article?.search_keyword?.trim() || article?.title?.trim() || ''
   const posture = generationContext.researchPosture === 'evergreen' ? 'evergreen' : 'current_news'
+  const ownCopy = readOwnCopyArticle(article)
+  // ENG-1528 — a client idea's topic is its first line, the subject of the piece: never its title.
+  const clientIdea = isClientIdeaArticle(ownCopy)
   return {
     protectedTopic,
     posture,
     prompt: buildProtectedTopicPrompt({
       protectedTopic,
       posture,
-      ...(options.titleRule === false ? { titleRule: false } : {}),
+      ...(options.titleRule === false || clientIdea ? { titleRule: false } : {}),
       // ENG-893 — an own-copy carousel: the operator's lines may be the cover, as they wrote them.
-      ...(options.titleRule === false && readOwnCopyArticle(article) ? { operatorLinesAreCopy: true } : {}),
+      ...(options.titleRule === false && ownCopy && !clientIdea ? { operatorLinesAreCopy: true } : {}),
     }),
   } as const
 }
@@ -401,13 +404,15 @@ function readerNoteInputs(
   news: { title?: string | null; source_type?: string | null; article_detail_json?: unknown } | null | undefined,
   intent: ReturnType<typeof readFormatIntent>,
   sources: Parameters<typeof carouselSourceNames>[0],
-): { sourceNames: string[]; operatorTexts: string[]; operatorCopyOnly: boolean } {
+): { sourceNames: string[]; operatorTexts: string[]; operatorCopyOnly: boolean; clientIdea: boolean } {
   const { brief, context } = readOperatorBrief(metadata)
   const ownCopy = readOwnCopyArticle(news)
   return {
     sourceNames: carouselSourceNames(sources, { storyTexts: [news?.title] }),
     operatorTexts: operatorNumberTexts({ brief, context, operatorCopy: operatorCopyFor(news, intent) }),
     operatorCopyOnly: ownCopy?.exact === true,
+    // ENG-1528 — a piece from a client idea: the notes only such a piece has are read too.
+    clientIdea: isClientIdeaArticle(ownCopy),
   }
 }
 
@@ -4005,7 +4010,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.own_copy_claims = clientIdeaClaims({
       written: resolveArticleBody(insertPayload.content)?.body ? written : '',
       ideaClaims: ownCopyUnsupportedClaims(backedBy, provenanceSources),
-      writtenClaims: written ? ownCopyUnsupportedClaims({ ...backedBy, draft: written }, provenanceSources) : undefined,
+      // The brand's own name is not a claim ("Torchlight 10" is not the figure 10).
+      writtenClaims: written ? ownCopyUnsupportedClaims({ ...backedBy, draft: withoutBrandNames(written, brandClaimContext.names) }, provenanceSources) : undefined,
       supportingResearch: ownCopyArticle.supportingResearch,
       confirmedFacts,
       sources: provenanceSources,

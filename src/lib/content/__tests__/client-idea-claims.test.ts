@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { clientIdeaClaims } from '../client-idea-claims'
+import { clientIdeaClaims, withoutBrandNames } from '../client-idea-claims'
 
 const now = new Date('2026-10-21T00:00:00Z')
 const base = { ideaClaims: [] as string[], writtenClaims: [] as string[], supportingResearch: '', confirmedFacts: '', sources: [], now }
@@ -27,9 +27,24 @@ describe('clientIdeaClaims', () => {
     expect(record.status).toBe('flagged')
   })
 
-  it('keeps the idea\'s and the written piece\'s own-copy claims (names, dates) on the list', () => {
-    const record = clientIdeaClaims({ ...base, written: 'A short script.', ideaClaims: ['1,000th'], writtenClaims: ['Aminah'] })
+  it('keeps the idea\'s claims the piece carries and the written piece\'s own-copy claims (names, dates) on the list', () => {
+    const record = clientIdeaClaims({ ...base, written: 'We reached our 1,000th school.', ideaClaims: ['1,000th'], writtenClaims: ['Aminah'] })
     expect(record.claims).toEqual(['1,000th', 'Aminah'])
+  })
+
+  it('drops the idea\'s claims the piece left out — its format words are noise (staging 142034af: "60-second")', () => {
+    const record = clientIdeaClaims({ ...base, written: 'We start with one school and the teacher.', ideaClaims: ['60-second', 'ENG-1528'] })
+    expect(record.claims).toEqual([])
+    expect(record.status).toBe('review')
+  })
+
+  it('never reads the brand\'s own name as a figure ("Torchlight 10", "Torchlight 10’s")', () => {
+    const record = clientIdeaClaims({
+      ...base,
+      written: 'Torchlight 10’s team listens first. Torchlight 10 lights 40 schools a year.',
+      brandNames: ['Torchlight 10'],
+    })
+    expect(record.claims).toEqual(['40'])
   })
 
   it('nothing found is still a person\'s call, never clean', () => {
@@ -38,5 +53,23 @@ describe('clientIdeaClaims', () => {
 
   it('no text is unchecked', () => {
     expect(clientIdeaClaims({ ...base, written: '  ' }).status).toBe('unchecked')
+  })
+})
+
+describe('clientIdeaClaims — a name that holds the brand\'s (review of the first cut)', () => {
+  it('keeps "Torchlight 10 Foundation" from the idea when the piece carries it', () => {
+    const record = clientIdeaClaims({
+      ...base,
+      written: 'The Torchlight 10 Foundation pays for the lanterns.',
+      ideaClaims: ['Torchlight 10 Foundation', '10’s'],
+      brandNames: ['Torchlight 10'],
+    })
+    expect(record.claims).toEqual(['Torchlight 10 Foundation'])
+  })
+})
+
+describe('withoutBrandNames', () => {
+  it('blanks the whole name and its possessive, ignoring case, and nothing inside another word', () => {
+    expect(withoutBrandNames('torchlight 10’s team and Torchlight 100 rivals', ['Torchlight 10'])).toBe('  team and Torchlight 100 rivals')
   })
 })

@@ -19,6 +19,7 @@ import {
   ownCopyResultFields,
   ownCopySlideCount,
   ownCopySubject,
+  clientIdeaSubject,
   ownCopyUnsupportedClaims,
   outsidePhotosRuledOut,
   withoutBrandExemptions,
@@ -591,5 +592,24 @@ describe('ENG-977 fix-up — "no web search / no external images" also rules out
   it('nothing to read rules nothing out', () => {
     expect(outsidePhotosRuledOut(undefined)).toBe(false)
     expect(outsidePhotosRuledOut('')).toBe(false)
+  })
+})
+
+describe('clientIdeaSubject (ENG-1528)', () => {
+  it('is the idea\'s first sentence, without its stop (staging 142034af)', () => {
+    expect(clientIdeaSubject('A 60-second video for parents on how we choose which school gets a lantern. Mention that we reached our 1,000th school.'))
+      .toBe('A 60-second video for parents on how we choose which school gets a lantern')
+  })
+
+  it('reads past abbreviations, initials and a list number', () => {
+    expect(clientIdeaSubject('Dr. Aminah runs our repairs desk in Sabah. She trains teachers.')).toBe('Dr. Aminah runs our repairs desk in Sabah')
+    expect(clientIdeaSubject('St. Mary\'s school got the first lantern in Penang. Tell that story.')).toBe('St. Mary\'s school got the first lantern in Penang')
+    expect(clientIdeaSubject('U.S. donors now fund a third of our lanterns. Thank them.')).toBe('U.S. donors now fund a third of our lanterns')
+    expect(clientIdeaSubject('1. How we choose schools for the next lanterns\n2. Who repairs them')).toBe('How we choose schools for the next lanterns')
+  })
+
+  it('a first part of three words or fewer is no sentence: the own-copy subject is used', () => {
+    const idea = 'Lantern repairs. Torchlight fixes every lantern in Sabah within a week.'
+    expect(clientIdeaSubject(idea)).toBe(ownCopySubject(idea))
   })
 })

@@ -765,6 +765,27 @@ const isDistinctive = (word: string): boolean => word.length >= 6 && !GENERIC_WO
  * protected topic is "the subject, never the cover", and the operator's opening line may well be
  * their cover.
  */
+/** A stop that ends a short word or initials ("Dr.", "St.", "U.S.") does not end a sentence. */
+const SUBJECT_ABBREVIATION = /(?:^|[\s(])(?:\p{L}{1,3}|(?:\p{L}\.)+\p{L})$/u
+
+/**
+ * ENG-1528 — a client idea's subject: its first sentence (past a list number, never at "Dr." or
+ * "U.S."), clipped, without the closing stop; three words or fewer reads as no sentence, and the
+ * own-copy subject is used. PURE.
+ */
+export function clientIdeaSubject(idea: string): string {
+  const line = (idea.trim().split('\n')[0] ?? '').replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)/, '')
+  let end = line.length
+  for (const match of line.matchAll(/[.!?](?=\s)/g)) {
+    const at = match.index ?? 0
+    if (match[0] === '.' && SUBJECT_ABBREVIATION.test(line.slice(0, at))) continue
+    end = at
+    break
+  }
+  const first = line.slice(0, end).replace(/[.!?]+$/, '').trim()
+  return first.split(/\s+/).length > 3 ? clip(first, OWN_COPY_TITLE_MAX_CHARS) : ownCopySubject(idea)
+}
+
 export function ownCopySubject(draft: string): string {
   const tokens = draftTokens(draft)
   const names: string[] = []
@@ -889,8 +910,10 @@ export interface OwnCopyArticleFields {
 export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | null, identity: OwnCopyIdentity): OwnCopyArticleFields {
   const text = readOperatorCopy(draft) ?? ''
   const research = (support?.research ?? '').trim().slice(0, OWN_COPY_SUPPORT_MAX_CHARS).trim()
-  const subject = ownCopySubject(text)
   const idea = identity.origin?.kind === 'knowledge_idea'
+  // ENG-1528 — an idea's subject is its first sentence ("How we choose which school gets a lantern"),
+  // not three of its words ("school, parents, choose").
+  const subject = idea ? clientIdeaSubject(text) : ownCopySubject(text)
   return {
     title: clip(`${idea ? 'Client idea' : 'Own copy'}: ${subject}`, OWN_COPY_TITLE_MAX_CHARS),
     search_keyword: subject,
@@ -900,7 +923,8 @@ export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | nul
       idea
         // ENG-1528 — two or three lines to develop, not a draft to keep: the writer builds the piece out
         // of it in the client's voice, from what the client knows. Nothing in it has been checked.
-        ? "The client's own idea, from their knowledge shelf: a starting point to develop into the piece in their voice, from what they know. Its opinions are the brand's own; none of its facts or figures has been checked."
+        ? "The client's own idea, from their knowledge shelf: a starting point to develop into the piece in their voice, from what they know. Its opinions are the brand's own; none of its facts or figures has been checked. "
+          + "Write its figures as the brand says them, in its voice (\"we reached…\"), never as checked fact. A person checks every figure before the piece is published, so the piece never mentions checking, verifying or confirming anything, this idea, or the client's material: it speaks to its reader only."
         : "The operator's own draft. The piece is built from it, and its opinions are the brand's own.",
       '',
       text,
