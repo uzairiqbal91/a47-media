@@ -114,7 +114,13 @@ vi.mock('@xyflow/react', () => ({
     'data-connected'?: boolean
     tabIndex?: number
     style?: { top?: string; backgroundColor?: string; borderColor?: string }
-    onClick?: (event: { clientX: number; clientY: number; stopPropagation: () => void }) => void
+    onClick?: (event: {
+      clientX: number
+      clientY: number
+      altKey: boolean
+      stopPropagation: () => void
+      preventDefault: () => void
+    }) => void
     onMouseEnter?: (event: { currentTarget: EventTarget }) => void
     onMouseLeave?: (event: { currentTarget: EventTarget }) => void
     onFocus?: (event: { currentTarget: EventTarget }) => void
@@ -136,7 +142,9 @@ vi.mock('@xyflow/react', () => ({
         onClick?.({
           clientX: event.clientX,
           clientY: event.clientY,
+          altKey: event.altKey,
           stopPropagation: () => event.stopPropagation(),
+          preventDefault: () => event.preventDefault(),
         })
       }}
     >
@@ -1545,6 +1553,128 @@ describe('Power Studio canvas', () => {
       node.getAttribute('data-node-id'),
     )
     expect(imageIds.filter(id => id?.startsWith('imageGen-'))).toHaveLength(2)
+  })
+
+  describe('canvas shortcuts (ENG-1494)', () => {
+    const blockIds = (container: HTMLElement) =>
+      [...container.querySelectorAll('[data-node-id]')].map(node => node.getAttribute('data-node-id'))
+
+    it('selects every block with ⌘/Ctrl+A, but not while typing in a text box', () => {
+      const { container } = render(<PowerStudioCanvas />)
+      fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+      fireEvent.keyDown(screen.getByLabelText('Node text'), { key: 'a', metaKey: true })
+      expect(container.querySelector('[data-node-id="prompt-1"]')?.getAttribute('data-selected')).toBe('false')
+
+      fireEvent.keyDown(document, { key: 'a', ctrlKey: true })
+      const nodes = [...container.querySelectorAll('[data-node-id]')]
+      expect(nodes.length).toBeGreaterThan(1)
+      for (const node of nodes) expect(node.getAttribute('data-selected')).toBe('true')
+    })
+
+    it('runs the selected block with ⌘/Ctrl+Enter, and never with nothing selected or while typing', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ images: [{ id: 'g1', status: 'completed', image_url: 'https://cdn/out.png' }] }),
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { container } = render(<PowerStudioCanvas />)
+      fireEvent.keyDown(document, { key: 'Enter', metaKey: true })
+      fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+      const text = screen.getByLabelText('Node text')
+      fireEvent.change(text, { target: { value: 'a red bicycle' } })
+      fireEvent.keyDown(text, { key: 'Enter', metaKey: true })
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      fireEvent.keyDown(document, { key: 'Enter', ctrlKey: true })
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-images', expect.objectContaining({ method: 'POST' }))
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      vi.unstubAllGlobals()
+    })
+
+    it('unplugs every wire on a dot with Option/Alt + click, and the finished take stays', () => {
+      const { container } = render(
+        <PowerStudioCanvas
+          initialNodes={[
+            { id: 'prompt-1', type: 'prompt', position: { x: 0, y: 0 }, data: createPowerNodeData('prompt', 'Prompt') },
+            {
+              id: 'videoGen-1',
+              type: 'videoGen',
+              position: { x: 400, y: 0 },
+              data: {
+                ...createPowerNodeData('videoGen', 'Seedance 2.5'),
+                status: 'done',
+                modelId: 'seedance-2-5',
+                previewUrl: 'https://cdn.example.com/take-1.mp4',
+                generationId: 'gen-1',
+                outputVersions: [{ generationId: 'gen-1', url: 'https://cdn.example.com/take-1.mp4' }],
+              },
+            },
+          ]}
+          initialEdges={[
+            { id: 'e-text', source: 'prompt-1', target: 'videoGen-1', sourceHandle: 'text', targetHandle: 'text' },
+          ]}
+        />,
+      )
+      const video = container.querySelector('[data-node-id="videoGen-1"]') as HTMLElement
+      const textDot = within(video).getByRole('button', { name: /^target Text/ })
+
+      fireEvent.click(textDot)
+      expect(container.querySelector('[data-edge-id="e-text"]')).toBeTruthy()
+
+      fireEvent.click(textDot, { altKey: true })
+      expect(container.querySelector('[data-edge-id="e-text"]')).toBeNull()
+      expect(video.querySelector('video')).toHaveAttribute('src', 'https://cdn.example.com/take-1.mp4')
+
+      fireEvent.keyDown(document, { key: 'z', metaKey: true })
+      expect(container.querySelector('[data-edge-id="e-text"]')).toBeTruthy()
+    })
+
+    it('undoes and redoes a delete and a paste with ⌘/Ctrl+Z, ⇧⌘Z, and Ctrl+Y', () => {
+      const { container } = render(<PowerStudioCanvas />)
+      fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+      fireEvent.keyDown(window, { key: 'Delete' })
+      expect(container.querySelector('[data-node-id="imageGen-1"]')).toBeNull()
+      expect(container.querySelector('[data-edge-id="e-prompt-image"]')).toBeNull()
+
+      fireEvent.keyDown(document, { key: 'z', metaKey: true })
+      expect(container.querySelector('[data-node-id="imageGen-1"]')).toBeTruthy()
+      expect(container.querySelector('[data-edge-id="e-prompt-image"]')).toBeTruthy()
+
+      fireEvent.keyDown(document, { key: 'z', metaKey: true, shiftKey: true })
+      expect(container.querySelector('[data-node-id="imageGen-1"]')).toBeNull()
+      fireEvent.keyDown(document, { key: 'z', ctrlKey: true })
+      expect(container.querySelector('[data-node-id="imageGen-1"]')).toBeTruthy()
+
+      fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+      fireEvent.keyDown(document, { key: 'c', metaKey: true })
+      fireEvent.keyDown(document, { key: 'v', metaKey: true })
+      expect(blockIds(container).filter(id => id?.startsWith('imageGen-'))).toHaveLength(2)
+      fireEvent.keyDown(document, { key: 'z', metaKey: true })
+      expect(blockIds(container).filter(id => id?.startsWith('imageGen-'))).toHaveLength(1)
+      fireEvent.keyDown(document, { key: 'y', ctrlKey: true })
+      expect(blockIds(container).filter(id => id?.startsWith('imageGen-'))).toHaveLength(2)
+    })
+
+    it('leaves the board alone when ⌘/Ctrl+Z is pressed in a text box', () => {
+      const { container } = render(<PowerStudioCanvas />)
+      fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+      fireEvent.keyDown(window, { key: 'Delete' })
+      fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+      fireEvent.keyDown(screen.getByLabelText('Node text'), { key: 'z', metaKey: true })
+      expect(container.querySelector('[data-node-id="imageGen-1"]')).toBeNull()
+    })
+
+    it('lists every shortcut on the keyboard button', () => {
+      render(<PowerStudioCanvas />)
+      const hint = screen.getByRole('button', { name: 'Canvas shortcuts' }).getAttribute('title') ?? ''
+      for (const shortcut of ['⌘/Ctrl+Z', 'Ctrl+Y', '⌘/Ctrl+A', '⌘/Ctrl+C', '⌘/Ctrl+V', '⌘/Ctrl+Enter', 'Option/Alt']) {
+        expect(hint).toContain(shortcut)
+      }
+    })
   })
 
   it('opens a valid-only add menu when clicking an empty Reference input', () => {
