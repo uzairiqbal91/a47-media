@@ -9,7 +9,13 @@ describe('parseReframeBody', () => {
       source: { generationId: gen },
       choice: { mode: 'ai_fill', aspectRatio: '16:9', resolution: '1080p', prompt: 'x', position: null },
       shownCents: 810,
+      reframeId: null,
     })
+  })
+  it('keeps the job id the browser picked, only when it is a UUID', () => {
+    const id = '22222222-2222-4222-8222-222222222222'
+    expect(parseReframeBody({ generationId: gen, mode: 'ai_fill', aspectRatio: '16:9', reframeId: id })?.reframeId).toBe(id)
+    expect(parseReframeBody({ generationId: gen, mode: 'ai_fill', aspectRatio: '16:9', reframeId: 'x' })?.reframeId).toBeNull()
   })
   it('defaults to 720p and keeps a dragged crop box only for crop', () => {
     const crop = parseReframeBody({ uploadUrl: 'https://x/y.mp4', mode: 'crop_follow', aspectRatio: '9:16', position: { x: 0.3, y: 0.5 } })

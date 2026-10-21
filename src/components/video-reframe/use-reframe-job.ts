@@ -44,6 +44,12 @@ export type ReframePhase =
   | { kind: "failed"; message: string };
 
 const POLL_MS = 10_000;
+/**
+ * A job id the server still does not know this long after the run began never started (the start
+ * call was cut off, or refused before the job was saved). The job is saved before any charge, so
+ * nothing was charged. Longer than the slowest start: a 4K60 copy for Luma takes about 2 min.
+ */
+const NEVER_STARTED_MS = 6 * 60_000;
 
 async function readJson(res: Response): Promise<Record<string, unknown>> {
   return (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -72,6 +78,9 @@ function body(source: ReframeSourceProp, choice: ReframeRequestChoice, extra: Re
 export function useReframeJob({
   source,
   resumeId,
+  resumeStartedAt,
+  onStarting,
+  onStartFailed,
   onStarted,
   onFinished,
   onFailed,
@@ -79,7 +88,13 @@ export function useReframeJob({
 }: {
   source: ReframeSourceProp | null;
   resumeId?: string | null;
+  /** When the resumed run began (ISO), to tell a run that never started from a slow one. */
+  resumeStartedAt?: string | null;
   poll?: boolean;
+  /** AI fill: the job id picked here, before the server is called, so it can be saved first. */
+  onStarting?: (reframeId: string, quote: ReframeQuote) => void;
+  /** AI fill: the server refused the start (nothing was charged); undo what onStarting saved. */
+  onStartFailed?: () => void;
   onStarted?: (reframeId: string, quote: ReframeQuote) => void;
   onFinished?: (generationId: string) => void | Promise<void>;
   onFailed?: () => void;
@@ -126,13 +141,21 @@ export function useReframeJob({
     setError(null);
     setPhase({ kind: "starting", quote });
     const choice = { ...quote.choice, prompt: quote.mode === "ai_fill" ? prompt : quote.choice.prompt };
+    // AI fill: pick the job id here and let the block save it now, so a reload while the server
+    // prepares the clip (seconds, up to ~2 min at 4K60) still finds the run.
+    const reframeId = quote.mode === "ai_fill" ? crypto.randomUUID() : null;
+    if (reframeId) onStarting?.(reframeId, quote);
+    const refused = () => {
+      if (reframeId) onStartFailed?.();
+    };
     try {
       const res = await fetch("/api/v1/video-reframes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: body(source, choice, { shownCents: quote.cents }),
+        body: body(source, choice, reframeId ? { shownCents: quote.cents, reframeId } : { shownCents: quote.cents }),
       });
       const json = await readJson(res);
+      if (!res.ok) refused();
       if (res.status === 409 && typeof json.cents === "number") {
         setPhase({ kind: "quoted", quote: { ...quote, cents: json.cents } });
         setError("The price changed. Check it and confirm again.");
@@ -158,6 +181,8 @@ export function useReframeJob({
       void credit?.refresh();
       setPhase({ kind: "running", id: json.id, status: String(json.status ?? "processing") });
     } catch {
+      // No answer (network, or the page is going away): the job may have started. The block keeps
+      // its id and polls; it gives up only if the server never learns of it.
       setPhase({ kind: "quoted", quote });
       setError("Could not start the reframe.");
     }
@@ -176,14 +201,26 @@ export function useReframeJob({
   }, [resumeId]);
 
   const runningId = poll && phase.kind === "running" ? phase.id : null;
+  const startedAtRef = useRef(resumeStartedAt);
+  startedAtRef.current = resumeStartedAt;
   useEffect(() => {
     if (!runningId) return;
     let stopped = false;
+    const watchedSince = Date.now();
     const tick = async () => {
       try {
         const res = await fetch(`/api/v1/video-reframes/${runningId}`);
         const json = await readJson(res);
-        if (stopped || !res.ok) return;
+        if (stopped) return;
+        if (res.status === 404) {
+          const began = startedAtRef.current ? Date.parse(startedAtRef.current) : NaN;
+          if (Date.now() - (Number.isFinite(began) ? began : watchedSince) > NEVER_STARTED_MS) {
+            setPhase({ kind: "failed", message: "This reframe didn't start. You weren't charged." });
+            failedRef.current?.();
+          }
+          return;
+        }
+        if (!res.ok) return;
         if (json.status === "completed") {
           const generationId = typeof json.resultGenerationId === "string" ? json.resultGenerationId : null;
           setPhase({ kind: "done", generationId });

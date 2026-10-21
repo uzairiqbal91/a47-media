@@ -8,6 +8,8 @@ export interface ParsedReframeBody {
   source: ReframeSourceInput
   choice: ReframeChoice
   shownCents: number | null
+  /** AI fill: the job id the browser picked and saved on the block before calling, so a reload resumes it. */
+  reframeId: string | null
 }
 
 function fraction(value: unknown): number | null {
@@ -15,7 +17,7 @@ function fraction(value: unknown): number | null {
 }
 
 /**
- * `{ generationId | uploadUrl, mode, aspectRatio, resolution?, prompt?, position?, shownCents? }`
+ * `{ generationId | uploadUrl, mode, aspectRatio, resolution?, prompt?, position?, shownCents?, reframeId? }`
  * from a request body, or null.
  */
 export function parseReframeBody(body: unknown): ParsedReframeBody | null {
@@ -40,6 +42,7 @@ export function parseReframeBody(body: unknown): ParsedReframeBody | null {
     source,
     choice: { mode: b.mode, aspectRatio: (b.aspectRatio as string).trim(), resolution, prompt, position },
     shownCents,
+    reframeId: typeof b.reframeId === 'string' && UUID.test(b.reframeId) ? b.reframeId.toLowerCase() : null,
   }
 }
 

@@ -29,7 +29,7 @@ export async function POST(request: Request) {
 
   try {
     const ref = await resolveReframeSource(service, user.id, parsed.source)
-    const result = await startReframe(service, user.id, ref, parsed.choice, parsed.shownCents ?? 0)
+    const result = await startReframe(service, user.id, ref, parsed.choice, parsed.shownCents ?? 0, parsed.reframeId)
     if (result.kind === 'price_changed') {
       return NextResponse.json(
         { error: 'The price changed. Check the new price and confirm again.', code: 'price_changed', cents: result.quote.cents },

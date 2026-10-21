@@ -374,10 +374,11 @@ export async function startReframe(
   ref: ReframeSourceRef,
   choice: ReframeChoice,
   shownCents: number,
+  reframeId: string | null = null,
 ): Promise<StartReframeResult> {
   return choice.mode === 'crop_follow'
     ? startCropFollow(service, userId, ref, choice)
-    : startAiFill(service, userId, ref, choice, shownCents)
+    : startAiFill(service, userId, ref, choice, shownCents, reframeId)
 }
 
 function baseRow(id: string, userId: string, ref: ReframeSourceRef, source: ReframeSource, quote: ReframeQuote) {
@@ -510,12 +511,15 @@ async function startAiFill(
   ref: ReframeSourceRef,
   choice: ReframeChoice,
   shownCents: number,
+  reframeId: string | null,
 ): Promise<StartReframeResult> {
   const source = await inspectReframeSource(service, ref.storagePath)
   const quote = await quoteReframe(source, choice, { publisherId: userId })
   if (quote.cents > shownCents) return { kind: 'price_changed', quote }
   const prompt = quote.prompt ?? ''
-  const id = randomUUID()
+  // The browser's id when it sent one (already saved on the block, so a reload finds this job). A reused
+  // id fails the insert below, before any charge.
+  const id = reframeId ?? randomUUID()
 
   // Before the charge: a conversion that fails costs the person nothing.
   let videoUrl: string

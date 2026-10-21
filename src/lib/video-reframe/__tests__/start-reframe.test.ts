@@ -73,6 +73,16 @@ describe('startReframe (AI fill)', () => {
     expect(db.rows[0]).toMatchObject({ status: 'processing', fal_request_id: 'req-9', provider_aspect_ratio: '16:9', output_width: 1280, output_height: 720 })
   })
 
+  it('uses the job id the browser picked, for the row and the charge', async () => {
+    const id = '22222222-2222-4222-8222-222222222222'
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockResolvedValue('req-9')
+    const result = await startReframe(db.client, 'user-1', ref, choice, 216, id)
+    expect(result).toMatchObject({ kind: 'started', id })
+    expect(db.rows[0]).toMatchObject({ id })
+    expect(db.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_dedupe_id: id }))
+  })
+
   it('sends a 24 fps source to fal as it is', async () => {
     const db = fakeDb({ error: null })
     submitLumaReframe.mockResolvedValue('req-9')

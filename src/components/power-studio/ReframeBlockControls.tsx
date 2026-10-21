@@ -281,6 +281,7 @@ export function ReframeBlockFace({
   const { phase } = useReframeJob({
     source: null,
     resumeId: jobId,
+    resumeStartedAt: data.runStartedAt,
     onFailed: () => onPatch({ status: 'error', runStartedAt: null, options: withoutJob(data.options) }),
     onFinished: async generationId => {
       const url = await playbackUrl(generationId).catch(() => null)
@@ -386,6 +387,10 @@ export function ReframeInspectorFields({
   const { phase, error, errorCode, getQuote, confirm, reset } = useReframeJob({
     source,
     poll: false,
+    // Saved on the block before the server is called, so a reload mid-start still finds the run.
+    onStarting: id => onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...data.options, [JOB_OPTION]: id } }),
+    // Refused before the job was saved: nothing was charged, the block goes back to how it was.
+    onStartFailed: () => onPatch({ status: data.status, runStartedAt: null, options: withoutJob(data.options) }),
     // The block polls from here on. Crop and follow finishes inside the start call instead.
     onStarted: (id, quote) => {
       if (quote.mode === 'ai_fill') onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...data.options, [JOB_OPTION]: id } })
@@ -595,7 +600,8 @@ export function ReframeInspectorFields({
           <button type="button" disabled aria-label="Reframing" className={runButtonClass}>
             <span className="inline-flex items-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              AI fill running (about 2–5 min)…
+              {/* The block is marked running at the click; until the server answers it is still preparing. */}
+              {phase.kind === 'starting' ? 'Preparing…' : 'Running · 2–5 min'}
             </span>
           </button>
         ) : quote && short ? (
@@ -616,9 +622,12 @@ export function ReframeInspectorFields({
           >
             <span className="inline-flex items-center gap-2">
               {phase.kind === 'starting' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
-              {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Preparing your video…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
+              {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Preparing…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
             </span>
-            <span className="text-sm opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
+            {/* The cost line above already shows the price; dropping it here keeps "Preparing…" on one line. */}
+            {phase.kind === 'starting' ? null : (
+              <span className="text-sm opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
+            )}
           </button>
         ) : (
           <button
@@ -630,7 +639,7 @@ export function ReframeInspectorFields({
             <span className="inline-flex items-center gap-2">
               {phase.kind === 'quoting' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
               {phase.kind === 'quoting'
-                ? choice.mode === 'ai_fill' ? 'Writing the prompt and price…' : 'Getting preview…'
+                ? choice.mode === 'ai_fill' ? 'Getting price…' : 'Getting preview…'
                 : choice.mode === 'ai_fill' ? 'Get price' : data.status === 'done' ? 'Reframe again' : 'Preview crop'}
             </span>
           </button>

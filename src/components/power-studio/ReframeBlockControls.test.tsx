@@ -155,4 +155,70 @@ describe('Reframe Inspector', () => {
     fireEvent.click(screen.getByRole('button', { name: /get price/i }))
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ options: expect.objectContaining({ reframeRefusal: message }) }))
   })
+
+  it('saves the job on the block before the server answers, and sends that id', async () => {
+    let answer: (r: Response) => void = () => {}
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { answer = resolve }))
+    const onPatch = inspector(reframe(), { source, durationSec: 8 })
+    fireEvent.click(screen.getByRole('button', { name: /get price/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Reframe · $2.16' }))
+    // A reload now would find the run: the block is already running with the job id.
+    const saved = onPatch.mock.calls.map(c => c[0]).find(p => p.status === 'running')
+    expect(saved?.options?.reframeJobId).toMatch(/^[0-9a-f-]{36}$/)
+    const startBody = JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))
+    expect(startBody.reframeId).toBe(saved?.options?.reframeJobId)
+    answer(new Response(JSON.stringify({ id: startBody.reframeId, status: 'processing', cents: 216 }), { status: 202 }))
+  })
+
+  it('puts the block back when the server refuses the start (nothing charged)', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Insufficient credits' }), { status: 402 }))
+    const onPatch = inspector(reframe(), { source, durationSec: 8 })
+    fireEvent.click(screen.getByRole('button', { name: /get price/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Reframe · $2.16' }))
+    await waitFor(() => expect(onPatch).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'idle', runStartedAt: null })))
+    expect(onPatch.mock.calls.at(-1)?.[0].options).not.toHaveProperty('reframeJobId')
+  })
+})
+
+describe('a run the server never heard of', () => {
+  it('gives up after 6 minutes and says nothing was charged', async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ error: 'Not found' }), { status: 404 }))
+    const onPatch = vi.fn()
+    const startedAt = new Date(Date.now() - 7 * 60_000).toISOString()
+    render(
+      <ReframeBlockFace
+        data={reframe({ status: 'running', runStartedAt: startedAt, options: { reframeJobId: '22222222-2222-4222-8222-222222222222' } })}
+        source={source}
+        sourceUrl={null}
+        sourceDurationSec={8}
+        onPatch={onPatch}
+        wait={<p>waiting</p>}
+        well={<p>result well</p>}
+      />,
+    )
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' })))
+  })
+
+  it('keeps waiting while the start may still be preparing the clip', async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ error: 'Not found' }), { status: 404 }))
+    const onPatch = vi.fn()
+    render(
+      <ReframeBlockFace
+        data={reframe({ status: 'running', runStartedAt: new Date().toISOString(), options: { reframeJobId: '22222222-2222-4222-8222-222222222222' } })}
+        source={source}
+        sourceUrl={null}
+        sourceDurationSec={8}
+        onPatch={onPatch}
+        wait={<p>waiting</p>}
+        well={<p>result well</p>}
+      />,
+    )
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect(onPatch).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }))
+    expect(screen.getByText('waiting')).toBeInTheDocument()
+  })
 })
