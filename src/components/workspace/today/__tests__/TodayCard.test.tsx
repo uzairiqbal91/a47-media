@@ -2013,3 +2013,21 @@ describe('the auto-post line', () => {
     expect(screen.queryByTestId('auto-post-line')).toBeNull()
   })
 })
+
+describe('ENG-1504 (Amna, 20 Oct, D6) — a swapped pick shows the story that replaced it, with its own sources', () => {
+  it('the swapped-in story\'s link is its "Sources"; the swapped-out story\'s link is only to read', async () => {
+    const base = view()
+    const items = base.today!.items.map((row) => row.id === 'pick-1'
+      ? { ...row, decision: 'swap' as const, swapped_with_item_id: 'backup-1' }
+      : row)
+    const swapped = { ...base, today: { ...base.today!, items } } as TodayView
+    serve(swapped)
+    await renderCard(swapped)
+    const box = await screen.findByTestId('swapped-for')
+    expect(within(box).getByText('A researched backup')).toBeInTheDocument()
+    expect(within(box).getByText('Sources')).toBeInTheDocument()
+    expect(within(box).getByRole('link', { name: /Gulf News|The backup story/ }).getAttribute('href')).toBe('https://example.com/backup')
+    const original = screen.getAllByRole('link').find((link) => link.getAttribute('href') === 'https://example.com/a')!
+    expect(original.closest('p')?.textContent).toMatch(/^Read it/)
+  })
+})

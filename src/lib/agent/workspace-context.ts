@@ -23,6 +23,7 @@ import { workspaceLanguageDirective } from '@/lib/i18n/resolve-generation-langua
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import { deliverWorkspaceLessons, LESSONS_HEADING } from '@/lib/learning/lessons'
+import { APPROVAL_NOTES_HEADING, deliverApprovalNotes } from '@/lib/learning/approval-notes'
 import {
   formatChatPreferencesForPrompt,
   loadChatPreferences,
@@ -594,6 +595,16 @@ ${facts.block}`)
       'learned_rules',
       lessons.ok ? "Lessons from this client's rejections" : "Lessons from this client's rejections (could not be read)",
     )
+  }
+
+  // ENG-1504 — what reviewers said worked when approving: the same block the writers read.
+  const approvalNotes = await deliverApprovalNotes(client, workspaceId)
+  if (approvalNotes.block) {
+    const hash = hashPromptBlock(approvalNotes.block)
+    inputs.record({ section: 'approval_notes', label: `What reviewers liked (${approvalNotes.count})`, sourceTable: 'content_outputs', sourceId: null, contentHash: hash })
+    sections.push(approvalNotes.block.replace(APPROVAL_NOTES_HEADING, `${APPROVAL_NOTES_HEADING}${stamp({ hash })}`))
+  } else {
+    inputs.absent('approval_notes', approvalNotes.ok ? 'What reviewers liked' : 'What reviewers liked (could not be read)')
   }
 
   const { data: recentContent } = await client

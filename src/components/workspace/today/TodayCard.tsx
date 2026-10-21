@@ -746,6 +746,7 @@ export function TodayCard({
                 swappedInHeadline={
                   item.decision === 'swap' ? swappedIn?.headline ?? 'a backup' : null
                 }
+                swappedInSources={item.decision === 'swap' ? swappedIn?.sources : undefined}
                 busy={busyItemId === item.id}
                 onDecide={(decision) => void decide(item, decision)}
                 onOpenSwap={() => setSwapFor(item.id)}
@@ -911,7 +912,8 @@ export function TodayCard({
                     calling its link a source of something we are not producing describes the wrong
                     act — and the same row appears in both places, so one story was being described
                     two ways. */}
-                <TodaySources sources={backup.sources} label={SOURCE_LABELS.notMaking} />
+                {/* ENG-1504 — a backup standing in for a pick IS being made: its links are its sources, as the pick card says. */}
+                <TodaySources sources={backup.sources} label={backup.swapped_from_item_id ? SOURCE_LABELS.making : SOURCE_LABELS.notMaking} />
                 {backup.swapped_from_item_id && (
                   <p className="mt-1 text-[11.5px] font-medium text-foreground">
                     Standing in for “{byId.get(backup.swapped_from_item_id)?.headline ?? 'a pick'}”.

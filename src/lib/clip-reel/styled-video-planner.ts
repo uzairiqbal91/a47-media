@@ -780,6 +780,8 @@ function asClip(watched: Watched, clean: Awaited<ReturnType<typeof findCleanArea
     content: share(clean.content, width, height),
     ...(clean.patches.length ? { patches: clean.patches.map((r) => share(r, width, height)) } : {}),
     shows: String((watched.analysis as { story_point?: unknown }).story_point ?? '').slice(0, 200),
+    // ENG-1504 — a song's lyrics are not subtitled.
+    ...((watched.analysis as { sung?: unknown }).sung === true ? { sung: true } : {}),
     fitScore: watched.fitScore,
     sourceKind: operatorChose ? 'news' : sourceKindOf(watched.video.account, story),
     sensitive: false,

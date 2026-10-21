@@ -133,6 +133,7 @@ export function TodayPickCard({
   willBeHeldOnSilence,
   deadlineHoldsUnapproved,
   swappedInHeadline,
+  swappedInSources,
   busy,
   onDecide,
   onOpenSwap,
@@ -168,6 +169,8 @@ export function TodayPickCard({
   deadlineHoldsUnapproved: boolean
   /** Set on a pick whose decision is `swap`: the backup now standing in for it. */
   swappedInHeadline: string | null
+  /** ENG-1504 (Amna, 20 Oct, D6) — the swapped-in story's own sources, shown with its headline. */
+  swappedInSources?: unknown
   busy: boolean
   onDecide: (decision: PickDecision) => void
   onOpenSwap: () => void
@@ -332,7 +335,8 @@ export function TodayPickCard({
         <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">{origin.alsoTrending}</p>
       )}
 
-      <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
+      {/* ENG-1504 — a story swapped out is not being made: its links are to read, not its sources. */}
+      <TodaySources sources={item.sources} label={swappedInHeadline ? SOURCE_LABELS.notMaking : SOURCE_LABELS.making} />
 
       {refreshApproval && (
         <div
@@ -599,8 +603,9 @@ export function TodayPickCard({
       )}
 
       {swappedInHeadline && (
-        <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[12px] leading-relaxed">
+        <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[12px] leading-relaxed" data-testid="swapped-for">
           Swapped for: <span className="font-semibold">{swappedInHeadline}</span>{' '}
+          <TodaySources sources={swappedInSources} label={SOURCE_LABELS.making} className="mt-1" />
           <button
             type="button"
             disabled={busy}
@@ -609,7 +614,7 @@ export function TodayPickCard({
           >
             Undo
           </button>
-        </p>
+        </div>
       )}
 
       {answerable ? (

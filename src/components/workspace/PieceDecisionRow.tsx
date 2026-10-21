@@ -21,7 +21,19 @@ import { reviewAffordances } from './review-affordances'
  *
  * External (review-only) users keep exactly what they had: look, approve, reject (ENG-925). This
  * calls nothing the feed card does not.
+ *
+ * ENG-1504 (Andre and Amna, 20 Oct, C12) — "What worked?" beside Approve, optional: a few chips and a
+ * short note, sent with the approval so the writers are told what to keep doing (`approval-notes.ts`).
+ * Approving without one is exactly as before.
  */
+const WORKED_CHIPS = ['Copy', 'Design', 'Photos', 'Topic'] as const
+
+/** The note sent with an approval: the chips picked, then the words typed. Empty when neither. PURE. */
+export function approvalNoteFrom(chips: readonly string[], text: string): string {
+  const typed = text.trim()
+  const picked = chips.length > 0 ? `Worked: ${chips.join(', ').toLowerCase()}.` : ''
+  return [picked, typed].filter(Boolean).join(' ')
+}
 export function PieceDecisionRow({
   detail,
   workspaceId,
@@ -35,6 +47,8 @@ export function PieceDecisionRow({
 }) {
   const isPhone = useIsPhoneViewport()
   const [approving, setApproving] = useState(false)
+  const [chips, setChips] = useState<string[]>([])
+  const [workedText, setWorkedText] = useState('')
   const { awaitingDecision, canApprove, canReject } = reviewAffordances(detail)
 
   if (isPhone) return null
@@ -69,7 +83,7 @@ export function PieceDecisionRow({
       const res = await fetch(`/api/content-feed/${detail.id}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'approve' }),
+        body: JSON.stringify({ action: 'approve', ...(approvalNoteFrom(chips, workedText) ? { approval_note: approvalNoteFrom(chips, workedText) } : {}) }),
       })
       if (!res.ok) {
         toast.error((await res.json().catch(() => ({}))).error || 'Could not approve this piece')
@@ -85,7 +99,38 @@ export function PieceDecisionRow({
   }
 
   return (
-    <div className="flex items-center gap-2 max-lg:hidden" data-testid="piece-decision-row">
+    <div className="space-y-2 max-lg:hidden" data-testid="piece-decision-row">
+      {canApprove && (
+        <fieldset className="flex flex-wrap items-center gap-1.5">
+          <legend className="mb-1 text-[12px] font-medium text-muted-foreground">What worked? <span className="font-normal">(optional)</span></legend>
+          {WORKED_CHIPS.map((chip) => {
+            const on = chips.includes(chip)
+            return (
+              <button
+                key={chip}
+                type="button"
+                aria-pressed={on}
+                disabled={approving}
+                onClick={() => setChips((current) => (on ? current.filter((c) => c !== chip) : [...current, chip]))}
+                className={`h-8 rounded-full border px-3 text-[12px] ${on ? 'border-foreground bg-foreground text-background' : 'border-black/15 bg-card text-foreground'}`}
+              >
+                {chip}
+              </button>
+            )
+          })}
+          <input
+            type="text"
+            value={workedText}
+            maxLength={300}
+            disabled={approving}
+            onChange={(event) => setWorkedText(event.target.value)}
+            placeholder="Anything else that worked"
+            aria-label="What worked (optional)"
+            className="h-8 min-w-[180px] flex-1 rounded-md border border-black/15 bg-card px-2 text-[12px]"
+          />
+        </fieldset>
+      )}
+      <div className="flex items-center gap-2">
       {canApprove && (
         <Button size="sm" className="h-9 px-5" disabled={approving} onClick={approve}>
           {approving && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
@@ -103,6 +148,7 @@ export function PieceDecisionRow({
           Reject
         </Button>
       )}
+      </div>
     </div>
   )
 }

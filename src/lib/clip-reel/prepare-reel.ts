@@ -845,6 +845,8 @@ export async function prepareReel(
           storyPoint: analysis?.story_point ?? '',
           language: analysis?.language ?? 'unknown',
           hasOwnHeadline: analysis?.has_own_headline ?? false,
+          // ENG-1504 — only a clip's own TITLE keeps a second headline off it.
+          showsTitle: analysis?.shows_title === true,
         },
         mayRetry: () => timeLeft() > COPY_RETRY_NEEDS_MS,
       })
@@ -937,7 +939,8 @@ export async function prepareReel(
             spokenWords = montage && prewatched
               ? wordsOutside(heard.words, ownSubtitleSpans([prewatched, ...montage.members].map((clip, i) => {
                 const span = { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds }
-                return { seconds: span.endSeconds - span.startSeconds, ownSubtitles: hasOwnSubtitles(clip.analysis, span) }
+                // ENG-1504 — a clip whose words are sung (a song's lyrics) is left without ours too.
+                return { seconds: span.endSeconds - span.startSeconds, ownSubtitles: hasOwnSubtitles(clip.analysis, span) || clip.analysis?.sung === true }
               })))
               : heard.words
             // Kept for later changes to this clip (a failed write only means paying again then).

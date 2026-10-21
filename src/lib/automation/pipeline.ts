@@ -8,6 +8,7 @@
  * `runWorkspaceAgentTurn` (`src/lib/automation/agent-runner.ts`), not this article-selection pipeline.
  */
 
+import { APPROVAL_NOTES_HEADING } from '@/lib/learning/approval-notes'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
@@ -4210,6 +4211,12 @@ Transform this storyboard into publish-ready content that matches the creator's 
         ? "Lessons from this client's rejections (could not be read when this piece started)"
         : "Lessons from this client's rejections (none active when this piece started)",
     )
+  }
+  // ENG-1504 — the approval notes ride `brand_context_cache` with the lessons.
+  if (typeof run.brand_context_cache === 'string' && run.brand_context_cache.includes(APPROVAL_NOTES_HEADING)) {
+    writerInputs.record({ section: 'approval_notes', label: 'What reviewers liked', sourceTable: 'content_outputs', sourceId: null, contentHash: null })
+  } else {
+    writerInputs.absent('approval_notes', 'What reviewers liked (none when this piece started)')
   }
   writerInputs.absent(
     'recent_production',

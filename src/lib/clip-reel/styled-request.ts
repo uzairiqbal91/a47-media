@@ -70,6 +70,8 @@ export const styledClipSchema = z.object({
   sensitive: z.boolean().default(false),
   /** ENG-1294 — the clip shows its own subtitles in its window: ours are switched off for it. */
   ownSubtitles: z.boolean().optional(),
+  /** ENG-1504 — its words are a song's lyrics: no subtitles on it. */
+  sung: z.boolean().optional(),
   /** ENG-1337 — where those subtitles sit (fractions of the height), when the watch said: kept clear of a page's dark fade. */
   ownSubtitleRows: z.array(z.object({ top: fraction, bottom: fraction })).max(4).optional(),
   /** A company's own promo the operator pasted: used, but a person checks it (Andre, 14 Oct). */

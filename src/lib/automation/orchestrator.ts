@@ -26,6 +26,7 @@ import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { deliverWorkspaceLessons, runLessonRefs } from '@/lib/learning/lessons'
+import { deliverApprovalNotes } from '@/lib/learning/approval-notes'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
@@ -728,6 +729,9 @@ export async function prepareRun(
   // `lessons_unavailable` on the run below, never passed off as "no lessons".
   const lessons = clientWorkspaceId ? await deliverWorkspaceLessons(client, clientWorkspaceId) : null
   if (lessons?.block) brandContextParts.push(lessons.block)
+  // ENG-1504 — and what reviewers said worked when they approved (keep doing), after what to avoid.
+  const approvalNotes = clientWorkspaceId ? await deliverApprovalNotes(client, clientWorkspaceId) : null
+  if (approvalNotes?.block) brandContextParts.push(approvalNotes.block)
   // ENG-980 PR 3 — what the brand may say about itself (Brand Kit), on every path: a scheduled run uses
   // only these claims about the brand. Empty, and nothing added, when there are none or the read fails.
   // Only the claims that may be labelled are offered: a competitor, health, money or legal claim, and every

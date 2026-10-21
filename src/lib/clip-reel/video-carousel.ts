@@ -422,7 +422,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       // ENG-1317 (Andre, 14 Oct) — the story sets a slide's length, not the style: the watched window
       // (its edges on clean breaks), up to Instagram's 60 s per slide.
       const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)
-      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>>; clutter?: ClutterItem[] }
+      const watched = analysis as { spoken_words?: string | null; language?: string | null; sung?: boolean; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>>; clutter?: ClutterItem[] }
       let words: SpokenWord[] | null = null
       // ENG-1294 — a clip with its own subtitles keeps them; ours only come on for clips with none.
       // On the watch's timeline: a cropped copy starts at 0, the watch's times do not.
@@ -433,7 +433,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       // In the watch's frame; moved into the cropped file's when a crop was applied.
       const watchedRows = ownSubtitles ? burnedInWordRows(watched, watchedWindow) : null
       const ownRows = watchedRows && applied ? shiftBands(watchedRows, applied) : watchedRows
-      if (kit.kit.subtitles.show && !ownSubtitles && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
+      // ENG-1504 — a song's lyrics are not subtitled.
+      if (kit.kit.subtitles.show && !ownSubtitles && !watched.sung && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
         const heard = await transcribeReelWindow(service, {
           clipPath,
           startSeconds: start,

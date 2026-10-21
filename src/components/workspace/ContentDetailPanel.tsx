@@ -792,6 +792,8 @@ function DetailBody({
         decision={
           canReview ? (
             <PieceDecisionRow
+              // ENG-1504 — a fresh "What worked?" for each piece: a note never carries to the next one.
+              key={detail.id}
               detail={detail}
               workspaceId={workspaceId}
               onApproved={onApproved}

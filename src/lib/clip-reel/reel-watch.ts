@@ -172,6 +172,19 @@ export const reelWatchReplySchema = z.object({
   /** ENG-1038 — the said and shown words in English, when the clip is in another language. */
   english_translation: text(6000),
   has_own_headline: z.boolean().catch(false).default(false),
+  /**
+   * ENG-1504 (Andre and Amna, 20 Oct, V6: a reel subtitled a song's lyrics, translated) — the words heard
+   * in the window are mostly SUNG. Such a clip gets no subtitles, and the lyrics are not translated.
+   * Optional: analyses stored before 21 Oct have none (read as spoken).
+   */
+  sung: z.boolean().catch(false).optional(),
+  /**
+   * ENG-1504 (D5, the 70/30 reels) — the clip opens on, or keeps, its OWN TITLE: a headline or title card
+   * that states the story. Not a name banner, lower third, score bar, logo or other on-screen text
+   * (`has_own_headline` reports any of those). Only this keeps a second headline off the video.
+   * Optional: analyses stored before 21 Oct have none (read as false: the headline goes on as before).
+   */
+  shows_title: z.boolean().catch(false).optional(),
   keep_clear: z.array(z.object({
     top: num.pipe(z.number().min(0).max(1)),
     bottom: num.pipe(z.number().min(0).max(1)),
@@ -271,6 +284,8 @@ export const REEL_WATCH_EXAMPLE = {
   on_screen_text: 'BOSS SURPRISES TEAM',
   english_translation: '',
   has_own_headline: true,
+  sung: false,
+  shows_title: true,
   keep_clear: [{ top: 0.08, bottom: 0.2, kind: 'text' }, { top: 0.3, bottom: 0.62, kind: 'face' }],
   own_logo_corners: ['top_right'],
   clutter: [],
@@ -302,8 +317,11 @@ export const REEL_WATCH_SYSTEM = [
   '- language: the main spoken language (e.g. "English", "Arabic"), or "none";',
   '- spoken_words: what is SAID inside your window, verbatim, in its own language;',
   '- on_screen_text: the words SHOWN on screen inside your window, verbatim;',
-  '- english_translation: if spoken_words or on_screen_text are not in English, their English translation; else "";',
+  '- english_translation: if spoken_words or on_screen_text are not in English, their English translation (never a song\'s lyrics); else "";',
   '- has_own_headline: true if the video already shows its own title or headline text;',
+  '- sung: true when the words heard in your window are mostly SUNG (a song\'s lyrics, music with vocals), not people speaking;',
+  '- shows_title: true ONLY when the video shows its own TITLE or HEADLINE that states the story (a title card or headline text),',
+  '  not merely a name banner, lower third, score bar, logo, handle or other on-screen text;',
   '- keep_clear: horizontal bands of the frame where faces or burned-in text usually sit during your window,',
   '  as fractions of the frame height (0 = top, 1 = bottom). Our headline will avoid them.',
   '- own_logo_corners: the corners where a creator\'s, person\'s or company\'s own logo or watermark sits during your window,',
@@ -717,6 +735,8 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
         on_screen_text: reply.on_screen_text,
         english_translation: reply.english_translation,
         has_own_headline: reply.has_own_headline,
+        ...(reply.sung ? { sung: true } : {}),
+        ...(reply.shows_title ? { shows_title: true } : {}),
         keepClear: reply.keep_clear.filter((band) => band.bottom > band.top),
         ownLogoCorners: reply.own_logo_corners,
         clutter: reply.clutter,

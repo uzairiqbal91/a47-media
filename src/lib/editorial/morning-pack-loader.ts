@@ -335,6 +335,8 @@ export interface MorningIo {
    */
   recentPicks?: string[]
   recentOutput?: string[]
+  /** ENG-1504 — `false` skips reading the brand's own Instagram (replay; tests inject their own lines). */
+  ownPosts?: false | string[]
 }
 
 /**
@@ -516,7 +518,16 @@ export async function assembleMorningPack(
   // them in series would add a minute to every morning for no reason.
   const beatSearchAllowed = input.io?.beatSearch !== false && !input.io?.asOf && !input.refresh
   const [recentOutput, recentPicks, footage, watched, dismissals, openLeads, thinStreak] = await Promise.all([
-    input.io?.recentOutput ? Promise.resolve(input.io.recentOutput) : readRecentOutput(client, routine.client_workspace_id, now, input.io?.asOf),
+    input.io?.recentOutput
+      ? Promise.resolve(input.io.recentOutput)
+      : Promise.all([
+        readRecentOutput(client, routine.client_workspace_id, now, input.io?.asOf),
+        // ENG-1504 (D2) — what the brand posted itself (Canva, by hand), so yesterday's story is not
+        // planned again when it was never made here. Not on a replay or a refresh.
+        Array.isArray(input.io?.ownPosts)
+          ? Promise.resolve(input.io.ownPosts)
+          : input.io?.ownPosts === false || input.io?.asOf || input.refresh ? Promise.resolve([]) : readOwnRecentPosts(client, routine.client_workspace_id, sink),
+      ]).then(([made, posted]) => [...made, ...posted]),
     input.io?.recentPicks ? Promise.resolve(input.io.recentPicks) : readRecentPicks(client, routine.client_workspace_id, now, input.io?.asOf),
     input.io?.footage === false ? Promise.resolve([]) : loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
     loadWatchedAccountLeads(
@@ -1403,6 +1414,50 @@ async function readRecentOutput(
         .filter((title): title is string => Boolean(title)),
     ),
   ]
+}
+
+/** ENG-1504 — how much of a post's caption names its story for the repeat gate. */
+const OWN_POST_CAPTION_CHARS = 160
+/** ENG-1504 — the most the morning waits for the brand's own posts (the watched reads take longer). */
+export const OWN_POSTS_WAIT_MS = 25_000
+
+/**
+ * ENG-1504 (Asad, 20 Oct, D2: "it suggested yesterday's story again") — the brand's own recent
+ * Instagram posts, for the repeat gate (G5). The team posts outside the Workbench too (Canva, by hand),
+ * and the gate only saw what was made here. The account is the one connected for posting, and only
+ * that: a handle typed elsewhere (the end card's) may be another platform's, and a stranger's posts
+ * would block stories (review). One read of the last 48 hours under the account tool's own spend cap,
+ * given at most {@link OWN_POSTS_WAIT_MS}: a slow, failed or missing read adds nothing (the gate falls
+ * back to what was made here) and never holds the morning up.
+ */
+export async function readOwnRecentPosts(
+  client: SupabaseClient,
+  workspaceId: string,
+  sink: CostSink,
+  read: typeof readRecentPostsForAccount = readRecentPostsForAccount,
+  waitMs = OWN_POSTS_WAIT_MS,
+): Promise<string[]> {
+  try {
+    const { data: connection } = await client.from('social_connections').select('platform_username').eq('client_workspace_id', workspaceId).eq('platform', 'instagram').eq('connected', true).not('platform_username', 'is', null).limit(1).maybeSingle()
+    const handle = ((connection as { platform_username?: string | null } | null)?.platform_username ?? '').replace(/^@+/, '').trim()
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(handle)) return []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read_ = await Promise.race([
+      read({ handle, limit: 12, windowHours: 48 }, sink),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs) }),
+    ]).finally(() => clearTimeout(timer))
+    if (!read_ || read_.status !== 'ok') return []
+    return read_.posts
+      .map((post) => post.caption.replace(/\s+/g, ' ').trim().slice(0, OWN_POST_CAPTION_CHARS))
+      .filter(Boolean)
+      .map((caption) => `Posted on our own Instagram (@${handle}): ${caption}`)
+  } catch (error) {
+    console.warn('[morning-pack] the brand\'s own posts could not be read; the repeat gate sees only what was made here', {
+      workspaceId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return []
+  }
 }
 
 /** The last seven days of PROPOSED picks. Longer than the output window: a proposal is a commitment. */

@@ -14,6 +14,7 @@ import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/con
 import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
 import { approveCarouselWithVideo, carouselApprovedWithVideo, type CarouselWithVideo } from '@/lib/clip-reel/video-carousel-approval'
 import { startClientFeedbackTurn } from '@/lib/content/client-feedback'
+import { cleanApprovalNote } from '@/lib/learning/approval-notes'
 import { recordVersionRejection } from '@/lib/content/content-log'
 
 type RouteParams = { params: Promise<{ id: string }> }
@@ -37,6 +38,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   const body = await req.json()
   const { action, rejection_reason } = body
+  // ENG-1504 — an optional "what worked" note on an approval; ignored on a rejection.
+  const approvalNote = action === 'approve' ? cleanApprovalNote(body.approval_note) : null
 
   if (!action || !['approve', 'reject'].includes(action)) {
     return NextResponse.json(
@@ -188,6 +191,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (action === 'reject') {
     updates.rejection_reason = rejection_reason
   }
+  if (approvalNote) updates.approval_note = approvalNote
 
   // Update via the SERVICE client too (actor already authorized) — the owner-only RLS would otherwise
   // 0-row a staffer's approval of non-owned content, silently no-op'ing the review.
