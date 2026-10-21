@@ -9,9 +9,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { authorizeShelf, shelfErrorResponse } from '@/lib/knowledge/shelf-access'
 import { addShelfItem, assertShelfRoom, listShelf, pastedItem } from '@/lib/knowledge/shelf-store'
+import { shelfChanged } from '@/lib/knowledge/schedule-brief-rebuild'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
+// ENG-1526 — a change schedules the brief's rebuild after the response (`shelfChanged`).
+export const maxDuration = 300
 
 /** Pasted items per user per hour. */
 const MAX_ADDS_PER_HOUR = 120
@@ -45,7 +48,9 @@ export async function POST(req: NextRequest, { params }: Params) {
   try {
     const item = pastedItem((await req.json().catch(() => null)) as Record<string, unknown> | null)
     await assertShelfRoom(access.client, access.workspaceId)
-    return NextResponse.json({ item: await addShelfItem(access.client, access.workspaceId, access.actorUserId, item) })
+    const added = await addShelfItem(access.client, access.workspaceId, access.actorUserId, item)
+    await shelfChanged(access.client, { workspaceId: access.workspaceId, actorUserId: access.actorUserId, clientName: access.workspace.name })
+    return NextResponse.json({ item: added })
   } catch (e) {
     return shelfErrorResponse(e)
   }

@@ -111,6 +111,12 @@ vi.mock('@/lib/workspace/mc-capability-gates', async () => {
   }
 })
 
+// ENG-1526 — a change schedules the brief's rebuild after the response; here we only count them.
+const shelfChanges: string[] = []
+vi.mock('@/lib/knowledge/schedule-brief-rebuild', () => ({
+  shelfChanged: vi.fn(async (_c: unknown, params: { workspaceId: string }) => { shelfChanges.push(params.workspaceId) }),
+}))
+
 vi.mock('@/lib/ingest/instagram-account-posts', () => ({
   readRecentPostsForAccount: async () => {
     readCalls += 1
@@ -164,6 +170,7 @@ beforeEach(() => {
   postsRead = []
   readCalls = 0
   onDownload = null
+  shelfChanges.length = 0
 })
 
 describe('owner and staff use the shelf', () => {
@@ -212,6 +219,8 @@ describe('owner and staff use the shelf', () => {
     expect((await item.DELETE(req(undefined, 'DELETE'), itemCtx(WS_A, row.id as string))).status).toBe(200)
     expect(tables.workspace_knowledge_items).toHaveLength(0)
     expect(removed).toContain(signed.objectPath)
+    // Added, switched off, deleted: three changes, each scheduling the brief's rebuild.
+    expect(shelfChanges).toEqual([WS_A, WS_A, WS_A])
   })
 
   it('a finalize sent twice answers with the same item and never deletes its file', async () => {
@@ -297,6 +306,7 @@ describe('everyone else is refused', () => {
     expect(statuses).toEqual([403, 403, 403, 403, 403, 403, 403])
     expect(tables.workspace_knowledge_items ?? []).toHaveLength(0)
     expect(downloads).toHaveLength(0)
+    expect(shelfChanges).toHaveLength(0)
   })
 
   it('an allowlisted user is refused even if the capability check let them through', async () => {

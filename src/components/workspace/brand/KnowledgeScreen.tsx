@@ -36,6 +36,7 @@ import {
   type KnowledgeItemSummary,
 } from '@/lib/knowledge/knowledge-shelf'
 import { uploadShelfFile } from '@/lib/knowledge/upload-shelf-file'
+import { KnowledgeBriefPanel } from './KnowledgeBriefPanel'
 import { cn } from '@/lib/utils'
 
 /**
@@ -51,7 +52,7 @@ import { cn } from '@/lib/utils'
  *
  * Who: the routes admit the client's owner and staff (`shelf-access.ts`). A review-only guest is
  * refused reading the shelf as well, so for them this renders one sentence and fetches nothing.
- * The knowledge brief (ENG-1526) will sit above the list.
+ * The knowledge brief (ENG-1526, `KnowledgeBriefPanel`) sits above the list and looks again after every change.
  */
 
 type Composer = Exclude<KnowledgeItemKind, 'file'> | null
@@ -66,7 +67,7 @@ const GROUPS: ReadonlyArray<{ kind: KnowledgeItemKind; title: string; empty: str
 /** Long groups show this many rows until "Show all". */
 const COLLAPSED_ROWS = 5
 
-export function KnowledgeScreen({ workspaceId, canUse }: { workspaceId: string; canUse: boolean }) {
+export function KnowledgeScreen({ workspaceId, canUse, isStaff = false }: { workspaceId: string; canUse: boolean; isStaff?: boolean }) {
   if (!canUse) {
     return (
       <p className="mx-auto w-full max-w-[760px] font-sans text-sm text-muted-foreground" data-testid="knowledge-private">
@@ -74,10 +75,10 @@ export function KnowledgeScreen({ workspaceId, canUse }: { workspaceId: string; 
       </p>
     )
   }
-  return <Shelf workspaceId={workspaceId} />
+  return <Shelf workspaceId={workspaceId} isStaff={isStaff} />
 }
 
-function Shelf({ workspaceId }: { workspaceId: string }) {
+function Shelf({ workspaceId, isStaff }: { workspaceId: string; isStaff: boolean }) {
   const base = `/api/w/${workspaceId}/knowledge`
   const [items, setItems] = useState<KnowledgeItemSummary[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -85,6 +86,9 @@ function Shelf({ workspaceId }: { workspaceId: string }) {
   const [uploading, setUploading] = useState<string[]>([])
   const [pulling, setPulling] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  // Bumped after every change, so the brief panel looks again (its rebuild is on the way).
+  const [shelfVersion, setShelfVersion] = useState(0)
+  const changed = () => setShelfVersion((n) => n + 1)
 
   const load = useCallback(async () => {
     try {
@@ -101,11 +105,13 @@ function Shelf({ workspaceId }: { workspaceId: string }) {
     void load()
   }, [load])
 
-  const addItems = (added: KnowledgeItemSummary[]) =>
+  const addItems = (added: KnowledgeItemSummary[]) => {
+    if (added.length > 0) changed()
     setItems((current) => {
       const known = new Set((current ?? []).map((item) => item.id))
       return [...added.filter((item) => !known.has(item.id)), ...(current ?? [])]
     })
+  }
 
   async function onFiles(files: FileList | null) {
     const picked = Array.from(files ?? [])
@@ -165,6 +171,8 @@ function Shelf({ workspaceId }: { workspaceId: string }) {
     if (!res?.ok) {
       setItems((current) => current?.map((row) => (row.id === item.id ? { ...row, isEnabled: !isEnabled } : row)) ?? null)
       toast.error(`"${item.title}" could not be switched ${isEnabled ? 'on' : 'off'}. Try again.`)
+    } else {
+      changed()
     }
   }
 
@@ -173,6 +181,7 @@ function Shelf({ workspaceId }: { workspaceId: string }) {
     // 404 means it is already gone, which is what was asked.
     if (res?.ok || res?.status === 404) {
       setItems((current) => current?.filter((row) => row.id !== item.id) ?? null)
+      changed()
       toast.success(`Deleted "${item.title}".`)
     } else {
       toast.error(`"${item.title}" could not be deleted. Try again.`)
@@ -225,6 +234,8 @@ function Shelf({ workspaceId }: { workspaceId: string }) {
           data-testid="knowledge-file-input"
         />
       </div>
+      <KnowledgeBriefPanel workspaceId={workspaceId} isStaff={isStaff} shelfVersion={shelfVersion} />
+
       <p className="font-sans text-xs text-muted-foreground">
         Files: PDF, Word or PowerPoint, up to {SHELF_MAX_FILE_BYTES / 1024 / 1024} MB each. We read the
         text of the first {SHELF_DOCUMENT_LIMITS.maxPages} pages; pictures and scanned pages are not read.

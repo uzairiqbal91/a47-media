@@ -110,6 +110,15 @@ export function titleFromText(text: string, max = 80): string {
   return `${(space > max / 2 ? cut.slice(0, space) : cut).trim()}…`
 }
 
+/**
+ * Where a fact found on the shelf points back to: the client's Knowledge screen. A relative path, so
+ * the Rules editor links to it; the writer's fact block names it as the client's own material
+ * (`confirmed-facts-resolver.ts`), never as a web source.
+ */
+export function brandSetupHrefForKnowledge(workspaceId: string): string {
+  return `/w/${workspaceId}/brand?screen=knowledge`
+}
+
 export function sectionsCharCount(sections: readonly KnowledgeSection[]): number {
   return sections.reduce((sum, section) => sum + section.text.length, 0)
 }

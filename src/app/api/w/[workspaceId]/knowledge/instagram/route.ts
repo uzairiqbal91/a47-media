@@ -10,11 +10,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { authorizeShelf, shelfErrorResponse } from '@/lib/knowledge/shelf-access'
 import { pullInstagramPosts } from '@/lib/knowledge/shelf-store'
+import { shelfChanged } from '@/lib/knowledge/schedule-brief-rebuild'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-// The read waits up to 78 s for Apify (`ACCOUNT_POSTS_WAIT_MS`).
-export const maxDuration = 120
+// The read waits up to 78 s for Apify (`ACCOUNT_POSTS_WAIT_MS`); then the brief's rebuild (`shelfChanged`).
+export const maxDuration = 300
 
 /** Pulls per user per hour: each one is a paid read. */
 const MAX_PULLS_PER_HOUR = 6
@@ -37,6 +38,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ wo
     const result = await pullInstagramPosts(access.client, access.workspaceId, access.actorUserId)
     switch (result.status) {
       case 'added':
+        if (result.added.length > 0) await shelfChanged(access.client, { workspaceId: access.workspaceId, actorUserId: access.actorUserId, clientName: access.workspace.name })
         return NextResponse.json({ items: result.added, alreadyOnShelf: result.alreadyOnShelf, handle: result.handle })
       case 'no_instagram':
         return NextResponse.json(

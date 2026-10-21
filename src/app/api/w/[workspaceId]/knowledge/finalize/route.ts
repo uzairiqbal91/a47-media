@@ -13,11 +13,13 @@ import { isSlideDeck, readSlideDeck, readUploadedDocument } from '@/lib/agent/ch
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { authorizeShelf, shelfErrorResponse } from '@/lib/knowledge/shelf-access'
 import { addShelfItem, assertShelfRoom, findShelfFile } from '@/lib/knowledge/shelf-store'
+import { shelfChanged } from '@/lib/knowledge/schedule-brief-rebuild'
 import { KNOWLEDGE_BUCKET, SHELF_DOCUMENT_LIMITS, SHELF_MAX_FILE_BYTES, tidyShelfText } from '@/lib/knowledge/knowledge-shelf'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-export const maxDuration = 120
+// The read (≤ 50 s), then the brief's rebuild after the response (`shelfChanged`).
+export const maxDuration = 300
 
 /** Reads per user per hour: each may spend up to 50 s parsing, so a re-POSTed bad file is bounded. */
 const MAX_FINALIZES_PER_HOUR = 40
@@ -107,6 +109,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ wor
         pageCount: read.document.total_pages,
         truncated: read.document.truncated,
       })
+      await shelfChanged(access.client, { workspaceId: access.workspaceId, actorUserId: access.actorUserId, clientName: access.workspace.name })
       return NextResponse.json({ item })
     } catch (e) {
       return refuse(shelfErrorResponse(e))

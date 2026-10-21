@@ -82,6 +82,8 @@ const DELEGATED: Record<string, string> = {
   'api/w/[workspaceId]/knowledge/finalize/route.ts': 'src/lib/knowledge/shelf-access.ts',
   'api/w/[workspaceId]/knowledge/[itemId]/route.ts': 'src/lib/knowledge/shelf-access.ts',
   'api/w/[workspaceId]/knowledge/instagram/route.ts': 'src/lib/knowledge/shelf-access.ts',
+  'api/w/[workspaceId]/knowledge/brief/route.ts': 'src/lib/knowledge/shelf-access.ts',
+  'api/w/[workspaceId]/knowledge/brief/facts/[factId]/route.ts': 'src/lib/knowledge/shelf-access.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/approve/route.ts': 'src/lib/learning/rule-route.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/dismiss/route.ts': 'src/lib/learning/rule-route.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/revert/route.ts': 'src/lib/learning/rule-route.ts',

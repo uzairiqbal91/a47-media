@@ -37,6 +37,9 @@ beforeEach(() => {
     const method = init?.method ?? 'GET'
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     calls.push({ url, method, body })
+    if (method === 'GET' && url.includes('/brief')) {
+      return new Response(JSON.stringify({ current: null, versions: [], building: false, outOfDate: false, error: null }), { status: 200 })
+    }
     if (method === 'GET') return new Response(JSON.stringify({ items: listed }), { status: 200 })
     if (method === 'POST' && url.endsWith('/knowledge')) {
       return new Response(JSON.stringify({ item: item({ kind: body.kind, title: body.text.slice(0, 20), preview: body.text }) }), { status: 200 })

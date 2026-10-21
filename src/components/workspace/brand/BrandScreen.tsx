@@ -102,7 +102,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       )}
       {screen === 'identity' && <IdentityScreen data={data} canEdit={canEdit} />}
       {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} />}
-      {screen === 'knowledge' && <KnowledgeScreen workspaceId={data.workspaceId} canUse={canUseKnowledge} />}
+      {screen === 'knowledge' && <KnowledgeScreen workspaceId={data.workspaceId} canUse={canUseKnowledge} isStaff={canEdit} />}
     </div>
   )
 }

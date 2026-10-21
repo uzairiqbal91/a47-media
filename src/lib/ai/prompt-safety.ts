@@ -76,6 +76,9 @@
  *       morning run wrote onto a `daily_plan_items` row. Each rides its OWN slot with its own
  *       character budget, so a long angle cannot silently truncate the headline the piece is
  *       supposed to be about.
+ *   - knowledge/knowledge-brief-prompt.ts (ENG-1526, the knowledge brief):
+ *       knowledge_source  — one of the client's own shelf items (a file's text, a note, an idea, a
+ *       past post), each bounded by the brief's source budget before the wrap.
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -167,6 +170,8 @@ export const STRIPPED_TAG_NAMES = [
   // STRIPPED_TAG_REGEX strips every nonce-variant the page embeds. Belt (unguessable
   // nonce) and braces (this registration) — see module JSDoc.
   'source_body',
+  // ENG-1526 — the knowledge brief's sources: a client's own files, notes and posts.
+  'knowledge_source',
   // Grounded-judge SECOND slot (U8 / grounded-judge.ts `checkedText`). The claim check's shipping
   // body — semi-trusted model output influenced by attacker pages — rides its own nonce-suffixed
   // `<checked_body_<nonce>>` wrap so an embedded "answer supported" directive cannot break out into
