@@ -7,6 +7,7 @@ import { runPublisherImagePost } from '@/app/api/v1/ai-images/route'
 import { deterministicAutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { maxReferenceImagesFor } from '@/lib/ai/ai-image-models'
 import { isOwnStudioImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
 import { IMAGE_REFERENCE_NOT_IN_LIBRARY, imageReferenceCapMessage } from '@/lib/mcp/image-references'
 import { startImage } from '@/lib/mcp/start-media'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -18,6 +19,10 @@ vi.mock('@/app/api/v1/ai-images/route', () => ({
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: vi.fn(),
 }))
+vi.mock('@/lib/mcp/chat-photo', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/mcp/chat-photo')>('@/lib/mcp/chat-photo')
+  return { ...actual, saveChatPhotoFromHost: vi.fn() }
+})
 vi.mock('@/lib/ai/ai-image-auto-plan', () => ({
   deterministicAutoImagePlan: vi.fn(() => ({
     model: 'gpt-image-2.5-sunburst',
@@ -273,6 +278,44 @@ describe('start_image references', () => {
     })
     expect(result).toEqual({ text: 'A reference is a library id.', error: true })
     expect(createServiceClient).not.toHaveBeenCalled()
+    expect(runPublisherImagePost).not.toHaveBeenCalled()
+  })
+
+  it('saves a ChatGPT photo and uses it as a reference', async () => {
+    libraryClient([{
+      id: IMAGE_ID,
+      status: 'completed',
+      storage_path: `${PUBLISHER_ID}/chat-photos/${IMAGE_ID}.png`,
+      deleted_at: null,
+    }])
+    vi.mocked(saveChatPhotoFromHost).mockResolvedValue({ ok: true, id: IMAGE_ID })
+    const photo = {
+      download_url: 'https://files.example/photo.png',
+      file_id: 'file_photo_1',
+      mime_type: 'image/png',
+      file_name: 'photo.png',
+    }
+    const result = await startImage(PUBLISHER_ID, { prompt: PROMPT, photo })
+    expect(result.error).toBeUndefined()
+    expect(saveChatPhotoFromHost).toHaveBeenCalledWith(PUBLISHER_ID, photo)
+    const body = await postedBody()
+    expect(body.reference_image_urls).toEqual([
+      `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads/mcp-img-${IMAGE_ID}.png`,
+    ])
+  })
+
+  it('does not start an image when the attached photo is refused', async () => {
+    vi.mocked(saveChatPhotoFromHost).mockResolvedValue({ ok: false, message: 'Use a JPEG, PNG, or WebP.' })
+    const result = await startImage(PUBLISHER_ID, {
+      prompt: PROMPT,
+      photo: {
+        download_url: 'https://files.example/notes.txt',
+        file_id: 'file_notes',
+        mime_type: 'text/plain',
+        file_name: 'notes.txt',
+      },
+    })
+    expect(result).toEqual({ text: 'Use a JPEG, PNG, or WebP.', error: true })
     expect(runPublisherImagePost).not.toHaveBeenCalled()
   })
 })

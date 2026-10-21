@@ -180,7 +180,7 @@ describe('a47 skill download', () => {
     expect(cursor.body).toContain('name: a47-generate')
     expect(cursor.body).toContain('A plain request just starts')
     expect(claude.body).toContain('references: [{ id }]')
-    expect(codex.body).toContain('A photo pasted in chat is not a library id')
+    expect(codex.body).toContain('call `save_chat_photo`, then `latest_chat_photo`')
     expect(cursor.body).toContain('Start every requested job in the same turn')
     expect(cursor.body).toContain('Show each finished file as soon as that one is ready')
     expect(cursor.body).toContain('Check link')

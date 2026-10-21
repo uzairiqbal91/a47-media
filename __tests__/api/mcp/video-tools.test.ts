@@ -15,6 +15,7 @@ import {
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { coordinateVideoIdempotency } from '@/lib/ai/video-idempotency'
+import { PHOTO_BOTH_FRAMES, saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
 import { estimateVideoCost, startVideo } from '@/lib/mcp/start-media'
 import { MCP_PUBLIC_TOOLS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
 import {
@@ -34,6 +35,10 @@ vi.mock('@/app/api/v1/ai-videos/route', () => ({
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: vi.fn(),
 }))
+vi.mock('@/lib/mcp/chat-photo', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/mcp/chat-photo')>('@/lib/mcp/chat-photo')
+  return { ...actual, saveChatPhotoFromHost: vi.fn() }
+})
 
 const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -540,5 +545,85 @@ describe('idempotent video start', () => {
       result.kind === 'replay' ? result.ids : result.kind === 'inserted' ? [VIDEO_ID] : []
     ))
     expect(ids).toEqual([VIDEO_ID, VIDEO_ID])
+  })
+})
+
+const CHAT_PHOTO = {
+  download_url: 'https://files.example/photo.png',
+  file_id: 'file_photo_1',
+  mime_type: 'image/png',
+  file_name: 'photo.png',
+}
+
+describe('chat photo on start_video', () => {
+  function ownedFrame() {
+    const download = vi.fn(async () => ({ data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }))
+    const upload = vi.fn(async () => ({ error: null }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: (table: string) => ({
+        select: () => ({
+          in: () => ({
+            eq: async () => ({
+              data: table === 'ai_image_generations'
+                ? [{ id: IMAGE_ID, storage_path: `${PUBLISHER_ID}/chat-photos/${IMAGE_ID}.png`, deleted_at: null }]
+                : [],
+              error: null,
+            }),
+          }),
+        }),
+      }),
+      storage: { from: () => ({ download, upload }) },
+    } as never)
+  }
+
+  it('quotes an attached photo as the first frame and does not download it', async () => {
+    const estimate = await estimateVideoCost(PUBLISHER_ID, { prompt: 'animate this', photo: CHAT_PHOTO })
+    expect(estimate.error).toBeUndefined()
+    expect(estimate.text).toContain(`confirmedUsageCents: ${MCP_VIDEO_CENTS}`)
+    expect(saveChatPhotoFromHost).not.toHaveBeenCalled()
+    expect(createServiceClient).not.toHaveBeenCalled()
+    const started = await startVideo(PUBLISHER_ID, { prompt: 'animate this', photo: CHAT_PHOTO })
+    expect(started.error).toBe(true)
+    expect(started.text).toContain(`confirmedUsageCents: ${MCP_VIDEO_CENTS}`)
+    expect(saveChatPhotoFromHost).not.toHaveBeenCalled()
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
+  })
+
+  it('saves the photo and sends it as the first frame once the quote matches', async () => {
+    ownedFrame()
+    vi.mocked(saveChatPhotoFromHost).mockResolvedValue({ ok: true, id: IMAGE_ID })
+    const started = await startVideo(PUBLISHER_ID, {
+      prompt: 'animate this',
+      photo: CHAT_PHOTO,
+      confirmedUsageCents: MCP_VIDEO_CENTS,
+    })
+    expect(started.error).toBeUndefined()
+    expect(saveChatPhotoFromHost).toHaveBeenCalledWith(PUBLISHER_ID, CHAT_PHOTO)
+    const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
+    expect(body.options.firstFrameUrl).toBe(
+      `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads/mcp-ref-${IMAGE_ID}.png`,
+    )
+  })
+
+  it('refuses a photo and a library frame together, and a bad file, before any charge', async () => {
+    const both = await startVideo(PUBLISHER_ID, {
+      prompt: 'animate this',
+      photo: CHAT_PHOTO,
+      references: [{ id: IMAGE_ID, role: 'first_frame' }],
+      confirmedUsageCents: MCP_VIDEO_CENTS,
+    })
+    expect(both).toEqual({ text: PHOTO_BOTH_FRAMES, error: true })
+    expect(saveChatPhotoFromHost).not.toHaveBeenCalled()
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
+
+    vi.mocked(saveChatPhotoFromHost).mockResolvedValue({ ok: false, message: 'Use a JPEG, PNG, or WebP.' })
+    const rejected = await startVideo(PUBLISHER_ID, {
+      prompt: 'animate this',
+      photo: CHAT_PHOTO,
+      confirmedUsageCents: MCP_VIDEO_CENTS,
+    })
+    expect(rejected.error).toBe(true)
+    expect(rejected.text).toBe('Use a JPEG, PNG, or WebP.')
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
   })
 })

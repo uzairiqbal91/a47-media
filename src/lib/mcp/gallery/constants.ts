@@ -2,6 +2,8 @@
 export const MEDIA_GALLERY_URI = 'ui://a47/media-gallery/v1.html'
 /** One generation, separate from the browse gallery. */
 export const MEDIA_ITEM_URI = 'ui://a47/media-item/v1.html'
+/** One chat photo drop, separate from the gallery. */
+export const CHAT_PHOTO_URI = 'ui://a47/chat-photo/v1.html'
 export const ITEM_META_KEY = 'a47/item'
 
 export const GALLERY_PAGE_DEFAULT = 12

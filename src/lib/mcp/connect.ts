@@ -138,7 +138,7 @@ ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add
 
 ## Video
 
-A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`estimate_video_cost\` returns one line and \`confirmedUsageCents\`. Any other option needs that quote. \`list_video_models\` is there when they ask which models exist. References are library ids, never a public URL. Pass the same \`idempotencyKey\` when retrying a start.
+A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`estimate_video_cost\` returns one line and \`confirmedUsageCents\`. Any other option needs that quote. \`list_video_models\` is there when they ask which models exist. References are library ids, never a public URL. A photo attached in ChatGPT is the \`photo\` argument on \`start_video\` and \`start_image\`. On any other host, call \`save_chat_photo\`, then \`latest_chat_photo\`, and continue. Do not ask for an id. Pass the same \`idempotencyKey\` when retrying a start.
 
 ## Voice
 

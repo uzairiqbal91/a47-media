@@ -35,6 +35,8 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'list_video_models', line: 'Lists video models. Free. A plain video request does not need this list.' },
   { name: 'estimate_video_cost', line: 'Quotes one video in one line and returns confirmedUsageCents. Free.' },
   { name: 'start_video', line: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Any other option needs confirmedUsageCents.` },
+  { name: 'save_chat_photo', line: 'Opens a card so a photo from the chat can be saved. Then call latest_chat_photo. Do not ask for an id. Free until a generation starts.' },
+  { name: 'latest_chat_photo', line: 'The photo just saved from chat. Use it and continue. Do not show the id. Free.' },
   { name: 'list_voices', line: 'Lists stock voices. Free. A plain reading uses Maia and does not need this list.' },
   { name: 'start_speech', line: 'Reads text aloud. A plain request uses Maia. One yes: pass confirmedUsageCents. The same idempotencyKey on retry returns the same reading.' },
   { name: 'start_sound_scene', line: `Starts a ${MCP_SOUND_SECONDS}-second sound scene. ${MCP_SOUND_PRICE_LINE}.` },
@@ -70,7 +72,7 @@ A plain request just starts. Pick the usual model or voice. Do not offer a menu.
 
 Offer 2 or 3 priced choices only when the request is genuinely ambiguous, or a named option costs notably more. One yes is enough. Pass \`confirmedUsageCents\` from the quote.
 
-To match a picture already in this library, pass \`references: [{ id }]\` to \`start_image\`. A photo pasted in chat is not a library id.`
+To match a picture already in this library, pass \`references: [{ id }]\` to \`start_image\`. When the person attached a photo, ChatGPT passes \`photo\` on \`start_video\` or \`start_image\`. On any other host, call \`save_chat_photo\`, then \`latest_chat_photo\`, and continue. Do not ask for an id. Do not show the photo id.`
 }
 
 export function a47SkillFile(harness: McpHarness): { path: string; filename: 'SKILL.md'; body: string } {
@@ -123,8 +125,8 @@ ${askCards(harness)}
 
 ## After you start something
 
-- Image: call \`start_image\` with the prompt. Optional \`references\` are \`[{ id }]\` from this library, never a URL. The call waits. Leave any picture visible, and still show the link and id.
-- Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. References are \`[{ id, role }]\`. Pass the same \`idempotencyKey\` on retry. Show the Check link.
+- Image: call \`start_image\` with the prompt. Optional \`references\` are \`[{ id }]\` from this library, never a URL. A photo from the chat is \`photo\` on ChatGPT, or \`save_chat_photo\` then \`latest_chat_photo\` on any other host. Do not show that photo id. The call waits. Leave any picture visible, and still show the link and id.
+- Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. References are \`[{ id, role }]\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or use the id from \`latest_chat_photo\` as \`first_frame\`. Pass the same \`idempotencyKey\` on retry. Show the Check link.
 - Voice: call \`start_speech\` with the text. It uses Maia unless they named a voice. Pass \`confirmedUsageCents\` from the one-line quote. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\` with kind \`voice\`.
 - Sound scene: show the Check link from the first reply. That opens the job in the app.
 
