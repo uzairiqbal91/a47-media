@@ -1377,7 +1377,7 @@ export async function renderAiReferenceCarouselForRun(params: {
   /** Painted with a picture of their own (flagged by the check); of those, told their subject (repaintable). */
   const aiPictureSlides = new Set<number>()
   const ownPictureSlides = new Set<number>()
-  const repeatRepaints = new Map<number, { avoid?: Array<{ positions: number[]; subject?: string }>; offCopy?: { picture?: string } }>()
+  const repeatRepaints = new Map<number, { avoid?: Array<{ positions: number[]; subject?: string }>; offCopy?: { picture?: string }; otherPictures?: Array<{ position: number; shows: string }> }>()
   let pictureRepeatsRecord: Record<string, unknown> | null = null
   try {
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
@@ -3404,9 +3404,12 @@ export async function renderAiReferenceCarouselForRun(params: {
         const before = new Map(toRepaint.map((index) => [index, { url: urls[index], record: slideMetadata[index], png: shippedSlidePngs.get(index) }]))
         const templateBefore = models.has('html')
         for (const index of toRepaint) {
+          // What every OTHER slide shows (as the check read it): a repaint lands on none of them.
+          const otherPictures = first.status === 'checked' ? first.pictures.filter((picture) => picture.position !== positionOf(index)) : []
           repeatRepaints.set(index, {
             ...(firstRepeats.has(index) ? { avoid: firstRepeats.get(index) } : {}),
             ...(firstOffCopy.has(index) ? { offCopy: firstOffCopy.get(index) } : {}),
+            ...(otherPictures.length > 0 ? { otherPictures } : {}),
           })
         }
         await Promise.all(toRepaint.map(async (index) => {
@@ -3467,7 +3470,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       }
       for (const [index, offCopy] of finalOffCopy) flag(index, ARTWORK_OFF_COPY_CODE, { picture_off_copy: offCopy })
       const checkRecord = (check: CarouselPictureRepeats) => check.status === 'checked'
-        ? { status: 'checked', repeats: check.repeats, ...(check.unrelated.length > 0 ? { unrelated: check.unrelated } : {}) }
+        ? { status: 'checked', repeats: check.repeats, ...(check.unrelated.length > 0 ? { unrelated: check.unrelated } : {}), ...(check.pictures.length > 0 ? { pictures: check.pictures } : {}) }
         : check
       pictureRepeatsRecord = {
         first: checkRecord(first),
@@ -3535,7 +3538,12 @@ export async function renderAiReferenceCarouselForRun(params: {
         deckAnchor = { enabled: true, used: anchoredSlides > 0, anchored_slides: anchoredSlides, kept_cover: { variant_id: repaintSource!.anchorVariantId! } }
       }
     }
-    await repaintRepeatedPictures()
+    // A review step never costs the render: a check that breaks leaves the slides as painted, and says so.
+    await repaintRepeatedPictures().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message.slice(0, 200) : String(error)
+      console.warn('[ai-reference-carousel] picture repeat check failed', { runId: params.runId, error: message })
+      pictureRepeatsRecord = { ...(pictureRepeatsRecord ?? {}), error: message }
+    })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()
   } catch (error) {

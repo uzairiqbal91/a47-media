@@ -406,7 +406,8 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
       // A group of one, and a slide that was never shown: no repeat.
       { slides: [6], subject: 'a stadium' },
       { slides: [2, 9], subject: 'a trophy' },
-    ], unrelated: [{ slide: 6, picture: 'a mountain path' }, { slide: 6 }, { slide: 9, picture: 'never shown' }] })))
+    ], unrelated: [{ slide: 6, picture: 'a mountain path' }, { slide: 6 }, { slide: 9, picture: 'never shown' }],
+    pictures: [{ slide: 2, shows: 'cricket kit on grass' }, { slide: 1, shows: ' a batter ' }, { slide: 3, shows: '' }, { slide: 9, shows: 'never shown' }] })))
     expect(await findRepeatedCarouselPictures(await deck([1, 2, 3, 4, 5, 6]))).toEqual({
       status: 'checked',
       repeats: [
@@ -414,6 +415,7 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
         { positions: [2, 3], subject: 'cricket kit' },
       ],
       unrelated: [{ position: 6, picture: 'a mountain path' }],
+      pictures: [{ position: 1, shows: 'a batter' }, { position: 2, shows: 'cricket kit on grass' }],
     })
     const [system, images, shape, options] = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0] as [string, Array<{ label?: string }>, string, Record<string, unknown>]
     expect(system).toContain('Two slides repeat when their pictures show the SAME main')
@@ -427,7 +429,7 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
 
   it('no repeats is a verdict; an unreadable, cut-off or unkeyed check is unavailable, never "no repeats"', async () => {
     mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [] })))
-    expect(await findRepeatedCarouselPictures(await deck([1, 2]))).toEqual({ status: 'checked', repeats: [], unrelated: [] })
+    expect(await findRepeatedCarouselPictures(await deck([1, 2]))).toEqual({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('they look alike'))
     expect(await findRepeatedCarouselPictures(await deck([1, 2]))).toMatchObject({ status: 'unavailable' })
     mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('{"repeats":[{"slides":[1,2', 'length'))
@@ -438,7 +440,7 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
   })
 
   it('a single slide has nothing to repeat: no call', async () => {
-    expect(await findRepeatedCarouselPictures(await deck([1]))).toEqual({ status: 'checked', repeats: [], unrelated: [] })
+    expect(await findRepeatedCarouselPictures(await deck([1]))).toEqual({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     expect(mocks.callOpenRouterVisionWithFinishReason).not.toHaveBeenCalled()
   })
 })

@@ -14,7 +14,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 const mocks = vi.hoisted(() => ({
-  repeats: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; repeats: Array<{ positions: number[]; subject?: string }>; unrelated: Array<{ position: number; picture?: string }> } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', repeats: [], unrelated: [] })),
+  repeats: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; repeats: Array<{ positions: number[]; subject?: string }>; unrelated: Array<{ position: number; picture?: string }>; pictures: Array<{ position: number; shows: string }> } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', repeats: [], unrelated: [], pictures: [] })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
   loadContext: vi.fn(),
   generate: vi.fn(),
@@ -1217,8 +1217,8 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
     mocks.repeats
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
-      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     const { completed, slides, uploadedAt } = await render({ deckAnchor: true })
     const [firstPaint, repaint] = secondCalls()
     expect(promptOf(firstPaint)).not.toContain('REPEATED PICTURE')
@@ -1243,8 +1243,8 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
     mocks.repeats
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
     const { completed, slides } = await render({ deckAnchor: true })
     expect(secondCalls()).toHaveLength(2)
     expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
@@ -1257,8 +1257,8 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
     mocks.repeats
-      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [{ position: 2, picture: 'a mountain path' }] })
-      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [{ position: 2, picture: 'a hill' }] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [{ position: 2, picture: 'a mountain path' }], pictures: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [{ position: 2, picture: 'a hill' }], pictures: [] })
     const { completed, slides } = await render({ deckAnchor: true })
     const [, repaint] = secondCalls()
     expect(promptOf(repaint)).toContain('- UNRELATED PICTURE: this slide\'s first picture showed a mountain path, which has nothing to do with its words.')
@@ -1274,7 +1274,7 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
   it('ENG-1501 review — no time for the repaint: the repeat the check found is flagged, never dropped', async () => {
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
-    mocks.repeats.mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+    mocks.repeats.mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
     // 70 s above the route headroom: the slides paint, a repaint (75 s + the re-check) does not start.
     const { completed, slides } = await render({ deckAnchor: true, deadlineAt: Date.now() + 130_000 })
     expect(secondCalls()).toHaveLength(1)
@@ -1287,7 +1287,7 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
     mocks.repeats
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
       .mockResolvedValueOnce({ status: 'unavailable', reason: 'repeat check unfinished (finish_reason=length)' })
     const { completed, slides } = await render({ deckAnchor: true })
     expect(secondCalls()).toHaveLength(2)
@@ -1301,13 +1301,13 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
   it('ENG-1501 review — a repaint whose words fail their check is not kept: the first paint ships, flagged as a repeat', async () => {
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
-    mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+    mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [], pictures: [] })
     // Every word check after the first paints is unreadable: the repaint brings a problem the first paint had not.
     let checks = 0
     mocks.words.mockImplementation(async () => (++checks <= 2 ? { status: 'match', cutAtEdge: [] } : { status: 'unavailable', reason: 'ocr down' }))
     const { completed, slides } = await render({ deckAnchor: true })
     mocks.repeats.mockReset()
-    mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [], unrelated: [] })
+    mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     expect(secondCalls().length).toBeGreaterThanOrEqual(2)
     expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
     expect(slides[1].reason_codes).not.toContain('word_check_unavailable')
@@ -1319,8 +1319,8 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     setup({ second: 'story', noAsk: true, illustrationsOnly: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
     mocks.repeats
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'same woman at desk' }], unrelated: [] })
-      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'same woman at desk' }], unrelated: [], pictures: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     const { completed, slides } = await render({ deckAnchor: true })
     const [firstPaint, repaint] = secondCalls()
     expect(optionsOf(firstPaint).referenceLabels).toContain('content')
@@ -1334,8 +1334,8 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
   it('ENG-1501 — the REAL photo in a repeat keeps its picture: never repainted, never flagged, even when called off its words', async () => {
     setup({ noAsk: true })
     mocks.repeats
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }] })
-      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }], pictures: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }], pictures: [] })
     const { slides } = await render({ deckAnchor: true })
     // The cover (a real photo in its window) is painted once; the painted slide 2 is the one repainted.
     expect(coverCalls().filter((call) => !promptOf(call).includes('Built for riders'))).toHaveLength(1)
@@ -1343,6 +1343,29 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(slides[0].reason_codes).not.toContain(ARTWORK_OFF_COPY_CODE)
     expect(slides[0].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
     expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+  })
+
+  it('ENG-1501 (staging, 21 Oct: both repaints landed on the same coin jar) — a repaint is told what every other slide shows', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [], pictures: [{ position: 1, shows: 'a train at a platform' }, { position: 2, shows: 'a train at a platform' }] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
+    const { completed, slides } = await render({ deckAnchor: true })
+    const [, repaint] = secondCalls()
+    expect(promptOf(repaint)).toContain('- THE OTHER SLIDES ALREADY SHOW: slide 1, a train at a platform. This slide\'s picture is none of those.')
+    expect(slides[1].picture_subject).not.toHaveProperty('other_pictures')
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({ first: { pictures: [{ position: 1, shows: 'a train at a platform' }, { position: 2, shows: 'a train at a platform' }] } })
+  })
+
+  it('ENG-1501 — a repeat check that breaks never fails the render: the slides ship as painted, and the record says why', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats.mockRejectedValueOnce(new Error('boom'))
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect((completed as unknown as { status: string }).status).toBe('needs_review')
+    expect(slides).toHaveLength(2)
+    expect(completed.renderMetadata.picture_repeats).toEqual({ error: 'boom' })
   })
 
   it('ENG-1501 — a check that could not run is no verdict: nothing repainted, nothing flagged', async () => {

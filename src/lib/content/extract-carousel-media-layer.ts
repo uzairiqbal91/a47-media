@@ -340,10 +340,16 @@ export type CarouselPictureRepeats =
       repeats: Array<{ positions: number[]; subject?: string }>
       /** C6 (Aurum 13d3668a: a mountain path on "use of proceeds") — a picture with nothing to do with its slide's words. */
       unrelated: Array<{ position: number; picture?: string }>
+      /** What each slide's picture shows, as the check described it (for a repaint to steer clear of). */
+      pictures: Array<{ position: number; shows: string }>
     }
   | { status: 'unavailable'; reason: string }
 
 const pictureRepeatsReplySchema = z.object({
+  pictures: z.array(z.object({
+    slide: z.number().int(),
+    shows: z.string().max(200).nullable().optional(),
+  }).passthrough()).optional(),
   repeats: z.array(z.object({
     slides: z.array(z.number().int()),
     subject: z.string().max(200).nullable().optional(),
@@ -358,7 +364,7 @@ export async function findRepeatedCarouselPictures(
   slides: Array<{ position: number; png: Buffer }>,
   options: { timeoutMs?: number } = {},
 ): Promise<CarouselPictureRepeats> {
-  if (slides.length < 2) return { status: 'checked', repeats: [], unrelated: [] }
+  if (slides.length < 2) return { status: 'checked', repeats: [], unrelated: [], pictures: [] }
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
   try {
     const images = await Promise.all(slides.map(async (slide) => ({
@@ -409,7 +415,11 @@ fair symbol is fine: list only a clear mismatch. Return one compact JSON object 
       .filter((entry, index, all) => shown.has(entry.slide) && all.findIndex((other) => other.slide === entry.slide) === index)
       .map((entry) => ({ position: entry.slide, ...(entry.picture ? { picture: entry.picture } : {}) }))
       .sort((a, b) => a.position - b.position)
-    return { status: 'checked', repeats, unrelated }
+    const pictures = (parsed.data.pictures ?? [])
+      .filter((entry, index, all) => shown.has(entry.slide) && entry.shows?.trim() && all.findIndex((other) => other.slide === entry.slide) === index)
+      .map((entry) => ({ position: entry.slide, shows: entry.shows!.trim() }))
+      .sort((a, b) => a.position - b.position)
+    return { status: 'checked', repeats, unrelated, pictures }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
   }

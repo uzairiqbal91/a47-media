@@ -1213,6 +1213,8 @@ export interface CarouselPictureSubject {
   avoid?: Array<{ positions: number[]; subject?: string }>
   /** ENG-1501 (C6) — repainted because its first picture had nothing to do with its words: what it showed. */
   offCopy?: { picture?: string }
+  /** ENG-1501 — on a repaint: what the deck's OTHER slides show, so the new picture is none of them. */
+  otherPictures?: Array<{ position: number; shows: string }>
 }
 
 /**
@@ -1272,6 +1274,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   }
   const avoidLines = [
     ...(subject.avoid ?? []).map((repeat) => `- REPEATED PICTURE: slide${repeat.positions.length > 1 ? 's' : ''} ${repeat.positions.join(', ')} already show${repeat.positions.length > 1 ? '' : 's'} ${repeat.subject ? subjectText(repeat.subject, 80) : 'the picture this slide first got'}. This slide's picture shows something clearly different: never that subject, redrawn, recoloured or reframed.`),
+    ...(subject.otherPictures?.length ? [`- THE OTHER SLIDES ALREADY SHOW: ${subject.otherPictures.slice(0, 10).map((other) => `slide ${other.position}, ${subjectText(other.shows, 80)}`).join('; ')}. This slide's picture is none of those.`] : []),
     ...(subject.offCopy ? [`- UNRELATED PICTURE: this slide's first picture showed ${subject.offCopy.picture ? subjectText(subject.offCopy.picture, 80) : 'something'}, which has nothing to do with its words. Never that again: this slide's picture plainly shows what its words are about.`] : []),
   ]
   if (subject.stylePicture === undefined) {

@@ -17,7 +17,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 const mocks = vi.hoisted(() => ({
-  repeats: vi.fn(async (..._args: unknown[]) => ({ status: 'checked' as const, repeats: [] as Array<{ positions: number[]; subject?: string }>, unrelated: [] as Array<{ position: number; picture?: string }> })),
+  repeats: vi.fn(async (..._args: unknown[]) => ({ status: 'checked' as const, repeats: [] as Array<{ positions: number[]; subject?: string }>, unrelated: [] as Array<{ position: number; picture?: string }>, pictures: [] as Array<{ position: number; shows: string }> })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
   loadContext: vi.fn(),
   generate: vi.fn(),
