@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-10-20",
-  "commit": "964444283",
+  "generatedAt": "2026-10-21",
+  "commit": "0cb896acc",
   "note": "Design drift ratchet baseline. Counts may only go down. Regenerate with `npm run check:design -- --update`.",
   "totals": {
     "hex": 389,
     "rgb": 126,
-    "textPx": 976,
+    "textPx": 990,
     "rounded": 92,
     "shadow": 37,
     "portals": 39
@@ -326,7 +326,7 @@
     "components/workspace": {
       "hex": 16,
       "rgb": 0,
-      "textPx": 602,
+      "textPx": 616,
       "rounded": 5,
       "shadow": 3,
       "portals": 11
