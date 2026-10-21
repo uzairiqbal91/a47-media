@@ -945,6 +945,18 @@ export function isClientIdeaArticle(article: OwnCopyArticle | null | undefined):
   return article?.origin?.kind === 'knowledge_idea'
 }
 
+/** ENG-1528 — the formats a client idea may become in v1: a script or an article (modality `text`). */
+export const CLIENT_IDEA_MODALITIES: ReadonlySet<string> = new Set(['text'])
+
+/**
+ * The formats an own-copy row may be generated as, read off the row: the operator's own draft is made
+ * into a carousel only (ENG-893), a client idea from the shelf into {@link CLIENT_IDEA_MODALITIES} only.
+ */
+export function ownCopyRowAllowsModality(article: OwnCopyArticle, modality: string | null | undefined): boolean {
+  if (!modality) return false
+  return isClientIdeaArticle(article) ? CLIENT_IDEA_MODALITIES.has(modality) : modality === 'carousel'
+}
+
 /**
  * The own-copy parts of a grounding article, or null for any other article. Keyed on the
  * server-owned `source_type`; the stored parts are clamped on read like every prompt-reaching value.

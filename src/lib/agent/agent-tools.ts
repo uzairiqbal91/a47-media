@@ -114,6 +114,7 @@ import {
   type ArticleIdRescueAudit,
 } from './article-id-rescue'
 import {
+  clientIdeaItemIdOf,
   decideClientIdea,
   decideOwnCopy,
   ownCopyApprovalRefusal,
@@ -2375,6 +2376,8 @@ async function executeGenerateFullPipeline(
       language: pipelineLanguage.language,
       // ENG-893 — read once by the own-copy check; prepare does not read it again.
       ...(ownCopy.kind !== 'read_error' && ownCopy.operator ? { operatorBrief: ownCopy.operator } : {}),
+      // ENG-1528 — the idea this request was decided from; a client-idea row prepares only for it.
+      ...(ownCopy.kind === 'own_copy' && clientIdeaItemIdOf(ownCopy.plan) ? { clientIdeaItemId: clientIdeaItemIdOf(ownCopy.plan) } : {}),
     },
     serviceClient
   )

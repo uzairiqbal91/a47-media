@@ -77,6 +77,7 @@ import {
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
 import {
+  clientIdeaItemIdOf,
   decideClientIdea,
   decideOwnCopy,
   ownCopyApprovalRefusal,
@@ -1198,6 +1199,8 @@ async function prepareInputFromArgs(
     articleNewsId,
     // ENG-893 — read once by the own-copy check; prepare does not read it again.
     ...(article.operatorBrief ? { operatorBrief: article.operatorBrief } : {}),
+    // ENG-1528 — the idea this request was decided from; a client-idea row prepares only for it.
+    ...(clientIdeaItemIdOf(article.ownCopyPlan) ? { clientIdeaItemId: clientIdeaItemIdOf(article.ownCopyPlan) } : {}),
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     // ENG-534 — the task-grained pointer from this turn to the piece it is about to make, stamped

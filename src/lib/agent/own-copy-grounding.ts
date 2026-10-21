@@ -16,6 +16,7 @@ import {
   ownCopyExactAskedFor,
   readOwnCopyArticle,
   isClientIdeaArticle,
+  CLIENT_IDEA_MODALITIES,
   researchIsAboutDraft,
   sharedDraftWords,
   asksForNewsPiece,
@@ -79,6 +80,12 @@ export interface OwnCopyPlan {
   supportingArticleId: string | null
   actorUserId: string
   workspaceId: string
+}
+
+/** ENG-1528 — the shelf idea a plan was built from (`decideClientIdea`), else undefined. */
+export function clientIdeaItemIdOf(plan: OwnCopyPlan | null | undefined): string | undefined {
+  const origin = plan?.fields.article_detail_json.own_copy.origin
+  return origin?.kind === 'knowledge_idea' ? origin.item_id : undefined
 }
 
 export type OwnCopyDecision =
@@ -254,9 +261,6 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
     },
   }
 }
-
-/** ENG-1528 — the formats an idea may become in v1: a script or an article (modality `text`). */
-const CLIENT_IDEA_MODALITIES = new Set(['text'])
 
 export type ClientIdeaDecision =
   | { kind: 'own_copy'; plan: OwnCopyPlan; operator: OperatorBriefLoaded | null }
