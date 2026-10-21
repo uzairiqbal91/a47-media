@@ -5,6 +5,7 @@ import { META, FAQ, PLANS, MISSION_CONTROL, STUDIO, EVERY_PLAN_INCLUDES } from '
 import { NOT_FOUND_METADATA } from '@/components/site/not-found-content'
 import { isPricingPageEnabled } from '@/lib/site/pricing-page'
 import '@/components/pricing/pricing.css'
+import { SITE_OG_IMAGE } from '@/lib/seo/site'
 
 // /pricing (ENG-1301): Fish's S2 "Night studio" from the pricing canvas (16 Oct), copy from Andre's
 // 12 Oct brief. Server-rendered; the switch, plan picker and reel are one client island. On in
@@ -18,7 +19,7 @@ export async function generateMetadata(): Promise<Metadata> {
     title: { absolute: META.title },
     description: META.description,
     alternates: { canonical: '/pricing' },
-    openGraph: { title: META.title, description: META.description, url: '/pricing' },
+    openGraph: { title: META.title, description: META.description, url: '/pricing', images: [SITE_OG_IMAGE] },
   }
 }
 

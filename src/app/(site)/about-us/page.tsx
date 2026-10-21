@@ -25,6 +25,7 @@ import {
   STUDIO_SERVICES,
 } from '@/components/about/about-content'
 import '@/components/about/about.css'
+import { ORGANIZATION, SITE_OG_IMAGE, SITE_URL as SITE, jsonLdHtml } from '@/lib/seo/site'
 
 // /about-us (ENG-1300): Fish's Page A from the Claude Design canvas (15 Oct), with Andre's brief
 // as the copy source. Server-rendered; the service cards, the scroll reveal, the numbers' animation
@@ -34,7 +35,7 @@ export const metadata: Metadata = {
   title: { absolute: META.title },
   description: META.description,
   alternates: { canonical: '/about-us' },
-  openGraph: { title: META.title, description: META.description, url: '/about-us' },
+  openGraph: { title: META.title, description: META.description, url: '/about-us', images: [SITE_OG_IMAGE] },
 }
 
 type WallImage = { src: string; shape: 'p' | 'l' | 's' }
@@ -256,26 +257,15 @@ function Faq() {
   )
 }
 
-const SITE = 'https://a47media.com'
 function JsonLd() {
   const founders = FOUNDERS.map((f) => ({ '@type': 'Person', name: f.name, jobTitle: f.role, sameAs: [f.linkedin] }))
   const graph = [
     {
-      '@type': 'Organization',
-      '@id': `${SITE}/#organization`,
-      name: 'A47 Media',
-      url: SITE,
-      logo: `${SITE}/marketing/logos/header-logo.svg`,
+      ...ORGANIZATION,
       description: OPENING_SENTENCE,
       foundingDate: '2025',
       founder: founders,
       address: { '@type': 'PostalAddress', addressLocality: 'Dubai', addressCountry: 'AE' },
-      sameAs: [
-        'https://www.linkedin.com/company/a47-news-network/',
-        'https://www.instagram.com/a47_media',
-        'https://www.instagram.com/a47news.ai/',
-        'https://x.com/a47news_ai',
-      ],
     },
     {
       '@type': 'Service',
@@ -315,8 +305,8 @@ function JsonLd() {
   return (
     <script
       type="application/ld+json"
-      // JSON.stringify output is safe here: every value is a constant from about-content.ts.
-      dangerouslySetInnerHTML={{ __html: JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c') }}
+      // Safe to inline: every value is a constant from about-content.ts or src/lib/seo/site.ts.
+      dangerouslySetInnerHTML={{ __html: jsonLdHtml(graph) }}
     />
   )
 }
