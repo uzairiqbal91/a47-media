@@ -1206,7 +1206,7 @@ export function readOperatorWordFields(raw: unknown): OperatorWordsField[] {
   return OPERATOR_WORDS_FIELDS.filter((field) => raw.includes(field))
 }
 
-const MONTH = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/i
+export const MONTH = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/i
 
 /**
  * ENG-893 — a figure written as a word of scale ("employs hundreds of people", "two million

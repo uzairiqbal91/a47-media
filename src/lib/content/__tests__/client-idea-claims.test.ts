@@ -68,6 +68,33 @@ describe('clientIdeaClaims — a name that holds the brand\'s (review of the fir
   })
 })
 
+describe('clientIdeaClaims — ordinary words with a capital (staging 8d1451c2)', () => {
+  it('drops "Classroom", "Gets", "Power", "Assess", "Map" that the piece or the idea use in lower case, and keeps a real name', () => {
+    const record = clientIdeaClaims({
+      ...base,
+      written: 'Before a Classroom Gets Power\nFirst, listen. Next, assess the hours. Then map the charging point and power the classroom. Each school follows Listen, Assess, Map, Power. Aminah leads it.',
+      idea: 'How we choose which school gets a lantern.',
+      writtenClaims: ['Classroom', 'Gets', 'Power', 'Assess', 'Map', 'Aminah'],
+    })
+    expect(record.claims).toEqual(['Aminah'])
+  })
+
+  it('keeps a month ("May") and a name used mid-sentence ("Will"), whatever lower-case "may" / "will" there is (review)', () => {
+    const record = clientIdeaClaims({
+      ...base,
+      written: 'A new lantern\nThe school may open in May. We asked Will, and he will help.',
+      writtenClaims: ['May', 'Will'],
+    })
+    expect(record.claims).toEqual(['May', 'Will'])
+  })
+
+  it('never drops a brand-claim word the figure check found, capitalised or not', () => {
+    const record = clientIdeaClaims({ ...base, written: 'Best lanterns in Sabah. We make the best lanterns.', writtenClaims: ['Best'] })
+    expect(record.status).toBe('flagged')
+    expect(record.claims.some((claim) => /best/i.test(claim))).toBe(true)
+  })
+})
+
 describe('withoutBrandNames', () => {
   it('blanks the whole name and its possessive, ignoring case, and nothing inside another word', () => {
     expect(withoutBrandNames('torchlight 10’s team and Torchlight 100 rivals', ['Torchlight 10'])).toBe('  team and Torchlight 100 rivals')

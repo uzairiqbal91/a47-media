@@ -4009,6 +4009,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     const written = [title, resolveArticleBody(insertPayload.content)?.body ?? ''].filter(Boolean).join('\n')
     insertPayload.own_copy_claims = clientIdeaClaims({
       written: resolveArticleBody(insertPayload.content)?.body ? written : '',
+      idea: ownCopyArticle.draft,
       ideaClaims: ownCopyUnsupportedClaims(backedBy, provenanceSources),
       // The brand's own name is not a claim ("Torchlight 10" is not the figure 10).
       writtenClaims: written ? ownCopyUnsupportedClaims({ ...backedBy, draft: withoutBrandNames(written, brandClaimContext.names) }, provenanceSources) : undefined,
