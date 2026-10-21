@@ -24,6 +24,7 @@ import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import { deliverWorkspaceLessons, LESSONS_HEADING } from '@/lib/learning/lessons'
 import { APPROVAL_NOTES_HEADING, deliverApprovalNotes } from '@/lib/learning/approval-notes'
+import { deliverKnowledgeBrief, KNOWLEDGE_BRIEF_HEADING } from '@/lib/knowledge/brief-delivery'
 import {
   formatChatPreferencesForPrompt,
   loadChatPreferences,
@@ -605,6 +606,22 @@ ${facts.block}`)
     sections.push(approvalNotes.block.replace(APPROVAL_NOTES_HEADING, `${APPROVAL_NOTES_HEADING}${stamp({ hash })}`))
   } else {
     inputs.absent('approval_notes', approvalNotes.ok ? 'What reviewers liked' : 'What reviewers liked (could not be read)')
+  }
+
+  // ENG-1527 — what the client knows (the knowledge brief): the same background block the writers read.
+  const knowledgeBrief = await deliverKnowledgeBrief(client, workspaceId)
+  if (knowledgeBrief.block) {
+    const hash = hashPromptBlock(knowledgeBrief.block)
+    inputs.record({
+      section: 'knowledge_brief',
+      label: knowledgeBrief.versionNumber ? `What this client knows (brief version ${knowledgeBrief.versionNumber})` : 'What this client knows',
+      sourceTable: 'workspace_knowledge_briefs',
+      sourceId: null,
+      contentHash: hash,
+    })
+    sections.push(knowledgeBrief.block.replace(KNOWLEDGE_BRIEF_HEADING, `${KNOWLEDGE_BRIEF_HEADING}${stamp({ hash })}`))
+  } else {
+    inputs.absent('knowledge_brief', knowledgeBrief.ok ? 'What this client knows (no knowledge brief yet)' : 'What this client knows (could not be read)')
   }
 
   const { data: recentContent } = await client

@@ -17,6 +17,8 @@
  * it is never silently swapped for something else. The item stays pending: confirmation holds it
  * until a person approves the finished video (`decideConfirmation`, ENG-1030).
  */
+import { knowledgeBriefExcerpt, loadKnowledgeBrief } from '@/lib/knowledge/brief-delivery'
+import { reelBrandRules } from '@/lib/clip-reel/reel-brand-rules'
 import {
   backgroundWorkGate,
   chargeBackgroundWork,
@@ -823,6 +825,7 @@ export async function prepareReel(
 
       // 4 — headline and caption, in the brand's voice, credited in the caption.
       const identity = await loadBrandIdentity(reel.client_workspace_id, service).catch(() => null)
+      const brief = await loadKnowledgeBrief(service, reel.client_workspace_id)
       const copy = await writeReelCopy({
         service,
         workspaceId: reel.client_workspace_id,
@@ -831,7 +834,9 @@ export async function prepareReel(
         brand: {
           brandName: context.brandName,
           voiceBrief: identity?.lensVoiceBrief ?? null,
-          guidelines: identity?.guidelines ? identity.guidelines.slice(0, GUIDELINES_MAX_CHARS) : null,
+          // ENG-1527 — the Rules' strict lines; the legacy free-text field only when there are no Rules.
+          guidelines: (reelBrandRules(identity?.editorialGuideline) ?? identity?.guidelines ?? null)?.slice(0, GUIDELINES_MAX_CHARS) ?? null,
+          knowledge: brief.ok && brief.body ? knowledgeBriefExcerpt(brief.body, 1_000) : null,
         },
         facts: {
           account: source.account.replace(/^@+/, ''),

@@ -71,6 +71,8 @@ function makeClient(state: TestState) {
         filters[column] = value
         return query
       }),
+      // ENG-1449 hides removed desk habits with `.is('removed_at', null)`; the fake must answer it.
+      is: vi.fn(() => query),
       order: vi.fn(() => query),
       limit: vi.fn(async () => {
         queries.push({ table, filters: { ...filters } })

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { knowledgeBriefExcerpt, loadKnowledgeBrief, MORNING_BRIEF_EXCERPT_CHARS } from '@/lib/knowledge/brief-delivery'
 
 import { APIFY_QUOTA_REASON, isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
@@ -381,7 +382,7 @@ export async function assembleMorningPack(
   const startedAt = Date.now()
   const sinceIso = new Date(now.getTime() - CANDIDATE_WINDOW_HOURS * 3_600_000).toISOString()
 
-  const [feeds, articles, beat, guardrails, regulated, audience] = await Promise.all([
+  const [feeds, articles, beat, guardrails, regulated, audience, brief] = await Promise.all([
     // Read alongside the articles rather than derived from them: `listFeedArticlesForWorkspace`
     // reads the same small table internally, but only returns the ARTICLES. The feed rows are what
     // carry `last_fetch_status`, and without them "nothing came back" cannot be told apart from
@@ -406,6 +407,8 @@ export async function assembleMorningPack(
       return true
     }),
     readBrandAudience(client, routine),
+    // ENG-1527 — never throws: a failed read is no excerpt, never a failed morning.
+    loadKnowledgeBrief(client, routine.client_workspace_id),
   ])
 
   /**
@@ -841,6 +844,7 @@ export async function assembleMorningPack(
       ...guardrails,
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
+      knowledge: brief.ok && brief.body ? knowledgeBriefExcerpt(brief.body, MORNING_BRIEF_EXCERPT_CHARS) : null,
     },
     scanSummaries: [
       ...scans.summaries,

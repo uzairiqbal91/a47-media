@@ -26,6 +26,9 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { knowledgeBriefExcerpt, loadKnowledgeBrief } from '@/lib/knowledge/brief-delivery'
+import { reelBrandRules } from '@/lib/clip-reel/reel-brand-rules'
+import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { STYLED_VIDEO_KIND } from '@/lib/content/agent-media-kinds'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
@@ -272,10 +275,38 @@ interface ResearchedStory {
   sources: StyledPage['sources']
 }
 
-export function writerSystem(brandName: string, format: StyledRequest['format']): string {
+/**
+ * ENG-1527 — what the styled writer knows about the brand. It had only the name; now the Voice
+ * summary, the Rules' strict lines and a knowledge-brief excerpt, each short. Facts still come only
+ * from the research: the brief is background for the angle.
+ */
+export interface StyledBrand {
+  name: string
+  voiceBrief?: string | null
+  rules?: string | null
+  knowledge?: string | null
+}
+
+export async function loadStyledBrand(service: SupabaseClient, workspaceId: string, identity: { name?: string | null; lensVoiceBrief?: string | null; editorialGuideline?: string | null } | null): Promise<StyledBrand> {
+  const brief = await loadKnowledgeBrief(service, workspaceId)
+  return {
+    name: identity?.name || 'the brand',
+    voiceBrief: identity?.lensVoiceBrief ?? null,
+    rules: reelBrandRules(identity?.editorialGuideline)?.slice(0, 2_000) ?? null,
+    knowledge: brief.ok && brief.body ? knowledgeBriefExcerpt(brief.body, 1_000) : null,
+  }
+}
+
+export function writerSystem(brandInput: string | StyledBrand, format: StyledRequest['format']): string {
+  const brand: StyledBrand = typeof brandInput === 'string' ? { name: brandInput } : brandInput
   return [
-    `You write the words of a short news ${format === 'carousel' ? 'video carousel (one page per story)' : 'reel'} for ${brandName}.`,
+    `You write the words of a short news ${format === 'carousel' ? 'video carousel (one page per story)' : 'reel'} for ${brand.name}.`,
     'Use ONLY facts in the research given for each story. Never add a name, number, date or claim that is not there.',
+    ...(brand.voiceBrief ? [`The brand's voice (match it): ${wrapUserContent('styled_brand_voice', brand.voiceBrief)}`] : []),
+    ...(brand.rules ? [`The brand's rules (follow them): ${wrapUserContent('styled_brand_rules', brand.rules)}`] : []),
+    ...(brand.knowledge
+      ? [`What the brand knows, as background for the angle only — never a source, and no name or number from it: ${wrapUserContent('knowledge_brief', brand.knowledge, brand.knowledge.length)}`]
+      : []),
     'Plain, neutral, English. No emoji, no hashtags, no exclamation marks.',
     'For each story: a headline (at most 60 characters), two short sentences of body (at most 220 characters),',
     'a short stat line with the key date or figure in capitals, like "8 SEP · US LAUNCH" (at most 28 characters, only facts from the research),',
@@ -532,7 +563,7 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     const dropped = researched.filter((r): r is { story: string; error: string } => !('newsId' in r)).map((r) => ({ story: r.story, reason: r.error.slice(0, 300) }))
     if (!ok.length) return failStyled(service, row, `None of the stories could be researched with dated sources. ${dropped.map((d) => `"${d.story}": ${d.reason}`).join(' ')}`, costRefs, request)
 
-    const written = await writePages(service, row, request, ok, brandName, write, costRefs, deadline)
+    const written = await writePages(service, row, request, ok, await loadStyledBrand(service, row.client_workspace_id, identity), write, costRefs, deadline)
     if ('failed' in written) {
       // Production, 14 Oct: "could not be written" with nothing to say why. The card and the log name it.
       console.warn('[styled-video] pages not written', { reelId, why: written.failed })
@@ -630,7 +661,7 @@ async function writePages(
   row: StyledRow,
   request: StyledRequest,
   stories: readonly ResearchedStory[],
-  brandName: string,
+  brand: StyledBrand,
   write: typeof callOpenRouterWithFinishReason,
   costRefs: ReelCostRef[],
   deadline: number,
@@ -640,7 +671,7 @@ async function writePages(
   for (let attempt = 0; attempt < 2; attempt++) {
     // Never a call the slot would kill half-way: the row would sit "making" until the sweep fails it.
     if (callTimeout(deadline) < 20_000) return { failed: 'there was no time left to write them.' }
-    const completion = await write(writerSystem(brandName, request.format), writerUser(stories) + feedback, {
+    const completion = await write(writerSystem(brand, request.format), writerUser(stories) + feedback, {
       model: WRITER_TEXT_MODEL, temperature: 0.4, maxTokens: 3_000, responseFormat: { type: 'json_object' }, timeout: callTimeout(deadline), maxRetries: 0, tag: 'styled_video.writer', workspaceId: row.client_workspace_id,
     }).catch(() => null)
     if (!completion) { why = 'the writer did not answer.'; continue }
@@ -681,7 +712,8 @@ async function writeFoundVideoWords(service: SupabaseClient, row: StyledRow, req
     article: said ? `Said in the clip: ${said}` : clip.shows,
     sources: page.sources,
   }
-  const written = await writePages(service, row, { ...request, format: 'reel' }, [story], identity?.name || 'the brand', deps.write ?? callOpenRouterWithFinishReason, costRefs, deadline).catch(() => null)
+  const brand = await loadStyledBrand(service, row.client_workspace_id, identity)
+  const written = await writePages(service, row, { ...request, format: 'reel' }, [story], brand, deps.write ?? callOpenRouterWithFinishReason, costRefs, deadline).catch(() => null)
   const words = written && !('failed' in written) ? written.pages[0] : null
   if (!words?.headline.trim()) return fallback
   return { headline: words.headline.trim(), body: words.body.trim(), ...(words.stat ? { stat: words.stat.trim() } : {}) }

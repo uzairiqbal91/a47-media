@@ -27,6 +27,7 @@ import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { deliverWorkspaceLessons, runLessonRefs } from '@/lib/learning/lessons'
 import { deliverApprovalNotes } from '@/lib/learning/approval-notes'
+import { deliverKnowledgeBrief } from '@/lib/knowledge/brief-delivery'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
@@ -732,6 +733,11 @@ export async function prepareRun(
   // ENG-1504 — and what reviewers said worked when they approved (keep doing), after what to avoid.
   const approvalNotes = clientWorkspaceId ? await deliverApprovalNotes(client, clientWorkspaceId) : null
   if (approvalNotes?.block) brandContextParts.push(approvalNotes.block)
+  // ENG-1527 — what the client knows (the knowledge brief), as background only: it shapes the angle and
+  // the examples, is never a source, and never overrides the guideline above. Defused so no line of it
+  // can be hoisted as a red line (`brief-delivery.ts`).
+  const knowledgeBrief = clientWorkspaceId ? await deliverKnowledgeBrief(client, clientWorkspaceId) : null
+  if (knowledgeBrief?.block) brandContextParts.push(knowledgeBrief.block)
   // ENG-980 PR 3 — what the brand may say about itself (Brand Kit), on every path: a scheduled run uses
   // only these claims about the brand. Empty, and nothing added, when there are none or the read fails.
   // Only the claims that may be labelled are offered: a competitor, health, money or legal claim, and every
@@ -785,6 +791,8 @@ export async function prepareRun(
   // these (re-read from the table by id: `runs.metadata` is client-writable).
   if (lessons && lessons.lessons.length > 0) metadata.lessons = runLessonRefs(lessons.lessons)
   if (lessons && !lessons.ok) metadata.lessons_unavailable = true
+  // ENG-1527 — the same honesty for the knowledge brief: a failed read is recorded, never "none".
+  if (knowledgeBrief && !knowledgeBrief.ok) metadata.knowledge_brief_unavailable = true
   runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client

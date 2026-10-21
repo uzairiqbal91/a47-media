@@ -59,6 +59,8 @@ const READ_BY_PIPELINE_WRITER: WriterInputSection[] = [
   'learned_rules',
   // ENG-1504 — the approval notes ride `brand_context_cache` with the lessons.
   'approval_notes',
+  // ENG-1527 — and so does the knowledge brief.
+  'knowledge_brief',
 ]
 
 describe('the pipeline writer accounts for every declared writer-input section', () => {

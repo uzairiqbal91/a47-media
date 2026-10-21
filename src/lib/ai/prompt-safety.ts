@@ -79,6 +79,8 @@
  *   - knowledge/knowledge-brief-prompt.ts (ENG-1526, the knowledge brief):
  *       knowledge_source  — one of the client's own shelf items (a file's text, a note, an idea, a
  *       past post), each bounded by the brief's source budget before the wrap.
+ *   - knowledge/brief-delivery.ts (ENG-1527, the brief in every agent's prompt):
+ *       knowledge_brief  — the knowledge brief (or an excerpt), defused and capped before the wrap.
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -172,6 +174,11 @@ export const STRIPPED_TAG_NAMES = [
   'source_body',
   // ENG-1526 — the knowledge brief's sources: a client's own files, notes and posts.
   'knowledge_source',
+  // ENG-1527 — the knowledge brief as the agents read it (`brief-delivery.ts`), and the styled video
+  // writer's brand voice and rules (`styled-video-planner.ts`), each in a slot of its own.
+  'knowledge_brief',
+  'styled_brand_voice',
+  'styled_brand_rules',
   // Grounded-judge SECOND slot (U8 / grounded-judge.ts `checkedText`). The claim check's shipping
   // body — semi-trusted model output influenced by attacker pages — rides its own nonce-suffixed
   // `<checked_body_<nonce>>` wrap so an embedded "answer supported" directive cannot break out into

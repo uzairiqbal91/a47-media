@@ -9,6 +9,7 @@
  */
 
 import { APPROVAL_NOTES_HEADING } from '@/lib/learning/approval-notes'
+import { BRIEF_VERSION_LINE, KNOWLEDGE_BRIEF_HEADING, startsALine } from '@/lib/knowledge/brief-delivery'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
@@ -4213,10 +4214,32 @@ Transform this storyboard into publish-ready content that matches the creator's 
     )
   }
   // ENG-1504 — the approval notes ride `brand_context_cache` with the lessons.
-  if (typeof run.brand_context_cache === 'string' && run.brand_context_cache.includes(APPROVAL_NOTES_HEADING)) {
+  // Matched at the start of a line: a knowledge brief's own lines are dropped a heading level
+  // (`### …`), so a brief that happens to contain this heading text cannot pose as the block.
+  if (typeof run.brand_context_cache === 'string' && startsALine(run.brand_context_cache, APPROVAL_NOTES_HEADING)) {
     writerInputs.record({ section: 'approval_notes', label: 'What reviewers liked', sourceTable: 'content_outputs', sourceId: null, contentHash: null })
   } else {
     writerInputs.absent('approval_notes', 'What reviewers liked (none when this piece started)')
+  }
+  // ENG-1527 — the knowledge brief rides `brand_context_cache` too; its version line says which one.
+  const briefVersion = typeof run.brand_context_cache === 'string' && startsALine(run.brand_context_cache, KNOWLEDGE_BRIEF_HEADING)
+    ? Number(BRIEF_VERSION_LINE.exec(run.brand_context_cache)?.[1] ?? 0)
+    : null
+  if (briefVersion !== null) {
+    writerInputs.record({
+      section: 'knowledge_brief',
+      label: briefVersion > 0 ? `What this client knows (brief version ${briefVersion})` : 'What this client knows',
+      sourceTable: 'workspace_knowledge_briefs',
+      sourceId: null,
+      contentHash: null,
+    })
+  } else {
+    writerInputs.absent(
+      'knowledge_brief',
+      (run.metadata as { knowledge_brief_unavailable?: unknown } | null)?.knowledge_brief_unavailable === true
+        ? 'What this client knows (could not be read when this piece started)'
+        : 'What this client knows (no knowledge brief when this piece started)',
+    )
   }
   writerInputs.absent(
     'recent_production',
