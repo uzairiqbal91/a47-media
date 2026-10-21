@@ -330,6 +330,8 @@ interface ContentDetail {
   sourcesGateReason?: string | null
   /** ENG-892 — the client's lessons checked on this piece's copy; absent/null when never checked. */
   lessonCheck?: LessonCheckDetail | null
+  /** ENG-1528 — a piece written from a client idea: the figures nothing backs. Null on every other piece. */
+  ownCopyClaims?: { status?: string | null; claims?: string[] } | null
   /** ENG-892 — approved by the morning plan's stamp; no person reviewed it. */
   approvedAutomatically?: boolean
 }
@@ -3101,6 +3103,34 @@ function buildAttentionLines(
       rule: 'A piece built from research has to carry its sources.',
       detail: detail.sourcesGateReason,
       action: 'Make this piece again from its story — editing the text cannot add sources that were never captured.',
+    })
+  }
+
+  // ─── 2b. A piece written from the client's own idea (ENG-1528) ───
+  //
+  // No news research stands behind it, so every figure nothing backs is listed for the person who
+  // approves it. Flagged, never removed: the client may well be right; nobody has checked yet.
+  const ideaClaims = detail.ownCopyClaims
+  if (ideaClaims?.status === 'unchecked') {
+    lines.push({
+      key: 'own-copy-idea-unchecked',
+      rule: "This piece was written from the client's own idea, and its figures could not be checked.",
+      detail: 'Nothing was measured, so nothing passed. This is not a pass.',
+      action: 'Check every figure, date and name before it goes out.',
+    })
+  } else if (ideaClaims?.status === 'flagged' && (ideaClaims.claims ?? []).length > 0) {
+    lines.push({
+      key: 'own-copy-idea-claims',
+      rule: "This piece was written from the client's own idea, with no news research behind it.",
+      detail: `Not backed by a confirmed fact or a source: ${(ideaClaims.claims ?? []).join(', ')}.`,
+      action: `Check each with the client, or take it out${orApprove}.`,
+    })
+  } else if (ideaClaims?.status === 'review') {
+    lines.push({
+      key: 'own-copy-idea-review',
+      rule: "This piece was written from the client's own idea, with no news research behind it.",
+      detail: 'No figure, name or claim stood out, but nothing in it has been checked against a source.',
+      action: 'Read it through before it goes out.',
     })
   }
 

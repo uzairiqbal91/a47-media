@@ -17,8 +17,6 @@ import {
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
-import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
-import type { SupabaseClient } from '@supabase/supabase-js'
 import { ShelfError } from './shelf-store'
 
 export type ShelfAccess =
@@ -45,21 +43,8 @@ export async function authorizeShelf(workspaceId: string): Promise<ShelfAccess> 
   return actor
 }
 
-/**
- * ENG-1525 — {@link authorizeShelf}'s answer for a page that already resolved the actor: the same two
- * refusals (an `external` capability, the allowlist arm), so a card never shows a shelf the routes
- * will refuse. An owner who is also allowlisted on ANOTHER workspace is `external` and refused, as
- * every side-effecting route refuses them (ENG-925). A capability read that fails is a refusal.
- */
-export async function canUseShelf(
-  client: SupabaseClient,
-  userId: string,
-  via: WorkspaceActorSession['via'],
-): Promise<boolean> {
-  if (via === 'allowlist') return false
-  const capabilities = await getMcCapabilities(client, userId)
-  return capabilities.kind !== 'external' && capabilities.kind !== 'unknown'
-}
+/** ENG-1525 — {@link authorizeShelf}'s answer for a page that already resolved the actor (`shelf-access-rule.ts`). */
+export { canUseShelf } from './shelf-access-rule'
 
 const SHELF_UNAVAILABLE = 'The shelf could not be updated just now. Try again in a moment.'
 

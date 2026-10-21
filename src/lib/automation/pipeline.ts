@@ -87,6 +87,7 @@ import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
+import { clientIdeaClaims } from '@/lib/content/client-idea-claims'
 import { brandClaimKind, brandNamesFor, textCarriesClaim, type BrandClaim } from '@/lib/content/brand-claims'
 import { claimsCarriedExactly, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { enforceReaderNotesOnCaption, enforceReaderNotesOnText, recheckReaderNotesOnText } from '@/lib/content/reader-notes'
@@ -103,7 +104,7 @@ import { brandEndCardAsked, brandEndCardCopy, readsAsEndCard } from '@/lib/conte
 import { loadBrandEndCardSetting, NO_BRAND_END_CARD_SETTING, type BrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
+import { exactCopyCaption, exactCopyDeck, isClientIdeaArticle, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { appliedArticleLength, choiceReplacesClientBand, type LengthChoice } from '@/lib/content/article-length'
@@ -3987,12 +3988,41 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // from the PERSISTED sources rather than threaded through the pipeline, so it is read off the same
   // array the publish gate and the claim check will see, and reuses the verifier's suffix list so one
   // list governs both the search-path rejection and this check.
+  // ENG-1528 — a piece written from a client idea on the knowledge shelf. The idea is two lines, so
+  // checking only the idea (above) would leave every figure the WRITER added unchecked: the written
+  // piece itself is checked too, against what supports it — the supporting research (none: no news
+  // search) and the confirmed facts — never the brief, the shelf or the instructions. Fails closed: with
+  // no readable text there is no count, and the class stays `own_copy_unsupported` (a person decides).
+  let ownCopyClassClaims: string[] | undefined = ownCopyClaims
+  if (isClientIdeaArticle(ownCopyArticle) && ownCopyArticle) {
+    const confirmedFacts = (generationContext as { confirmedFacts?: { block?: string } }).confirmedFacts?.block ?? ''
+    // The idea's and the written piece's own-copy claims, against the support AND the confirmed facts
+    // (a figure the client confirmed is not something to flag again).
+    const backedBy = { ...ownCopyArticle, supportingResearch: [ownCopyArticle.supportingResearch, confirmedFacts].filter(Boolean).join('\n') }
+    const content = insertPayload.content as { title?: unknown; content?: { title?: unknown } } | string | null
+    const title = typeof content === 'object' && content ? (typeof content.content?.title === 'string' ? content.content.title : typeof content.title === 'string' ? content.title : '') : ''
+    const written = [title, resolveArticleBody(insertPayload.content)?.body ?? ''].filter(Boolean).join('\n')
+    insertPayload.own_copy_claims = clientIdeaClaims({
+      written: resolveArticleBody(insertPayload.content)?.body ? written : '',
+      ideaClaims: ownCopyUnsupportedClaims(backedBy, provenanceSources),
+      writtenClaims: written ? ownCopyUnsupportedClaims({ ...backedBy, draft: written }, provenanceSources) : undefined,
+      supportingResearch: ownCopyArticle.supportingResearch,
+      confirmedFacts,
+      sources: provenanceSources,
+      brandNames: brandClaimContext.names,
+      now: new Date(),
+    })
+    // ALWAYS a person's call (`client-idea-claims.ts`): no count, so the class is own_copy_unsupported
+    // and it waits; the panel lists what to check. Flagged, never removed.
+    ownCopyClassClaims = undefined
+    insertPayload.review_status = 'pending_review'
+  }
   insertPayload.content_class = derivePipelineContentClass(
     (news as { source_type?: string | null } | null)?.source_type,
     provenanceSources.length > 0,
     hasNonSocialSource(provenanceSources),
     // ENG-893 — an own-copy piece: `own_copy`, or `own_copy_unsupported` while a claim is flagged.
-    ownCopyClaims ? { unsupportedClaims: ownCopyClaims.length } : undefined,
+    ownCopyClassClaims ? { unsupportedClaims: ownCopyClassClaims.length } : undefined,
   )
   // ENG-1303 (Andre, 14 Oct) — a carousel resting only on the company's own post that a PERSON pasted
   // in this chat, about that company: the post is its source (never a morning-picked or searched one),

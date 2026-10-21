@@ -114,12 +114,14 @@ import {
   type ArticleIdRescueAudit,
 } from './article-id-rescue'
 import {
+  decideClientIdea,
   decideOwnCopy,
   ownCopyApprovalRefusal,
   ownCopyFallbackRefusal,
   ownCopyRefusalHint,
   ownCopyUnresolvedRefusal,
   persistOwnCopyArticle,
+  type OwnCopyDecision,
 } from './own-copy-grounding'
 import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import { executeReelStatus } from '@/lib/agent/make-reel-tool'
@@ -2266,17 +2268,28 @@ async function executeGenerateFullPipeline(
   // earlier article of this conversation. The durable handler (the path production chat runs) makes
   // the same call in `resolveArticleIdForRun`.
   const suppliedArticleId = args.article_id != null ? String(args.article_id) : null
-  const ownCopy = await decideOwnCopy(serviceClient, {
-    actorUserId: userId,
-    workspaceId,
-    taskId: context?.agentTaskId,
-    conversationId,
-    modality,
-    operatorCopy,
-    opinionReframed: context?.research?.opinionReframed === true,
-    suppliedArticleId,
-    latestResearchArticleId: latestVerifiedResearchArticleId(context?.research),
-  })
+  // ENG-1528 — an idea from the knowledge shelf, read by the server by id (the durable handler's
+  // `resolveArticleIdForRun` makes the same call): it becomes the own-copy row, with no news search.
+  const ideaId = typeof args.idea_id === 'string' ? args.idea_id.trim() : ''
+  let ownCopy: OwnCopyDecision
+  if (ideaId) {
+    const idea = await decideClientIdea(serviceClient, { actorUserId: userId, workspaceId, conversationId, taskId: context?.agentTaskId, ideaId, modality })
+    if (idea.kind === 'read_error') return { success: false, error: idea.message }
+    if (idea.kind === 'refused') return { success: false, error: idea.message }
+    ownCopy = { kind: 'own_copy', plan: idea.plan, operator: idea.operator ?? { brief: null, context: null, plannedHeadline: null } }
+  } else {
+    ownCopy = await decideOwnCopy(serviceClient, {
+      actorUserId: userId,
+      workspaceId,
+      taskId: context?.agentTaskId,
+      conversationId,
+      modality,
+      operatorCopy,
+      opinionReframed: context?.research?.opinionReframed === true,
+      suppliedArticleId,
+      latestResearchArticleId: latestVerifiedResearchArticleId(context?.research),
+    })
+  }
   // The own-copy row is written below, after the lens and language validations. Review round 3,
   // finding 3 — when the own-copy check could not read, an article the rescue resolves is ENG-890's
   // path (fail soft); with none, the retryable read error is returned.

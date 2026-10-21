@@ -24,7 +24,7 @@ import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import { deliverWorkspaceLessons, LESSONS_HEADING } from '@/lib/learning/lessons'
 import { APPROVAL_NOTES_HEADING, deliverApprovalNotes } from '@/lib/learning/approval-notes'
-import { deliverKnowledgeBrief, KNOWLEDGE_BRIEF_HEADING } from '@/lib/knowledge/brief-delivery'
+import { deliverKnowledgeBrief, KNOWLEDGE_BRIEF_HEADING, shelfIdeasBlock } from '@/lib/knowledge/brief-delivery'
 import {
   formatChatPreferencesForPrompt,
   loadChatPreferences,
@@ -623,6 +623,9 @@ ${facts.block}`)
   } else {
     inputs.absent('knowledge_brief', knowledgeBrief.ok ? 'What this client knows (no knowledge brief yet)' : 'What this client knows (could not be read)')
   }
+  // ENG-1528 — the shelf's ideas, with the ids `generate_full_pipeline` takes as `idea_id`.
+  const ideas = await shelfIdeasBlock(client, workspaceId)
+  if (ideas) sections.push(ideas)
 
   const { data: recentContent } = await client
     .from('content_outputs')

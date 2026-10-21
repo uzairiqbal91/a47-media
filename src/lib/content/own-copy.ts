@@ -845,6 +845,18 @@ export interface OwnCopyIdentity {
    * own words when the row is made; the claim gate reads them back from this server-owned row only.
    */
   brandClaims?: BrandClaimReading
+  /**
+   * ENG-1528 — where the draft came from when it is NOT the operator's typed words: a client idea the
+   * server read off the knowledge shelf (`decideClientIdea`). Server-owned, on the row only, never on
+   * `runs.metadata` (client-writable). Every idea-specific rule keys on this, never on a tool argument.
+   */
+  origin?: OwnCopyOrigin
+}
+
+/** ENG-1528 — a draft read off the client's knowledge shelf: an idea, by its shelf item. */
+export interface OwnCopyOrigin {
+  kind: 'knowledge_idea'
+  item_id: string
 }
 
 export interface OwnCopyArticleFields {
@@ -864,6 +876,7 @@ export interface OwnCopyArticleFields {
       exact?: true
       brand_claims?: BrandClaim[]
       brand_claims_checked?: CheckedBrandSentence[]
+      origin?: OwnCopyOrigin
     }
   }
 }
@@ -877,13 +890,18 @@ export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | nul
   const text = readOperatorCopy(draft) ?? ''
   const research = (support?.research ?? '').trim().slice(0, OWN_COPY_SUPPORT_MAX_CHARS).trim()
   const subject = ownCopySubject(text)
+  const idea = identity.origin?.kind === 'knowledge_idea'
   return {
-    title: clip(`Own copy: ${subject}`, OWN_COPY_TITLE_MAX_CHARS),
+    title: clip(`${idea ? 'Client idea' : 'Own copy'}: ${subject}`, OWN_COPY_TITLE_MAX_CHARS),
     search_keyword: subject,
     summary: clip(text, OWN_COPY_SUMMARY_MAX_CHARS),
     deep_research_article: [
       "## The brand's own copy",
-      "The operator's own draft. The piece is built from it, and its opinions are the brand's own.",
+      idea
+        // ENG-1528 — two or three lines to develop, not a draft to keep: the writer builds the piece out
+        // of it in the client's voice, from what the client knows. Nothing in it has been checked.
+        ? "The client's own idea, from their knowledge shelf: a starting point to develop into the piece in their voice, from what they know. Its opinions are the brand's own; none of its facts or figures has been checked."
+        : "The operator's own draft. The piece is built from it, and its opinions are the brand's own.",
       '',
       text,
       '',
@@ -901,6 +919,7 @@ export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | nul
         ...(identity.exact ? { exact: true as const } : {}),
         ...(identity.brandClaims?.claims.length ? { brand_claims: identity.brandClaims.claims } : {}),
         ...(identity.brandClaims?.checked.length ? { brand_claims_checked: identity.brandClaims.checked } : {}),
+        ...(identity.origin ? { origin: identity.origin } : {}),
       },
     },
   }
@@ -917,6 +936,13 @@ export interface OwnCopyArticle {
   brandClaims?: BrandClaim[]
   /** ENG-980 — sentences about the brand that stay checked (a competitor, health / money / legal, regulated). */
   checkedBrandSentences?: CheckedBrandSentence[]
+  /** ENG-1528 — a client idea read off the knowledge shelf (see {@link OwnCopyOrigin}). */
+  origin?: OwnCopyOrigin
+}
+
+/** ENG-1528 — true for a row whose draft is a client idea from the shelf (read off the row, never an argument). */
+export function isClientIdeaArticle(article: OwnCopyArticle | null | undefined): boolean {
+  return article?.origin?.kind === 'knowledge_idea'
 }
 
 /**
@@ -941,7 +967,16 @@ export function readOwnCopyArticle(
     exact: record.exact === true,
     brandClaims: readBrandClaimList(record.brand_claims),
     checkedBrandSentences: readCheckedBrandSentences(record.brand_claims_checked),
+    ...(readOrigin(record.origin) ? { origin: readOrigin(record.origin)! } : {}),
   }
+}
+
+function readOrigin(raw: unknown): OwnCopyOrigin | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = raw as Record<string, unknown>
+  return value.kind === 'knowledge_idea' && typeof value.item_id === 'string' && value.item_id
+    ? { kind: 'knowledge_idea', item_id: value.item_id }
+    : null
 }
 
 /**
