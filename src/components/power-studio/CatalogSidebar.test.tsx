@@ -56,7 +56,7 @@ describe('CatalogSidebar families and cards (ENG-1147)', () => {
     expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ id: 'video-seedance-2-5' }))
   })
 
-  it('shows the card on keyboard focus: sentence, starting chip, cost and limits', async () => {
+  it('shows the card on keyboard focus: sentence, starting chip and limits, no price', async () => {
     const { catalog } = renderSidebar('video')
     fireEvent.click(within(catalog).getByRole('button', { name: /Seedance 2\.5.*From words, frames/ }))
     const reference = within(catalog).getByRole('button', { name: /^Seedance 2\.5 Reference/ })
@@ -65,7 +65,8 @@ describe('CatalogSidebar families and cards (ENG-1147)', () => {
     })
     const card = (await screen.findAllByTestId('catalog-card'))[0]
     expect(card).toHaveTextContent('keeps the people, products or places')
-    expect(card).toHaveTextContent('per Run')
+    expect(card).not.toHaveTextContent('per Run')
+    expect(card).not.toHaveTextContent('$')
     expect(card).toHaveTextContent('Up to 10 clips, 2–30 s each, 30 s in total.')
     const start = within(card).getByText('480p draft')
     expect(start.className).toContain('border-primary')
