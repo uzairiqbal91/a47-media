@@ -81,6 +81,24 @@ export async function listShelf(client: SupabaseClient, workspaceId: string): Pr
   return ((data ?? []) as KnowledgeRow[]).map(toSummary)
 }
 
+/** ENG-1525 — the overview card's count. Null when it could not be read (never shown as "empty"). */
+export async function shelfCounts(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<{ items: number; switchedOn: number } | null> {
+  const { data, error } = await client
+    .from(TABLE)
+    .select('is_enabled')
+    .eq('client_workspace_id', workspaceId)
+    .limit(SHELF_MAX_ITEMS)
+  if (error) {
+    console.error('[knowledge-shelf] count failed', { workspaceId, error: error.message })
+    return null
+  }
+  const rows = (data ?? []) as Array<{ is_enabled: boolean }>
+  return { items: rows.length, switchedOn: rows.filter((row) => row.is_enabled).length }
+}
+
 /** Room left on the shelf; throws a 409 the operator can act on when it is full. */
 export async function assertShelfRoom(client: SupabaseClient, workspaceId: string, adding = 1): Promise<number> {
   const { count, error } = await client

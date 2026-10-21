@@ -44,7 +44,13 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ wo
           { status: 409 },
         )
       case 'nothing_found':
-        return NextResponse.json({ items: [], alreadyOnShelf: 0, handle: result.handle, message: `@${result.handle} has no posts of its own from the last six months that we could read.` })
+        return NextResponse.json({
+          items: [],
+          alreadyOnShelf: 0,
+          handle: result.handle,
+          // Also what an account Instagram no longer has comes back as (ENG-1524 test: a renamed handle).
+          message: `We could not find any posts by @${result.handle} from the last six months. If the account was renamed, reconnect it under Connections, or paste posts instead.`,
+        })
       case 'indeterminate':
         return NextResponse.json(
           { error: `Reading @${result.handle} took too long to tell whether it worked. Wait a minute, then pull again — only posts not on the shelf will be added.`, code: 'indeterminate' },
