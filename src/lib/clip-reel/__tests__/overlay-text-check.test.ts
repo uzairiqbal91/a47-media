@@ -36,7 +36,9 @@ describe('the frames and the reply', () => {
     const prompt = overlayCheckPrompt('@thedubailist')
     expect(prompt).toMatch(/text that is part of the filmed scene/)
     expect(prompt).toMatch(/posted by @thedubailist/)
-    expect(prompt).toMatch(/NOT @thedubailist's own/)
+    // ENG-1502 — the poster's own mark is clutter only when the poster is a news outlet, media page or aggregator.
+    expect(prompt).toContain("INCLUDING @thedubailist's own when @thedubailist is one")
+    expect(prompt).toContain('Love in Dubai')
     expect(prompt).toMatch(/tight to it/)
     // ENG-1322 (Andre, 15 Oct) — only what someone else put on top; the creator's own text is not listed.
     expect(prompt).toMatch(/ONLY marks someone OTHER than the video's creator/)

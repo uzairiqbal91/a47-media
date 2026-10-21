@@ -17,7 +17,7 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 
 import { extractClipFrame } from './compose-seventy-thirty'
 import { overlayFrameTimes } from './overlay-text-check'
-import type { ReelCostRef } from './reel-watch'
+import { outletLogoRule, type ReelCostRef } from './reel-watch'
 
 export const STYLED_CLEAN_AREA_OPERATION = 'styled_video_clean_area'
 const TAG = 'styled_video.clean_area'
@@ -74,6 +74,8 @@ export interface CleanArea {
  * platform watermark, or captions another creator added; the poster's own logo, banners, titles,
  * subtitles and on-screen boxes are content (staging, 15 Oct: the Videoclaw prompt box was called
  * clutter and the top third of every slide was cut; a16z's own logo was cut off a16z's reel).
+ * ENG-1502 (Andre, 21 Oct) — except a news outlet's or aggregator's logo, which is clutter on its own
+ * posts too (`outletLogoRule`); a company's own (a16z's) stays.
  */
 export function cleanAreaPrompt(options: { account?: string | null } = {}): string {
   const handle = options.account ? options.account.replace(/^@+/, '') : ''
@@ -83,8 +85,8 @@ export function cleanAreaPrompt(options: { account?: string | null } = {}): stri
     'the action, and every piece of text or graphics that is part of the video: on-screen text, app screens, chat or prompt boxes,',
     'subtitles, captions or headlines written over the footage, the creator\'s own titles, name banners, graphics and animations.',
     'When unsure whether something matters, include it.',
-    '2. "clutter": ONLY marks someone OTHER than the creator put on top. Exactly two kinds:',
-    '"outlet_logo": another outlet\'s, channel\'s or account\'s logo or handle' + (handle ? ` (NOT @${handle}'s own logo or handle)` : '') + ';',
+    '2. "clutter": ONLY marks someone OTHER than the creator put on top (a news outlet\'s or aggregator\'s own mark counts, even on a video it posted). Exactly two kinds:',
+    `${outletLogoRule(handle)};`,
     '"watermark": a platform\'s watermark (TikTok, CapCut, Instagram, a reposting app).',
     'Anything else is NOT clutter. When unsure, it is not clutter. Give each piece\'s rectangle and a few words saying what it is.',
     '3. "subject": the point the eye should follow (a face, the product).',

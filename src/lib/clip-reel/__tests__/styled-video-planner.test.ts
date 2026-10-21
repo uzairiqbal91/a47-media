@@ -164,7 +164,9 @@ describe('ENG-1322 — the framing check: only real clutter, never the poster\'s
     const { cleanAreaPrompt } = await import('../styled-clean-area')
     const prompt = cleanAreaPrompt({ account: '@a16z' })
     expect(prompt).toMatch(/posted by @a16z/)
-    expect(prompt).toMatch(/NOT @a16z's own logo or handle/)
+    // ENG-1502 — a company's own logo stays; a news outlet's or aggregator's is clutter even on its own post.
+    expect(prompt).toContain("INCLUDING @a16z's own when @a16z is one")
+    expect(prompt).toContain("A creator's, person's or company's own logo or handle is not clutter")
     expect(prompt).toMatch(/chat or prompt boxes/)
     expect(prompt).toMatch(/When unsure, it is not clutter/)
     expect(prompt).not.toMatch(/name banner \(lower third\), a news ticker/)
