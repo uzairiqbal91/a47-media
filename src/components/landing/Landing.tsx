@@ -14,6 +14,35 @@ import './landing.css'
 // The wall cards, the studio examples, the use-case showcase, the gallery and the FAQ are filled in
 // by landing-runtime.ts. Every claim here stands on its own: the prototype's build notes aren't
 // shipped, so a line they qualified was checked against the product code or softened (ENG-1015).
+
+// The makers whose models A47 runs, as their own logos. Sizes match the pricing page's RUNS_ON strip; Qwen and ILMU
+// (the voices) are not on pricing, so they take the strip's default height.
+const RUNS_ON = [
+  { logo: '/landing/logos/bytedance-seed.png', alt: 'ByteDance Seed', size: 'sd' },
+  { logo: '/landing/logos/kling.svg', alt: 'Kling', size: '' },
+  { logo: '/landing/logos/minimax.png', alt: 'MiniMax', size: 'mm' },
+  { logo: '/landing/logos/google-g.png', alt: 'Google', size: 'gg', label: 'Nano Banana' },
+  { logo: '/landing/logos/openai.svg', alt: 'OpenAI', size: 'oa' },
+  { logo: '/landing/logos/qwen.png', alt: 'Qwen', size: '' },
+  { logo: '/landing/logos/ilmu.svg', alt: 'ILMU', size: 'il' },
+] as { logo: string; alt: string; size: string; label?: string }[]
+
+function RunsOnLogos({ hidden = false }: { hidden?: boolean }) {
+  return (
+    <>
+      {RUNS_ON.map((l) => {
+        const key = `${l.alt}${hidden ? '-2' : ''}`
+        // eslint-disable-next-line @next/next/no-img-element -- maker logo in a scrolling strip
+        const img = <img key={key} className={l.size} src={l.logo} alt={hidden || l.label ? '' : l.alt} aria-hidden={hidden || undefined} loading="lazy" decoding="async" />
+        // A mark with its model name beside it (Google's G + Nano Banana): the text is the accessible name.
+        // The duplicate strip is aria-hidden, but that wrapper is display:contents, which some
+        // browsers drop from the accessibility tree. Hide each copy itself.
+        return l.label ? <span key={key} className="lk" aria-hidden={hidden || undefined}>{img}<span>{l.label}</span></span> : img
+      })}
+    </>
+  )
+}
+
 // showPricing: the footer links to /pricing while it is switched on (ENG-1301, isPricingPageEnabled, on by default).
 export function Landing({ showPricing = false }: { showPricing?: boolean } = {}) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -72,6 +101,18 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
           </form>
         </section>
 
+        {/* Runs on (Fish, 20 Oct, after Runway's model strip): every maker's own logo in one strip, moving like the
+            pricing page's "Runs on" slider (same sizes, gaps and 30s loop). Files from A47 05_Brand/model-logos. */}
+        <div className="wrap runs" role="region" aria-label="Model makers">
+          <p>Runs on</p>
+          <div className="vp">
+            <div className="lt">
+              <RunsOnLogos />
+              <span aria-hidden="true" className="dup"><RunsOnLogos hidden /></span>
+            </div>
+          </div>
+        </div>
+
         {/* 2 · Studios (R4): each studio in depth, as numbered cards after flora.ai's Ideate / Iterate /
             Scale row. Each card: a big number + verb, the point's real example in the middle (filled in by
             the runtime from STUDIO), the point and its line at the bottom. Video and Audio are dark bands. */}
@@ -81,7 +122,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
               <div className="sec-head">
                 <p className="eyebrow">Video</p>
                 <h2 id="studio-video-h">Direct every shot</h2>
-                <p className="vc-sub">Runs on Seedance 2.5, Seedance 2.0, Kling 3.0, Kling 3.0 Omni and Kling 3.0 Turbo</p>
+                <p className="vc-sub">Create, direct or remake every possible wildest imagination you can work out.</p>
               </div>
               <a className="pill st-start" href="/auth/sign-up">Start free</a>
             </div>
@@ -125,7 +166,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
               <div className="sec-head">
                 <p className="eyebrow">Image</p>
                 <h2 id="studio-image-h">Make the picture you had in mind</h2>
-                <p className="vc-sub">Runs on Nano Banana Pro, Seedream 5.0 Pro and GPT Image 2.5</p>
+                <p className="vc-sub">Generate, place or retouch any picture you can imagine, down to the last detail.</p>
               </div>
               <a className="pill st-start" href="/auth/sign-up">Start free</a>
             </div>
@@ -167,14 +208,6 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
                 <p className="eyebrow">Audio</p>
                 <h2 id="studio-audio-h">Give it a voice and a sound</h2>
                 <p className="vc-sub">Bring your videos to life with voiceovers and immersive background sound.</p>
-                <div className="au-makers">
-                  <p className="au-made" id="au-made">Made with</p>
-                  <ul className="au-logos" aria-labelledby="au-made">
-                    <li className="au-logo">Seed Audio <span className="au-ver">1.0</span></li>
-                    <li className="au-logo"><img src="/landing/logos/qwen.svg" alt="" width="20" height="20" />Qwen</li>
-                    <li className="au-logo"><img src="/landing/logos/ilmu.svg" alt="ILMU" width="59" height="21" /></li>
-                  </ul>
-                </div>
               </div>
               <a className="pill st-start" href="/auth/sign-up">Start free</a>
             </div>

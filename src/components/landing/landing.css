@@ -256,23 +256,9 @@
 .landing-r5 .vc-sound .au-row { padding: 14px 0; }
 .landing-r5 .vc-sound .st-cap { min-height: 0; margin-top: 14px; }
 .landing-r5 .vc-sound .st-prompt { -webkit-line-clamp: 4; } /* the voices' shared script, shown whole */
-/* Audio (Fish's Figma frame 64:673): the makers in one quiet row under the lede; Voiceover is a portrait per
+/* Audio (Fish's Figma frame 64:673): Voiceover is a portrait per
    voice; Sound is two MusicCards (components/ui/music-card, after 21st.dev's card-6) with the rust button.
    Both demos close on a hairline, so the two cards end on the same line above their points. */
-.landing-r5 .au-makers { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
-.landing-r5 .vc-head .sec-head p.au-made { font-size: 14px; }
-.landing-r5 .au-logos { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; color: var(--ink); }
-.landing-r5 .au-logo { display: inline-flex; align-items: center; gap: 7px; height: 30px; font: 600 21px/1 var(--sans); letter-spacing: -.02em; white-space: nowrap; }
-.landing-r5 .au-logo img { display: block; width: auto; height: 25px; }
-.landing-r5 .au-logo img[alt="ILMU"] { height: 29px; }
-.landing-r5 .au-ver { padding: 3px 5px 2px; border-radius: 4px; background: var(--ink); color: var(--bg); font-size: 16px; letter-spacing: 0; }
-@media (max-width: 600px) {
-  .landing-r5 .au-logos { gap: 10px 24px; }
-  .landing-r5 .au-logo { height: 24px; font-size: 17px; }
-  .landing-r5 .au-logo img { height: 20px; }
-  .landing-r5 .au-logo img[alt="ILMU"] { height: 23px; }
-  .landing-r5 .au-ver { font-size: 13px; }
-}
 .landing-r5 .vc-sound { container-type: inline-size; }
 .landing-r5 :is(.vo-list, .sn-list) { list-style: none; margin: 0; padding: 4px 0 28px; border-bottom: 1px solid var(--rule); }
 .landing-r5 .vo-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
@@ -645,3 +631,23 @@
   .landing-r5 .vc-toggle { display: none !important; } /* posters only: nothing moves, nothing to pause */
   .landing-r5 .foot-vid { opacity: .5 !important; } /* the poster frame stays, nothing moves */
 }
+
+/* Runs on (Fish, 20 Oct): the pricing page's moving "Runs on" strip, on the light page. Same layout, sizes, gaps and
+   speed as .pricing .runs; the files are painted one grey (they arrive dark, white or in colour). */
+.landing-r5 .runs { display: flex; align-items: center; gap: 32px; padding-block: 28px 36px; }
+.landing-r5 .runs p { flex: none; margin: 0; font: 500 14px/1 var(--sans); color: var(--muted); }
+.landing-r5 .runs .vp { flex: 1; min-width: 0; overflow: hidden; }
+/* The trailing 56px makes half the track exactly one set plus its gaps, so the -50% loop has no seam jump. */
+.landing-r5 .runs .lt { display: flex; align-items: center; gap: 56px; width: max-content; padding-right: 56px; animation: landing-runs 30s linear infinite; }
+.landing-r5 .runs .dup { display: contents; }
+.landing-r5 .runs img { display: block; height: 22px; width: auto; filter: brightness(0) opacity(.5); transition: filter .15s ease; }
+.landing-r5 .runs img.mm { height: 28px; }
+.landing-r5 .runs img.sd { height: 17px; }
+.landing-r5 .runs img.oa { height: 18px; }
+.landing-r5 .runs img.gg { height: 20px; }
+.landing-r5 .runs img.il { height: 24px; }
+.landing-r5 .runs .lk { display: inline-flex; align-items: center; gap: 8px; flex: none; color: color-mix(in srgb, var(--ink) 50%, transparent); font: 600 19px/1 var(--sans); letter-spacing: -0.015em; white-space: nowrap; transition: color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .runs img:hover, .landing-r5 .runs .lk:hover img { filter: brightness(0) opacity(.85); } .landing-r5 .runs .lk:hover { color: color-mix(in srgb, var(--ink) 85%, transparent); } }
+@keyframes landing-runs { to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) { .landing-r5 .runs .lt { animation: none; flex-wrap: wrap; gap: 24px 40px; width: auto; padding-right: 0; } .landing-r5 .runs .dup { display: none; } }
+@media (max-width: 520px) { .landing-r5 .runs { flex-direction: column; align-items: flex-start; gap: 16px; } .landing-r5 .runs .vp { width: 100%; } }
