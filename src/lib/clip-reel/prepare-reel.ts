@@ -383,6 +383,12 @@ export async function prepareReel(
    */
   const rescue = !reel.content_output_id && reel.edit?.kind === 'swap' ? reel.edit : null
   const swap = edit?.kind === 'swap' ? edit : rescue
+  /**
+   * ENG-1503 — the watched candidate this make reuses: the reel's own on a first make, or the day's clip
+   * a reviewer picked (`swap.candidate_id`), whose kept file, window and clutter plan the hunt already
+   * made (no second download or watch, and its crop and blur kept).
+   */
+  const watchedCandidateId = swap ? swap.candidate_id ?? null : reel.candidate_id
   // A rescue keeps the failed attempt's recorded costs: they count toward the day's cap and the audit.
   // ENG-1460 — so does a morning reel's second attempt after the first ran out of time.
   const costRefs: ReelCostRef[] = [...(edit || rescue || (!chat && (reel.attempts ?? 1) > 1) ? readCostRefs(reel.cost_refs) : [])]
@@ -555,9 +561,9 @@ export async function prepareReel(
       analysis = null
       headline = null
       caption = ''
-    } else if (!swap && (prewatched = chat
+    } else if ((!swap || watchedCandidateId) && (prewatched = chat && !swap
       ? await chatPrewatched(service, reel, join(workDir, 'source.mp4'))
-      : reel.candidate_id ? await loadPrewatched(service, reel.candidate_id, join(workDir, 'source.mp4')) : null)) {
+      : watchedCandidateId ? await loadPrewatched(service, watchedCandidateId, join(workDir, 'source.mp4')) : null)) {
       // ENG-1171 — chosen after it was watched: its kept download, its caption and its creator.
       // The watch is reused below; nothing is downloaded or watched twice.
       source = prewatched.source
@@ -575,7 +581,8 @@ export async function prepareReel(
       // Clips that cannot be read back are left out; with none left it is a one-clip reel.
       // A lead with clutter to crop keeps room for that crop if the join falls back to it.
       const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop || prewatched.patches.length ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
-      if ((reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
+      // A swapped-in clip is one clip: the old video's montage is not joined to it.
+      if (!swap && (reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
         montage = await buildMontage(service, reel, prewatched, context, workDir, timeLeft, afterJoin, async (seconds) => {
           costRefs.push(await recordComposeCost(service, {
             workspaceId: reel.client_workspace_id,
@@ -705,7 +712,7 @@ export async function prepareReel(
     const keepName = () => `reel-src-${reel.id}-${randomUUID()}`
     /** The watched candidate's uncropped file (and a montage's other clips): no one's once the reel keeps its own copy. */
     const freeWatchedClips = async (watched: Prewatched) => {
-      if (reel.candidate_id) await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+      if (watchedCandidateId) await updateCandidate(service, watchedCandidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
       await deleteVideoFromStorage(watched.kept.source_storage_path, watched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
       // ENG-1176 — the montage's other clips live on only inside the joined file.
       for (const member of montage?.members ?? []) {
@@ -745,7 +752,7 @@ export async function prepareReel(
         keptTooLarge = !keeping.kept && keeping.why === 'too_large'
       }
       // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
-      if (prewatched && keepOwnSource && kept && (reel.candidate_id || chat)) {
+      if (prewatched && keepOwnSource && kept && (watchedCandidateId || chat)) {
         usedUpWatchedClips = true
         await freeWatchedClips(prewatched)
       }
@@ -1275,6 +1282,9 @@ export async function prepareReel(
       // ENG-1176 — what the montage used (the card lists every creator); a swapped-in clip is one clip.
       ...(montage ? { montage_clips: montage.clips } : {}),
       ...(swap ? { montage_clips: null, montage_candidate_ids: [] } : {}),
+      // ENG-1503 — a swap to one of the day's watched clips points the reel at it; any other swap leaves
+      // the reel pointing at no candidate (the old one is not the video any more).
+      ...(swap ? { candidate_id: swap.candidate_id ?? null } : {}),
       window_start: window.startSeconds,
       window_end: Math.min(window.endSeconds, probed.durationSeconds),
       window_reason: window.reason,
@@ -1304,6 +1314,9 @@ export async function prepareReel(
       cost_refs: costRefRows(costRefs),
       made_at: new Date().toISOString(),
     })
+    // ENG-1503 — the picked clip is this day's video now: chosen, so the spare sweep never deletes the
+    // file the reel may still point at, and the day's repeat check sees it as used.
+    if (swap?.candidate_id) await updateCandidate(service, swap.candidate_id, { status: 'chosen' }).catch(() => false)
     if (!edit && !chat) {
       const { error: itemError } = await service
         .from('daily_plan_items')
@@ -1364,7 +1377,7 @@ export async function prepareReel(
           .select('id')
           .maybeSingle()
         if (recorded && !recordError) {
-          if (prewatched && keepOwnSource && reel.candidate_id) await freeWatchedClips(prewatched)
+          if (prewatched && keepOwnSource && watchedCandidateId) await freeWatchedClips(prewatched)
         } else {
           console.warn('[prepare-reel] the clip kept after the reel was not recorded', { reelId: reel.id, error: recordError?.message ?? 'the reel changed meanwhile' })
           await deleteVideoFromStorage(savedKept.source_storage_path, savedKept.source_storage_provider as StorageProvider, service).catch(() => undefined)

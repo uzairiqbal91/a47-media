@@ -39,6 +39,9 @@ import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
 import { TodayUnreportedStories } from './TodayUnreportedStories'
 import { TodayVideoHuntNote } from './TodayVideoHuntNote'
+
+/** ENG-1503 — the item statuses whose video can still be changed (`video-review.ts`'s OPEN_STATUSES). */
+const VIDEO_CHANGEABLE = new Set(['pending', 'queued', 'held'])
 import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 /**
@@ -748,8 +751,14 @@ export function TodayCard({
                 onOpenSwap={() => setSwapFor(item.id)}
                 onSupplyFootage={(input) => supplyFootage(item.id, input)}
                 reel={view.today?.reels?.[item.id] ?? null}
+                clips={view.today?.videoHunt?.clips}
                 slideshowOffered={view.today?.videoHunt?.slideshowOffers?.includes(item.id) ?? false}
-                videoCarouselOffer={view.today?.videoHunt?.videoCarouselOffers?.find((offer) => offer.itemId === item.id) ?? null}
+                videoCarouselOffer={(() => {
+                  const offer = view.today?.videoHunt?.videoCarouselOffers?.find((entry) => entry.itemId === item.id) ?? null
+                  // ENG-1503 — a reel whose clip was swapped is not offered a carousel of the clip it no longer uses.
+                  const reel = view.today?.reels?.[item.id]
+                  return offer && reel && offer.candidateId && reel.candidateId !== offer.candidateId ? null : offer
+                })()}
                 onAcceptVideoCarousel={
                   view.historical
                     ? undefined
@@ -794,7 +803,29 @@ export function TodayCard({
       )}
 
       {/* ENG-1171 — the videos are watched against the brand after the stories are chosen. */}
-      {view.today?.videoHunt && <TodayVideoHuntNote hunt={view.today.videoHunt} />}
+      {view.today?.videoHunt && (
+        <TodayVideoHuntNote
+          hunt={view.today.videoHunt}
+          onUseForReel={(() => {
+            // ENG-1503 — "use this for the reel" only when it can mean one reel: the day's single video
+            // story that can still be changed. With several, each video's own picker is the way.
+            if (view.historical) return undefined
+            // Its video finished (or failed, to be rescued), with no change already being made.
+            const open = picks.filter((item) => {
+              const reel = view.today?.reels?.[item.id]
+              return item.format === 'clip_reel' && VIDEO_CHANGEABLE.has(item.execution_status) && reel
+                && (reel.status === 'ready' || reel.status === 'failed') && !reel.changing
+            })
+            if (open.length !== 1) return undefined
+            const target = open[0]
+            return async (candidateId: string) => {
+              const result = await post(`/api/w/${workspaceId}/today/items/${target.id}/video`, { action: 'use_clip', candidateId })
+              if (result.ok) await refresh()
+              return { ok: result.ok, error: result.error }
+            }
+          })()}
+        />
+      )}
 
       {/* ENG-555 review — the ZERO case is the one this sentence exists for, and it lived inside
           `backups.length > 0` so it never rendered. A thin morning shows picks, then "Passed over",

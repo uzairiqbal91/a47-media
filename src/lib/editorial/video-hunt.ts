@@ -344,6 +344,15 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
   // Never a clip that is (also) a reel or a montage clip: the card never repeats a story (review, 9 Oct).
   const paired = reelIds === null ? [] : pairs.filter((p) => candidates.some((c) => c.id === p.candidateId)
     && !chosen.some((x) => x.id === p.candidateId) && !inMontage.some((x) => x.id === p.candidateId))
+  // ENG-1503 — the best fitting spares keep their files for the day, so "Use a different video" makes
+  // the reel from the hunt's own download and clutter plan; the editorial-reels sweep deletes them
+  // once the day is over (`sweepSpareClipFiles`).
+  const keptSpares = new Set(reelIds === null ? [] : candidates
+    .filter((c) => (c.status === 'fit' || c.status === 'chosen') && c.source_storage_path
+      && !chosen.some((x) => x.id === c.id) && !inMontage.some((x) => x.id === c.id) && !paired.some((p) => p.candidateId === c.id))
+    .sort((a, b) => (b.fit?.score ?? 0) - (a.fit?.score ?? 0))
+    .slice(0, SPARE_FILES_KEPT)
+    .map((c) => c.id))
   for (const c of candidates) {
     if (chosen.some((x) => x.id === c.id) || inMontage.some((x) => x.id === c.id)) {
       if (c.status !== 'chosen') await updateCandidate(service, c.id, { status: 'chosen' })
@@ -357,6 +366,10 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     if (c.status === 'fit' || c.status === 'chosen') {
       c.reason = reelIds === null ? 'The day was stopped before the videos were chosen.' : passedByChoice.get(c.id) ?? NOT_CHOSEN_REASON
       c.status = 'not_chosen'
+      if (keptSpares.has(c.id)) {
+        await updateCandidate(service, c.id, { status: 'not_chosen', reason: c.reason })
+        continue
+      }
       await updateCandidate(service, c.id, { status: 'not_chosen', reason: c.reason, source_storage_path: null, source_storage_provider: null, source_video_url: null })
       await deleteKeptSource(service, c)
     }
@@ -402,6 +415,44 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     })
   }
   return 'done'
+}
+
+/** ENG-1503 — how many fitting spares keep their downloads for the day's clip picker. */
+export const SPARE_FILES_KEPT = 2
+
+/**
+ * ENG-1503 — the spares' kept downloads, deleted once their day is over (a day's video can no longer
+ * be changed after it, `isAnswerable`). Run by the editorial-reels sweep; a picked spare is `chosen`
+ * by then and never touched. Bounded per run; the next run takes the rest.
+ */
+export async function sweepSpareClipFiles(service: SupabaseClient, now: Date): Promise<number> {
+  // Older than yesterday (UTC): a day east or west of UTC is over by then too.
+  const before = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const { data, error } = await service
+    .from('editorial_video_candidates')
+    .select('id, source_storage_path, source_storage_provider')
+    .eq('status', 'not_chosen')
+    .not('source_storage_path', 'is', null)
+    .lt('plan_date', before)
+    .limit(50)
+  if (error) {
+    console.error('[video-hunt] spare sweep read failed', { error: error.message })
+    return 0
+  }
+  let swept = 0
+  for (const row of (data ?? []) as Array<Pick<VideoCandidateRow, 'id' | 'source_storage_path' | 'source_storage_provider'>>) {
+    const { data: cleared } = await service
+      .from('editorial_video_candidates')
+      .update({ source_storage_path: null, source_storage_provider: null, source_video_url: null })
+      .eq('id', row.id)
+      .eq('status', 'not_chosen')
+      .select('id')
+      .maybeSingle()
+    if (!cleared) continue
+    await deleteKeptSource(service, row)
+    swept += 1
+  }
+  return swept
 }
 
 /** A kept download nobody will use. Best effort: a file left behind costs storage, not correctness. */

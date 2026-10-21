@@ -28,7 +28,7 @@ import {
 import { TodaySources } from './TodaySources'
 import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, readSlideshowPiece, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
-import type { TodayReel, TodayReelCarousel } from '@/lib/editorial/today-view'
+import type { TodayClip, TodayReel, TodayReelCarousel } from '@/lib/editorial/today-view'
 import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
 
 /** A video can be watched, changed and approved only while its story is still to come. */
@@ -144,6 +144,7 @@ export function TodayPickCard({
   refreshApproval = null,
   reel = null,
   onVideoAction,
+  clips,
   slideshowOffered = false,
   onAcceptSlideshow,
   videoCarouselOffer = null,
@@ -193,6 +194,8 @@ export function TodayPickCard({
   reel?: TodayReel | null
   /** ENG-1039 — approve / take back / change the finished video. Absent on a past day's card. */
   onVideoAction?: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
+  /** ENG-1503 — the clips today's hunt watched, for "Use a different video". */
+  clips?: TodayClip[]
   /** ENG-1197 — no video fit today: a photo slideshow of this carousel story is offered. */
   slideshowOffered?: boolean
   /** ENG-1197 — accept the offer. Absent on a past day's card. */
@@ -453,6 +456,7 @@ export function TodayPickCard({
           approvedAt={item.video_approved_at ?? null}
           slot={slot}
           editable={VIDEO_EDITABLE_STATUSES.has(item.execution_status)}
+          clips={clips}
           onAction={onVideoAction}
         />
       )}
