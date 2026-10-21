@@ -637,13 +637,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       : (isSeedance || isSeedance2Model) ? MAX_FILE_SIZE_MB_SEEDANCE
       : MAX_FILE_SIZE_MB_BYTEPLUS
 
+  // Wan 3.0 R2V: DashScope caps reference video + output at 30s, so a reference clip
+  // shortens the slider by its own length (the submit route enforces the same sum).
   const wanR2vDurationBounds = hasWan27InputContract && isR2V
     ? getWanR2vDurationBounds(wanR2vMedia)
-    : undefined
+    : selectedModelId === 'wan3.0-r2v' && r2vVideoUrl && r2vVideoDurationSec
+      ? { min: 2, max: Math.max(2, Math.floor(30 - r2vVideoDurationSec)) }
+      : undefined
 
   useEffect(() => {
     if (!wanR2vDurationBounds || Number(options.duration ?? 5) <= wanR2vDurationBounds.max) return
-    toast.info('Reference video added: duration was reduced to 10 seconds.')
+    toast.info(`Reference video added: duration was reduced to ${wanR2vDurationBounds.max} seconds.`)
     setOptions(current => ({ ...current, duration: wanR2vDurationBounds.max }))
   }, [options.duration, wanR2vDurationBounds])
 

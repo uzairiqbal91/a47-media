@@ -103,30 +103,31 @@ describe('VideoGeneratorForm model transitions', () => {
   })
 
   it('drops a carried option the destination model cannot accept', async () => {
-    // Carrying must never smuggle an illegal value: wan3.0-r2v caps duration at 10s where t2v
-    // allows 15, and declares no quantity option at all.
+    // Carrying must never smuggle an illegal value: wan3.0-t2v allows 2 videos per run, while
+    // wan3.0-r2v declares no quantity option at all.
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn()}
         isSubmitting={false}
-        availableSlots={1}
+        availableSlots={2}
         prefillData={{
           model: 'wan3.0-t2v',
           prompt: 'A newsroom at dawn',
-          options: { duration: 15, resolution: '1080P', quantity: 1, ratio: '16:9' },
+          options: { duration: 20, resolution: '1080P', quantity: 2, ratio: '16:9' },
         }}
       />,
     )
 
     openAdvancedSettings()
-    expect(screen.getByRole('slider')).toHaveValue('15')
+    expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('20')
+    expect(await screen.findByRole('button', { name: /Generate 2 videos/ })).toBeInTheDocument()
 
     selectGenerationMode('Reference')
 
-    // 15 is out of wan3.0-r2v's 2–10 range, so it falls back to that model's own default (5) —
-    // never to a clamped-but-carried value, and never to the illegal 15.
-    await waitFor(() => expect(screen.getByRole('slider')).toHaveValue('5'))
-    // 1080P is legal on r2v too, so the carry still happened where it was allowed.
+    // Quantity is not an r2v option, so it is dropped back to a single video.
+    expect(await screen.findByRole('button', { name: /Generate 1 video/ })).toBeInTheDocument()
+    // 20s and 1080P are legal on r2v too, so the carry still happened where it was allowed.
+    expect(screen.getByRole('slider', { name: 'Duration' })).toHaveValue('20')
     expect(screen.getByRole('button', { name: '1080P' })).toHaveClass('border-primary')
   })
 

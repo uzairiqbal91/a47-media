@@ -121,7 +121,7 @@ export async function POST(request: NextRequest) {
   const h3Mode = isMinimaxH3 ? minimaxH3EnhanceMode({ model: modelStr, references: h3References }) : null
   const isKlingMotion = isKlingModel && isValidModelId(modelStr)
     && 'motionControl' in AI_VIDEO_MODELS[modelStr] && (AI_VIDEO_MODELS[modelStr] as { motionControl?: boolean }).motionControl === true
-  const videoDuration = typeof duration === 'number' && duration >= 2 && duration <= 15 ? duration : 5
+  const videoDuration = typeof duration === 'number' && duration >= 2 && duration <= 30 ? duration : 5
   // The model's real prompt-char budget (matches ai-video-models maxPromptChars).
   // Used for BOTH input acceptance and output condensing, so enhance never refuses
   // a prompt the model itself would accept (the old hardcoded 2000 cap rejected
