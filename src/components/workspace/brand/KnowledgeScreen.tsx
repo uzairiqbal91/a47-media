@@ -37,6 +37,7 @@ import {
 } from '@/lib/knowledge/knowledge-shelf'
 import { uploadShelfFile } from '@/lib/knowledge/upload-shelf-file'
 import { KnowledgeBriefPanel } from './KnowledgeBriefPanel'
+import { KnowledgeSuggestionsPanel } from './KnowledgeSuggestionsPanel'
 import { cn } from '@/lib/utils'
 
 /**
@@ -234,7 +235,8 @@ function Shelf({ workspaceId, isStaff }: { workspaceId: string; isStaff: boolean
           data-testid="knowledge-file-input"
         />
       </div>
-      <KnowledgeBriefPanel workspaceId={workspaceId} isStaff={isStaff} shelfVersion={shelfVersion} />
+      <KnowledgeBriefPanel workspaceId={workspaceId} isStaff={isStaff} shelfVersion={shelfVersion} shelfItems={items?.length ?? 0} />
+      <KnowledgeSuggestionsPanel workspaceId={workspaceId} isStaff={isStaff} />
 
       <p className="font-sans text-xs text-muted-foreground">
         Files: PDF, Word or PowerPoint, up to {SHELF_MAX_FILE_BYTES / 1024 / 1024} MB each. We read the

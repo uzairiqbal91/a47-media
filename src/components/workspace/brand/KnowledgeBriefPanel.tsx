@@ -51,11 +51,14 @@ export function KnowledgeBriefPanel({
   workspaceId,
   isStaff,
   shelfVersion,
+  shelfItems = 0,
 }: {
   workspaceId: string
   isStaff: boolean
   /** Bumped by the shelf list on every change, so the panel looks again. */
   shelfVersion: number
+  /** How many items the shelf holds, so an empty brief over a full shelf offers Rebuild. */
+  shelfItems?: number
 }) {
   const base = `/api/w/${workspaceId}/knowledge/brief`
   const [view, setView] = useState<BriefView | null>(null)
@@ -172,7 +175,7 @@ export function KnowledgeBriefPanel({
   let status: string
   if (view.building) status = 'Rebuilding from everything switched on… this takes up to two minutes.'
   else if (view.error) status = view.error
-  else if (!current) status = view.outOfDate ? 'Writing the first brief in a moment…' : 'Add something to the shelf and the brief writes itself.'
+  else if (!current) status = view.outOfDate ? 'Writing the first brief in a moment…' : shelfItems > 0 ? 'No brief yet. Press Rebuild to write one from what is on the shelf.' : 'Add something to the shelf and the brief writes itself.'
   else if (view.outOfDate && current.origin === 'edited') status = 'The shelf changed since this was edited. Rebuild to include the new material; your edit stays in the history.'
   else if (view.outOfDate) status = 'The shelf changed. Rebuilding in a moment…'
   else status = `Version ${current.versionNumber} · ${current.origin === 'edited' ? 'edited by a person' : `written from ${current.itemCount} item${current.itemCount === 1 ? '' : 's'}`} · ${when(current.createdAt)}`
