@@ -2774,31 +2774,41 @@ export async function renderAiReferenceCarouselForRun(params: {
           // again. No repaint is spent first (0 of 6 Design 12 window repaints passed); refused, the
           // chain goes on as before.
           const firstReach = photoWindowReach(firstCheck)
-          let fullBleed: { finish: PhotoWindowFinish; words: SettledPaintedWordCheck } | null = null
-          if (isFullBleedSpot(windowPlan.spots[0].box) && (!firstCheck.gate.usable || firstReach?.short)) {
+          /** Paints the composite already ran on: a refusal stands (a second word read could pass a covered line). */
+          const underCopyTried = new WeakSet<NormalizedPaintedSlide>()
+          /** The photo under `paint`'s copy over the whole spot, its words read again; null when refused. */
+          const underCopyComposite = async (paint: NormalizedPaintedSlide, check: PhotoWindowCheck, model: string) => {
+            if (underCopyTried.has(paint)) return null
+            underCopyTried.add(paint)
             const finish = await fullBleedCompositeApprovedPhoto({
-              png: normalized.png,
-              check: firstCheck,
+              png: paint.png,
+              check,
               photo: windowPlan.photo,
               spots: windowPlan.spots,
-              textBoxes: normalized.wordBoxes,
-              markBoxes: [paintedMarkBoxOnSlide(manifest, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })].filter((box): box is PixelBox => box !== null),
+              textBoxes: paint.wordBoxes,
+              markBoxes: [paintedMarkBoxOnSlide(manifest, { cropPx: cropPxFor(model), offsetPx: paint.geometry.crop_offset_px })].filter((box): box is PixelBox => box !== null),
               treatment,
-              ocrUnavailable: normalized.geometry.status === 'unmeasured',
+              ocrUnavailable: paint.geometry.status === 'unmeasured',
             })
             if ('refused' in finish) {
               attempts.push({ attempt: 'full_bleed_composite', refused: finish.refused, ...(finish.detail ?? {}) })
-            } else {
-              const pasted = await checkWords({ ...normalized, png: finish.png })
-              recordWordAttempt('full_bleed_composite', pasted)
-              if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
-                attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
-              } else if (pasted.check.status === 'unavailable') {
-                attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread' })
-              } else {
-                fullBleed = { finish, words: pasted }
-              }
+              return null
             }
+            const pasted = await checkWords({ ...paint, png: finish.png })
+            recordWordAttempt('full_bleed_composite', pasted)
+            if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
+              return null
+            }
+            if (pasted.check.status === 'unavailable') {
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+              return null
+            }
+            return { finish, words: pasted }
+          }
+          let fullBleed: { finish: PhotoWindowFinish; words: SettledPaintedWordCheck } | null = null
+          if (isFullBleedSpot(windowPlan.spots[0].box) && (!firstCheck.gate.usable || firstReach?.short)) {
+            fullBleed = await underCopyComposite(normalized, firstCheck, result.model)
           }
           if (fullBleed) {
             // Words the photo itself carries (a sign, a shirt) are not the copy's: the paint's verdict stands.
@@ -2863,7 +2873,18 @@ export async function renderAiReferenceCarouselForRun(params: {
               : await windowFinishOf(normalized, result.model)
             outcome = heightRepaintKept ? 'window_height_repainted' : 'window'
             if (kept.reach?.short) {
-              windowShort = { measured_px: kept.reach.measuredPx, target_px: kept.reach.targetPx, coverage: kept.reach.coverage, short_edge: kept.reach.edge }
+              // ENG-1506 — still short: the painter fills the rest of the spot with a second, invented
+              // picture under the copy (prod, 30 days: 85 of 120 height repaints stayed short). The real
+              // photo goes under the copy over the whole spot instead, as a full-bleed spot's does.
+              const under = await underCopyComposite(normalized, kept.check, result.model)
+              if (under) {
+                if (under.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(under.words.check, wordCheck)
+                wordChecked = normalized
+                windowFinish = { ...under.finish, record: { ...under.finish.record, full_bleed_trigger: 'short' } }
+                outcome = 'full_bleed_composite'
+              } else {
+                windowShort = { measured_px: kept.reach.measuredPx, target_px: kept.reach.targetPx, coverage: kept.reach.coverage, short_edge: kept.reach.edge }
+              }
             }
           } else {
             let repaint: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; check: PhotoWindowCheck; words: SettledPaintedWordCheck | null } | null = null
@@ -2913,7 +2934,16 @@ export async function renderAiReferenceCarouselForRun(params: {
               // again (one repaint per slide).
               const repaintReach = photoWindowReach(repaint.check)
               if (repaintReach?.short) {
-                windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
+                // ENG-1506 — as a short height repaint: the photo under the copy over the whole spot.
+                const under = await underCopyComposite(normalized, repaint.check, result.model)
+                if (under) {
+                  if (under.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(under.words.check, wordCheck)
+                  // The first paint's window failed the gate: the reason codes keep that (not 'short').
+                  windowFinish = { ...under.finish, record: { ...under.finish.record, full_bleed_trigger: 'repaint_short' } }
+                  outcome = 'full_bleed_composite'
+                } else {
+                  windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
+                }
               }
             } else {
               // No paint has both: the one with the better words carries the photo, pasted in.

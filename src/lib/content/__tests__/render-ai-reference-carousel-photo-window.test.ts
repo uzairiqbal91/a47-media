@@ -661,6 +661,30 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       expect(await pixel(uploaded(0)!, 100, 800)).not.toEqual([18, 18, 22])
     })
 
+    it('ENG-1506 review — a refused composite on a short full-bleed window is never tried again on the same paint after the height repaint loses', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const words = ['Blue', 'Line', 'opens'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 120 + index * 200, y0: 900, x1: 280 + index * 200, y1: 960 } }))
+      const paint = await png(1080, 1440, (x, y) => (words.some((w) => x >= w.bbox.x0 + 4 && x < w.bbox.x1 - 4 && y >= w.bbox.y0 + 6 && y < w.bbox.y1 - 6)
+        ? [250, 250, 250]
+        : y < 700 ? keyOf('') : [18, 18, 22]))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } })
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        // The paint reads right; the composite lost a line; the height repaint is garbled; a second
+        // read of the same composite would pass.
+        if (coverChecks === 2) return { status: 'mismatch', misspelled: [], missing: ['Blue Line opens'], unexpectedText: [], cutAtEdge: [] }
+        if (coverChecks === 3) return { status: 'mismatch', misspelled: ['Blue Lnie opens'], missing: [], unexpectedText: [], cutAtEdge: [] }
+        return { status: 'match', cutAtEdge: [] }
+      })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([{ attempt: 'full_bleed_composite', refused: 'words_after_paste' }])
+      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+    })
+
     it('a composite whose words fail the re-read is not shipped: the old chain (repaint, then the template) takes the slide', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
@@ -873,7 +897,7 @@ describe('staging 29 Sep — Design 3: the photo reaches as far as the set\'s do
       code_fade: boolean[]
       spot_reading: { analysedBox: typeof SPOT; runOn: number; fade?: 'top' | 'bottom' }
       attempts: Array<{ requested_boxes: Array<{ y1: number }>; windows: Array<{ run_on_px?: number }> }>
-      placed_boxes: Array<{ y1: number }>
+      placed_boxes: Array<{ y0?: number; y1: number }>
     }
     expect(record.outcome).toBe('window')
     expect(record.spot_reading).toMatchObject({ analysedBox: SPOT, fade: 'bottom' })
@@ -1477,7 +1501,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
   type ShortRecord = {
     outcome: string
     window_short?: { measured_px: number; target_px: number; coverage: number; short_edge?: string }
-    placed_boxes: Array<{ y1: number }>
+    placed_boxes: Array<{ y0?: number; y1: number }>
     attempts: Array<{ attempt: string; usable?: boolean }>
   }
   const heightRepaints = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG)
@@ -1531,9 +1555,10 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(completed.qaSnapshot.reasonCodes).not.toContain('photo_window_short')
   })
 
-  it('still short after the repaint: the better of the two ships (never the repaint for being one), and a review note carries both heights', async () => {
+  it('still short after the repaint and no photo under the copy (no OCR): the better of the two ships (never the repaint for being one), and a review note carries both heights', async () => {
     // The repaint is WORSE (523 of 810 rows after 563): the first paint ships.
     setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
     paintWith((key) => shortPaint(key, 600), (key) => shortPaint(key, 560))
     const worse = await render()
     expect(heightRepaints()).toHaveLength(1)
@@ -1549,6 +1574,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL ? { base64: LOGO.toString('base64'), mime: 'image/png' } : null))
     // The repaint is BETTER (523, then 563): it ships, still short.
     setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
     paintWith((key) => shortPaint(key, 560), (key) => shortPaint(key, 600))
     const { slides, completed } = await render()
     expect(heightRepaints()).toHaveLength(1)
@@ -1651,6 +1677,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
 
   it('review, round 2 — the reverse: a repaint as tall as asked but shifted down into the copy never replaces a closer fit', async () => {
     setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
     // First: 0–653 of 810 (0.81). Repaint: 190–1000 (canvas 235–1045), height 1.0 but 0.77 of the rows.
     paintWith((key) => shortPaint(key, 685), (key) => bandPaint(key, 235, 1045))
     const { slides } = await render()
@@ -1661,8 +1688,9 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(record.window_short).toMatchObject({ measured_px: 648, target_px: 810, short_edge: 'bottom' })
   })
 
-  it('review, round 2 — a window the other-key repaint leaves short is flagged too, with no second repaint', async () => {
+  it('review, round 2 — a window the other-key repaint leaves short is flagged too (no photo under the copy without OCR), with no second repaint', async () => {
     setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockRejectedValue(new Error('ocr down'))
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
       if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
@@ -1677,6 +1705,62 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(record.window_short).toMatchObject({ measured_px: 523, target_px: 810, short_edge: 'bottom' })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window_repainted', 'photo_window_gate_failed', 'photo_window_short']))
     expect(completed.qaSnapshot.reasonCodes).toContain('photo_window_short')
+  })
+
+  /** OCR's words for `shortPaint`'s headline band (canvas rows bottom+20 to bottom+140). */
+  const headlineWords = (bottom: number) => {
+    const words = ['Blue', 'Line', 'opens'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 120 + index * 300, y0: bottom + 30, x1: 360 + index * 300, y1: bottom + 130 } }))
+    return { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } }
+  }
+  /** `shortPaint` with its headline set as words (white inside `headlineWords`' boxes), not one band. */
+  const shortWordsPaint = (key: [number, number, number], bottom: number) => {
+    const boxes = headlineWords(bottom).data.blocks[0].paragraphs[0].lines[0].words.map((word) => word.bbox)
+    return png(1080, 1440, (x, y) => (boxes.some((b) => x >= b.x0 + 4 && x < b.x1 - 4 && y >= b.y0 + 6 && y < b.y1 - 6) ? [250, 250, 250] : y < bottom ? key : [18, 18, 22]))
+  }
+
+  it('ENG-1506 — still short after the height repaint: the real photo goes under the copy over the whole spot, so no second picture fills the rest', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockResolvedValue(headlineWords(600))
+    paintWith((key) => shortWordsPaint(key, 600), (key) => shortWordsPaint(key, 560))
+    const { slides, uploaded, completed } = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    const record = slides[0].photo_window as ShortRecord & { full_bleed_trigger?: string }
+    expect(record.outcome).toBe('full_bleed_composite')
+    expect(record.full_bleed_trigger).toBe('short')
+    expect(record.attempts.map((attempt) => attempt.attempt)).toEqual(['first', 'height_repaint'])
+    // The whole box the window was asked for, past the 810 rows the short gate measures.
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0 })
+    expect(record.placed_boxes[0].y1).toBeGreaterThanOrEqual(810)
+    expect(record.window_short).toBeUndefined()
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_full_bleed_composite']))
+    expect(slides[0].reason_codes).not.toContain('photo_window_short')
+    expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('photo_window_short')
+    // Between the short window's foot (563) and the headline (575), the painter's panel is now photo…
+    expect(await pixel(uploaded(0)!, 540, 568)).not.toEqual([18, 18, 22])
+    // …and the headline is lifted back on top of it.
+    expect((await pixel(uploaded(0)!, 240, 635)).every((channel) => channel >= 230)).toBe(true)
+  })
+
+  it('ENG-1506 — a window the other-key repaint leaves short also gets the photo under the copy; the first paint\'s failed gate stays on the record', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    mocks.recognize.mockResolvedValue(headlineWords(560))
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+      const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await shortWordsPaint(keyOf(prompt), 560) : plainPaint
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    const { slides } = await render()
+    const record = slides[0].photo_window as ShortRecord & { full_bleed_trigger?: string }
+    expect(record.outcome).toBe('full_bleed_composite')
+    expect(record.full_bleed_trigger).toBe('repaint_short')
+    // The whole box the window was asked for, past the 810 rows the short gate measures.
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0 })
+    expect(record.placed_boxes[0].y1).toBeGreaterThanOrEqual(810)
+    expect(record.window_short).toBeUndefined()
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_full_bleed_composite', 'photo_window_gate_failed']))
+    expect(slides[0].reason_codes).not.toContain('photo_window_short')
   })
 
   it('review, round 1 — no height repaint for a paint whose words were never read: the window is recorded short', async () => {
