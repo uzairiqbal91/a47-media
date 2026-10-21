@@ -369,7 +369,7 @@ export function PowerStudioLanding({
                 </h1>
               </div>
 
-              <ul role="list" aria-label="Power Studio templates" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <ul role="list" aria-label="Power Studio templates" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {VISIBLE_TEMPLATES.map(template => (
                   <li key={template.id}>
                     <article className="flex h-full flex-col overflow-hidden rounded-card bg-stage-card">
