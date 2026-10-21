@@ -394,10 +394,7 @@ describe('readApifyWallet (ENG-1148)', () => {
 
   it('a missing token or a rejected one is reported, never read as plenty', async () => {
     delete process.env.APIFY_TOKEN
-    const savedLegacy = process.env.APIFY_API_KEY
-    delete process.env.APIFY_API_KEY
     expect(await readApifyWallet(async () => ({ status: 200, json: {} }))).toMatchObject({ ok: false, reason: 'missing_key' })
-    if (savedLegacy !== undefined) process.env.APIFY_API_KEY = savedLegacy
     process.env.APIFY_TOKEN = 'bad'
     expect(await readApifyWallet(async () => ({ status: 401, json: {} }))).toMatchObject({ ok: false, reason: 'forbidden' })
     expect(await readApifyWallet(async () => ({ status: 200, json: { data: {} } }))).toMatchObject({ ok: false, reason: 'parse' })

@@ -1455,7 +1455,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
 
     const fromApifyStore = hostMatchesSuffixes(fetched.video.videoUrl, APIFY_MEDIA_HOST_SUFFIXES, { httpsOnly: true })
-    const token = fromApifyStore ? (process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()) : undefined
+    const token = fromApifyStore ? (process.env.APIFY_TOKEN?.trim()) : undefined
     const download = await downloadBoundedVideo(fetched.video.videoUrl, {
       destPath,
       maxBytes: options.maxBytes,

@@ -54,7 +54,6 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 const savedVendorEnv = {
   APIFY_TOKEN: process.env.APIFY_TOKEN,
-  APIFY_API_KEY: process.env.APIFY_API_KEY,
   MONID_API_KEY: process.env.MONID_API_KEY,
 }
 
@@ -203,7 +202,6 @@ describe('U2 — a shape change or a miss refuses, and never falls back', () => 
 
   it('a syndication miss with neither vendor configured is not_configured, not a throw', async () => {
     delete process.env.APIFY_TOKEN
-    delete process.env.APIFY_API_KEY
     delete process.env.MONID_API_KEY
     safeFetchMock.mockRejectedValue(new Error('ECONNRESET'))
     const result = await fetchXPost(STATUS_URL)

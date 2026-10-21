@@ -23,22 +23,21 @@ import { ApifyClient } from 'apify-client'
  * 97.8%). One source failing must not take the others' results with it.
  */
 
-/** The env var. `APIFY_TOKEN` is what the plan names; `APIFY_API_KEY` is what this repo already has. */
 /** True when a token is configured — for callers that fail OPEN without one instead of throwing. */
 export function hasApifyToken(): boolean {
-  return Boolean(process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim())
+  return Boolean(process.env.APIFY_TOKEN?.trim())
 }
 
 function apifyToken(): string {
-  const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+  const token = process.env.APIFY_TOKEN?.trim()
   if (!token) {
-    throw new Error('APIFY_TOKEN (or APIFY_API_KEY) is not set — brand-kit ingestion is unavailable.')
+    throw new Error('APIFY_TOKEN is not set — brand-kit ingestion is unavailable.')
   }
   return token
 }
 
 export function isApifyConfigured(): boolean {
-  return Boolean(process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim())
+  return Boolean(process.env.APIFY_TOKEN?.trim())
 }
 
 /** Server-only. NEVER `NEXT_PUBLIC_` — this token can spend money. */
