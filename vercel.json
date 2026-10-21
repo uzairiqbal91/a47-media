@@ -86,6 +86,10 @@
       "schedule": "37 4 * * *"
     },
     {
+      "path": "/api/cron/knowledge-shelf-orphans",
+      "schedule": "47 4 * * *"
+    },
+    {
       "path": "/api/cron/compliance-audit-anchor",
       "schedule": "0 * * * *"
     },
