@@ -1978,9 +1978,13 @@ export async function renderAiReferenceCarouselForRun(params: {
       const spotPlan = windowUnprepared && approvedPhoto && photoPlan?.spots?.length
         ? { photo: approvedPhoto, spots: photoPlan.spots }
         : null
+      // ENG-1501 (staging, 21 Oct: the same woman at a desk on slides 1 and 2) — a GENERATED story picture
+      // that repeated another slide's is dropped on its repeat repaint: the painter paints the slide's own
+      // picture, told what not to show again. A real photo is never dropped (never repainted at all).
+      const dropStoryPicture = repeatRepaints.has(index) && slide.asset?.assetType === 'ai_fallback'
       const baseManifest = windowPlan
         ? windowPlan.window.manifest
-        : photoPlan?.mode === 'artwork' || spotPlan
+        : photoPlan?.mode === 'artwork' || spotPlan || dropStoryPicture
           ? { ...manifests[index], entries: manifests[index].entries.filter((entry) => entry.role !== 'content') }
           : manifests[index]
       // ENG-889 — slides 2..n carry the painted cover as their DECK ANCHOR once there is one.
@@ -2004,6 +2008,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       const paintedOwnPicture = !windowPlan && !spotPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
         && (photoPlan?.mode === 'artwork' || ((!photoPlan || photoPlan.mode === 'standard') && !slideCarriesStoryPicture(manifest)))
       const ownPicture = manifest !== baseManifest && paintedOwnPicture
+      /** A generated (not real) story picture the painter is handed as CONTENT. */
+      const aiStoryPicture = !windowPlan && !spotPlan && slide.asset?.assetType === 'ai_fallback' && slideCarriesStoryPicture(manifest)
       let pictureSubject: CarouselPictureSubject | undefined
       if (ownPicture) {
         const ownStyleUrl = ownStyleReferenceUrl(manifest)
@@ -2020,10 +2026,12 @@ export async function renderAiReferenceCarouselForRun(params: {
           ...repeatRepaints.get(index),
         }
       }
-      // ENG-1501 — the repeat check flags such a slide; one told its subject (anchored) may be repainted.
-      if (paintedOwnPicture && pictureSubject?.stylePicture !== false) {
+      // ENG-1501 — the repeat check flags such a slide, or one carrying a generated story picture; one
+      // painted under the anchor may be repainted.
+      if ((paintedOwnPicture && pictureSubject?.stylePicture !== false) || aiStoryPicture) {
         aiPictureSlides.add(index)
-        if (pictureSubject) ownPictureSlides.add(index)
+        // Repainted under the anchor, a story-picture slide paints its own picture and is told its subject.
+        if (pictureSubject || (aiStoryPicture && manifest !== baseManifest)) ownPictureSlides.add(index)
       }
       // An artwork slide (no photo passed the desk) keeps ENG-889's figure ban for a CONFIRMED person.
       // ENG-1358 — in the photographic register, a photo-style picture of a thing instead.

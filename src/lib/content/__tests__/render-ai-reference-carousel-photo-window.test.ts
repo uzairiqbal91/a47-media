@@ -148,7 +148,7 @@ function setup(options: {
   profile?: CarouselStyleProfile
   treatment?: string
   cover?: 'photo' | 'photo_named_person'
-  second?: 'artwork'
+  second?: 'artwork' | 'story'
   /** The artwork slide names a CONFIRMED person: ENG-889's figure ban, set by the context load. */
   secondFigureBan?: true
   /** The brand's logo is stamped (ENG-803): a mark and a placement. */
@@ -190,7 +190,11 @@ function setup(options: {
     },
     {
       position: 2, kind: 'body', headline: 'Built for riders', body: 'Body copy for slide 2.',
-      asset: options.second === 'artwork'
+      // ENG-1501 — a story picture the content step GENERATED (no real photo), handed over as CONTENT.
+      ...(options.second === 'story' ? { resolvedImageUrl: photoData } : {}),
+      asset: options.second === 'story'
+        ? { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration' }
+        : options.second === 'artwork'
         ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
     },
@@ -1309,6 +1313,36 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(slides[1].reason_codes).not.toContain('word_check_unavailable')
     expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
     expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 2, status: 'not_kept', reason: 'new_problem' }] })
+  })
+
+  it('ENG-1501 (staging, 21 Oct) — a generated story picture repeating the cover is dropped on its repaint: the slide paints its own, told what not to repeat', async () => {
+    setup({ second: 'story', noAsk: true, illustrationsOnly: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'same woman at desk' }], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [] })
+    const { completed, slides } = await render({ deckAnchor: true })
+    const [firstPaint, repaint] = secondCalls()
+    expect(optionsOf(firstPaint).referenceLabels).toContain('content')
+    expect(promptOf(firstPaint)).not.toContain('PICTURE SUBJECT')
+    expect(optionsOf(repaint).referenceLabels).not.toContain('content')
+    expect(promptOf(repaint)).toContain('- REPEATED PICTURE: slide 1 already shows same woman at desk.')
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 2, status: 'kept' }] })
+    expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+  })
+
+  it('ENG-1501 — the REAL photo in a repeat keeps its picture: never repainted, never flagged, even when called off its words', async () => {
+    setup({ noAsk: true })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'a train' }], unrelated: [{ position: 1, picture: 'a train' }] })
+    const { slides } = await render({ deckAnchor: true })
+    // The cover (a real photo in its window) is painted once; the painted slide 2 is the one repainted.
+    expect(coverCalls().filter((call) => !promptOf(call).includes('Built for riders'))).toHaveLength(1)
+    expect(secondCalls()).toHaveLength(2)
+    expect(slides[0].reason_codes).not.toContain(ARTWORK_OFF_COPY_CODE)
+    expect(slides[0].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
   })
 
   it('ENG-1501 — a check that could not run is no verdict: nothing repainted, nothing flagged', async () => {
