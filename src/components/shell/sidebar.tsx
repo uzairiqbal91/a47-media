@@ -1,29 +1,34 @@
 'use client'
 
 /**
- * A47 New Direction · Sidebar (Figma 24:396: Active = Home / Create / Library) + shared shell parts
- * (Figma 24:87: Workspace switcher, Credits, Avatar).
+ * A47 New Direction · Sidebar (Figma 24:396: one component, Open = true 216 / false 72, × Active) + the
+ * shared shell parts (Figma 24:87: Workspace switcher, Credits, Avatar).
  * Goes to: src/components/shell/sidebar.tsx
- * Replaces: src/components/dashboard/DashboardNav.tsx + NavSheetContent.tsx on desktop (≥ 1024).
+ * Replaces: src/components/dashboard/DashboardNav.tsx + NavSheetContent.tsx on desktop (≥ 1024), and
+ *           since 21 Oct 2026 the separate Rail (rail.tsx): one nav carries both states.
  *           Keeps using: useCreditBalance (via AppShell), DashboardAccountMenu (via the `account` slot).
  *
- * 216 wide, full height, 1 px right border (sidebar/border), padding 16 / 12, gap 12.
- * Order: logo + « collapse · workspace switcher · Home, Create (+ its tools: Video, Image, Audio, Power),
- * (Explore), Library · divider · credits · account (avatar + name) + settings.
- * Create's tools (Fish, 30 Sep): always open, nested under Create on a guide line from the centre of its
- * tile, icons in line with its label. They replace the separate TOOLS list.
- * Fits a 1280 × 720 screen (about 595 px of page): only the nav list scrolls, so credits and the account
- * stay put, and at 720 px tall or less the gap is 8 and the workspace row 48.
- * Props from Figma: Explore (bool, off), Credits (the weekly usage bar, ENG-1142), Name. Active comes from the route.
- * Staff and allowlisted externals see Mission Control after Library. Named reviewers also see Showcase there. Others do not (see shell-nav.ts).
- * The wide sidebar keeps that name on one line. The narrow rail wraps it (see nav-item.tsx).
+ * Open (216): padding 16 / 12, gap 12. Logo lockup + the panel-left « · workspace switcher · Home, Create
+ * (+ its tools: Video, Image, Audio, Power on a guide line), (Explore), Library, (Mission Control) ·
+ * divider · weekly usage · account (avatar + name) + settings.
+ * Closed (72, Fish signed the Lovart-style collapse 21 Oct): the same tiles at the same x (icons never
+ * move), labels off (names as tooltips), the lockup clipped to its A47 glyphs, the workspace row a 44
+ * square, the tools a column of 36 squares under the Create tile, the compact usage bar, the avatar.
+ * The closed logo cell is the expand button: on hover / focus it shows the panel-left icon.
+ * Motion (globals.css › Block 4, design system D8): width on --motion-base / --ease-out, labels fade on
+ * --motion-fast and are clipped by the moving edge; the tools translate; reduced motion snaps the width.
+ * Fits a 1280 × 720 screen: only the nav list scrolls, so credits and the account stay put, and at
+ * 720 px tall or less the gap is 8 and the workspace row 48.
+ * Props from Figma: Open, Active (from the route), Explore (off), Mission Control (staff and allowlisted
+ * externals), Name. Named reviewers also see Showcase after Library (see shell-nav.ts).
  */
 
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { forwardRef, useEffect, useRef, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { ChevronDown, ChevronsLeft, CircleUserRound, Settings } from 'lucide-react'
+import { ChevronDown, CircleUserRound, PanelLeft, Settings } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { a47IconButton } from '@/components/creation/button-types'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { cn } from '@/lib/utils'
@@ -57,74 +62,190 @@ export interface SidebarProps {
   showcaseReview?: boolean
   /** The account menu, e.g. <DashboardAccountMenu trigger={<AccountTrigger name=… />} />. CODE.md › Shell. */
   account?: ReactNode
-  /** Defaults to the static "Personal workspace" row. */
-  workspace?: ReactNode
-  /** « button. Omit to hide it. */
-  onCollapse?: () => void
   /** Called on any nav click (close a sheet, etc.). */
   onNavigate?: () => void
+  /** Figma "Open". false = the 72 px rail. */
+  open?: boolean
+  /** « when open, the logo cell when closed. Omit to hide both (the nav can't be toggled). */
+  onToggle?: (open: boolean) => void
+  /** AppShell's variant. At 1024–1279 the app variant shows the closed nav whatever `open` says (globals.css › Block 4). */
+  variant?: 'app' | 'studio'
+  /** Transitions run only while true. AppShell turns it on once the stored state has painted, so a page load never animates. */
+  animate?: boolean
   className?: string
 }
 
-export function Sidebar({ usage, explore = false, isStaff = false, isExternal = false, showcaseReview = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
+/** Closed: the name is a tooltip to the right, as the Rail's tools always were. Open: nothing extra. */
+function Named({ open, label, children }: { open: boolean; label: string; children: ReactNode }) {
+  if (open) return <>{children}</>
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="right">{label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** App variant below 1280 is drawn closed (globals.css). Tooltips and the toggle follow that, not `open`. */
+const NARROW_NAV_QUERY = '(max-width: 1279.98px)'
+
+function subscribeNarrowNav(onStoreChange: () => void) {
+  const media = window.matchMedia(NARROW_NAV_QUERY)
+  media.addEventListener('change', onStoreChange)
+  return () => media.removeEventListener('change', onStoreChange)
+}
+
+function useNarrowNav() {
+  return useSyncExternalStore(subscribeNarrowNav, () => window.matchMedia(NARROW_NAV_QUERY).matches, () => false)
+}
+
+/** The 120 × 19 lockup in a clip that is 46 wide (the A47 glyphs) when closed and 120 when open. */
+function Lockup() {
+  return (
+    <span className="shell-nav-lockup">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={LOGO_SRC} alt="" width={120} height={19} />
+    </span>
+  )
+}
+
+export function Sidebar({
+  usage,
+  explore = false,
+  isStaff = false,
+  isExternal = false,
+  showcaseReview = false,
+  account,
+  onNavigate,
+  open = true,
+  onToggle,
+  variant = 'app',
+  animate = false,
+  className,
+}: SidebarProps) {
   const pathname = usePathname()
+  const navRef = useRef<HTMLElement>(null)
+  const wasOpen = useRef(open)
+  const pendingFocus = useRef(false)
+  const narrow = useNarrowNav()
+  // At 1024-1279 the app nav is closed in CSS whatever `open` says, and it cannot expand.
+  const widthLocked = variant === 'app' && narrow
+  const labelsOpen = open && !widthLocked
+
+  // The expand control unmounts when the nav opens, so focus would drop to the document before this
+  // effect ran. The click handler arms the move while the control is still focused.
+  useEffect(() => {
+    if (wasOpen.current === open) return
+    wasOpen.current = open
+    if (!pendingFocus.current) return
+    pendingFocus.current = false
+    const nav = navRef.current
+    if (!nav) return
+    nav.querySelector<HTMLElement>(open ? '[data-shell-collapse]' : '[data-shell-expand]')?.focus({ preventScroll: true })
+  }, [open])
+
+  const toggleTo = (next: boolean) => {
+    if (!onToggle) return
+    if (navRef.current?.contains(document.activeElement)) pendingFocus.current = true
+    onToggle(next)
+  }
 
   return (
-    <nav
-      aria-label="Main navigation"
-      className={cn(
-        'flex h-full w-[216px] shrink-0 flex-col gap-3 overflow-hidden border-r border-sidebar-border bg-sidebar px-3 py-4 [@media(max-height:720px)]:gap-2',
-        className,
-      )}
-    >
-      <div className="flex shrink-0 items-center justify-between py-1 pl-2">
-        <Link href={DEFAULT_DASHBOARD_ROUTE} aria-label="A47 Media, Home" onClick={onNavigate} className={cn('rounded-control', shellFocusRing)}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={LOGO_SRC} alt="" width={120} height={19} className="block h-[18.89px] w-[120px]" />
-        </Link>
-        {onCollapse && (
-          <Button type="button" size="icon" aria-label="Collapse sidebar" onClick={onCollapse} className={a47IconButton({ style: 'ghost' })}>
-            <ChevronsLeft strokeWidth={1.75} aria-hidden="true" />
-          </Button>
-        )}
-      </div>
+    <TooltipProvider delayDuration={150}>
+      <nav
+        ref={navRef}
+        aria-label="Main navigation"
+        data-open={open}
+        data-variant={variant}
+        data-animate={animate || undefined}
+        className={cn('shell-nav border-r border-sidebar-border bg-sidebar', className)}
+      >
+        <div className="shell-nav-head">
+          {!labelsOpen && onToggle && !widthLocked ? (
+            <Named open={false} label="Expand sidebar">
+              <button
+                type="button"
+                data-shell-expand
+                aria-label="Expand sidebar"
+                onClick={() => toggleTo(true)}
+                className={cn('shell-nav-logo shell-nav-logo-button rounded-control', shellFocusRing)}
+              >
+                <Lockup />
+                <span aria-hidden="true" className="shell-nav-swap rounded-control bg-sidebar-accent text-sidebar-foreground">
+                  <PanelLeft className="size-5" strokeWidth={1.75} />
+                </span>
+              </button>
+            </Named>
+          ) : (
+            <Named open={labelsOpen} label="A47 Media, Home">
+              <Link href={DEFAULT_DASHBOARD_ROUTE} aria-label="A47 Media, Home" onClick={onNavigate} className={cn('shell-nav-logo rounded-control', shellFocusRing)}>
+                <Lockup />
+              </Link>
+            </Named>
+          )}
+          {onToggle && !widthLocked && (
+            <div className="shell-nav-collapse shell-nav-reveal" inert={labelsOpen ? undefined : true}>
+              <Button type="button" size="icon" data-shell-collapse aria-label="Collapse sidebar" onClick={() => toggleTo(false)} className={a47IconButton({ style: 'ghost' })}>
+                <PanelLeft strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            </div>
+          )}
+        </div>
 
-      {workspace ?? <WorkspaceSwitcher />}
+        <Named open={labelsOpen} label="Personal workspace">
+          <WorkspaceSwitcher />
+        </Named>
 
-      {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
-      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-1">
-        <ul role="list" className="flex flex-col gap-2 pt-2">
-          {shellNavItems(explore, { isStaff, isExternal }, showcaseReview).map((item) => (
-            <li key={item.href}>
-              <NavItem {...item} layout="row" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
-              {isCreateNavItem(item) && (
-                // Guide line at x 21–22 (the centre of Create's 44 tile); rows start at 52, so icons sit at 60, in line with "Create".
-                <ul role="list" aria-label="Create tools" className="ml-[21px] mt-1 flex flex-col gap-0.5 border-l border-sidebar-border pl-[30px]">
-                  {SHELL_TOOLS.map((tool) => (
-                    <li key={tool.href}>
-                      <ToolItem {...tool} layout="row" current={isToolActive(pathname, tool.href)} onNavigate={onNavigate} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          ))}
-        </ul>
-      </div>
+        {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
+        <div className="shell-nav-list">
+          <ul role="list" className="shell-nav-items">
+            {shellNavItems(explore, { isStaff, isExternal }, showcaseReview).map((item) => (
+              <li key={item.href}>
+                <Named open={labelsOpen} label={item.label}>
+                  <NavItem {...item} active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
+                </Named>
+                {isCreateNavItem(item) && (
+                  // Open: a guide line at x 21–22 (the centre of Create's 44 tile), rows from 52, icons at 60, in line
+                  // with "Create". Closed: the list translates so the 36 squares sit under the tile (globals.css).
+                  <ul role="list" aria-label="Create tools" className="shell-nav-tools border-l border-sidebar-border">
+                    {SHELL_TOOLS.map((tool) => (
+                      <li key={tool.href}>
+                        <Named open={labelsOpen} label={tool.label}>
+                          <ToolItem {...tool} current={isToolActive(pathname, tool.href)} onNavigate={onNavigate} />
+                        </Named>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
 
-      <ShellDivider />
+        <ShellDivider />
 
-      <UsageBalance usage={usage} align="left" onNavigate={onNavigate} />
+        {/* Both meters live in one cell and cross-fade; the compact one sits under the tile column. */}
+        <div className="shell-nav-usage">
+          <div className="shell-nav-usage-panel" inert={labelsOpen ? undefined : true}>
+            <UsageBalance usage={usage} align="left" onNavigate={onNavigate} />
+          </div>
+          <div className="shell-nav-usage-compact" inert={labelsOpen ? true : undefined}>
+            <UsageBalance usage={usage} align="center" onNavigate={onNavigate} />
+          </div>
+        </div>
 
-      <div className="flex shrink-0 items-center gap-3">
-        <div className="flex min-w-0 flex-1">{account}</div>
-        <Button asChild size="icon" className={a47IconButton({ style: 'ghost' })}>
-          <Link href={SETTINGS_HREF} aria-label="Settings" onClick={onNavigate}>
-            <Settings strokeWidth={1.75} aria-hidden="true" />
-          </Link>
-        </Button>
-      </div>
-    </nav>
+        <div className="shell-nav-account">
+          {account}
+          <div className="shell-nav-settings shell-nav-reveal" inert={labelsOpen ? undefined : true}>
+            <Button asChild size="icon" className={a47IconButton({ style: 'ghost' })}>
+              <Link href={SETTINGS_HREF} aria-label="Settings" onClick={onNavigate}>
+                <Settings strokeWidth={1.75} aria-hidden="true" />
+              </Link>
+            </Button>
+          </div>
+        </div>
+      </nav>
+    </TooltipProvider>
   )
 }
 
@@ -134,22 +255,22 @@ export function ShellDivider() {
 
 /**
  * Workspace switcher (Figma 24:96). "Only 'Personal workspace' exists for the soft launch (Build note)",
- * so it renders as a static row, not a control.
+ * so it renders as a static row, not a control. Closed, it is a 44 square around its icon (globals.css).
  * TBC (Fish): the chevron promises a menu that doesn't exist yet. Kept because it's drawn.
  */
-export function WorkspaceSwitcher({ label = 'Personal workspace' }: { label?: string }) {
+export const WorkspaceSwitcher = forwardRef<HTMLDivElement, { label?: string }>(function WorkspaceSwitcher({ label = 'Personal workspace', ...props }, ref) {
   return (
-    <div className="flex h-14 w-full shrink-0 items-center gap-3 rounded-control bg-sidebar-accent px-3 [@media(max-height:720px)]:h-12">
-      <CircleUserRound aria-hidden="true" className="size-5 shrink-0 text-foreground" strokeWidth={1.75} />
-      <span className="type-label-md min-w-0 flex-1 text-foreground">{label}</span>
-      <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-foreground" strokeWidth={1.75} />
+    <div ref={ref} {...props} className="shell-nav-ws rounded-control bg-sidebar-accent text-foreground">
+      <CircleUserRound aria-hidden="true" className="size-5 shrink-0" strokeWidth={1.75} />
+      <span className="shell-nav-reveal type-label-md min-w-0 flex-1 overflow-hidden">{label}</span>
+      <ChevronDown aria-hidden="true" className="shell-nav-reveal size-4 shrink-0" strokeWidth={1.75} />
     </div>
   )
-}
+})
 
 /**
  * Usage (Figma 24:110 "Credits", Align = Left / Center). ENG-1142 (b): the weekly usage bar —
- * "40% of this week used", resets-in and extra usage in the Sidebar; bar + % in the Rail. Staff
+ * "40% of this week used", resets-in and extra usage when open; bar + % when closed. Staff
  * read "Staff — unlimited". Links to billing.
  */
 export function UsageBalance({
@@ -175,7 +296,7 @@ export function UsageBalance({
 export interface AccountTriggerProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   name: string
   avatarUrl?: string | null
-  /** Sidebar shows the name; the Rail shows the avatar only. */
+  /** The name beside the avatar. The Sidebar fades it out when closed (globals.css); pass false to drop it. */
   showName?: boolean
 }
 
@@ -204,7 +325,7 @@ export const AccountTrigger = forwardRef<HTMLButtonElement, AccountTriggerProps>
           initial
         )}
       </span>
-      {showName && <span className="type-label-md min-w-0 truncate text-foreground">{name}</span>}
+      {showName && <span className="shell-nav-reveal type-label-md min-w-0 truncate text-foreground">{name}</span>}
     </button>
   )
 })

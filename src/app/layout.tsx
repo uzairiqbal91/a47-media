@@ -56,8 +56,15 @@ export default function RootLayout({
 }: {
   children: React.ReactNode
 }) {
+  // The dashboard boot script sets data-sidebar-collapsed on <html> before hydrate
+  // when the nav is stored closed. Without this, React reports a mismatch and
+  // the dev overlay covers the bottom of the rail.
   return (
-    <html lang="en" className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable} theme-a47` : ''}`}>
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable} theme-a47` : ''}`}
+    >
       <body className={`${inter.className} antialiased`}>
         {children}
         <Analytics />

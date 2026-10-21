@@ -115,6 +115,16 @@
     --ring: 15 72% 42%;                 /* rust */
     --radius: 0.375rem;                 /* 6px → lg 6 / md 4 / sm 2 (editorial-flat) */
 
+    /* Motion tokens (design system D8, Fish 20 Oct 2026): three durations, two curves. Every new
+       transition reads these; no new raw ms values. fast = colour, fades and the reduced-motion cap;
+       base = most UI (reveals, toggles); slow = layout moves (panels, the shell nav). Reduced motion:
+       no transforms, fades at most --motion-fast. Figma: A47 / Theme › motion/*. */
+    --motion-fast: 120ms;
+    --motion-base: 200ms;
+    --motion-slow: 320ms;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
     /* Mobile shell geometry (ENG-303) — the bottom tab bar is a `fixed` element
        below `lg`, so every scroll region and every fixed sibling has to reserve
        its height plus whatever the device reserves for its own home indicator.
@@ -738,6 +748,146 @@
     /* Same selectors as above, so the override wins on specificity. */
     .theme-creator .a47-press:active:not(:disabled):not([aria-disabled="true"]),
     .theme-creator .a47-press-icon:active:not(:disabled):not([aria-disabled="true"]) { transform: none; }
+  }
+}
+
+/* ───────────────────── Block 4 · shell nav collapse (21 Oct 2026) ─────────────────────
+ * One Sidebar for both states (src/components/shell/sidebar.tsx, Figma 24:396 Open = true / false). The
+ * nav carries data-open; AppShell adds data-variant and data-animate. The tiles sit at x 12 in both states,
+ * so closing only moves the right edge (width on --motion-base / --ease-out; main is flex-1 and follows),
+ * fades the labels and other open-only parts (`shell-nav-reveal`: opacity on --motion-fast out /
+ * --motion-base in, then visibility: hidden so they leave the tab order and can't sit on the closed nav's
+ * buttons), clips the lockup to its A47 glyphs, shrinks the workspace row to a square and slides the Create
+ * tools under the Create tile. Nothing re-lays out inside the nav except the width itself.
+ * Transitions only run once the nav carries data-animate (a page load never animates).
+ * App variant at 1024–1279: the closed look whatever data-open says (the old "Rail on Home" rule).
+ * Reduced motion: the width snaps and nothing slides; the labels still fade, at most --motion-fast (the
+ * global reduced-motion rule above zeroes every duration, hence the !important).
+ * Geometry: closed 72 / open 216, padding 16 / 12, gap 12; tile 44; tool square 36 at x 4 under the tile.
+ */
+@layer components {
+  .shell-nav {
+    --shell-nav-closed: 72px;
+    --shell-nav-open: 216px;
+    --shell-nav-duration: var(--motion-base);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    height: 100%;
+    width: var(--shell-nav-closed);
+    flex-shrink: 0;
+    overflow: hidden;
+    padding: 16px 12px;
+  }
+  @media (max-height: 720px) {
+    .shell-nav { gap: 8px; }
+  }
+  .shell-nav[data-open="true"] { width: var(--shell-nav-open); }
+
+  /* Open-only parts. Closed: faded, then hidden. */
+  .shell-nav-reveal {
+    opacity: 0;
+    visibility: hidden;
+    white-space: nowrap;
+  }
+  .shell-nav[data-open="true"] .shell-nav-reveal {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  /* Header: the lockup clips to its glyphs (46) when closed and grows to 120 when open. Closed, the cell is the
+     expand button: on hover / focus the glyphs give way to the panel-left icon. */
+  .shell-nav-head { position: relative; display: flex; height: 44px; flex-shrink: 0; align-items: center; }
+  .shell-nav-logo { position: relative; display: block; height: 44px; width: 44px; flex-shrink: 0; }
+  .shell-nav-lockup { position: absolute; left: 8px; top: 12.5px; display: block; height: 19px; width: 46px; overflow: hidden; }
+  .shell-nav-lockup > img { display: block; height: 18.89px; width: 120px; max-width: none; }
+  .shell-nav[data-open="true"] .shell-nav-lockup { width: 120px; }
+  .shell-nav-swap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; opacity: 0; }
+  .shell-nav-logo-button:hover .shell-nav-swap,
+  .shell-nav-logo-button:focus-visible .shell-nav-swap { opacity: 1; }
+  .shell-nav-logo-button:hover .shell-nav-lockup,
+  .shell-nav-logo-button:focus-visible .shell-nav-lockup { opacity: 0; }
+  .shell-nav-collapse { position: absolute; right: 0; top: 2px; }
+
+  /* Workspace: closed, a 44 square with the icon centered. Open, the left inset stays so the icon
+     lines up with the tile icons, and the row borrows the nav's right padding so the name fits. */
+  .shell-nav-ws { display: flex; align-items: center; gap: 12px; flex-shrink: 0; overflow: hidden; height: 44px; width: 44px; margin-right: 0; padding: 0 12px; }
+  .shell-nav[data-open="true"] .shell-nav-ws { height: 56px; width: calc(100% + 12px); margin-right: -12px; padding: 0 0 0 12px; gap: 8px; }
+  @media (max-height: 720px) {
+    .shell-nav[data-open="true"] .shell-nav-ws { height: 48px; }
+  }
+
+  /* The list is the only part that scrolls; -4 / 4 leaves room for the focus rings. */
+  .shell-nav-list { margin: 0 -4px; min-height: 0; flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 4px 4px; }
+  .shell-nav-items { display: flex; flex-direction: column; gap: 8px; }
+  .shell-nav-row { display: flex; height: 48px; width: 100%; align-items: center; gap: 16px; }
+  .shell-nav-tile { display: flex; width: 44px; height: 44px; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; }
+
+  /* Create's tools: open, rows on the guide line at x 21 (rows from 52, icons at 60); closed, 36 squares at x 4. */
+  .shell-nav-tools { margin: 4px 0 0 21px; padding-left: 30px; display: flex; flex-direction: column; gap: 2px; transform: translateX(-48px); border-left-color: transparent; }
+  .shell-nav[data-open="true"] .shell-nav-tools { transform: none; border-left-color: hsl(var(--sidebar-border)); }
+  .shell-nav-tool { display: flex; height: 36px; width: 36px; align-items: center; gap: 12px; padding: 0 8px; overflow: hidden; }
+  .shell-nav[data-open="true"] .shell-nav-tool { width: 100%; }
+
+  /* Usage: both meters in one cell, cross-faded. The compact one sits under the tile column. */
+  /* min-width: 0 so the hidden wide meter cannot stretch this row past the rail. */
+  .shell-nav-usage { display: grid; flex-shrink: 0; width: 100%; min-width: 0; }
+  .shell-nav-usage > * { grid-area: 1 / 1; min-width: 0; max-width: 100%; }
+  .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
+  .shell-nav-usage-compact { width: 100%; justify-self: stretch; }
+  .shell-nav-usage-compact a { width: 100%; min-width: 0; padding-left: 0; padding-right: 0; text-align: center; }
+  .shell-nav-usage-compact a > span { max-width: 100%; text-align: center; line-height: 1.15; }
+  .shell-nav[data-open="true"] .shell-nav-usage-panel { opacity: 1; visibility: visible; pointer-events: auto; }
+  .shell-nav[data-open="true"] .shell-nav-usage-compact { opacity: 0; visibility: hidden; pointer-events: none; }
+
+  .shell-nav-account { position: relative; display: flex; flex-shrink: 0; align-items: center; gap: 12px; }
+  .shell-nav-settings { position: absolute; right: 0; }
+
+  /* App variant at 1024–1279: closed, whatever is stored. Same declarations as the closed defaults. */
+  @media (max-width: 1279.98px) {
+    .shell-nav[data-variant="app"] { width: var(--shell-nav-closed); }
+    .shell-nav[data-variant="app"] .shell-nav-reveal { opacity: 0; visibility: hidden; }
+    .shell-nav[data-variant="app"] .shell-nav-lockup { width: 46px; }
+    .shell-nav[data-variant="app"] .shell-nav-ws { height: 44px; width: 44px; margin-right: 0; padding: 0 12px; gap: 12px; }
+    .shell-nav[data-variant="app"] .shell-nav-tools { transform: translateX(-48px); border-left-color: transparent; }
+    .shell-nav[data-variant="app"] .shell-nav-tool { width: 36px; }
+    .shell-nav[data-variant="app"] .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+    .shell-nav[data-variant="app"] .shell-nav-usage-compact { opacity: 1; visibility: visible; pointer-events: auto; }
+  }
+
+  /* Stored collapse, before React hydrates (dashboard layout boot script). Holds the closed look
+     while data-open is still the server's "true", so a reload never plays the open-to-closed curve. */
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) { width: var(--shell-nav-closed); }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-reveal { opacity: 0; visibility: hidden; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-lockup { width: 46px; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-ws { height: 44px; width: 44px; margin-right: 0; padding: 0 12px; gap: 12px; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-tools { transform: translateX(-48px); border-left-color: transparent; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-tool { width: 36px; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-compact { opacity: 1; visibility: visible; pointer-events: auto; }
+
+  /* Motion, on the D8 tokens. Width, lockup, workspace row, tool rows and the tools' slide share one curve;
+     the open-only parts fade out on fast (then hide) and in on base. */
+  .shell-nav[data-animate] { transition: width var(--shell-nav-duration) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-lockup { transition: width var(--shell-nav-duration) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-swap { transition: opacity var(--motion-fast) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-ws { transition: width var(--shell-nav-duration) var(--ease-out), height var(--shell-nav-duration) var(--ease-out), margin-right var(--shell-nav-duration) var(--ease-out), padding var(--shell-nav-duration) var(--ease-out), gap var(--shell-nav-duration) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-tools { transition: transform var(--shell-nav-duration) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-tool { transition: width var(--shell-nav-duration) var(--ease-out), background-color var(--motion-fast) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-usage > * { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }
+  .shell-nav[data-animate] .shell-nav-reveal { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }
+  .shell-nav[data-animate][data-open="true"] .shell-nav-reveal,
+  .shell-nav[data-animate][data-open="true"] .shell-nav-usage-panel { transition: opacity var(--motion-base) var(--ease-out), visibility 0s linear 0s; }
+  .shell-nav[data-animate]:not([data-open="true"]) .shell-nav-usage-compact { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear 0s; }
+  @media (prefers-reduced-motion: reduce) {
+    .shell-nav[data-animate],
+    .shell-nav[data-animate] .shell-nav-lockup,
+    .shell-nav[data-animate] .shell-nav-ws,
+    .shell-nav[data-animate] .shell-nav-tools,
+    .shell-nav[data-animate] .shell-nav-tool { transition: none; }
+    .shell-nav[data-animate] .shell-nav-reveal,
+    .shell-nav[data-animate] .shell-nav-usage > * { transition-duration: var(--motion-fast), 0s !important; }
   }
 }
 
