@@ -26,27 +26,29 @@ import { ReframeError, startReframe, type ReframeChoice } from '@/lib/video-refr
 
 type Row = Record<string, unknown>
 
-function fakeDb(deduct: { error: { message: string } | null }) {
+function fakeDb(deduct: { error: { message: string } | null; data?: number }, charges: Row[] = []) {
   const rows: Row[] = []
-  const rpc = vi.fn(async (name: string) => (name === 'deduct_credits' ? { data: 100, error: deduct.error } : { data: 1, error: null }))
-  const builder = () => {
+  const rpc = vi.fn(async (name: string) => (name === 'deduct_credits' ? { data: deduct.data ?? 100, error: deduct.error } : { data: 1, error: null }))
+  const builder = (table?: string) => {
+    const store = table === 'credit_transactions' ? charges : rows
     let patch: Row | null = null
     let del = false
     const filters: ((r: Row) => boolean)[] = []
     const run = () => {
-      const hits = rows.filter((r) => filters.every((f) => f(r)))
+      const hits = store.filter((r) => filters.every((f) => f(r)))
       if (patch) for (const r of hits) Object.assign(r, patch)
-      if (del) for (const r of hits) rows.splice(rows.indexOf(r), 1)
+      if (del) for (const r of hits) store.splice(store.indexOf(r), 1)
       return hits
     }
     const b = {
-      insert: async (r: Row) => { rows.push({ ...r }); return { error: null } },
+      insert: async (r: Row) => { store.push({ ...r }); return { error: null } },
       update(p: Row) { patch = p; return b },
       delete() { del = true; return b },
       select() { return b },
       eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return b },
       in(c: string, v: unknown[]) { filters.push((r) => v.includes(r[c])); return b },
       async maybeSingle() { return { data: run()[0] ?? null, error: null } },
+      async limit(n: number) { return { data: run().slice(0, n), error: null } },
       then(resolve: (v: unknown) => void) { run(); resolve({ data: null, error: null }) },
     }
     return b
@@ -81,6 +83,24 @@ describe('startReframe (AI fill)', () => {
     expect(result).toMatchObject({ kind: 'started', id })
     expect(db.rows[0]).toMatchObject({ id })
     expect(db.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_dedupe_id: id }))
+  })
+
+  it('refuses a browser id that already names one of the person\'s charges, before any work', async () => {
+    const id = '22222222-2222-4222-8222-222222222222'
+    const db = fakeDb({ error: null }, [{ id: 'tx-1', publisher_id: 'user-1', dedupe_id: id }])
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216, id)).rejects.toMatchObject({ code: 'id_taken' })
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(db.rows).toHaveLength(0)
+    expect(submitLumaReframe).not.toHaveBeenCalled()
+  })
+
+  it('never runs for free when deduct_credits says the id was already charged', async () => {
+    const id = '22222222-2222-4222-8222-222222222222'
+    const db = fakeDb({ error: null, data: -1 })
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216, id)).rejects.toMatchObject({ code: 'id_taken' })
+    expect(db.rows).toHaveLength(0)
+    expect(submitLumaReframe).not.toHaveBeenCalled()
+    expect(db.rpc).not.toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
   })
 
   it('sends a 24 fps source to fal as it is', async () => {

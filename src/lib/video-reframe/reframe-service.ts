@@ -517,8 +517,21 @@ async function startAiFill(
   const quote = await quoteReframe(source, choice, { publisherId: userId })
   if (quote.cents > shownCents) return { kind: 'price_changed', quote }
   const prompt = quote.prompt ?? ''
-  // The browser's id when it sent one (already saved on the block, so a reload finds this job). A reused
-  // id fails the insert below, before any charge.
+  // The browser's id when it sent one (already saved on the block, so a reload finds this job). It is
+  // also the charge's dedupe id, and deduct_credits dedupes per person across every product: an id
+  // that already names one of their charges would be skipped as "already charged" (a free run) and
+  // its refund would return that other charge. Such an id is refused here, before any work.
+  if (reframeId) {
+    const { data: taken, error: takenError } = await service
+      .from('credit_transactions')
+      .select('id')
+      .eq('publisher_id', userId)
+      .eq('dedupe_id', reframeId)
+      .limit(1)
+    if (takenError || (taken?.length ?? 0) > 0) {
+      throw new ReframeError('Could not start the reframe. Try again.', 409, 'id_taken')
+    }
+  }
   const id = reframeId ?? randomUUID()
 
   // Before the charge: a conversion that fails costs the person nothing.
@@ -540,7 +553,7 @@ async function startAiFill(
     throw new ReframeError('Could not start the reframe', 500, 'insert_failed')
   }
 
-  const { error: deductError } = await service.rpc('deduct_credits', {
+  const { data: balanceAfter, error: deductError } = await service.rpc('deduct_credits', {
     p_publisher_id: userId,
     p_amount: quote.cents,
     p_description: `Video reframe to ${quote.aspectRatio} (AI fill, ${quote.resolution}) — ${Math.ceil(source.durationSec - 1e-6)}s — ${quote.cents} cents of usage`,
@@ -556,6 +569,13 @@ async function startAiFill(
     console.error('[video-reframe] deduct failed:', deductError.message)
     await failAndRefund(service, id, 'charging', 'Could not charge for the reframe')
     throw new ReframeError('Could not charge for the reframe', 500, 'charge_failed')
+  }
+  // -1: a deduction with this dedupe id already existed, so nothing was charged for this run. Never
+  // run it for free, and never refund (the existing charge belongs to something else).
+  if (balanceAfter === -1) {
+    console.error(`[video-reframe] ${id}: deduct_credits found an existing charge with this id; not starting`)
+    await service.from('video_reframes').delete().eq('id', id).eq('status', 'charging')
+    throw new ReframeError('Could not start the reframe. Try again.', 409, 'id_taken')
   }
 
   await service.from('video_reframes').update({ status: 'submitting', updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'charging')
