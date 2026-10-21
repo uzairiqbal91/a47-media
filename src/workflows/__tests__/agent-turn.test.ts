@@ -37,6 +37,7 @@ import {
   COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
   COMPUTE_SLOT_TIMEOUT_NOTICE,
   createProductionAgentRuntime,
+  GREETING_FAST_PATH_INSTRUCTION,
   observeToolResults,
   runProductionAgent,
   observeSoleCompletions,
@@ -457,6 +458,119 @@ describe('production agent turn', () => {
     await runProductionAgent({ taskId, runtime: deps })
     const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { messages: Array<{ content: unknown }> }
     expect(sent.messages[sent.messages.length - 1].content).toBe('Write the story')
+  })
+
+  it('ENG-1260 — a greeting skips House Lens and sends no tools', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'hi' },
+        status: 'dispatching',
+      })),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.buildSystemPrompt).not.toHaveBeenCalled()
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'user',
+      content: 'hi',
+      conversationId,
+    }))
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'agent',
+      content: 'Done',
+      conversationId,
+    }))
+    expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({
+      greetingFastPath: true,
+      systemPrompt: GREETING_FAST_PATH_INSTRUCTION,
+      enabledTools: [],
+      userInstruction: 'hi',
+    }))
+  })
+
+  it.each([
+    'Make a 3-slide carousel',
+    'hi, make a carousel',
+    'hi, make me a reel',
+    'hi, write me a short headline about tea',
+    'ok',
+    'what can you do?',
+    'Make a 3-slide Instagram carousel about tea. Do not ask questions.',
+  ])('ENG-1260 — %j keeps the system prompt and the tool list', async (message) => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.buildSystemPrompt).toHaveBeenCalledWith(workspaceId, actorUserId)
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as {
+      greetingFastPath?: boolean
+      systemPrompt: string
+      enabledTools: string[]
+    }
+    expect(sent.greetingFastPath).toBeUndefined()
+    expect(sent.systemPrompt).toBe('System prompt')
+    expect(sent.enabledTools).toEqual([])
+  })
+
+  it('ENG-1260 — an unattended "hi" still loads the system prompt', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'automation',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'hi' },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.buildSystemPrompt).toHaveBeenCalledWith(workspaceId, actorUserId)
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { greetingFastPath?: boolean }
+    expect(sent.greetingFastPath).toBeUndefined()
+  })
+
+  it('ENG-1260 — a greeting with an attachment still loads the system prompt', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: {
+          message: 'hi',
+          attachments: [{ path: 'agent-chat-attachments/ws-1/fresh.png' }],
+        },
+        status: 'dispatching',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.buildSystemPrompt).toHaveBeenCalledWith(workspaceId, actorUserId)
+    const sent = vi.mocked(deps.runAgentStream).mock.calls[0][0] as { greetingFastPath?: boolean }
+    expect(sent.greetingFastPath).toBeUndefined()
   })
 
   it('persists assistant output with stable event keys after the stream result', async () => {

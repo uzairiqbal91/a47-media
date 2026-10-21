@@ -1984,3 +1984,50 @@ describe('a pick with nothing to cite (ENG-606)', () => {
     expect(screen.queryByText(/watched accounts have it/i)).not.toBeInTheDocument()
   })
 })
+
+// ENG-1498 — Asad (20 Oct): "I want to know exactly which is on." Said on the card, every day.
+describe('the auto-post line', () => {
+  it('says auto-post is on, with the deadline, when silence posts', async () => {
+    serve(view())
+    await renderCard(view())
+    const line = await screen.findByTestId('auto-post-line')
+    expect(line.textContent).toMatch(/Auto-post is on\. If nobody approves by 11:00, today’s plan posts by itself\./)
+  })
+
+  it('says auto-post is off on a "don\'t post it" routine', async () => {
+    const holding = view({
+      routine: routine({ deadline_silence_action: 'hold' }),
+      preview: { willPublish: 0, willHold: 2, heldItemIds: ['pick-1', 'pick-2'] },
+    })
+    serve(holding)
+    await renderCard(holding)
+    const line = await screen.findByTestId('auto-post-line')
+    expect(line.textContent).toMatch(/Auto-post is off\. Nothing posts until someone approves it\./)
+  })
+
+  it('is not shown while the routine is paused', async () => {
+    const paused = view({ routine: routine({ status: 'paused' }) })
+    serve(paused)
+    await renderCard(paused)
+    await screen.findByText(/This routine is paused/)
+    expect(screen.queryByTestId('auto-post-line')).toBeNull()
+  })
+})
+
+describe('ENG-1504 (Amna, 20 Oct, D6) — a swapped pick shows the story that replaced it, with its own sources', () => {
+  it('the swapped-in story\'s link is its "Sources"; the swapped-out story\'s link is only to read', async () => {
+    const base = view()
+    const items = base.today!.items.map((row) => row.id === 'pick-1'
+      ? { ...row, decision: 'swap' as const, swapped_with_item_id: 'backup-1' }
+      : row)
+    const swapped = { ...base, today: { ...base.today!, items } } as TodayView
+    serve(swapped)
+    await renderCard(swapped)
+    const box = await screen.findByTestId('swapped-for')
+    expect(within(box).getByText('A researched backup')).toBeInTheDocument()
+    expect(within(box).getByText('Sources')).toBeInTheDocument()
+    expect(within(box).getByRole('link', { name: /Gulf News|The backup story/ }).getAttribute('href')).toBe('https://example.com/backup')
+    const original = screen.getAllByRole('link').find((link) => link.getAttribute('href') === 'https://example.com/a')!
+    expect(original.closest('p')?.textContent).toMatch(/^Read it/)
+  })
+})

@@ -241,7 +241,7 @@ export async function downloadYouTubeClip(url: string, options: {
   const row = items[0] as { status?: unknown; output?: unknown; durationSeconds?: unknown; error?: unknown } | undefined
   const fileUrl = row && row.status === 'succeeded' ? downloadedFileUrl(row.output) : null
   if (!fileUrl) return { ok: false, code: 'unavailable', reason: 'YouTube did not hand over that video.', ...spent }
-  const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+  const token = process.env.APIFY_TOKEN?.trim()
   const download = await downloadBoundedVideo(fileUrl, {
     destPath: options.destPath,
     maxBytes: options.maxBytes,

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { callOpenRouter, DEFAULT_TEXT_MODEL } from '../openrouter'
-import { CAPTION_FIT_MODEL, NO_REASONING, SMALL_JOB_MODEL } from '../text-models'
+import { callOpenRouter, DEFAULT_TEXT_MODEL, HAIKU_MODEL } from '../openrouter'
+import { onAiUsage } from '../usage-meter'
+import { CAPTION_FIT_MODEL, NO_REASONING, PREFERENCE_DISTILL_MAX_TOKENS, PREFERENCE_DISTILL_MODEL, SMALL_JOB_MODEL } from '../text-models'
 
 /**
  * ENG-571 — the swap has to be WIRED, not merely declared.
@@ -22,14 +23,14 @@ import { CAPTION_FIT_MODEL, NO_REASONING, SMALL_JOB_MODEL } from '../text-models
  * that watches the payload.
  */
 
-function okResponse(content: string) {
+function okResponse(content: string, finishReason = 'stop') {
   return {
     ok: true,
     status: 200,
     json: async () => ({
       id: 'gen-1',
       model: 'test-model',
-      choices: [{ message: { content }, finish_reason: 'stop' }],
+      choices: [{ message: { content }, finish_reason: finishReason }],
       usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
     }),
   }
@@ -111,5 +112,83 @@ describe('the two Haiku classifiers ask for the small-job model', () => {
     await classifyArticleTopics({ title: 'OPEC cuts output', summary: 'A summary.' })
 
     expect(sentBody().model).toBe(SMALL_JOB_MODEL)
+  })
+})
+
+describe('desk habit distillation asks for its own model, thinking off', () => {
+  it('sends Haiku 5.5, a 384 token cap, strict JSON, and the desk id', async () => {
+    const { distillExplicitPreference } = await import('@/lib/chat-preferences/distill')
+    const seen: Array<{ tag?: string | null; workspaceId?: string | null }> = []
+    const stop = onAiUsage((event) => {
+      seen.push({ tag: event.tag, workspaceId: event.workspaceId })
+    })
+    fetchMock.mockResolvedValue(okResponse('{"keep":false,"rule_text":"","signature":"","drop_reason":"one-off"}'))
+
+    await distillExplicitPreference(
+      'Remember to default to a LinkedIn carousel.',
+      '11111111-1111-4111-8111-111111111111',
+    )
+    stop()
+
+    const body = sentBody()
+    expect(body.model).toBe(PREFERENCE_DISTILL_MODEL)
+    expect(body.model).toBe('anthropic/claude-haiku-5.5')
+    expect(body.model).not.toBe(HAIKU_MODEL)
+    expect(HAIKU_MODEL).toBe('anthropic/claude-haiku-4.5')
+    expect(body.reasoning).toEqual(NO_REASONING)
+    expect(body.max_tokens).toBe(PREFERENCE_DISTILL_MAX_TOKENS)
+    expect(body.response_format).toMatchObject({
+      type: 'json_schema',
+      json_schema: { name: 'preference_distill', strict: true },
+    })
+    expect(seen[0]).toEqual({
+      tag: 'chat.preference-distill',
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+    })
+  })
+
+  it('does not call the model when the desk id is missing', async () => {
+    const { distillExplicitPreference } = await import('@/lib/chat-preferences/distill')
+    await distillExplicitPreference('Remember to default to a LinkedIn carousel.', '  ')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('sends every existing signature, not the first 16', async () => {
+    const { distillPassivePreference } = await import('@/lib/chat-preferences/distill')
+    const signatures = Array.from({ length: 20 }, (_, index) => `sig_${index}`)
+    fetchMock.mockResolvedValue(okResponse('{"keep":false,"rule_text":"","signature":"","drop_reason":"novel"}'))
+
+    await distillPassivePreference(
+      ['Default to a LinkedIn carousel again.'],
+      signatures,
+      '11111111-1111-4111-8111-111111111111',
+    )
+
+    const messages = sentBody().messages as Array<{ content: string }>
+    expect(messages[1].content).toContain('sig_0')
+    expect(messages[1].content).toContain('sig_16')
+    expect(messages[1].content).toContain('sig_19')
+  })
+
+  it('retries once when the reply is cut off, and stops after the second cut', async () => {
+    const { distillExplicitPreference } = await import('@/lib/chat-preferences/distill')
+    fetchMock
+      .mockResolvedValueOnce(okResponse('{"keep":true', 'length'))
+      .mockResolvedValueOnce(okResponse('{"keep":false,"rule_text":"","signature":"","drop_reason":"one-off"}', 'stop'))
+
+    await distillExplicitPreference(
+      'Remember to default to a LinkedIn carousel.',
+      '11111111-1111-4111-8111-111111111111',
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sentBody(1).model).toBe(PREFERENCE_DISTILL_MODEL)
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(okResponse('{"keep":true', 'length'))
+    await distillExplicitPreference(
+      'Remember to default to a LinkedIn carousel.',
+      '11111111-1111-4111-8111-111111111111',
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

@@ -82,6 +82,8 @@ vi.mock('next/navigation', () => ({
   }),
 }))
 
+vi.mock('next/headers', () => ({ headers: async () => new Headers() }))
+vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/server')>()), after: vi.fn() }))
 vi.mock('@/components/shell/AppToaster', () => ({ AppToaster: () => null }))
 vi.mock('@/components/dashboard/DashboardNav', () => ({ DashboardNav: () => null }))
 vi.mock('@/components/dashboard/MobileTabBar', () => ({ MobileTabBar: () => null }))

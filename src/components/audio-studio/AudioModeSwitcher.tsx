@@ -30,7 +30,7 @@ export function AudioModeSwitcher({ mode, onChange, availableModes = ['sound-sce
           <ChevronDown className="ml-auto h-4 w-4" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)] rounded-xl border-border bg-white p-1 text-foreground">
+      <DropdownMenuContent align="start" className="theme-creator w-[var(--radix-dropdown-menu-trigger-width)] rounded-lg border-border bg-white p-1 text-foreground">
         <DropdownMenuRadioGroup value={mode} onValueChange={value => {
           if (availableModes.includes(value as AudioStudioMode)) onChange(value as AudioStudioMode)
         }}>

@@ -1308,10 +1308,21 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
     expect(slide.reason_codes).not.toContain('workspace_logo_missing')
   })
 
-  it('without a setting nothing is stamped and the LOGO reference goes to the painter, as before', async () => {
-    const { isRed, refs } = await run(null)
+  it('ENG-1501 — without a setting the brand\'s own file is still stamped (the corner mark), never sent to the painter', async () => {
+    const { isRed, refs, slide } = await run(null)
     expect(isRed(60, 1270)).toBe(false)
+    // The corner default (x 0.82–0.96, y 0.04–0.16 of the slide).
+    expect(isRed(960, 130)).toBe(true)
+    expect(refs).not.toContain('logo')
+    expect(slide.reason_codes).toContain('workspace_logo_stamped')
+    expect(slide.reference_manifest).toMatchObject({ logo_stamped: true, logo_placement: 'corner' })
+  })
+
+  it('ENG-1501 review — with no setting, a logo file that cannot be fetched is left to the painter as before, never dropped', async () => {
+    const { refs, slide } = await run(null, false)
     expect(refs).toContain('logo')
+    expect(slide.reason_codes).not.toContain('workspace_logo_stamped')
+    expect(slide.reason_codes).not.toContain('workspace_logo_stamp_failed')
   })
 
   it('a logo that cannot be fetched ships the slide unstamped and says so', async () => {

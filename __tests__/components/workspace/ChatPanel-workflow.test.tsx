@@ -836,6 +836,28 @@ describe('ChatPanel durable workflow integration', () => {
     ))
   })
 
+  it('does not flash Reply to continue while an ask_operator question card is still landing', async () => {
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'waiting',
+        waitReason: 'user_input',
+        currentStage: 'ask_operator',
+        waitSequence: 5,
+        inputWaitSequence: 5,
+        pendingApprovals: [],
+      },
+    }
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    expect(await screen.findByTestId('questions-ready-hold')).toHaveTextContent(
+      'Getting the questions ready…',
+    )
+    expect(screen.queryByPlaceholderText(/Reply to continue this task/)).toBeNull()
+    expect(screen.queryByText('Reply to continue')).toBeNull()
+  })
+
   it('clears a task when Stop discovers that its workflow already failed', async () => {
     cancelStatus = 'failed'
     // Mirrors the real transport: the reconnect fetch carries the panel's signal, so aborting it

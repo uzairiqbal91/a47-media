@@ -41,6 +41,10 @@ export const WRITER_INPUT_SECTIONS = [
   'custom_instructions',
   'desk_habits',
   'confirmed_facts',
+  /** ENG-1504 — the notes reviewers left when approving ("keep doing"). */
+  'approval_notes',
+  /** ENG-1527 — what the client knows, from their knowledge shelf (background, never a source). */
+  'knowledge_brief',
 ] as const
 
 export type WriterInputSection = (typeof WRITER_INPUT_SECTIONS)[number]

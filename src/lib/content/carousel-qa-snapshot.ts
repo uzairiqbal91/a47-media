@@ -440,6 +440,10 @@ export function paintedSlideReviewNote(params: {
   artworkReadsAsPhoto?: readonly number[]
   /** Staging, 29 Sep (item 16) — painted with the cover's picture subject again. */
   repeatsCoverSubject?: readonly number[]
+  /** ENG-1501 — its picture shows the same subject as another slide's (not the cover's). */
+  repeatsOtherSlide?: readonly number[]
+  /** ENG-1501 (C6) — its picture has nothing to do with its words. */
+  offCopy?: readonly number[]
   /** ENG-891 (staging run 51373c39) — the photo window stops well short of where the style set's photo reaches. */
   windowShort?: readonly number[]
   /** ENG-985 — painted as a photo of people or signs, still so after its illustrated repaint: drawn text-only. */
@@ -454,6 +458,8 @@ export function paintedSlideReviewNote(params: {
   const person = slideListLabel(params.personWithoutSource ?? [])
   const artwork = slideListLabel(params.artworkReadsAsPhoto ?? [])
   const repeat = slideListLabel(params.repeatsCoverSubject ?? [])
+  const repeatOther = slideListLabel(params.repeatsOtherSlide ?? [])
+  const offCopy = slideListLabel(params.offCopy ?? [])
   const short = slideListLabel(params.windowShort ?? [])
   const photorealTextOnly = slideListLabel(params.photorealTextOnly ?? [])
   const photorealShipped = slideListLabel(params.photorealPeopleOrSigns ?? [])
@@ -466,6 +472,8 @@ export function paintedSlideReviewNote(params: {
     person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
     artwork ? `${capitalised(artwork)} ${artwork.count === 1 ? 'was' : 'were'} meant to be painted artwork, not a photo, but ${artwork.count === 1 ? 'it looks like a real photograph' : 'they look like real photographs'}; replace or approve knowingly.` : '',
     repeat ? `${capitalised(repeat)} ${repeat.count === 1 ? 'repeats' : 'repeat'} the cover's picture subject; retry ${repeat.count === 1 ? 'it' : 'them'} for a picture of ${repeat.count === 1 ? 'its' : 'their'} own.` : '',
+    repeatOther ? `${capitalised(repeatOther)} ${repeatOther.count === 1 ? 'repeats' : 'repeat'} another slide's picture subject; retry ${repeatOther.count === 1 ? 'it' : 'them'} for a picture of ${repeatOther.count === 1 ? 'its' : 'their'} own.` : '',
+    offCopy ? `${capitalised(offCopy)} ${offCopy.count === 1 ? 'has a picture' : 'have pictures'} with nothing to do with ${offCopy.count === 1 ? 'its' : 'their'} words; retry ${offCopy.count === 1 ? 'it' : 'them'} or approve knowingly.` : '',
     textOnly ? `${capitalised(textOnly)} came out text-only where the style set shows a picture.` : '',
     mismatch ? `The painted words on ${mismatch.label} do not match the copy; check the spelling before approving.` : '',
     // ENG-891 review, round 1 — the lowest-stakes note last: the 1,000-character bound drops it first.

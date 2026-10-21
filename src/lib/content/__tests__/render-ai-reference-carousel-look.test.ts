@@ -17,7 +17,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 const mocks = vi.hoisted(() => ({
-  compare: vi.fn(async (..._args: unknown[]): Promise<{ status: 'same' | 'different' | 'unavailable'; subject?: string; reason?: string }> => ({ status: 'different' })),
+  repeats: vi.fn(async (..._args: unknown[]) => ({ status: 'checked' as const, repeats: [] as Array<{ positions: number[]; subject?: string }>, unrelated: [] as Array<{ position: number; picture?: string }>, pictures: [] as Array<{ position: number; shows: string }> })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
   loadContext: vi.fn(),
   generate: vi.fn(),
@@ -81,7 +81,7 @@ vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
   probeCarouselSlideMediaAt: (...args: unknown[]) => mocks.probeAt(...args),
   probeCarouselSlideMedia: (...args: unknown[]) => mocks.probe(...args),
-  compareCarouselPictureSubjects: (...args: unknown[]) => mocks.compare(...args),
+  findRepeatedCarouselPictures: (...args: unknown[]) => mocks.repeats(...args),
 }))
 // Item 16 — the cover's picture subject, read once off the anchor: no model call in this file.
 vi.mock('@/lib/ai/describe-style-reference', async (original) => ({

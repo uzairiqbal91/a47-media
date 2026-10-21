@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { StageMesh } from '@/components/shell/stage-mesh'
 import {
   H1,
   SUBLINE,
@@ -8,11 +9,8 @@ import {
   MISSION_CONTROL,
   STUDIO,
   PLANS,
-  FREE_LINE,
-  FREE_NOTE,
-  PICKED_BY_DEFAULT,
-  MODEL_GROUPS,
-  ALSO_INCLUDED,
+  ALL_MODELS,
+  FREE_WEEKLY,
   RUNS_ON,
   USAGE,
   REEL,
@@ -22,11 +20,9 @@ import {
   type Side,
 } from './pricing-content'
 
-// Fish's S2 "Night studio" (pricing canvas, 16 Oct): the A47 reel behind the title, a Creator Suite /
-// Business switch, five plan cards with one light panel for the picked plan. Both sides and all five
-// panels are rendered on the server (inactive ones carry `hidden`), so every price is in the HTML.
-
-const MAX = PLANS[PLANS.length - 1].weekly!
+// Fish's S2 "Night studio" (pricing canvas, 16 Oct): the A47 reel behind the title and an Individual /
+// Business switch. Fish, 19 Oct: all five plans side by side, everything visible at once (Pika, OpenArt),
+// in place of one card opening at a time. Both sides render on the server, so every price is in the HTML.
 
 function Reel() {
   const ref = useRef<HTMLVideoElement>(null)
@@ -44,75 +40,51 @@ function Reel() {
   )
 }
 
-function Weekly({ plan }: { plan: Plan }) {
-  if (!plan.weekly) {
-    return (
-      <div className="meters">
-        <p className="free">{FREE_LINE}</p>
-        <p className="free-note">{FREE_NOTE}</p>
-      </div>
-    )
-  }
-  const rows: [string, number, number][] = [
-    ['Images', plan.weekly.images, MAX.images],
-    ['Short videos', plan.weekly.short, MAX.short],
-    ['Premium videos', plan.weekly.premium, MAX.premium],
-  ]
+function PlanCard({ plan }: { plan: Plan }) {
+  const b = planButton(plan)
+  const w = plan.weekly
   return (
-    <>
-      <div className="meters">
-        {rows.map(([label, n, max], i) => (
-          <div key={label} className="meter-wrap">
-            {i > 0 && <span className="or">or</span>}
-            <div className="meter">
-              <div className="row1">
-                <span className="lab">{label}</span>
-                <span className="num">{n}</span>
-              </div>
-              <span className="trk" role="img" aria-label={`${n} ${label.toLowerCase()} a week`}>
-                <span className="fil" style={{ width: `${Math.max(2, Math.round((n / max) * 100))}%` }} />
-              </span>
-            </div>
-          </div>
-        ))}
+    <article id={`plan-${plan.name.toLowerCase()}`} className={plan.highlight ? 'plan hi' : 'plan'} aria-label={`${plan.name} plan`}>
+      <div className="ph">
+        <h3 className="k21">{plan.name}</h3>
+        {plan.highlight && <span className="best">{plan.highlight}</span>}
       </div>
-      <p className="fn">{STUDIO.footnote}</p>
-    </>
-  )
-}
-
-function Includes() {
-  return (
-    <div className="models">
-      {MODEL_GROUPS.map((g) => (
-        <div className="mg" key={g.label}>
-          <span className="ml">{g.label}</span>
-          <ul>
-            {g.models.map((m) => (
-              <li key={m.name}>
-                <span className={`lg${m.shape ? ` ${m.shape}` : ''}`}>
-                  {/* eslint-disable-next-line @next/next/no-img-element -- maker logo, sized by CSS */}
-                  <img src={m.logo} alt={m.maker} loading="lazy" decoding="async" />
-                </span>
-                <span className="mn">{m.name}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-      <ul className="chips">
-        {ALSO_INCLUDED.map((x) => <li key={x}>{x}</li>)}
+      <p className="price">
+        {priceLabel(plan)}
+        {plan.price > 0 && <small>a month</small>}
+      </p>
+      <p className="bf">{plan.bestFor}</p>
+      <a className={plan.highlight ? 'pill' : 'pill alt'} href={b.href} aria-label={plan.price > 0 ? `${b.label} with ${plan.name}` : undefined}>{b.label}</a>
+      <ul className="feats">
+        <li>{ALL_MODELS}</li>
+        {w ? (
+          <>
+            <li><b>~{w.images}</b> images a week</li>
+            <li><span className="or">or</span> <b>~{w.short}</b> short videos</li>
+            <li><span className="or">or</span> <b>~{w.premium}</b> premium videos</li>
+          </>
+        ) : (
+          <>
+            <li><b>~{FREE_WEEKLY.images}</b> images a week</li>
+            <li><span className="or">or</span> <b>{FREE_WEEKLY.short}</b> short video</li>
+          </>
+        )}
       </ul>
-    </div>
+    </article>
   )
 }
 
 function RunsOn() {
   const logos = (hidden: boolean) =>
-    RUNS_ON.map((l) => (
+    RUNS_ON.map((l) => {
+      const key = `${l.alt}${hidden ? '-2' : ''}`
       // eslint-disable-next-line @next/next/no-img-element -- maker logo in a scrolling strip
-      <img key={`${l.alt}${hidden ? '-2' : ''}`} className={l.size} src={l.logo} alt={hidden ? '' : l.alt} loading="lazy" decoding="async" />
-    ))
+      const img = <img key={key} className={l.size} src={l.logo} alt={hidden || l.label ? '' : l.alt} loading="lazy" decoding="async" />
+      // A mark with its model name beside it (Nano Banana): the text is the accessible name.
+      // The duplicate strip is aria-hidden, but that wrapper is display:contents, which some
+      // browsers drop from the accessibility tree. Hide the copy itself.
+      return l.label ? <span key={key} className="lk" aria-hidden={hidden || undefined}>{img}<span>{l.label}</span></span> : img
+    })
   return (
     <div className="runs">
       <p>Runs on</p>
@@ -128,7 +100,6 @@ function RunsOn() {
 
 export function PricingExplorer() {
   const [side, setSide] = useState<Side>('studio')
-  const [picked, setPicked] = useState(PICKED_BY_DEFAULT)
 
   // "#mission-control" (the brief's jump link, and the footer of other pages) opens the Business side.
   useEffect(() => {
@@ -163,46 +134,9 @@ export function PricingExplorer() {
         <section className="sec">
           <div className="wrap">
             <h2>{STUDIO.h2}</h2>
-            <p className="sub">{STUDIO.intro}</p>
-            <div className="tabs" role="group" aria-label="A47 Studio plans">
-              {PLANS.map((p, i) => (
-                <button key={p.name} type="button" className="tab" aria-pressed={picked === i} aria-controls={`plan-${p.name.toLowerCase()}`} onClick={() => setPicked(i)}>
-                  <span className="k21">{p.name}</span>
-                  {p.highlight && <span className="best">{p.highlight}</span>}
-                  <span className="price">
-                    {priceLabel(p)}
-                    {p.price > 0 && <small>a month</small>}
-                  </span>
-                  <span className="bf">{p.bestFor}</span>
-                  <span className="more">See what you get</span>
-                </button>
-              ))}
+            <div className="plans">
+              {PLANS.map((p) => <PlanCard key={p.name} plan={p} />)}
             </div>
-            {PLANS.map((p, i) => {
-              const b = planButton(p)
-              return (
-                <section key={p.name} id={`plan-${p.name.toLowerCase()}`} className="drawer dd" aria-label={`${p.name} plan`} hidden={picked !== i}>
-                  <div className="hd">
-                    <div>
-                      <h3 className="k21">
-                        {p.name}, {priceLabel(p)}
-                        {p.price > 0 ? ' a month' : ''}
-                      </h3>
-                      <p>{p.bestFor}</p>
-                    </div>
-                    <a className="pill" href={b.href}>{b.label}</a>
-                  </div>
-                  <div>
-                    <h4>Each week, about</h4>
-                    <Weekly plan={p} />
-                  </div>
-                  <div>
-                    <h4>Every plan includes</h4>
-                    <Includes />
-                  </div>
-                </section>
-              )
-            })}
             <RunsOn />
           </div>
         </section>
@@ -225,25 +159,33 @@ export function PricingExplorer() {
         <section className="sec">
           <div className="wrap">
             <h2>{MISSION_CONTROL.h2}</h2>
+            {/* Fish, 19 Oct (sketch): a big centred Mission Control band in the Power Studio Product hero look,
+                then What you get | How it works side by side, then the price line and two buttons. */}
+            <div className="mcband">
+              {/* Fish, 19 Oct: the Home stage's "Mesh drift" (StageMesh) behind the band. theme-a47 switches the
+                  layer on; its base is this wrapper's #0B0B0B and its brightest point the slate in pricing.css. */}
+              <div className="mcband-stage theme-a47" aria-hidden="true"><StageMesh /></div>
+              <p className="mcband-kick">{MISSION_CONTROL.kick}</p>
+              <p className="mcband-title">{MISSION_CONTROL.title}</p>
+              <p className="mcband-who">{MISSION_CONTROL.who}</p>
+            </div>
             <div className="mccard">
-              <div className="side">
-                <p className="who">{MISSION_CONTROL.who}</p>
-                <p className="pl">{MISSION_CONTROL.priceLine}</p>
-                <a className="pill" href={MISSION_CONTROL.cta.href}>{MISSION_CONTROL.cta.label}</a>
+              <div className="mccols">
+                <div>
+                  <h3>What you get</h3>
+                  <ul className="tick">{MISSION_CONTROL.get.map((x) => <li key={x}>{x}</li>)}</ul>
+                </div>
+                <div>
+                  <h3>{MISSION_CONTROL.startHeading}</h3>
+                  <ol>{MISSION_CONTROL.start.map((x) => <li key={x}>{x}</li>)}</ol>
+                </div>
               </div>
-              <div>
-                <details open>
-                  <summary>What you get<span className="tog" aria-hidden="true">+</span></summary>
-                  <div className="dd">
-                    <ul className="tick">{MISSION_CONTROL.get.map((x) => <li key={x}>{x}</li>)}</ul>
-                  </div>
-                </details>
-                <details open>
-                  <summary>How it starts<span className="tog" aria-hidden="true">+</span></summary>
-                  <div className="dd">
-                    <ol>{MISSION_CONTROL.start.map((x) => <li key={x}>{x}</li>)}</ol>
-                  </div>
-                </details>
+              <div className="mcfoot">
+                <p className="pl">{MISSION_CONTROL.priceLine}</p>
+                <div className="mcbtns">
+                  <a className="pill" href={MISSION_CONTROL.cta.href}>{MISSION_CONTROL.cta.label}</a>
+                  <a className="pill alt" href={MISSION_CONTROL.demo.href}>{MISSION_CONTROL.demo.label}</a>
+                </div>
               </div>
             </div>
           </div>

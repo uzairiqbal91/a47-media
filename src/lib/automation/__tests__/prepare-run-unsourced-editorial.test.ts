@@ -11,11 +11,11 @@
 import { describe, it, expect } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { OWN_COPY_CAROUSEL_ONLY, prepareRun } from '../orchestrator'
+import { CLIENT_IDEA_NEEDS_ITS_ID, CLIENT_IDEA_TEXT_ONLY, OWN_COPY_CAROUSEL_ONLY, prepareRun } from '../orchestrator'
 
 const PUBLISHER = 'user-1'
 
-function makeClient(news: { source_type?: string; sources?: unknown }) {
+function makeClient(news: { source_type?: string; sources?: unknown; article_detail_json?: unknown }) {
   const inserted: { table: string; row: Record<string, unknown> }[] = []
   let table = ''
   const b: Record<string, unknown> = {}
@@ -66,6 +66,7 @@ function makeClient(news: { source_type?: string; sources?: unknown }) {
           research_posture: null,
           source_type: news.source_type ?? 'editorial',
           sources: news.sources ?? [],
+          article_detail_json: news.article_detail_json ?? null,
         },
         error: null,
       }
@@ -138,5 +139,44 @@ describe('prepareRun — an own-copy row is made into a carousel only (ENG-893 r
     const { client } = makeClient({ source_type: 'operator_copy', sources: [] })
     await expect(prepareRun({ ...BASE_INPUT, formatIntent: { modality: 'carousel', description: 'Her story' } }, client))
       .resolves.toMatchObject({ skipped: false })
+  })
+})
+
+describe('prepareRun — a client-idea row is made into a script or an article only (ENG-1528)', () => {
+  const IDEA_ROW = {
+    source_type: 'operator_copy',
+    sources: [],
+    article_detail_json: { own_copy: { version: 1, draft: 'How we choose which school gets a lantern.', origin: { kind: 'knowledge_idea', item_id: '672628b6-89d7-49b5-9c36-64e32eb8f52e' } } },
+  }
+
+  const IDEA_ID = '672628b6-89d7-49b5-9c36-64e32eb8f52e'
+  const SCRIPT = { modality: 'text' as const, description: 'A 60-second video script' }
+
+  it('a text piece on it prepares for its own idea — the staging failure: the carousel-only rule refused every idea', async () => {
+    const { client } = makeClient(IDEA_ROW)
+    await expect(prepareRun({ ...BASE_INPUT, formatIntent: SCRIPT, clientIdeaItemId: IDEA_ID }, client))
+      .resolves.toMatchObject({ skipped: false })
+  })
+
+  it('refuses a text piece that reached it without its idea (a conversation carry, a pasted id, another idea)', async () => {
+    const { client, inserted } = makeClient(IDEA_ROW)
+    await expect(prepareRun({ ...BASE_INPUT, formatIntent: SCRIPT }, client)).rejects.toThrow(CLIENT_IDEA_NEEDS_ITS_ID)
+    await expect(prepareRun({ ...BASE_INPUT, formatIntent: SCRIPT, clientIdeaItemId: '00000000-0000-4000-8000-000000000000' }, client))
+      .rejects.toThrow(CLIENT_IDEA_NEEDS_ITS_ID)
+    expect(inserted).toEqual([])
+  })
+
+  it('refuses a carousel (or no format) on it, before anything is created', async () => {
+    const { client, inserted } = makeClient(IDEA_ROW)
+    await expect(prepareRun({ ...BASE_INPUT, formatIntent: { modality: 'carousel', description: 'A deck' } }, client))
+      .rejects.toThrow(CLIENT_IDEA_TEXT_ONLY)
+    await expect(prepareRun(BASE_INPUT, client)).rejects.toThrow(CLIENT_IDEA_TEXT_ONLY)
+    expect(inserted).toEqual([])
+  })
+
+  it('an origin that is not a shelf idea leaves the row carousel-only', async () => {
+    const { client } = makeClient({ ...IDEA_ROW, article_detail_json: { own_copy: { version: 1, draft: 'Her story.', origin: { kind: 'pasted' } } } })
+    await expect(prepareRun({ ...BASE_INPUT, formatIntent: { modality: 'text', description: 'A post' } }, client))
+      .rejects.toThrow(OWN_COPY_CAROUSEL_ONLY)
   })
 })

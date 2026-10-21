@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { mcpOpenAiFileSchema } from '@/lib/mcp/chat-photo-file'
 import {
   AI_VIDEO_MODELS,
   getModelAudioDefault,
@@ -185,6 +186,8 @@ export const mcpVideoStartSchema = z.object({
   negativePrompt: z.string().trim().max(500).optional(),
   confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
   references: z.array(mcpVideoReferenceSchema).max(50).optional(),
+  photo: mcpOpenAiFileSchema.optional(),
+  photoToken: z.string().trim().min(20).max(4000).optional(),
   idempotencyKey: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
 })
 

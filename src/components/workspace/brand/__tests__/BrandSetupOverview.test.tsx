@@ -51,7 +51,7 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
   }
 }
 
-function renderOverview(data = makeData(), canEdit = true) {
+function renderOverview(data = makeData(), canEdit = true, knowledge?: Parameters<typeof BrandSetupOverview>[0]['knowledge']) {
   const status = deriveBrandSetupStatus({
     live: data.live,
     masterLens: data.masterLens
@@ -70,7 +70,7 @@ function renderOverview(data = makeData(), canEdit = true) {
     sound: { narrationVoice: null, clonedVoice: null, aspectRatio: '9:16', visualStyle: null },
     styles: { carousel: null, reel: 'Evolving AI reel', videoCarousel: 'Cream editorial' },
   })
-  return render(<BrandSetupOverview data={data} status={status} canEdit={canEdit} />)
+  return render(<BrandSetupOverview data={data} status={status} canEdit={canEdit} knowledge={knowledge} />)
 }
 
 describe('the one-line answer', () => {
@@ -191,5 +191,31 @@ describe('re-onboarding is reachable from the brand document', () => {
   it('never offers it before the workspace is live — onboarding itself is still in front of it', () => {
     renderOverview({ ...makeData(), live: false })
     expect(screen.queryByRole('button', { name: /changed direction/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('ENG-1525 — the Knowledge card', () => {
+  it('counts the shelf, links to its screen, and stays out of the meter', () => {
+    renderOverview(makeData(), true, { items: 21, switchedOn: 19 })
+    const card = screen.getByTestId('brand-setup-card-knowledge')
+    expect(card).toHaveAttribute('href', '/w/ws-1/brand?screen=knowledge')
+    expect(card).toHaveTextContent('21 items on the shelf.')
+    expect(card).toHaveTextContent('19 switched on, 2 off.')
+    // Honest until the agents read it (ENG-1527).
+    expect(card).toHaveTextContent('Not used by the writers yet')
+    expect(screen.getByTestId('brand-setup-meter')).toHaveTextContent('2 of 4 set.')
+  })
+
+  it('invites a first item when empty, and never says "empty" when the count failed', () => {
+    const { unmount } = renderOverview(makeData(), true, { items: 0, switchedOn: 0 })
+    expect(screen.getByTestId('brand-setup-card-knowledge')).toHaveTextContent('Nothing added yet.')
+    unmount()
+    renderOverview(makeData(), true, null)
+    expect(screen.getByTestId('brand-setup-card-knowledge')).toHaveTextContent('Could not check.')
+  })
+
+  it('is not shown to a review-only guest', () => {
+    renderOverview(makeData(), false, 'private')
+    expect(screen.queryByTestId('brand-setup-card-knowledge')).toBeNull()
   })
 })

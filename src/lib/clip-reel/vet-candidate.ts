@@ -34,6 +34,7 @@ import { cleanByStored, storedBreaksOf } from './clip-edges'
 
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { checkOverlayText, mergeClutter } from './overlay-text-check'
+import { storeClipThumbnail } from './clip-thumbnail'
 
 /** What has to fit after the download: the watch (≤120 s) and the writes. */
 const AFTER_DOWNLOAD_MS = 140_000
@@ -69,12 +70,15 @@ export async function vetCandidate(
   const dropKept = async (file: KeptSource | null) => {
     if (file) await deleteVideoFromStorage(file.source_storage_path, file.source_storage_provider as StorageProvider, service).catch(() => undefined)
   }
+  /** ENG-1503 — the clip's still, once the watch has run (null before it, or when none could be made). */
+  let thumbnail: Promise<string | null> = Promise.resolve(null)
   const finish = async (status: 'unfit' | 'failed' | 'skipped', reason: string): Promise<VetOutcome> => {
     // A download nobody will use is not kept.
     await dropKept(kept)
     await updateCandidate(service, candidate.id, {
       status,
       reason,
+      thumbnail_url: await thumbnail,
       cost_refs: candidateCostRows(costRefs),
       source_storage_path: null,
       source_storage_provider: null,
@@ -161,6 +165,15 @@ export async function vetCandidate(
     // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
     if (watched.held) return finish('skipped', watched.held)
     if (!watched.analysis) return finish('failed', 'The video could not be watched, so it is not used.')
+    // ENG-1503 — its still for the card's clip picker (one that did not fit is listed too), from this
+    // download at its main moment, beside the checks below; every way out of here waits for it.
+    thumbnail = storeClipThumbnail(service, {
+      ownerUserId: hunt.brief.ownerUserId,
+      candidateId: candidate.id,
+      videoPath: acquired.path,
+      atSeconds: watched.analysis.main_action_seconds ?? watched.window.startSeconds + 1,
+      workDir: workDir!,
+    })
     const fit = watched.fit ?? null
     if (!fit) return finish('failed', NOT_JUDGED_REASON)
 
@@ -326,6 +339,7 @@ export async function vetCandidate(
       source_width: facts.width,
       source_height: facts.height,
       source_caption: facts.caption,
+      thumbnail_url: await thumbnail,
       ...(kept ?? {}),
       cost_refs: candidateCostRows(costRefs),
       watched_at: new Date().toISOString(),

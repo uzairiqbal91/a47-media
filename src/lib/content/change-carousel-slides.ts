@@ -15,13 +15,16 @@ import {
   addedPositions,
   addedSlideProblems,
   copyWithAddedSlides,
+  copyWithRewrittenSlide,
   defaultInsertAfter,
   insertionKeptFrom,
   MAX_CHANGED_SLIDES,
   operatorNamedPlace,
   MAX_DECK_SLIDES,
+  rewrittenSlideProblems,
   type AddedSlideCopy,
   type CarouselSlideChangeAction,
+  type RewrittenSlideCopy,
 } from '@/lib/content/carousel-slide-change'
 import { PHOTO_DESK_MIN_SHORT_SIDE_PX } from '@/lib/content/carousel-photo-desk'
 import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
@@ -82,8 +85,10 @@ export interface CarouselSlideChangeRequest {
   insertAfter?: number
   /** The operator's own message, verbatim: their figures pass the number check; an exact deck's words come from it. */
   operatorWords?: string
-  /** Redo: the photo the slide showed is not placed again. Default true. */
+  /** Redo: the photo the slide showed is not placed again. Default true (false when `newCopy` is given). */
   differentPicture?: boolean
+  /** ENG-1500 — redo ONE slide with new words: only the fields given change; nothing else on the deck does. */
+  newCopy?: RewrittenSlideCopy
   /** ENG-921 — redo ONE slide with the operator's own photo on it: its attachment-manifest path. */
   operatorPhoto?: string
   /** ENG-921 — redo the slides with a fresh, wider photo search. */
@@ -123,6 +128,8 @@ export interface CarouselSlideChangeTarget {
     keptFrom: Array<number | null>
     lessonCheck: LessonCheckRecord | null
   }
+  /** ENG-1500 — redo with new words: the copy with the slide's words replaced, saved once the render is applied. */
+  rewritten?: { carouselCopy: Copy; renderCopy?: Copy; photoSetAside?: boolean }
 }
 
 export type CarouselSlideChangeOutcome =
@@ -347,6 +354,94 @@ async function preparePhotoRequests(
   return { kind: operatorPhoto ? 'operator_photo' : 'search_again', requests, renderCopy: copyWithSlidePhotoRequests(context.copy, byPosition) }
 }
 
+/** ENG-1500 — the real photo slide `position` of a render shows (its photo desk's, or a kept one), if any. */
+function slideRealPhoto(renderMetadata: unknown, position: number): Extract<SlidePhotoRequest, { kind: 'keep_photo' }> | undefined {
+  const slides = (renderMetadata as { slides?: unknown } | null)?.slides
+  const slide = (Array.isArray(slides) ? slides : []).find((entry) => (entry as { position?: unknown })?.position === position) as Record<string, unknown> | undefined
+  if (!slide) return undefined
+  const desk = (slide.photo_desk ?? {}) as { outcome?: unknown; image_url?: unknown; source_url?: unknown }
+  const asset = (slide.content_asset ?? {}) as { asset_type?: unknown; source_url?: unknown; credit?: unknown }
+  const imageUrl = typeof slide.kept_photo_url === 'string' ? slide.kept_photo_url
+    : desk.outcome === 'placed' && typeof desk.image_url === 'string' ? desk.image_url : undefined
+  if (!imageUrl || !/^https:\/\//.test(imageUrl) || asset.asset_type !== 'real_photo') return undefined
+  const sourceUrl = typeof asset.source_url === 'string' ? asset.source_url : typeof desk.source_url === 'string' ? desk.source_url : imageUrl
+  return { kind: 'keep_photo', imageUrl, sourceUrl, ...(typeof asset.credit === 'string' && asset.credit ? { credit: asset.credit } : {}) }
+}
+
+/**
+ * ENG-1500 — redo ONE slide with new words ("change slide 3's headline to …"). Before this, a redo could
+ * only paint the slide again with the SAME words, so a one-line change came back unchanged (Amna, 20
+ * Oct). The new words pass the checks an added slide passes (ENG-975 exact copy, the slide's word
+ * counts, ENG-987 figures, ENG-989 lessons); the slide keeps its picture unless the operator asked for
+ * a different one; every other slide stays exactly as it was.
+ */
+async function prepareRewrite(
+  client: SupabaseClient,
+  request: CarouselSlideChangeRequest,
+  context: { slides: number[]; copy: Copy; variant: VariantRow; base: Omit<CarouselSlideChangeTarget, 'action' | 'positions' | 'differentPicture'> },
+): Promise<CarouselSlideChangeTarget> {
+  const { slides, copy, variant, base } = context
+  if (slides.length !== 1) throw new CarouselSlideChangeRefusal('New words go on one slide per call: name that one slide (slides), then change the next.')
+  // Staging, 21 Oct — "change only the headline, keep everything else" came with a photo argument
+  // beside new_copy (the model's way of saying "keep this picture"), and refusing it refused the whole
+  // change twice. With new words the slide keeps its picture; a photo argument is set aside and named.
+  const photoSetAside = Boolean(request.operatorPhoto || request.searchAgain || request.photoSubject || request.paintArtwork)
+  const position = slides[0]
+  const wordsFor = { position, words: request.newCopy!, operatorWords: request.operatorWords }
+  const problems = rewrittenSlideProblems(copy, wordsFor)
+  if (problems.length > 0) throw new CarouselSlideChangeRefusal(`Nothing was painted. ${problems.join(' ')}`)
+  let next = copyWithRewrittenSlide(copy, wordsFor)
+  const numbers = numberCheckWithOperatorWords(next, [request.operatorWords])
+  const invented = numbers?.invented.filter((figure) => figure.where === `slide ${position}`) ?? []
+  if (invented.length > 0) {
+    const named = Array.from(new Set(invented.map((figure) => `"${figure.surface}"`))).slice(0, 3).join(', ')
+    throw new CarouselSlideChangeRefusal(`Nothing was painted: the slide's new words carry a figure that is not in the piece's sources or the operator's own words (${named}). Use only figures from the sources or from what the operator wrote (pass their message in operator_words), or leave the figure out.`)
+  }
+  await claimRender(client, variant.id, request.owner)
+  try {
+    // ENG-989 — the client's lessons, on the rewritten slide alone. A lesson rewrite of the new words is
+    // what is painted and saved; the piece's lesson record is refreshed on the render after it is applied.
+    const lessons = await enforceLessonsOnCarouselCopy({
+      client,
+      workspaceId: request.workspaceId,
+      metadata: null,
+      carouselCopy: {
+        ...(next.copy_meaning ? { copy_meaning: next.copy_meaning } : {}),
+        slides: [{ ...(slidesOf(next)[position - 1] as Record<string, unknown>), position: 1 }],
+      },
+      ...(request.deadlineAt === undefined ? {} : { deadlineAt: request.deadlineAt }),
+    })
+    const fixed = (slidesOf(lessons?.carouselCopy)[0] as { content?: Record<string, unknown> } | undefined)?.content
+    if (fixed) {
+      next = copyWithRewrittenSlide(next, {
+        position,
+        words: {
+          ...(request.newCopy!.headline !== undefined ? { headline: String(fixed.headline ?? '') } : {}),
+          ...(request.newCopy!.body !== undefined ? { body: String(fixed.body ?? '') } : {}),
+        },
+      })
+    }
+    const saved = numbers ? numberCheckWithOperatorWords(next, [request.operatorWords]) : null
+    if (saved) next = { ...next, number_check: saved.record }
+    // Staging, 21 Oct — a repaint searches the slide's photo again, so "keep everything else" swapped
+    // Maddison's photo for an AI picture. Unless a different picture was asked for, the slide's own
+    // real photo is placed again (on the copy the render paints with; never saved with the words).
+    const keptPhoto = request.differentPicture === true ? undefined : slideRealPhoto(variant.render_metadata, position)
+    const renderCopy = keptPhoto ? copyWithSlidePhotoRequests(next, new Map([[position, keptPhoto]])) : undefined
+    return {
+      ...base,
+      action: 'redo',
+      positions: [position],
+      // "Change only the headline": the slide keeps its picture unless they asked for a different one.
+      differentPicture: request.differentPicture === true,
+      rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}), ...(photoSetAside ? { photoSetAside: true } : {}) },
+    }
+  } catch (error) {
+    await releaseRender(client, variant.id, request.owner)
+    throw error
+  }
+}
+
 export async function prepareCarouselSlideChange(client: SupabaseClient, request: CarouselSlideChangeRequest): Promise<CarouselSlideChangeTarget> {
   const piece = await loadPiece(client, request)
   const copy = (piece?.carousel_copy && typeof piece.carousel_copy === 'object' ? piece.carousel_copy : null) as Copy | null
@@ -412,6 +507,7 @@ export async function prepareCarouselSlideChange(client: SupabaseClient, request
     if (slides.length > MAX_CHANGED_SLIDES) throw new CarouselSlideChangeRefusal(`At most ${MAX_CHANGED_SLIDES} slides can be redone at once. Redo the first ${MAX_CHANGED_SLIDES}, then the rest.`)
     const outside = slides.filter((slide) => !Number.isInteger(slide) || slide < 1 || slide > total)
     if (outside.length > 0) throw new CarouselSlideChangeRefusal(`This carousel has ${total} slides, so ${label(outside)} cannot be redone.`)
+    if (request.newCopy) return prepareRewrite(client, request, { slides, copy, variant, base })
     if (request.paintArtwork) refusePaintArtwork(request, { slides, copy, variant })
     // ENG-921 — the photo the operator asked for on those slides, checked before anything is painted.
     const photo = request.paintArtwork ? undefined : await preparePhotoRequests(client, request, { slides, copy, variant })
@@ -575,7 +671,9 @@ async function paintAndApply(
       artwork: false,
       ...(target.added
         ? { added: { carouselCopy: target.added.carouselCopy, keptFrom: target.added.keptFrom } }
-        : photoRender ? { added: photoRender } : {}),
+        : target.rewritten
+          ? { added: { carouselCopy: target.rewritten.renderCopy ?? target.rewritten.carouselCopy, keptFrom: slidesOf(target.rewritten.carouselCopy).map((_, index) => (target.positions.includes(index + 1) ? null : index + 1)) } }
+          : photoRender ? { added: photoRender } : {}),
       ...(target.action === 'redo' && target.differentPicture ? { avoidRedonePhotos: true } : {}),
       ...(target.artworkPositions?.length ? { artworkPositions: target.artworkPositions } : {}),
     },
@@ -644,12 +742,13 @@ async function paintAndApply(
     return failed(`${why} Nothing else was changed; ask again if the change is still wanted.`)
   }
   let saved: Copy | null = null
-  if (target.added) {
+  const changedCopy = target.added?.carouselCopy ?? target.rewritten?.carouselCopy
+  if (changedCopy) {
     const next = {
       ...current,
-      slides: target.added.carouselCopy.slides,
-      ...(target.added.carouselCopy.copy_meaning ? { copy_meaning: target.added.carouselCopy.copy_meaning } : {}),
-      ...(target.added.carouselCopy.number_check ? { number_check: target.added.carouselCopy.number_check } : {}),
+      slides: changedCopy.slides,
+      ...(changedCopy.copy_meaning ? { copy_meaning: changedCopy.copy_meaning } : {}),
+      ...(changedCopy.number_check ? { number_check: changedCopy.number_check } : {}),
     }
     const { error } = await client.from('content_outputs')
       .update({ carousel_copy: next })
@@ -688,7 +787,7 @@ async function paintAndApply(
   await appendPieceVersion(client, logBefore, {
     createdBy: maker.createdBy,
     createdByKind: maker.createdByKind,
-    changed: target.action === 'add' ? `Added ${named}.` : `Redid ${named}.`,
+    changed: target.action === 'add' ? `Added ${named}.` : target.rewritten ? `Changed the words on ${named}.` : `Redid ${named}.`,
     key: `variant:${variant.id}`,
     previousVariantId: target.sourceVariantId,
   })
@@ -724,7 +823,9 @@ async function paintAndApply(
       : target.artworkPositions?.length && target.action === 'redo' && target.photo === undefined && target.artworkPositions.length === target.positions.length
         ? ` ${named[0].toUpperCase()}${named.slice(1)} ${one ? 'is' : 'are'} now artwork in the deck's own style.`
         : ''
-  const note = target.action === 'add'
+  const note = target.rewritten
+    ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : target.rewritten.renderCopy ? (slidePhotoResults(variant.renderMetadata, target.positions).some((result) => result.placed) ? ', with the same real photo placed again' : '; its earlier photo could not be placed again, so its picture is new') : ''}; every other slide is exactly as it was.${target.rewritten.photoSetAside ? ' The photo arguments sent with the new words were not used: a different photo for the slide is its own change (redo with own_photo_path or search_again) if the operator wants one.' : ''} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
+    : target.action === 'add'
     ? `Added ${named} to the carousel, which now has ${total} slides. Only the new ${one ? 'slide was' : 'slides were'} painted, in the deck's own style; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : `Redid ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted${target.differentPicture ? ' (the photo it showed is not reused)' : ''}; every other slide is exactly as it was.${photoNote} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
   return { status: 'rendered', variantId: variant.id, renderedCount: render.rendered, expectedCount: render.total, slideCount: total, note }
@@ -746,6 +847,18 @@ function ownPhotoArgs(path: string, searchAgain: boolean, subject: string): Pick
   }
 }
 
+/** ENG-1500 — `new_copy` as the request's `newCopy`: only the string fields the model passed. */
+function newCopyArg(raw: unknown): Pick<CarouselSlideChangeRequest, 'newCopy'> {
+  if (!raw || typeof raw !== 'object') return {}
+  const value = raw as Record<string, unknown>
+  const newCopy: RewrittenSlideCopy = {}
+  // Staging, 21 Oct — "change slide 3's headline" came with `body: ""`, and the slide was painted with
+  // no body (the painter then set the old headline there). An empty field is "keep it", never "clear it".
+  if (typeof value.headline === 'string' && value.headline.trim()) newCopy.headline = value.headline.trim()
+  if (typeof value.body === 'string' && value.body.trim()) newCopy.body = value.body.trim()
+  return newCopy.headline === undefined && newCopy.body === undefined ? {} : { newCopy }
+}
+
 /** The tool's arguments as a request: one reading for both callers (the effect handler and the direct path). */
 export function carouselSlideChangeRequest(args: Record<string, unknown>, workspaceId: string, owner: string): CarouselSlideChangeRequest {
   const str = (value: unknown) => (typeof value === 'string' ? value : '')
@@ -763,6 +876,7 @@ export function carouselSlideChangeRequest(args: Record<string, unknown>, worksp
     ...(typeof args.insert_after === 'number' ? { insertAfter: args.insert_after } : {}),
     ...(str(args.operator_words) ? { operatorWords: str(args.operator_words) } : {}),
     ...(typeof args.different_picture === 'boolean' ? { differentPicture: args.different_picture } : {}),
+    ...newCopyArg(args.new_copy),
     ...ownPhotoArgs(str(args.own_photo_path), args.search_again === true, str(args.photo_subject)),
     ...(args.paint_artwork === true ? { paintArtwork: true } : {}),
   }

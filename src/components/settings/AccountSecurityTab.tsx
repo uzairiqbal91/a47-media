@@ -21,7 +21,7 @@ export function AccountSecurityTab({ user, hasPassword }: { user: User; hasPassw
   const passwordMode = passwordIsConfigured ? 'change' : 'add'
   return (
     <div className="max-w-2xl space-y-4">
-      <section aria-labelledby="sign-in-heading" className="rounded-xl border border-border bg-card p-5 sm:p-6">
+      <section aria-labelledby="sign-in-heading" className="rounded-lg border border-border bg-card p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <Fingerprint className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
           <div>
@@ -61,7 +61,7 @@ export function AccountSecurityTab({ user, hasPassword }: { user: User; hasPassw
         </dl>
       </section>
 
-      <section aria-labelledby="password-heading" className="rounded-xl border border-border bg-card p-5 sm:p-6">
+      <section aria-labelledby="password-heading" className="rounded-lg border border-border bg-card p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <KeyRound className="mt-0.5 h-5 w-5 text-primary" aria-hidden="true" />
           <div>
@@ -86,7 +86,7 @@ export function AccountSecurityTab({ user, hasPassword }: { user: User; hasPassw
         </Button>
       </section>
 
-      <section aria-labelledby="security-note-heading" className="flex gap-3 rounded-xl border border-primary/15 bg-primary/5 p-5">
+      <section aria-labelledby="security-note-heading" className="flex gap-3 rounded-lg border border-primary/15 bg-primary/5 p-5">
         <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
         <div>
           <h3 id="security-note-heading" className="text-sm font-medium text-foreground">Account security</h3>

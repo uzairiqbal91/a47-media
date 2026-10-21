@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { routerMockState, routerPush } from '../__tests__/fixtures/router-mock'
 
@@ -42,6 +42,7 @@ interface Route {
   detail?: { status: number; body: unknown }
   calendar?: { status: number; body: unknown }
   review?: { status: number; body: unknown }
+  feedback?: { status: number; body: unknown }
 }
 
 const fetchMock = vi.fn()
@@ -55,6 +56,9 @@ function routes(r: Route) {
       return json(r.calendar?.body ?? { entries: [{ contentOutputId: 'piece-1', at: SLOT, status: 'awaiting' }] }, r.calendar?.status ?? 200)
     }
     if (input.includes('/review')) return json(r.review?.body ?? { contentOutput: {} }, r.review?.status ?? 200)
+    if (input.includes('/feedback')) {
+      return json(r.feedback?.body ?? { conversationId: null, running: false, messages: [] }, r.feedback?.status ?? 200)
+    }
     return json({}, 404)
   })
 }
@@ -97,6 +101,38 @@ describe('ClientPostScreen', () => {
     expect(versions.compareDocumentPosition(when) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // Read-only caption in this PR (Fish): no Edit button.
     expect(screen.queryByRole('button', { name: /edit/i })).not.toBeInTheDocument()
+  })
+
+  it('starts the carousel at slide 1 when another version is opened', async () => {
+    routes({
+      detail: {
+        status: 200,
+        body: detail({
+          renderVariants: [
+            { id: 'v1', isSelected: false, imageUrls: ['old-1.png', 'old-2.png'], renderMetadata: { width: 1080, height: 1350 } },
+            { id: 'v2', isSelected: true, imageUrls: ['new-1.png', 'new-2.png'], renderMetadata: { width: 1080, height: 1350 } },
+          ],
+          contentLog: [
+            { version: 1, generatedAt: '2026-10-19T06:15:00.000Z', createdBy: 'Uzair', createdByKind: 'staff', rejection: null, changed: null, variantId: 'v1' },
+            { version: 2, generatedAt: '2026-10-19T06:54:00.000Z', createdBy: 'Uzair', createdByKind: 'staff', rejection: null, changed: 'Redid slide 1.', variantId: 'v2', previousVersion: 1 },
+          ],
+        }),
+      },
+    })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    expect(await screen.findByRole('img', { name: 'Slide 1 of 2: Cans are here' })).toHaveAttribute('src', 'new-1.png')
+    fireEvent.click(screen.getByRole('button', { name: 'Next slide' }))
+    expect(screen.getByText('2/2')).toBeInTheDocument()
+
+    const openV1 = screen.getAllByRole('link', { name: 'Open this version' }).find((link) => link.getAttribute('href')?.includes('variant=v1'))
+    expect(openV1?.getAttribute('href')).toEqual(expect.stringContaining('variant=v1'))
+    act(() => {
+      routerPush(openV1!.getAttribute('href')!)
+    })
+
+    expect(await screen.findByRole('img', { name: 'Slide 1 of 2: Cans are here' })).toHaveAttribute('src', 'old-1.png')
+    expect(screen.getByText('1/2')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Previous slide' })).not.toBeInTheDocument()
   })
 
   it('degrades to "Not scheduled yet" when the calendar fails', async () => {
@@ -174,13 +210,82 @@ describe('ClientPostScreen', () => {
     fireEvent.change(field, { target: { value: 'This is too long: cut the last line' } })
     fireEvent.click(send)
 
-    await waitFor(() => expect(routerPush).toHaveBeenCalledWith('/w/ws-1/approvals'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Your editor-in-chief is reworking this' })).toBeInTheDocument())
+    expect(routerPush).not.toHaveBeenCalled()
     expect(JSON.parse(reviewCalls()[0][1].body)).toEqual({
       action: 'reject',
       rejection_reason: 'This is too long: cut the last line',
     })
     expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/reworking it/))
     expect(refreshCounts).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Request changes' })).not.toBeInTheDocument()
+  })
+
+  it('shows the staff run as a view-only transcript, including a tool call', async () => {
+    routes({
+      detail: {
+        status: 200,
+        body: detail({
+          reviewStatus: 'rejected',
+          rejectionReason: 'Cut the last line',
+          contentLog: [{
+            version: 1,
+            generatedAt: '2026-10-13T09:00:00.000Z',
+            createdBy: 'The agent',
+            createdByKind: 'agent',
+            rejection: { issue: null, feedback: 'Cut the last line' },
+            changed: null,
+          }],
+        }),
+      },
+      feedback: {
+        status: 200,
+        body: {
+          conversationId: '11111111-1111-4111-8111-111111111111',
+          running: false,
+          messages: [
+            { id: 'u1', role: 'user', messageType: 'text', content: 'Cut the last line', senderName: 'Uzair', isOwn: false },
+            {
+              id: 't1',
+              role: 'agent',
+              messageType: 'tool_call',
+              content: 'research_topic: Done',
+              metadata: { toolName: 'research_topic', toolCallId: 'c1', done: true },
+            },
+            { id: 'a1', role: 'agent', messageType: 'text', content: 'Updated the piece.' },
+          ],
+        },
+      },
+    })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    const feedback = await screen.findByRole('region', { name: 'Your request' })
+    expect(within(feedback).getByRole('heading', { name: 'Your request' })).toBeInTheDocument()
+    expect(await within(feedback).findByText('Researching the topic')).toBeInTheDocument()
+    expect(within(feedback).getByText('You')).toBeInTheDocument()
+    expect(within(feedback).queryByText('Uzair')).not.toBeInTheDocument()
+    expect(within(feedback).getByText('Updated the piece.')).toBeInTheDocument()
+    expect(within(feedback).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(within(feedback).queryByRole('button', { name: /send/i })).not.toBeInTheDocument()
+  })
+
+  it('says the editor stopped the request when staff pressed Stop', async () => {
+    routes({
+      detail: { status: 200, body: detail({ reviewStatus: 'rejected', rejectionReason: 'Cut the last line' }) },
+      feedback: {
+        status: 200,
+        body: {
+          conversationId: '11111111-1111-4111-8111-111111111111',
+          running: false,
+          messages: [
+            { id: 'a1', role: 'agent', messageType: 'text', content: 'You stopped this request, so I won\'t do any more on it.' },
+          ],
+        },
+      },
+    })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    const feedback = await screen.findByRole('region', { name: 'Your request' })
+    expect(await within(feedback).findByText('Your editor-in-chief stopped this request, so nothing more will be done on it.')).toBeInTheDocument()
+    expect(within(feedback).queryByText(/You stopped this request/)).not.toBeInTheDocument()
   })
 
   it('a paid-render storyboard offers Request changes but not Approve', async () => {

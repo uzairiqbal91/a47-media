@@ -540,6 +540,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       ...(clip.patches?.length ? { patches: clip.patches.map((r) => pixels(r, clip.width, clip.height)) } : {}),
       hasAudio: clip.hasAudio,
       ...(clip.ownSubtitles ? { ownSubtitles: true } : {}),
+      ...(clip.sung ? { sung: true } : {}),
       ...(clip.ownSubtitles && clip.ownSubtitleRows ? { ownSubtitleRows: clip.ownSubtitleRows.map((b) => ({ top: b.top * clip.height, bottom: b.bottom * clip.height })) } : {}),
     })
   }

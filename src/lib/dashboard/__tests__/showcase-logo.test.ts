@@ -8,6 +8,7 @@ import ffmpegStatic from 'ffmpeg-static'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { burnShowcaseLogo, showcaseFfmpegPath, showcaseLogoChoice, showcaseLogoOverlay, showcaseLogoPixelWidth, showcaseLogoReady } from '../showcase-logo'
+import { describeFfmpegFailure } from '../showcase-logo-exec'
 import { showcaseVideoUrlAllowed } from '../showcase-logo-publish'
 
 const execFileAsync = promisify(execFile)
@@ -26,6 +27,26 @@ describe('showcase video url', () => {
     expect(showcaseVideoUrlAllowed('http://169.254.169.254/latest/meta-data')).toBe(false)
     expect(showcaseVideoUrlAllowed('https://evil.example/ai_videos/a.mp4')).toBe(false)
     expect(showcaseVideoUrlAllowed('https://other-project.supabase.co/storage/v1/object/public/ai_videos/a.mp4')).toBe(false)
+  })
+})
+
+describe('ffmpeg failure reason', () => {
+  it('names a timeout instead of echoing the command line', async () => {
+    const error = await execFileAsync('sleep', ['5'], { timeout: 100 }).catch((caught: unknown) => caught)
+    expect(describeFfmpegFailure(error, 240_000)).toBe('ffmpeg timed out after 240s')
+  })
+
+  it('keeps the end of stderr when ffmpeg exits with an error', () => {
+    const stderr = `${'x'.repeat(300)}\n[out#0/mp4] Error opening output out.mp4: No space left on device\n`
+    const reason = describeFfmpegFailure({ code: 1, stderr }, 4_200)
+    expect(reason.startsWith('ffmpeg failed (exit 1) after 4s: …')).toBe(true)
+    expect(reason.endsWith('No space left on device')).toBe(true)
+    expect(reason.length).toBeLessThanOrEqual(200)
+  })
+
+  it('names a kill from outside and a binary that never started', () => {
+    expect(describeFfmpegFailure({ signal: 'SIGKILL', code: null }, 61_000)).toBe('ffmpeg was stopped by SIGKILL after 61s')
+    expect(describeFfmpegFailure({ code: 'ENOENT' }, 0)).toBe('ffmpeg could not start (ENOENT)')
   })
 })
 

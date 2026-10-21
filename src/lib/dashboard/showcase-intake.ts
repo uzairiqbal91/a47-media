@@ -69,6 +69,8 @@ export type ShowcaseDraft = {
     attachedVideoUrl?: string | null
     /** BytePlus keeps a Seedance draft on the account that made it. Set when the draft came from a library video. */
     draftAccount?: { taskId: string; index: number }
+    /** First poll of the current vendor task, and when ops was told it is stuck. Stale once the task id changes. */
+    taskWait?: { taskId: string; since: string; alertedAt?: string }
     /** Seconds actually sent for the Seedance draft. Absent on rows made before ENG-1296. */
     madeDuration?: number
     /** Run Again paid for a new draft and the 1080p finish of that draft. */

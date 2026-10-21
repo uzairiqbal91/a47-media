@@ -92,6 +92,7 @@ interface DetailRow {
   /** Absent where ENG-371's migration has not been applied. Absent renders no length line (R3). */
   writing_rule_status?: string | null
   writing_rule_check?: WritingRuleCheck | null
+  own_copy_claims?: { status?: string | null; claims?: unknown } | null
   /** ENG-892 — absent where its migration has not been applied; absent renders no lesson line. */
   lesson_check?: unknown
   reviewed_at?: string | null
@@ -111,6 +112,8 @@ const detailSelect = (columns: { requirements: boolean; writingRule: boolean; le
     // NULL-class grandfather branch reads both, and a missing `created_at` fails CLOSED — which on
     // a DISPLAY surface would print a fabricated "cannot be published" line against a legacy row.
     'content_class, sources, research_derived',
+    // ENG-1528 — the figures a piece written from a client idea could not back.
+    'own_copy_claims',
     'guideline_verdict, guideline_check',
     ...(columns.requirements ? ['article_requirements_status, article_requirements_check'] : []),
     ...(columns.writingRule ? ['writing_rule_status, writing_rule_check'] : []),
@@ -572,6 +575,12 @@ export async function GET(
       reviewStatus: row.review_status,
       reviewedAt: row.reviewed_at ?? null,
     }).catch(() => false),
+    ownCopyClaims: row.own_copy_claims
+      ? {
+          status: row.own_copy_claims.status ?? null,
+          claims: Array.isArray(row.own_copy_claims.claims) ? row.own_copy_claims.claims.filter((c): c is string => typeof c === 'string').slice(0, 40) : [],
+        }
+      : null,
     writingRuleStatus: row.writing_rule_status ?? null,
     writingRuleCheck: writingRuleCheck
       ? {

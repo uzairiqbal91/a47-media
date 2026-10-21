@@ -139,7 +139,13 @@ export default async function DashboardLayout({
   if (!isCreatorNewDirectionEnabled()) return shell
 
   return (
-    <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
+    <>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: "try{if(localStorage.getItem('a47-dashboard-sidebar-collapsed')==='true')document.documentElement.setAttribute('data-sidebar-collapsed','true')}catch(e){}",
+        }}
+      />
+      <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
       <CreditBalanceErrorBoundary>
         <CreditBalanceProvider userId={user.id} initialUsage={creditUsage}>
           <CreatorNewDirectionFrame
@@ -158,5 +164,6 @@ export default async function DashboardLayout({
       <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <AppToaster />
     </div>
+    </>
   )
 }

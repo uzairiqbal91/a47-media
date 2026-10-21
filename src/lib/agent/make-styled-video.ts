@@ -418,6 +418,8 @@ export async function executeMakeStyledVideo(
   const handed = await (deps.dispatch ?? dispatchStyledVideo)(reelId, 'plan').catch(() => ({ started: [], failed: [reelId] }))
   const from = (pastedUrls.length ? ` It uses the ${pastedUrls.length === 1 ? 'video link' : `${pastedUrls.length} video links`} in the operator's message as footage.` : '')
     + (referenceUrl ? ` It copies the LOOK of ${referenceUrl} (a style only, not footage or a source); once the video is made, its card offers "Save this look" to keep it in the brand's video styles.` : '')
+    // ENG-1341 (staging, 20 Oct) — said, so the chat never tells the operator their limit is unconfirmed.
+    + (request.moments?.highlight ? ` It is a highlight reel: ${HIGHLIGHT_MOMENTS.min}–${HIGHLIGHT_MOMENTS.max} of the video's strongest moments, joined in the order they happen, ${request.moments.highlight.maxSeconds} seconds at most.` : '')
   return {
     success: true,
     data: {

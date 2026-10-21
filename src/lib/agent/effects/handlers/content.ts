@@ -77,6 +77,8 @@ import {
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
 import {
+  clientIdeaItemIdOf,
+  decideClientIdea,
   decideOwnCopy,
   ownCopyApprovalRefusal,
   ownCopyFallbackRefusal,
@@ -854,6 +856,22 @@ async function resolveArticleIdForRun(
   // explainer. Reads only; the row is written after the free validations. The inline executor in
   // `agent-tools.ts` makes the same calls.
   const modality = normalizeModality(args)
+  // ENG-1528 — "turn this idea into a script": the draft is an idea the server reads off the knowledge
+  // shelf by id. Before (and instead of) the operator-copy check and the rescue; no news search.
+  const ideaId = stringArg(args, 'idea_id').trim()
+  if (ideaId) {
+    const idea = await decideClientIdea(client, {
+      actorUserId: context.actorUserId,
+      workspaceId: context.workspaceId,
+      conversationId: context.task.conversationId,
+      taskId: context.task.id,
+      ideaId,
+      modality,
+    })
+    if (idea.kind === 'read_error') throw new PrepareRunReadError(idea.message)
+    if (idea.kind === 'refused') throw new Error(idea.message)
+    return { articleNewsId: '', articleIdRescue: null, ownCopyPlan: idea.plan, operatorBrief: idea.operator }
+  }
   const ownCopy = await decideOwnCopy(client, {
     actorUserId: context.actorUserId,
     workspaceId: context.workspaceId,
@@ -1181,6 +1199,8 @@ async function prepareInputFromArgs(
     articleNewsId,
     // ENG-893 — read once by the own-copy check; prepare does not read it again.
     ...(article.operatorBrief ? { operatorBrief: article.operatorBrief } : {}),
+    // ENG-1528 — the idea this request was decided from; a client-idea row prepares only for it.
+    ...(clientIdeaItemIdOf(article.ownCopyPlan) ? { clientIdeaItemId: clientIdeaItemIdOf(article.ownCopyPlan) } : {}),
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     // ENG-534 — the task-grained pointer from this turn to the piece it is about to make, stamped

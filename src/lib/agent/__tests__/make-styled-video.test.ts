@@ -520,7 +520,7 @@ describe('ENG-1380 — a highlight reel of a pasted X, Instagram or TikTok video
 
   it('ENG-1341 — a highlight reel is cut from the video\'s 3–5 strongest moments, inside the limit asked, for one reel\'s 55¢', async () => {
     const out = await executeMakeStyledVideo({ story: 'Highlights of the clip', post_url: x }, SCOPE, chat(`create a 30 secs max highlight reel of this video ${x}`), 'key-1341-x', 'conv-1', 'task-1', { dispatch: dispatch() })
-    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55 } })
+    expect(out).toMatchObject({ success: true, data: { format: 'reel', heldCents: 55, note: expect.stringContaining('highlight reel: 3–5 of the video\'s strongest moments, joined in the order they happen, 30 seconds at most') } })
     expect(lastStyled()).toMatchObject({ format: 'reel', pastedUrls: [x], findVideo: 'Highlights of the clip', hold: { videoPages: 1, cents: 55 }, moments: { url: x, slides: 5, highlight: { maxSeconds: 30 }, focus: 'create a 30 secs max highlight reel of this video' } })
     // With no length named it is 60 s.
     const ig = 'https://www.instagram.com/reel/DeeYd64MWi2/'

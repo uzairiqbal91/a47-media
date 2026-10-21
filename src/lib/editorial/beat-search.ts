@@ -27,7 +27,7 @@ import type { PlanScanSummary } from './types'
  * were seen and could not be used.
  *
  * So for a workspace whose recent mornings were thin, the morning also searches the NEWS for its
- * beat: one search on the beat itself plus one per trending X/Reddit topic. Every result is a real
+ * beat: one search on the beat itself plus one per trending X/Reddit/Instagram/TikTok topic. Every result is a real
  * article from an outlet `outlet-reputability.ts` judges reputable. Each one goes into the pack as an
  * ordinary candidate, exactly like a feed article. Nothing about the source rules changes: the
  * post-model two-source gate (G2) still needs a major outlet or two reputable ones behind every
@@ -57,7 +57,8 @@ export const BEAT_SEARCH_LABEL = 'Beat news search'
 export const BEAT_QUERY_MAX_CHARS = 300
 const SCORE_FLOOR = 0.3
 
-const LEAD_PLATFORM_LABELS: Record<string, string> = { x: 'X', reddit: 'Reddit' }
+// ENG-1369 — Instagram and TikTok trending topics are searched for as X and Reddit ones are.
+const LEAD_PLATFORM_LABELS: Record<string, string> = { x: 'X', reddit: 'Reddit', instagram: 'Instagram', tiktok: 'TikTok' }
 
 /**
  * True when at least {@link THIN_STREAK_MIN} of this routine's last {@link THIN_STREAK_LOOKBACK}

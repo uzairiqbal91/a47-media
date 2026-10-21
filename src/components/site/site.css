@@ -123,11 +123,11 @@
 .site-r5 .contact .composer { animation-delay: .06s; }
 .site-r5 .contact .contact-more { animation-delay: .14s; }
 
-/* ── Footer: the landing's dark masthead, on its still frame ─────── */
-.site-r5 .foot { position: relative; margin-top: clamp(56px, 7vw, 96px); padding-top: clamp(48px, 5.6vw, 76px); padding-bottom: clamp(120px, 14vw, 200px); background: var(--ink-deep); color: var(--bg); overflow: hidden; }
+/* ── Footer: the landing's dark masthead, on its clip (still frame until it plays) ─────── */
+.site-r5 .foot { position: relative; margin-top: clamp(56px, 7vw, 96px); padding-top: clamp(48px, 5.6vw, 76px); background: var(--ink-deep); color: var(--bg); overflow: hidden; }
 .site-r5 .foot .wrap { position: relative; z-index: 1; }
 .site-r5 .foot-media { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
-.site-r5 .foot-media img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; opacity: .5; filter: brightness(.45) saturate(.85); }
+.site-r5 .foot-media video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; opacity: .5; filter: brightness(.45) saturate(.85); }
 .site-r5 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
 .site-r5 .foot-ghost svg { display: block; width: 100%; height: auto; }
 .site-r5 .foot-ghost svg path { fill: currentColor; }
@@ -137,12 +137,22 @@
 .site-r5 .masthead .wordmark svg { height: 25px; }
 .site-r5 .masthead .wordmark svg path { fill: currentColor; }
 .site-r5 .cright { font-size: 14px; line-height: 1.55; color: rgba(247, 248, 249, .72); }
+.site-r5 .social { display: flex; gap: 6px; margin-left: -8px; }
+.site-r5 .social a { display: inline-flex; padding: 8px; color: rgba(247, 248, 249, .72); transition: color .15s ease; }
+.site-r5 .social svg { display: block; width: 18px; height: 18px; }
+.site-r5 .social svg.solid { width: 16.5px; height: 16.5px; } /* the X mark is filled, so it sits a touch smaller than the outlined two */
 .site-r5 .col h2 { margin: 0 0 14px; font: 600 14px/1 var(--sans); letter-spacing: normal; color: var(--bg); }
 .site-r5 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .site-r5 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
+/* The rule under the columns, as on the landing (no newsletter since 19 Oct, Fish): it keeps the room for the ghost wordmark. */
+.site-r5 .foot-base { display: flex; flex-wrap: wrap; align-items: start; justify-content: flex-end; gap: 18px 40px;
+             margin-top: clamp(40px, 4.6vw, 60px); padding-top: 20px; padding-bottom: clamp(96px, 12vw, 168px);
+             border-top: 1px solid rgba(247, 248, 249, .2); }
+.site-r5 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 30; transform: translate(-50%, 10px); opacity: 0; pointer-events: none; background: var(--ink); color: #fff; font-size: 14px; padding: 10px 16px; border-radius: 6px; transition: opacity .2s ease, transform .25s var(--ease-out); max-width: calc(100% - 32px); text-align: center; }
+.site-r5 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .site-r5 .foot :focus-visible { outline-color: var(--bg); }
 @media (hover: hover) and (pointer: fine) {
-  .site-r5 .col a:hover { color: var(--bg); }
+  .site-r5 .col a:hover, .site-r5 .social a:hover { color: var(--bg); }
 }
 
 @media (max-width: 999px) {
@@ -163,5 +173,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .site-r5 .pill { transition-property: background-color, border-color, color; }
+  .site-r5 .toast { transition-property: opacity; }
   @keyframes site-rise { from { opacity: 0; } to { opacity: 1; } }
 }

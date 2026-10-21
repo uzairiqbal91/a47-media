@@ -40,6 +40,11 @@ export interface ContentLogEntry {
   variantId?: string
   /** Stops a replay of the same generation from appending a second copy. Not shown. */
   key?: string
+  /**
+   * The staff chat this version's client feedback started (ENG-1258).
+   * Json on the log. Later parses keep it.
+   */
+  feedbackConversationId?: string
 }
 
 export interface ContentLogSource {
@@ -162,6 +167,33 @@ function isKind(value: unknown): value is ContentLogCreatorKind {
   return value === 'staff' || value === 'agent' || value === 'person'
 }
 
+const FEEDBACK_CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+function readFeedbackConversationId(value: unknown): string | undefined {
+  return typeof value === 'string' && FEEDBACK_CONVERSATION_ID.test(value) ? value : undefined
+}
+
+/** The feedback chat already stored for this piece, newest version first. */
+export function storedFeedbackConversationId(entries: ContentLogEntry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const id = entries[i].feedbackConversationId
+    if (id) return id
+  }
+  return null
+}
+
+/** Puts the staff chat id on the current version. Leaves every other field as it was. */
+export function withFeedbackConversation(
+  entries: ContentLogEntry[],
+  conversationId: string,
+): ContentLogEntry[] {
+  const id = readFeedbackConversationId(conversationId)
+  if (!id || entries.length === 0) return entries
+  const last = entries.length - 1
+  if (entries[last].feedbackConversationId === id) return entries
+  return entries.map((entry, index) => (index === last ? { ...entry, feedbackConversationId: id } : { ...entry }))
+}
+
 function versionLink(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined
 }
@@ -235,6 +267,7 @@ export function parseContentLog(raw: unknown): ContentLogEntry[] {
     const variantId = typeof row.variantId === 'string' && row.variantId.trim()
       ? row.variantId.trim()
       : variantIdFromLogKey(typeof row.key === 'string' ? row.key : undefined)
+    const feedbackConversationId = readFeedbackConversationId(row.feedbackConversationId)
     entries.push({
       version,
       generatedAt: typeof row.generatedAt === 'string' ? row.generatedAt : null,
@@ -246,6 +279,7 @@ export function parseContentLog(raw: unknown): ContentLogEntry[] {
       ...(nextVersion != null ? { nextVersion } : {}),
       ...(variantId ? { variantId } : {}),
       ...(typeof row.key === 'string' && row.key ? { key: row.key } : {}),
+      ...(feedbackConversationId ? { feedbackConversationId } : {}),
     })
   }
   return entries.sort((a, b) => a.version - b.version)
@@ -561,6 +595,29 @@ async function runCreatorForSnapshot(
     publisherId: typeof run?.publisher_id === 'string' ? run.publisher_id : null,
     agentTaskId: typeof taskId === 'string' ? taskId : null,
   })
+}
+
+/** Remember which staff chat is working on this piece's client feedback. */
+export async function recordFeedbackConversation(
+  client: SupabaseClient,
+  contentOutputId: string,
+  conversationId: string,
+): Promise<void> {
+  if (!readFeedbackConversationId(conversationId)) return
+  try {
+    const snapshot = await readPieceLogSnapshot(client, contentOutputId)
+    if (!snapshot) return
+    const existing = parseContentLog(snapshot.contentLog)
+    if (existing.length === 0) {
+      console.warn('[content-log] feedback conversation was not stored: the version log is empty')
+      return
+    }
+    const log = withFeedbackConversation(existing, conversationId)
+    if (log === existing) return
+    await writeLog(client, snapshot, log, {})
+  } catch (error) {
+    console.warn('[content-log] feedback conversation was not stored:', error instanceof Error ? error.message : error)
+  }
 }
 
 /** Store a reject on the current version. The review route still writes `rejection_reason`. */

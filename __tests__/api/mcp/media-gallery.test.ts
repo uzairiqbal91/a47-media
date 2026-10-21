@@ -11,6 +11,7 @@ import {
   GALLERY_BAD_CURSOR,
   GALLERY_RATE_LIMITED,
   GALLERY_REFUSED,
+  CHAT_PHOTO_URI,
   MEDIA_GALLERY_URI,
   MEDIA_ITEM_URI,
   STATUS_RATE_LIMITED,
@@ -435,6 +436,39 @@ describe('POST /api/mcp gallery', () => {
     expect(itemUi?.csp?.connectDomains).toEqual([])
     expect(itemUi?.prefersBorder).toBe(true)
     expect(JSON.stringify(itemUi?.csp)).not.toContain('fal.media')
+  })
+
+  it('opens a chat photo card and passes ChatGPT file params on the start tools', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    installClient({ api_keys: keyRow() })
+    const body = await payload(await post(rpc('tools/list', {})))
+    const tools = body.result?.tools ?? []
+    const startVideo = tools.find((tool) => tool.name === 'start_video')
+    const startImage = tools.find((tool) => tool.name === 'start_image')
+    const estimate = tools.find((tool) => tool.name === 'estimate_video_cost')
+    const save = tools.find((tool) => tool.name === 'save_chat_photo')
+    const prepare = tools.find((tool) => tool.name === 'prepare_chat_photo_upload')
+    expect((startVideo?._meta as { 'openai/fileParams'?: string[] })['openai/fileParams']).toEqual(['photo'])
+    expect((startImage?._meta as { 'openai/fileParams'?: string[] })['openai/fileParams']).toEqual(['photo'])
+    expect((estimate?._meta as { 'openai/fileParams'?: string[] })['openai/fileParams']).toEqual(['photo'])
+    expect((startVideo?._meta as { ui?: { resourceUri?: string } }).ui?.resourceUri).toBe(MEDIA_ITEM_URI)
+    expect((save?._meta as { ui?: { resourceUri?: string; visibility?: string[] } }).ui?.resourceUri).toBe(CHAT_PHOTO_URI)
+    expect((prepare?._meta as { ui?: { visibility?: string[] } }).ui?.visibility).toEqual(['app'])
+    const read = await payload(await post(rpc('resources/read', { uri: CHAT_PHOTO_URI })))
+    const content = read.result?.contents?.[0]
+    expect(content?.mimeType).toBe('text/html;profile=mcp-app')
+    expect(content?.text).toContain('prepare_chat_photo_upload')
+    expect(content?.text).toContain('Drop the photo once')
+    expect(content?.text).toContain('updateModelContext')
+    expect(content?.text).toContain('sendMessage')
+    expect(content?.text).toContain('start_video')
+    expect(save?.description).toContain('first message')
+    expect(save?.description).not.toContain('Put the id on the next line')
+    expect(startVideo?.description).toContain('Do not show an id')
+    expect(startVideo?.description).not.toContain('Put the id on the next line')
+    const ui = (content?._meta as { ui?: { csp?: { connectDomains?: string[]; resourceDomains?: string[] } } })?.ui
+    expect(ui?.csp?.connectDomains).toEqual(['https://proj.supabase.co'])
+    expect(ui?.csp?.resourceDomains).toEqual(mediaPreviewResourceOrigins())
   })
 
   it('returns image, video, and voice pages over the tool', async () => {

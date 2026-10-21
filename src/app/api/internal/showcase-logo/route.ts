@@ -29,7 +29,7 @@ export function showcaseWorkerFfmpegPath(): string | null {
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
-/** A 1080p logo burn is allowed 120s, plus the download and the upload. */
+/** A 1080p logo burn is allowed 240s, plus the download and the upload. */
 export const maxDuration = 300
 
 function authorized(request: Request): boolean {

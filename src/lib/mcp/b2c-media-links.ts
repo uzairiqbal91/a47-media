@@ -2,6 +2,7 @@ import { headers } from 'next/headers'
 import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
 import {
@@ -189,6 +190,25 @@ async function openable(url: string): Promise<string> {
   }
 }
 
+async function imageStorageUrl(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('ai_image_generations')
+    .select('publisher_id, storage_path, status')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data || data.publisher_id !== publisherId || data.status !== 'completed') return null
+  const path = typeof data.storage_path === 'string' ? data.storage_path.trim() : ''
+  if (!path.startsWith(`${publisherId}/`) || path.includes('..')) return null
+  const { data: signed } = await supabase.storage.from(AI_IMAGE_BUCKET).createSignedUrls([path], 3600)
+  const item = signed?.[0]
+  if (!item?.signedUrl || item.error) return null
+  return item.signedUrl
+}
+
 async function voiceStorageUrl(
   supabase: Awaited<ReturnType<typeof createServiceClient>>,
   publisherId: string,
@@ -310,6 +330,9 @@ export async function getGenerationLink(
   let url = result.data.output_url?.trim() ?? ''
   if (!url && input.kind === 'voice') {
     url = (await voiceStorageUrl(supabase, publisherId, input.id)) ?? ''
+  }
+  if (!url && input.kind === 'image') {
+    url = (await imageStorageUrl(supabase, publisherId, input.id)) ?? ''
   }
   if (!kind) return textOnly(LINK_NOT_FOUND)
   if (!url) {

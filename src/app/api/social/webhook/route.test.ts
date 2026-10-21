@@ -286,4 +286,75 @@ describe('Post for Me webhook — post identity resolution and idempotency', () 
       { table: 'content_output_posts', url: 'https://www.linkedin.com/feed/update/urn:li:share:5' },
     ])
   })
+  // ENG-1498 — 20 Oct, A47 social posts: Instagram refused the post (OAuth 190), the row went
+  // `failed`, and two seconds later this `social.post.updated` with `status: 'processed'` turned it
+  // into "Posted to Instagram!" with no link. `processed` means finished, not succeeded.
+  it('does not mark a post completed on a bare `processed` post update', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(
+      service({ content_output_id: 'co-8', publisher_id: 'pub-8', platform: 'instagram', status: 'failed' }) as never,
+    )
+
+    const res = await POST(
+      new NextRequest('https://example.com/api/social/webhook', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Post-For-Me-Webhook-Secret': 'test-webhook-secret' },
+        body: JSON.stringify({
+          event_type: 'social.post.updated',
+          data: { id: 'sp_8', external_id: 'co-8', platform: 'instagram', status: 'processed' },
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(markPostCompleted).not.toHaveBeenCalled()
+    expect(notifyPublisher).not.toHaveBeenCalled()
+  })
+
+  it('takes the exact Post for Me account offline when Instagram rejects its login', async () => {
+    const updates: Record<string, unknown>[] = []
+    vi.mocked(createServiceClient).mockResolvedValue(
+      service(
+        { content_output_id: 'co-9', publisher_id: 'pub-9', platform: 'instagram', status: 'uploading' },
+        updates,
+      ) as never,
+    )
+
+    const res = await POST(
+      resultEvent({
+        external_id: 'co-9',
+        platform: 'instagram',
+        social_account_id: 'spc_9',
+        success: false,
+        error: { message: 'Error validating access token: Account needs to be reconnected (OAuth 190)' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(markPostFailed).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(markPostFailed).mock.calls[0][3]).toMatch(/access token/)
+    expect(updates).toContainEqual({ table: 'social_connections', connected: false, connected_at: null })
+  })
+
+  it('leaves the connection alone when a post fails for a reason that is not the login', async () => {
+    const updates: Record<string, unknown>[] = []
+    vi.mocked(createServiceClient).mockResolvedValue(
+      service(
+        { content_output_id: 'co-10', publisher_id: 'pub-10', platform: 'instagram', status: 'uploading' },
+        updates,
+      ) as never,
+    )
+
+    await POST(
+      resultEvent({
+        external_id: 'co-10',
+        platform: 'instagram',
+        social_account_id: 'spc_10',
+        success: false,
+        error: 'Media aspect ratio is not supported',
+      }),
+    )
+
+    expect(markPostFailed).toHaveBeenCalledTimes(1)
+    expect(updates.some((u) => u.table === 'social_connections')).toBe(false)
+  })
 })

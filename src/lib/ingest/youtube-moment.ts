@@ -450,7 +450,7 @@ export async function downloadYouTubeSection(url: string, window: Pick<YouTubeMo
     const row = (await readDataset(run.datasetId).catch(() => [] as unknown[]))[0] as { downloadUrl?: unknown } | undefined
     const fileUrl = typeof row?.downloadUrl === 'string' ? row.downloadUrl : null
     if (!fileUrl) { why = `YouTube had no ${label} copy of that part`; continue }
-    const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+    const token = process.env.APIFY_TOKEN?.trim()
     const tryPath = `${options.destPath}.try${attempt}.${asked.outputFormat}`
     const download = await (options.deps?.download ?? downloadBoundedVideo)(fileUrl, {
       destPath: tryPath,

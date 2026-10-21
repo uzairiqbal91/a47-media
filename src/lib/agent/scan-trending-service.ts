@@ -95,6 +95,11 @@ export interface ScanTrendingForWorkspaceInput {
    */
   subject?: string | null
   /**
+   * ENG-1369 — the audience region TikTok's search is held to (`editorial_routines.audience_region`).
+   * The morning passes its routine's; left out (a chat scan), the workspace's routine is read.
+   */
+  region?: string | null
+  /**
    * Idempotency key for the credit charge. The agent passes its effect-ledger key; the morning run
    * passes `morning:<planId>:<attempt>:<platform>`, so one attempt charges once per platform and a
    * genuinely new attempt (a crashed run reclaimed the day) pays for the vendor call it makes.
@@ -119,6 +124,13 @@ export interface ScanTrendingForWorkspaceInput {
  * An EMPTY result is charged and is not an error: the measured worst case was a full live search
  * that correctly found nothing and cost the most of any call in the probe.
  */
+/** ENG-1369 — the workspace routine's audience region, or null (none set, or unreadable). */
+async function routineRegion(serviceClient: SupabaseClient, workspaceId: string): Promise<string | null> {
+  const { data } = await serviceClient.from('editorial_routines').select('audience_region').eq('client_workspace_id', workspaceId).limit(1).maybeSingle()
+    .then((r) => r, () => ({ data: null }))
+  return (data as { audience_region?: string | null } | null)?.audience_region ?? null
+}
+
 export async function scanTrendingForWorkspace(
   serviceClient: SupabaseClient,
   input: ScanTrendingForWorkspaceInput,
@@ -185,7 +197,8 @@ export async function scanTrendingForWorkspace(
   }
 
   try {
-    return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: chargedTo !== null }
+    const region = platform !== 'tiktok' ? null : input.region !== undefined ? input.region : await routineRegion(serviceClient, input.workspaceId)
+    return { ok: true, result: await scanTrending({ platform, subject, beat, region, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: chargedTo !== null }
   } catch (e) {
     let refundError: { message: string } | null = null
     if (chargedTo && chargedCents > 0) {

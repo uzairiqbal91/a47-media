@@ -75,7 +75,7 @@ import { clientVisibleUserContent } from '@/lib/automation/client-visible-instru
 
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
-import { DelayedTaskInputCard } from './AgentTaskInputCard'
+import { DelayedTaskInputCard, isAskOperatorHold } from './AgentTaskInputCard'
 import { ClarifyingQuestions, ClarifyingQuestionsSummary, type ClarifyingQuestionsHandle } from './ClarifyingQuestions'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
@@ -90,6 +90,7 @@ import {
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
 import { ChatPieceLinks } from './ChatPieceLinks'
+import { DeskLearnedHabitsButton } from './DeskLearnedHabitsButton'
 import { readChatComposer, writeChatComposer, type UnsentChatSend } from './chat-composer-storage'
 import type { ChatPieceLink } from '@/lib/agent/chat-piece-links'
 
@@ -2622,6 +2623,8 @@ export function ChatPanel() {
           </BottomSheet>
         )}
 
+        <DeskLearnedHabitsButton />
+
         {/* New Chat button (always visible) */}
         <button
           onClick={handleNewChat}
@@ -2741,10 +2744,9 @@ export function ChatPanel() {
           />
         ))}
         {activeTask?.statusReason === 'user_input' && activeTask.inputWaitSequence && questionIsOurs ? (
-          // The clickable card is the interview. A wait whose question set has not landed yet used
-          // to flash the July textarea ("Agent needs input") for a beat — that is the race between
-          // `beginWait` and `createQuestionSet`. Hold a quiet line until the set arrives; the
-          // textarea stays as the fallback for a wait that genuinely has no questions.
+          // The clickable card is the interview. `beginWait` parks on user_input before
+          // createQuestionSet writes the buttons; an ask_operator hold must not flash Reply to
+          // continue in that window (ENG-1253). A genuine free-text continue still gets the box.
           activeTask.pendingQuestions ? (
             <div className="mx-4 mt-3">
               <ClarifyingQuestions
@@ -2787,6 +2789,7 @@ export function ChatPanel() {
               workspaceId={workspace.id}
               taskId={activeTask.taskId}
               waitSequence={activeTask.inputWaitSequence}
+              questionsComing={isAskOperatorHold(activeTask.currentStage)}
               onSubmitted={() => {
                 // ENG-491 — same reason as the card path: a poll already in flight is still
                 // carrying this wait, and applying it would put the reply box back.

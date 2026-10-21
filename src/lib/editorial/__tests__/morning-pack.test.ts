@@ -304,6 +304,21 @@ describe('assembleMorningPack', () => {
     expect(pack.candidates).toEqual([])
   })
 
+  it('ENG-1369 — the morning scans Instagram and TikTok in its own price, with the routine\'s region; a refresh (charged a scan each) scans X and Reddit only', async () => {
+    scanTrendingForWorkspace.mockResolvedValue(scanOk(5))
+    const four = { ...routine(), scan_platforms: ['x', 'reddit', 'instagram', 'tiktok'], audience_region: 'MY' }
+    const pack = await assembleMorningPack(stubClient(), { routine: four, planDate: '2026-09-07', now: NOW, planId: 'plan-1', attempt: 1 })
+    expect(scanTrendingForWorkspace.mock.calls.map((call) => [call[1].platform, call[1].includedInMorningRun, call[1].region]).sort()).toEqual([
+      ['instagram', true, 'MY'], ['reddit', true, 'MY'], ['tiktok', true, 'MY'], ['x', true, 'MY'],
+    ])
+    // Review of ENG-1369 — Instagram and TikTok offer their strongest 3 each (the planner's chatter block is short),
+    // and the leads keep the routine's order though those two run side by side.
+    expect(pack.leads.map((lead) => lead.platform)).toEqual([...Array(5).fill('x'), ...Array(5).fill('reddit'), ...Array(3).fill('instagram'), ...Array(3).fill('tiktok')])
+    scanTrendingForWorkspace.mockClear()
+    await assembleMorningPack(stubClient(), { routine: four, planDate: '2026-09-07', now: NOW, planId: 'plan-1', attempt: 1, refresh: { since: new Date(NOW.getTime() - 3 * 3_600_000), key: 'k' } })
+    expect(scanTrendingForWorkspace.mock.calls.map((call) => call[1].platform)).toEqual(['x', 'reddit'])
+  })
+
   it('a failed scan is recorded and the morning continues', async () => {
     scanTrendingForWorkspace
       .mockResolvedValueOnce({ ok: false, reason: 'scan_failed', message: 'boom', charged: true, refunded: true })

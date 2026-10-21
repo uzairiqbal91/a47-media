@@ -415,7 +415,8 @@ export async function findChatReelClip(
           ...(planPatches(plan).length ? { patches: planPatches(plan) } : {}),
           keepClear: (watched.analysis.keepClear as RoundupClip['keepClear']) ?? [],
           // ENG-1442 — captions burned in count too: they stay on the clip, so ours are left off over it.
-          ...(showsBurnedInWords(watched.analysis as { subtitles?: TimedBand[]; clutter?: Array<{ kind: string } & TimedBand> }, watched.window) ? { ownSubtitles: true } : {}),
+          // ENG-1504 — and so does a clip whose words are sung (a song's lyrics are not subtitled).
+          ...(showsBurnedInWords(watched.analysis as { subtitles?: TimedBand[]; clutter?: Array<{ kind: string } & TimedBand> }, watched.window) || watched.analysis.sung === true ? { ownSubtitles: true } : {}),
         }
       })
       const lead = clips[0]

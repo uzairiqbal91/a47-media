@@ -46,6 +46,10 @@ const SILENCE_ACTION_MIGRATION = fs.readFileSync(
   path.resolve(__dirname, '../../../../supabase/migrations/20261002_02_editorial_routines_deadline_silence_action.sql'),
   'utf8',
 )
+const SCAN_INSTAGRAM_TIKTOK_MIGRATION = fs.readFileSync(
+  path.resolve(__dirname, '../../../../supabase/migrations/20261020_03_scan_instagram_tiktok.sql'),
+  'utf8',
+)
 const TWENTY_PIECES_MIGRATION = fs.readFileSync(
   path.resolve(__dirname, '../../../../supabase/migrations/20260915_01_editorial_routines_twenty_pieces.sql'),
   'utf8',
@@ -298,6 +302,8 @@ describe('the enums match the migration this repo will apply', () => {
     expect(MIGRATION).toMatch(/publish_enabled boolean NOT NULL DEFAULT true/)
     expect(MIGRATION).toMatch(/platforms text\[\] NOT NULL DEFAULT '\{instagram\}'/)
     expect(MIGRATION).toMatch(/scan_platforms text\[\] NOT NULL DEFAULT '\{x,reddit\}'/)
+    // ENG-1369 — moved to all four in its own migration.
+    expect(SCAN_INSTAGRAM_TIKTOK_MIGRATION).toMatch(/ALTER COLUMN scan_platforms SET DEFAULT '\{x,reddit,instagram,tiktok\}'/)
 
     expect(ROUTINE_DEFAULTS.timezone).toBe('Asia/Dubai')
     expect(ROUTINE_DEFAULTS.morning_time).toBe('08:30')
@@ -316,7 +322,7 @@ describe('the enums match the migration this repo will apply', () => {
     expect(ROUTINE_DEFAULTS.weekend_max_pieces).toBe(2)
     expect(ROUTINE_DEFAULTS.publish_enabled).toBe(true)
     expect([...ROUTINE_DEFAULTS.platforms]).toEqual(['instagram'])
-    expect([...ROUTINE_DEFAULTS.scan_platforms]).toEqual(['x', 'reddit'])
+    expect([...ROUTINE_DEFAULTS.scan_platforms]).toEqual(['x', 'reddit', 'instagram', 'tiktok'])
     expect([...ROUTINE_DEFAULTS.cleared_footage_accounts]).toEqual([])
     for (const key of OFF_LIMITS_KEYS) {
       expect(ROUTINE_DEFAULTS.off_limits[key]).toBe(true)

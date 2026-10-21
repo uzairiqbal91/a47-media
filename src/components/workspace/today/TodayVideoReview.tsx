@@ -9,7 +9,7 @@
  * filmstrip — Strava's crop screen on Mobbin — because a reviewer does this on a phone, and a
  * thumb-sized ‹ › lands where a drag handle does not.
  */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 import {
@@ -19,7 +19,7 @@ import {
   handleFromPostUrl,
   isInstagramOrTikTokUrl,
 } from '@/lib/clip-reel/reel-limits'
-import type { TodayReel } from '@/lib/editorial/today-view'
+import type { TodayClip, TodayReel } from '@/lib/editorial/today-view'
 import { uploadChatVideo } from '@/lib/workspace/upload-chat-video'
 
 export type VideoReviewAction =
@@ -28,6 +28,8 @@ export type VideoReviewAction =
   | { action: 'headline'; headline: string }
   | { action: 'trim'; start: number; end: number }
   | { action: 'swap'; url: string; storagePath?: string; account?: string }
+  /** ENG-1503 — one of the clips today's hunt watched. */
+  | { action: 'use_clip'; candidateId: string }
   /** ENG-1175 — re-make the video in another of the brand's styles. */
   | { action: 'style'; ref: string }
 
@@ -58,6 +60,7 @@ export function TodayVideoReview({
   approvedAt,
   slot,
   editable,
+  clips = [],
   onAction,
 }: {
   workspaceId: string
@@ -70,6 +73,8 @@ export function TodayVideoReview({
   slot: string | null
   /** False once the story is made, posted or stopped, or on a past day's card. */
   editable: boolean
+  /** ENG-1503 — the clips today's hunt watched, offered first under "Use a different video". */
+  clips?: TodayClip[]
   onAction: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
 }) {
   const [busy, setBusy] = useState(false)
@@ -188,9 +193,89 @@ export function TodayVideoReview({
     resetSwap()
   }
 
-  /** The "use a different video" form: a link, an optional uploaded file, and whose video it is. */
+  /**
+   * ENG-1503 — the clips today's hunt already watched, as a grid of stills (YouTube's and Cosmos's media
+   * pickers on Mobbin: the length on the still, the suggestions before the link and upload). One tap on
+   * "Use this clip" makes the video from it. The clip the video already uses is marked, not offered.
+   */
+  // Each still's first signed link is kept (a poll every 15 s signs it again; a new `src` reloads it),
+  // as the video's is (ENG-691); a kept link that stops loading takes the newest one.
+  const stills = useRef(new Map<string, string>())
+  const stillOf = (clip: TodayClip) => {
+    if (!clip.thumbnailUrl) return null
+    const kept = stills.current.get(clip.candidateId)
+    if (kept) return kept
+    stills.current.set(clip.candidateId, clip.thumbnailUrl)
+    return clip.thumbnailUrl
+  }
+  const fitting = clips.filter((clip) => clip.fits)
+  const notFitting = clips.filter((clip) => !clip.fits)
+  const clipTile = (clip: TodayClip) => {
+    const inUse = clip.candidateId === reel?.candidateId
+    const still = stillOf(clip)
+    const handle = clip.account.startsWith('@') ? clip.account : `@${clip.account}`
+    return (
+      <li key={clip.candidateId} className="flex flex-col overflow-hidden rounded-md border border-black/10 bg-card" data-testid="today-clip">
+        <div className="relative aspect-[9/16] w-full bg-muted">
+          {still
+            // A signed storage link that expires within the hour: not for the image optimiser.
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img
+                src={still}
+                alt=""
+                loading="lazy"
+                className="h-full w-full object-cover"
+                onError={(event) => {
+                  if (clip.thumbnailUrl && event.currentTarget.src !== clip.thumbnailUrl) {
+                    stills.current.set(clip.candidateId, clip.thumbnailUrl)
+                    event.currentTarget.src = clip.thumbnailUrl
+                  }
+                }}
+              />
+            : <span className="absolute inset-0 flex items-center justify-center text-[11px] text-muted-foreground">No preview</span>}
+          {clip.seconds != null && (
+            <span className="absolute bottom-1 right-1 rounded bg-black/75 px-1 text-[10.5px] font-semibold text-white">{clock(clip.seconds)}</span>
+          )}
+        </div>
+        <div className="flex flex-1 flex-col gap-1 p-1.5">
+          <a href={clip.postUrl} target="_blank" rel="noreferrer" className="truncate text-[11.5px] font-semibold text-foreground underline-offset-2 hover:underline">
+            {handle} · {platformName(clip.platform)}
+          </a>
+          {clip.reason && <p className="line-clamp-3 text-[10.5px] leading-snug text-muted-foreground">{clip.reason}</p>}
+          {inUse
+            ? <p className="mt-auto text-[11px] font-semibold text-muted-foreground">In this video now</p>
+            : (
+              <button
+                type="button"
+                disabled={busy || uploading}
+                onClick={() => void run({ action: 'use_clip', candidateId: clip.candidateId })}
+                aria-label={`Use this clip from ${handle}`}
+                className="mt-auto min-h-[44px] rounded-md border border-black/15 bg-background px-2 text-[12px] font-semibold text-foreground disabled:opacity-50"
+              >
+                Use this clip
+              </button>
+            )}
+        </div>
+      </li>
+    )
+  }
+
+  /** The "use a different video" form: today's clips, then a link, an optional uploaded file, and whose video it is. */
   const swapForm = (reelId: string) => (
     <div className="space-y-1.5">
+      {clips.length > 0 && (
+        <section aria-label="Clips found today" className="space-y-1.5">
+          <p className="text-[11.5px] font-semibold text-foreground">Clips found today</p>
+          {fitting.length > 0 && <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">{fitting.map(clipTile)}</ul>}
+          {notFitting.length > 0 && (
+            <details className="text-[11.5px]">
+              <summary className="cursor-pointer font-semibold text-muted-foreground">{notFitting.length} more that did not fit your brand</summary>
+              <ul className="mt-1.5 grid grid-cols-2 gap-2 sm:grid-cols-3">{notFitting.map(clipTile)}</ul>
+            </details>
+          )}
+          <p className="pt-1 text-[11.5px] font-semibold text-muted-foreground">Or use another video</p>
+        </section>
+      )}
       <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-${reelId}`}>Link to a different Instagram or TikTok video</label>
       <input
         id={`swap-${reelId}`}

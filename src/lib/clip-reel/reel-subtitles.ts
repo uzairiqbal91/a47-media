@@ -101,14 +101,18 @@ const OPENROUTER_TIMEOUT_MS = 60_000
 const SCRIBE_USD_PER_AUDIO_SECOND = 0.22 / 3600
 const SCRIBE_TIMEOUT_MS = 120_000
 
-/** Does this clip have speech to subtitle, with nothing burned in already? PURE. */
+/**
+ * Does this clip have speech to subtitle, with nothing burned in already? ENG-1504 — a song's lyrics
+ * are not speech: a clip whose words are sung gets none. PURE.
+ */
 export function subtitleSkipReason(analysis: {
   language?: string | null
   spoken_words?: string | null
+  sung?: boolean
   clutter?: Array<{ kind: string } & TimedBand>
   subtitles?: TimedBand[] | null
 } | null | undefined, window: { startSeconds: number; endSeconds: number }): 'no_speech' | 'already_captioned' | null {
-  if (!analysis || !analysis.language || analysis.language.trim().toLowerCase() === 'none' || !(analysis.spoken_words ?? '').trim()) return 'no_speech'
+  if (!analysis || !analysis.language || analysis.language.trim().toLowerCase() === 'none' || !(analysis.spoken_words ?? '').trim() || analysis.sung) return 'no_speech'
   return showsBurnedInWords(analysis, window) ? 'already_captioned' : null
 }
 
@@ -119,7 +123,7 @@ export function subtitleSkipReason(analysis: {
  * off altogether only when no clip with speech is left for them. PURE.
  */
 export function joinedSubtitleSkipReason(clips: ReadonlyArray<{
-  analysis: { language?: string | null; spoken_words?: string | null; clutter?: Array<{ kind: string; top: number; bottom: number; from_seconds?: number | null; to_seconds?: number | null }>; subtitles?: TimedBand[] | null } | null | undefined
+  analysis: { language?: string | null; spoken_words?: string | null; sung?: boolean; clutter?: Array<{ kind: string; top: number; bottom: number; from_seconds?: number | null; to_seconds?: number | null }>; subtitles?: TimedBand[] | null } | null | undefined
   crop: { top: number; bottom: number } | null
   window: { startSeconds: number; endSeconds: number }
 }>): 'no_speech' | 'already_captioned' | null {

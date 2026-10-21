@@ -7,7 +7,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { Sidebar } from '../sidebar'
-import { Rail } from '../rail'
 import { SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from '../shell-nav'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
 import { MISSION_CONTROL_DEMO_HREF, MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
@@ -225,9 +224,9 @@ describe('Sidebar', () => {
   })
 })
 
-describe('Rail', () => {
+describe('Sidebar, closed (the old Rail)', () => {
   it('shows the tools as named icon links between Create and Library', () => {
-    render(<Rail usage={WEEK} />)
+    render(<Sidebar open={false} usage={WEEK} />)
 
     const tools = screen.getByRole('list', { name: 'Create tools' })
     expect(within(tools).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(TOOL_LABELS)
@@ -242,56 +241,55 @@ describe('Rail', () => {
   })
 
   it('marks the current tool', () => {
-    render(<Rail usage={WEEK} />)
+    render(<Sidebar open={false} usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
   })
 
   it('shows Showcase after Library only when showcase review is on', () => {
-    const { rerender } = render(<Rail usage={WEEK} showcaseReview />)
+    const { rerender } = render(<Sidebar open={false} usage={WEEK} showcaseReview />)
     expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
 
-    rerender(<Rail usage={WEEK} />)
+    rerender(<Sidebar open={false} usage={WEEK} />)
     expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()
   })
 
   it('shows the live workbench for staff and allowlisted clients, and the preview for everyone else', () => {
-    const { rerender } = render(<Rail usage={WEEK} isStaff />)
+    const { rerender } = render(<Sidebar open={false} usage={WEEK} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveAttribute('href', MISSION_CONTROL_HREF)
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
 
-    rerender(<Rail usage={WEEK} isExternal />)
+    rerender(<Sidebar open={false} usage={WEEK} isExternal />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('href', MISSION_CONTROL_HREF)
 
-    rerender(<Rail usage={WEEK} />)
+    rerender(<Sidebar open={false} usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
       MISSION_CONTROL_DEMO_HREF,
     )
   })
 
-  it('wraps Mission Control inside the rail instead of one clipped line', () => {
-    render(<Rail usage={WEEK} isStaff />)
+  it('keeps every name while the labels are hidden: aria-label on the link, label span fades out', () => {
+    render(<Sidebar open={false} usage={WEEK} isStaff />)
 
     const link = screen.getByRole('link', { name: 'Mission Control' })
-    expect(link).toHaveClass('w-[4.5rem]', 'text-center')
-    const label = link.querySelector('span.type-label-sm')
-    expect(label).toHaveClass('text-balance', 'w-full', 'whitespace-normal')
-    expect(label).not.toHaveClass('whitespace-nowrap')
+    expect(link).toHaveAttribute('aria-label', 'Mission Control')
+    const label = link.querySelector('span.shell-nav-reveal')
     expect(label).toHaveTextContent('Mission Control')
+    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toHaveAttribute('data-open', 'false')
   })
 
   it('highlights Mission Control on its own routes, not on /w', () => {
     mockPathname = '/mission-control'
-    const { rerender } = render(<Rail usage={WEEK} isStaff />)
+    const { rerender } = render(<Sidebar open={false} usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
 
     mockPathname = '/w/abc'
-    rerender(<Rail usage={WEEK} isStaff />)
+    rerender(<Sidebar open={false} usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
   })
 })
@@ -299,20 +297,21 @@ describe('Rail', () => {
 describe('ENG-1142 (b): the weekly usage bar in the shell', () => {
   it('Sidebar shows the share of the week used and when it resets, linking to billing', () => {
     render(<Sidebar usage={WEEK} />)
-    const usage = screen.getByTestId('usage-meter')
+    // Both meters are in the DOM (they cross-fade); the panel one is first.
+    const usage = screen.getAllByTestId('usage-meter')[0]
     expect(usage).toHaveTextContent('40% of this week used')
     expect(usage).toHaveTextContent('Resets in 3 days')
     expect(usage).toHaveAttribute('href', '/dashboard/settings?tab=billing')
   })
 
-  it('Rail shows the compact bar and the %', () => {
-    render(<Rail usage={WEEK} />)
-    expect(screen.getByTestId('usage-meter')).toHaveTextContent('40%')
-    expect(screen.getByRole('progressbar', { name: 'Weekly usage' })).toHaveAttribute('aria-valuenow', '40')
+  it('closed, the compact bar shows the %', () => {
+    render(<Sidebar open={false} usage={WEEK} />)
+    expect(screen.getAllByTestId('usage-meter')[1]).toHaveTextContent('40%')
+    expect(screen.getAllByRole('progressbar', { name: 'Weekly usage' })[1]).toHaveAttribute('aria-valuenow', '40')
   })
 
   it('staff read unlimited', () => {
     render(<Sidebar usage={{ ...WEEK, isStaff: true }} />)
-    expect(screen.getByTestId('usage-meter')).toHaveTextContent('Staff — unlimited')
+    expect(screen.getAllByTestId('usage-meter')[0]).toHaveTextContent('Staff — unlimited')
   })
 })

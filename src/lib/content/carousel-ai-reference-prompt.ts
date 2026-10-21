@@ -1206,6 +1206,15 @@ export interface CarouselPictureSubject {
   stylePicture?: boolean
   /** ENG-1358 — a photographic picture's subject is a thing, never a setting or place. */
   register?: NoPhotoPictureRegister
+  /**
+   * ENG-1501 — this slide is repainted because its first picture repeated other slides': what those
+   * slides show, which this repaint must not show again.
+   */
+  avoid?: Array<{ positions: number[]; subject?: string }>
+  /** ENG-1501 (C6) — repainted because its first picture had nothing to do with its words: what it showed. */
+  offCopy?: { picture?: string }
+  /** ENG-1501 — on a repaint: what the deck's OTHER slides show, so the new picture is none of them. */
+  otherPictures?: Array<{ position: number; shows: string }>
 }
 
 /**
@@ -1263,12 +1272,18 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
       '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
     ].join('\n')
   }
+  const avoidLines = [
+    ...(subject.avoid ?? []).map((repeat) => `- REPEATED PICTURE: slide${repeat.positions.length > 1 ? 's' : ''} ${repeat.positions.join(', ')} already show${repeat.positions.length > 1 ? '' : 's'} ${repeat.subject ? subjectText(repeat.subject, 80) : 'the picture this slide first got'}. This slide's picture shows something clearly different: never that subject, redrawn, recoloured or reframed.`),
+    ...(subject.otherPictures?.length ? [`- THE OTHER SLIDES ALREADY SHOW: ${subject.otherPictures.slice(0, 10).map((other) => `slide ${other.position}, ${subjectText(other.shows, 80)}`).join('; ')}. This slide's picture is none of those.`] : []),
+    ...(subject.offCopy ? [`- UNRELATED PICTURE: this slide's first picture showed ${subject.offCopy.picture ? subjectText(subject.offCopy.picture, 80) : 'something'}, which has nothing to do with its words. Never that again: this slide's picture plainly shows what its words are about.`] : []),
+  ]
   if (subject.stylePicture === undefined) {
     // Unknown is not "a picture": whether this slide has one is STYLE's to say.
     return [
       'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
       `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose} If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
       `- ${coverPicture} Any picture on this slide is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
+      ...avoidLines,
       '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
     ].join('\n')
   }
@@ -1276,6 +1291,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
     `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose}`,
     `- ${coverPicture} This slide's picture is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
+    ...avoidLines,
     '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
   ].join('\n')
 }

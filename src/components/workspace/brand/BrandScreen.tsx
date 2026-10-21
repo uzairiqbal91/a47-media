@@ -11,6 +11,7 @@ import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
 import { BrandClaimsSection } from '@/components/workspace/brand/BrandClaimsSection'
 import { VoiceScreen } from '@/components/workspace/brand/VoiceScreen'
+import { KnowledgeScreen } from '@/components/workspace/brand/KnowledgeScreen'
 import { UsedByChips } from '@/components/workspace/brand/BrandSetupOverview'
 import { brandSetupHref, type BrandScreen as BrandScreenId } from '@/lib/clients/brand-screen-param'
 import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
@@ -56,12 +57,17 @@ export interface BrandScreenProps {
   currentUserDisplayName: string
   /** Where the lens review stands; read only for the Voice screen. */
   reviewGate: LensReviewGateState | null
+  /**
+   * ENG-1525 — the knowledge shelf is wider than `canEdit`: the client's OWNER adds to it too
+   * (Andre, 21 Oct), and a review-only guest may not even read it (`shelf-access.ts`).
+   */
+  canUseKnowledge?: boolean
 }
 
-export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, reviewGate }: BrandScreenProps) {
+export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, reviewGate, canUseKnowledge = false }: BrandScreenProps) {
   const meta = BRAND_SECTION_META[screen]
   return (
-    <div className="flex-1 space-y-5 p-6" data-testid={`brand-screen-${screen}`}>
+    <div className="flex-1 space-y-5 p-4 lg:p-6" data-testid={`brand-screen-${screen}`}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Button asChild variant="outline" className="gap-1.5">
           <Link href={brandSetupHref(data.workspaceId)} data-testid="brand-screen-back">
@@ -96,6 +102,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       )}
       {screen === 'identity' && <IdentityScreen data={data} canEdit={canEdit} />}
       {screen === 'styles' && <StylesScreen data={data} canEdit={canEdit} />}
+      {screen === 'knowledge' && <KnowledgeScreen workspaceId={data.workspaceId} canUse={canUseKnowledge} isStaff={canEdit} />}
     </div>
   )
 }

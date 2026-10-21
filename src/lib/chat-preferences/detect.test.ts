@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { looksLikeExplicitRemember, looksLikeUrl, normalizePreferenceSignature, rememberDeskHabitHandledInMessages, shouldRunPassiveNap } from './detect'
+import { looksLikeExplicitRemember, looksLikeUrl, normalizePreferenceSignature, passiveNapIsRecent, rememberDeskHabitHandledInMessages, shouldRunPassiveNap } from './detect'
 
 describe('looksLikeExplicitRemember', () => {
   it('matches remember / from now on / always / never', () => {
@@ -16,13 +16,23 @@ describe('looksLikeExplicitRemember', () => {
 })
 
 describe('shouldRunPassiveNap', () => {
-  it('fires on every 4th user message and not otherwise', () => {
+  it('fires on every 10th user message and not otherwise', () => {
     expect(shouldRunPassiveNap(0)).toBe(false)
     expect(shouldRunPassiveNap(1)).toBe(false)
-    expect(shouldRunPassiveNap(3)).toBe(false)
-    expect(shouldRunPassiveNap(4)).toBe(true)
-    expect(shouldRunPassiveNap(7)).toBe(false)
-    expect(shouldRunPassiveNap(8)).toBe(true)
+    expect(shouldRunPassiveNap(4)).toBe(false)
+    expect(shouldRunPassiveNap(9)).toBe(false)
+    expect(shouldRunPassiveNap(10)).toBe(true)
+    expect(shouldRunPassiveNap(20)).toBe(true)
+  })
+})
+
+describe('passiveNapIsRecent', () => {
+  const now = Date.parse('2026-10-20T12:00:00.000Z')
+
+  it('is recent inside the 6 hour window and not after it', () => {
+    expect(passiveNapIsRecent('2026-10-20T11:00:00.000Z', now)).toBe(true)
+    expect(passiveNapIsRecent('2026-10-20T06:00:00.000Z', now)).toBe(false)
+    expect(passiveNapIsRecent(null, now)).toBe(false)
   })
 })
 

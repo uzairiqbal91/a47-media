@@ -126,7 +126,7 @@ export type ReelEdit =
    * reviewer uploaded instead (a post Instagram would not let us download); `account` is whose it is
    * when the link does not name them.
    */
-  | { kind: 'swap'; url: string; storage_path?: string; account?: string; requested_by: string; requested_at: string }
+  | { kind: 'swap'; url: string; storage_path?: string; account?: string; /** ENG-1503 — one of the day's watched clips. */ candidate_id?: string; requested_by: string; requested_at: string }
   /** ENG-1175 — re-make the finished video in another of the brand's styles (`builtin:<template>` or a learned style's id). */
   | { kind: 'style'; ref: string; requested_by: string; requested_at: string }
 

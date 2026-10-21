@@ -1400,4 +1400,18 @@ describe('ENG-1358 — the no-content picture in the photographic register', () 
     expect(pictureSubjectRule({ ...subject, register: 'photographic' })).toContain('Choose an object, material, nature detail or close-up from that: no people, writing or places.')
     expect(pictureSubjectRule(subject)).toContain('Choose its setting, place, objects or activity from that.')
   })
+
+  it('ENG-1501 — a repeat repaint is told what the slides it repeated show; a slide with no picture is told nothing of it', () => {
+    const subject = { own: 'Fares rise in March', cover: { headline: 'Transit fares', subjects: [] }, stylePicture: true }
+    const avoid = [{ positions: [1, 4], subject: 'a batter raising his bat' }, { positions: [3] }]
+    const rule = pictureSubjectRule({ ...subject, avoid })
+    expect(rule).toContain('- REPEATED PICTURE: slides 1, 4 already show a batter raising his bat. This slide\'s picture shows something clearly different: never that subject, redrawn, recoloured or reframed.')
+    expect(rule).toContain('- REPEATED PICTURE: slide 3 already shows the picture this slide first got.')
+    expect(pictureSubjectRule({ ...subject, stylePicture: undefined, avoid })).toContain('REPEATED PICTURE: slides 1, 4')
+    expect(pictureSubjectRule({ ...subject, stylePicture: false, avoid })).not.toContain('REPEATED PICTURE')
+    expect(pictureSubjectRule(subject)).not.toContain('REPEATED PICTURE')
+    expect(pictureSubjectRule({ ...subject, offCopy: { picture: 'a mountain path' } })).toContain('- UNRELATED PICTURE: this slide\'s first picture showed a mountain path, which has nothing to do with its words. Never that again')
+    expect(pictureSubjectRule(subject)).not.toContain('UNRELATED PICTURE')
+    expect(pictureSubjectRule({ ...subject, otherPictures: [{ position: 1, shows: 'a coin jar on a desk' }, { position: 4, shows: 'a phone app' }] })).toContain('- THE OTHER SLIDES ALREADY SHOW: slide 1, a coin jar on a desk; slide 4, a phone app. This slide\'s picture is none of those.')
+  })
 })

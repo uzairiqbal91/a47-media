@@ -301,18 +301,28 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     }))
   })
 
-  it('caps R2V at ten seconds when it has a video reference', async () => {
+  it('caps Wan 3.0 R2V so the reference video and output total 30 seconds', async () => {
     toastMocks.info.mockClear()
     render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
       prefillData={{ model: 'wan3.0-r2v', prompt: 'Video 1 talks', options: {
-        duration: 15,
+        duration: 30,
         media: [{ type: 'reference_video', url: 'https://storage.test/actor.mp4', name: 'actor.mp4', durationSec: 7 }],
       } }}
     />)
 
     const duration = await screen.findByRole('slider', { name: 'Duration' })
-    expect(duration).toHaveAttribute('max', '10')
-    expect(duration).toHaveValue('10')
+    expect(duration).toHaveAttribute('max', '23')
+    expect(duration).toHaveValue('23')
+  })
+
+  it('lets Wan 3.0 R2V run to 30 seconds without a video reference', async () => {
+    render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
+      prefillData={{ model: 'wan3.0-r2v', prompt: 'Image 1 walks', options: { duration: 30 } }}
+    />)
+
+    const duration = await screen.findByRole('slider', { name: 'Duration' })
+    expect(duration).toHaveAttribute('max', '30')
+    expect(duration).toHaveValue('30')
   })
 
   it('submits Wan I2V with an owned start image', async () => {

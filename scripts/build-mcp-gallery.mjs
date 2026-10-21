@@ -52,3 +52,10 @@ await writeView({
   outFile: 'item-view-html.ts',
   exportName: 'MEDIA_ITEM_HTML',
 })
+await writeView({
+  entryDir: join(galleryDir, 'upload'),
+  cssName: 'upload.css',
+  title: 'Add a photo',
+  outFile: 'upload-html.ts',
+  exportName: 'CHAT_PHOTO_HTML',
+})

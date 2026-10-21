@@ -7,13 +7,43 @@ import { MusicCard } from '@/components/ui/music-card'
 import { STUDIO } from './landing-data'
 import { clock, initLanding, studioPanel } from './landing-runtime'
 import { SocialLinks, Wordmark } from './LandingMarks'
+import { MissionControlArt } from './MissionControlArt'
 import './landing.css'
 
 // The signed-out homepage, ported from Fish's landing redesign R5 (look signed by Fish, 2 Oct).
 // The wall cards, the studio examples, the use-case showcase, the gallery and the FAQ are filled in
 // by landing-runtime.ts. Every claim here stands on its own: the prototype's build notes aren't
 // shipped, so a line they qualified was checked against the product code or softened (ENG-1015).
-// showPricing: the footer links to /pricing once it is switched on (ENG-1301, isPricingPageEnabled).
+
+// The makers whose models A47 runs, as their own logos. Sizes match the pricing page's RUNS_ON strip; Qwen and ILMU
+// (the voices) are not on pricing, so they take the strip's default height.
+const RUNS_ON = [
+  { logo: '/landing/logos/bytedance-seed.png', alt: 'ByteDance Seed', size: 'sd' },
+  { logo: '/landing/logos/kling.svg', alt: 'Kling', size: '' },
+  { logo: '/landing/logos/minimax.png', alt: 'MiniMax', size: 'mm' },
+  { logo: '/landing/logos/google-g.png', alt: 'Google', size: 'gg', label: 'Nano Banana' },
+  { logo: '/landing/logos/openai.svg', alt: 'OpenAI', size: 'oa' },
+  { logo: '/landing/logos/qwen.png', alt: 'Qwen', size: '' },
+  { logo: '/landing/logos/ilmu.svg', alt: 'ILMU', size: 'il' },
+] as { logo: string; alt: string; size: string; label?: string }[]
+
+function RunsOnLogos({ hidden = false }: { hidden?: boolean }) {
+  return (
+    <>
+      {RUNS_ON.map((l) => {
+        const key = `${l.alt}${hidden ? '-2' : ''}`
+        // eslint-disable-next-line @next/next/no-img-element -- maker logo in a scrolling strip
+        const img = <img key={key} className={l.size} src={l.logo} alt={hidden || l.label ? '' : l.alt} aria-hidden={hidden || undefined} loading="lazy" decoding="async" />
+        // A mark with its model name beside it (Google's G + Nano Banana): the text is the accessible name.
+        // The duplicate strip is aria-hidden, but that wrapper is display:contents, which some
+        // browsers drop from the accessibility tree. Hide each copy itself.
+        return l.label ? <span key={key} className="lk" aria-hidden={hidden || undefined}>{img}<span>{l.label}</span></span> : img
+      })}
+    </>
+  )
+}
+
+// showPricing: the footer links to /pricing while it is switched on (ENG-1301, isPricingPageEnabled, on by default).
 export function Landing({ showPricing = false }: { showPricing?: boolean } = {}) {
   const rootRef = useRef<HTMLDivElement>(null)
   const router = useRouter()
@@ -71,6 +101,18 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
           </form>
         </section>
 
+        {/* Runs on (Fish, 20 Oct, after Runway's model strip): every maker's own logo in one strip, moving like the
+            pricing page's "Runs on" slider (same sizes, gaps and 30s loop). Files from A47 05_Brand/model-logos. */}
+        <div className="wrap runs" role="region" aria-label="Model makers">
+          <p>Runs on</p>
+          <div className="vp">
+            <div className="lt">
+              <RunsOnLogos />
+              <span aria-hidden="true" className="dup"><RunsOnLogos hidden /></span>
+            </div>
+          </div>
+        </div>
+
         {/* 2 · Studios (R4): each studio in depth, as numbered cards after flora.ai's Ideate / Iterate /
             Scale row. Each card: a big number + verb, the point's real example in the middle (filled in by
             the runtime from STUDIO), the point and its line at the bottom. Video and Audio are dark bands. */}
@@ -80,7 +122,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
               <div className="sec-head">
                 <p className="eyebrow">Video</p>
                 <h2 id="studio-video-h">Direct every shot</h2>
-                <p className="vc-sub">Runs on Seedance 2.5, Seedance 2.0, Kling 3.0, Kling 3.0 Omni and Kling 3.0 Turbo</p>
+                <p className="vc-sub">Create, direct or remake every possible wildest imagination you can work out.</p>
               </div>
               <a className="pill st-start" href="/auth/sign-up">Start free</a>
             </div>
@@ -124,7 +166,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
               <div className="sec-head">
                 <p className="eyebrow">Image</p>
                 <h2 id="studio-image-h">Make the picture you had in mind</h2>
-                <p className="vc-sub">Runs on Nano Banana Pro, Seedream 5.0 Pro and GPT Image 2.5</p>
+                <p className="vc-sub">Generate, place or retouch any picture you can imagine, down to the last detail.</p>
               </div>
               <a className="pill st-start" href="/auth/sign-up">Start free</a>
             </div>
@@ -166,14 +208,6 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
                 <p className="eyebrow">Audio</p>
                 <h2 id="studio-audio-h">Give it a voice and a sound</h2>
                 <p className="vc-sub">Bring your videos to life with voiceovers and immersive background sound.</p>
-                <div className="au-makers">
-                  <p className="au-made" id="au-made">Made with</p>
-                  <ul className="au-logos" aria-labelledby="au-made">
-                    <li className="au-logo">Seed Audio <span className="au-ver">1.0</span></li>
-                    <li className="au-logo"><img src="/landing/logos/qwen.svg" alt="" width="20" height="20" />Qwen</li>
-                    <li className="au-logo"><img src="/landing/logos/ilmu.svg" alt="ILMU" width="59" height="21" /></li>
-                  </ul>
-                </div>
               </div>
               <a className="pill st-start" href="/auth/sign-up">Start free</a>
             </div>
@@ -263,26 +297,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
             </Link>
           </div>
 
-          <div className="mc-art" aria-hidden="true">
-            <img className="mc-p mc-sun" src="/mission-control-demo/mc/sun.webp" width="452" height="450" style={{ left: '0.383%', top: '0.743%', width: '23.116%', zIndex: 10 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-slab" src="/mission-control-demo/mc/slab.webp" width="334" height="867" style={{ left: '9.642%', top: '4.950%', width: '17.050%', zIndex: 20 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-blocks" src="/landing/mc/blocks.webp" width="938" height="470" style={{ left: '36.398%', top: '6.931%', width: '47.893%', zIndex: 30 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-arm" src="/mission-control-demo/mc/arm.webp" width="610" height="393" style={{ left: '22.095%', top: '60.396%', width: '31.162%', zIndex: 40 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-bust" src="/mission-control-demo/mc/bust.webp" width="665" height="864" style={{ left: '4.087%', top: '10.149%', width: '33.972%', zIndex: 50 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-dot" src="/mission-control-demo/mc/dot.webp" width="188" height="188" style={{ left: '5.172%', top: '72.896%', width: '9.579%', zIndex: 60 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-timeline" src="/landing/mc/timeline.webp" width="795" height="305" style={{ left: '52.107%', top: '55.446%', width: '40.613%', zIndex: 70 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-post-1" src="/mission-control-demo/mc/post-1.webp" width="238" height="378" style={{ left: '50.319%', top: '24.010%', width: '12.133%', zIndex: 80 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-post-2" src="/mission-control-demo/mc/post-2.webp" width="232" height="338" style={{ left: '62.963%', top: '25.248%', width: '11.877%', zIndex: 90 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-post-3" src="/mission-control-demo/mc/post-3.webp" width="235" height="350" style={{ left: '76.117%', top: '24.010%', width: '12.005%', zIndex: 100 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <img className="mc-p mc-post-new" src="/landing/mc/post-new.webp" width="218" height="295" style={{ left: '88.506%', top: '28.465%', width: '11.111%', zIndex: 110 }} alt="" decoding="async" loading="lazy" draggable={false} />
-            <svg className="mc-wire" viewBox="52 70 1566 808" focusable="false">
-              <path className="hair" d="M145 212H250" />
-              <path d="M951 566V594" />
-              <path d="M881 728C850 742 760 790 690 805C640 815 585 818 572 800C562 785 600 765 660 745C740 718 860 690 925 688C955 687 955 705 930 715C910 723 896 726 881 728" />
-              <circle cx="606" cy="815" r="10" />
-            </svg>
-            <span className="mc-say" style={{ left: '73.51%', top: '78.51%', width: '14.51%', height: '7.03%' }}>You approve</span>
-          </div>
+          <MissionControlArt />
         </section>
 
         {/* 6 · FAQ */}
@@ -327,15 +342,8 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
             <li><Link href="/privacy-policy">Privacy</Link></li>
           </ul></div>
         </div>
-        <div className="wrap foot-base">
-          <div className="news">
-            <p className="news-label">Product updates and new recipes, now and then</p>
-            <form id="news">
-              <input type="email" id="newsEmail" required placeholder="Your email" aria-label="Email for product updates" />
-              <button className="pill sm" type="submit">Subscribe</button>
-            </form>
-          </div>
-        </div>
+        {/* Fish, 19 Oct: no newsletter signup. The rule and the room for the ghost wordmark stay. */}
+        <div className="wrap foot-base" aria-hidden="true"></div>
       </footer>
 
       <dialog id="recipe" aria-labelledby="recipeTitle">

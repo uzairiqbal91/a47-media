@@ -35,6 +35,8 @@ function makeClient(timezone: string | null = 'Asia/Kuala_Lumpur') {
     const query = {
       select: vi.fn(() => query),
       eq: vi.fn(() => query),
+      // ENG-1449 hides removed desk habits with `.is('removed_at', null)`; the fake must answer it.
+      is: vi.fn(() => query),
       order: vi.fn(() => query),
       limit: vi.fn(async () => ({ data: [], error: null })),
       maybeSingle: vi.fn(async () => ({

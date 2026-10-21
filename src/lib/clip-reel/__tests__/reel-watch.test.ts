@@ -27,6 +27,8 @@ import {
   showsBurnedInWords,
   reelWatchReplySchema,
   repairReelWindow,
+  outletLogoRule,
+  usableEndSeconds,
   timesPastTheEnd,
   watchReel,
 } from '../reel-watch'
@@ -614,5 +616,31 @@ describe("ENG-1338 — the clip's own words (headline cards, banners) are report
       { top: 0.1, bottom: 0.2, from_seconds: 31.5, to_seconds: 40 },
     ] }, window)).toEqual([{ top: 0.33, bottom: 0.6, from: 7, to: 12 }, { top: 0.7, bottom: 1, from: null, to: null }, { top: 0.2, bottom: 0.3, from: 4, to: 10.5 }])
     expect(ownTextShowing(null, window)).toEqual([])
+  })
+})
+
+describe('ENG-1502 (Andre, 21 Oct) — an outro is always cut, and an outlet\'s logo is clutter on its own post', () => {
+  it('an outro that starts before 15 s is cut: the reel is the video before it, under 15 s', () => {
+    const w = repairReelWindow({ ...base, start_seconds: 0, end_seconds: 18, outro_starts_seconds: 12 }, 20)
+    expect(w).toMatchObject({ startSeconds: 0, endSeconds: 12, adjustments: ['outro cut, under 15 s'] })
+  })
+
+  it('a short clip loses its outro too; one in the first 8 s is no outro (too little before it to be a story)', () => {
+    expect(repairReelWindow({ ...base, start_seconds: 0, end_seconds: 13, outro_starts_seconds: 10.5 }, 13)).toMatchObject({ endSeconds: 10.5, adjustments: ['outro cut, under 15 s'] })
+    expect(repairReelWindow({ ...base, start_seconds: 0, end_seconds: 13, outro_starts_seconds: 6 }, 13)).toMatchObject({ endSeconds: 13, adjustments: ['whole short clip'] })
+    expect(usableEndSeconds(6, 40)).toBe(40)
+    expect(usableEndSeconds(9, 40)).toBe(9)
+    expect(usableEndSeconds(null, 40)).toBe(40)
+  })
+
+  it('an outro after 15 s is cut as before', () => {
+    expect(repairReelWindow({ ...base, start_seconds: 0, end_seconds: 40, outro_starts_seconds: 30 }, 40).endSeconds).toBeLessThanOrEqual(30)
+  })
+
+  it('the watch prompt names outlets and aggregators as clutter even on their own posts, and keeps a creator\'s or company\'s own', () => {
+    expect(REEL_WATCH_SYSTEM).toContain(outletLogoRule())
+    expect(outletLogoRule('@khaleejtimes')).toContain("INCLUDING @khaleejtimes's own when @khaleejtimes is one")
+    expect(REEL_WATCH_SYSTEM).toContain('Never a news outlet\'s, media page\'s or aggregator\'s logo: that is clutter, even when they posted the video.')
+    expect(REEL_WATCH_SYSTEM).not.toContain('not the creator\'s own), "watermark"')
   })
 })

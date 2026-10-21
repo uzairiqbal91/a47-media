@@ -238,7 +238,7 @@ export function registerMediaGallery(server: Pick<McpServer, 'registerTool' | 'r
     'generation_status',
     {
       title: 'Generation status',
-      description: 'Status of one image, video, or sound scene this account owns. Only the media item view calls this.',
+      description: 'Status of one image, video, or sound scene this account owns. Only a card calls this.',
       inputSchema: statusInput,
       annotations: { readOnlyHint: true },
       _meta: { ui: { resourceUri: MEDIA_ITEM_URI, visibility: ['app'] } },

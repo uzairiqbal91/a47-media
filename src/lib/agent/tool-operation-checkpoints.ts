@@ -252,6 +252,7 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   get_workspace_status: {},
   // ENG-404 U8 — a pure read with no operationKeys, like get_workspace_status.
   get_writer_inputs: {},
+  search_knowledge: {},
   review_content: {
     review_status: z.object({
       contentOutputId: checkpointId,

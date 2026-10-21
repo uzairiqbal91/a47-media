@@ -108,7 +108,7 @@ exports[`POST /api/mcp gallery > links generation tools to the item view and lea
     "annotations": {
       "readOnlyHint": false,
     },
-    "description": "Uses about $0.14 of usage (High quality holds up to $1.02; what it did not use comes back). A prompt alone makes the usual image. Optional references are library image ids, never a URL. Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "description": "Uses about $0.14 of usage (High quality holds up to $1.02; what it did not use comes back). A prompt alone makes the usual image. Optional references are library image ids, never a URL. When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. Do not search the library. Do not ask for an id. Do not show an id. Do not ask the person to type a follow-up. Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -120,6 +120,39 @@ exports[`POST /api/mcp gallery > links generation tools to the item view and lea
         "model": {
           "maxLength": 40,
           "minLength": 1,
+          "type": "string",
+        },
+        "photo": {
+          "additionalProperties": false,
+          "properties": {
+            "download_url": {
+              "format": "uri",
+              "maxLength": 2000,
+              "type": "string",
+            },
+            "file_id": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string",
+            },
+            "file_name": {
+              "maxLength": 300,
+              "type": "string",
+            },
+            "mime_type": {
+              "maxLength": 100,
+              "type": "string",
+            },
+          },
+          "required": [
+            "download_url",
+            "file_id",
+          ],
+          "type": "object",
+        },
+        "photoToken": {
+          "maxLength": 4000,
+          "minLength": 20,
           "type": "string",
         },
         "prompt": {
@@ -225,7 +258,7 @@ exports[`POST /api/mcp gallery > links generation tools to the item view and lea
     "annotations": {
       "readOnlyHint": false,
     },
-    "description": "A prompt alone is Kling 3.0, 3s, 720p, 16:9, silent. Uses $0.62 of usage. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. Poll get_video_job_link. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "description": "A prompt alone is Kling 3.0, 3s, 720p, 16:9, silent. Uses $0.62 of usage. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. Do not search the library. Do not ask for an id. Do not show an id. Do not ask the person to type a follow-up. The card shows progress and then the video. Do not poll. Do not show an id. Do not say the file is missing. App hosts show this file in the chat.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -255,6 +288,39 @@ exports[`POST /api/mcp gallery > links generation tools to the item view and lea
         },
         "negativePrompt": {
           "maxLength": 500,
+          "type": "string",
+        },
+        "photo": {
+          "additionalProperties": false,
+          "properties": {
+            "download_url": {
+              "format": "uri",
+              "maxLength": 2000,
+              "type": "string",
+            },
+            "file_id": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string",
+            },
+            "file_name": {
+              "maxLength": 300,
+              "type": "string",
+            },
+            "mime_type": {
+              "maxLength": 100,
+              "type": "string",
+            },
+          },
+          "required": [
+            "download_url",
+            "file_id",
+          ],
+          "type": "object",
+        },
+        "photoToken": {
+          "maxLength": 4000,
+          "minLength": 20,
           "type": "string",
         },
         "prompt": {

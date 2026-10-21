@@ -14,9 +14,11 @@ import { lensReviewGateState } from '@/lib/clients/lens-review-open-findings'
 import { BrandSetupOverview } from '@/components/workspace/brand/BrandSetupOverview'
 import { BrandScreen } from '@/components/workspace/brand/BrandScreen'
 import { DesktopOnly } from '@/components/workspace/DesktopOnly'
+import { shelfCounts } from '@/lib/knowledge/shelf-store'
+import { canUseShelf } from '@/lib/knowledge/shelf-access'
 
 /**
- * ENG-481 — Brand Setup. `/w/[workspaceId]/brand`, and `?screen=voice|rules|identity|styles`.
+ * ENG-481 — Brand Setup. `/w/[workspaceId]/brand`, and `?screen=voice|rules|identity|styles|knowledge`.
  *
  * ─── One route, two shapes ───
  *
@@ -62,15 +64,20 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
   if (!actor.ok) notFound()
   const { workspace, client } = actor
   const isStaff = await isStaffActor(client, user.id)
+  // ENG-1525 — the knowledge shelf is the owner's as well as staff's; a review-only guest may not
+  // read it. The same predicate the routes use (`authorizeShelf`), which re-check it on every request.
+  const canUseKnowledge = await canUseShelf(client, user.id, actor.via)
 
   const live = isWorkspaceUnlocked(workspace.onboarding_status)
-  const [data, currentUserDisplayName, sound, videoStyles] = await Promise.all([
+  const [data, currentUserDisplayName, sound, videoStyles, knowledge] = await Promise.all([
     loadBrandBook(client, { workspaceId, workspaceName: workspace.name, live }),
     resolvePublisherDisplayName(client, user.id),
     // Only the overview's Identity card needs the narrator; the screens do not.
     screen ? Promise.resolve(null) : loadBrandSoundSummary(client, workspaceId),
     // ENG-1332 — the Styles card's video style names. `client` is the actor's service client.
     screen ? Promise.resolve(null) : loadVideoStyleNames(client, workspaceId),
+    // ENG-1525 — the overview's Knowledge card count.
+    screen || !canUseKnowledge ? Promise.resolve(null) : shelfCounts(client, workspaceId),
   ])
 
   if (!screen) {
@@ -103,6 +110,21 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
         status={status}
         canEdit={isStaff}
         lastChange={lastChange}
+        knowledge={canUseKnowledge ? knowledge : 'private'}
+      />
+    )
+  }
+
+  // ENG-1525 — the Knowledge screen works on a phone: it is a list with switches, not side-by-side editors.
+  if (screen === 'knowledge') {
+    return (
+      <BrandScreen
+        screen={screen}
+        data={data}
+        canEdit={isStaff}
+        currentUserDisplayName={currentUserDisplayName ?? 'Staff'}
+        reviewGate={null}
+        canUseKnowledge={canUseKnowledge}
       />
     )
   }

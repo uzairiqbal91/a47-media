@@ -71,6 +71,20 @@ const NOTE_PATTERNS: readonly RegExp[] = [
   /\bI(?:['’]ve|\s+have)\s+(?:omitted|left\s+out|not\s+included|excluded|avoided\s+(?:naming|including|stating|speculating|quoting))\b/i,
 ]
 
+/**
+ * ENG-1528 — notes a writer leaves in a piece written from a CLIENT IDEA (knowledge shelf): asides to
+ * the reviewer about checking the idea's figures, and talk about the client's material. Read on those
+ * pieces only: the same words are ordinary news elsewhere ("adverts must be verified by the National
+ * Media Council before posting", "Police seized the client's notes"), and every idea piece waits for a
+ * person anyway.
+ */
+const CLIENT_IDEA_NOTE_PATTERNS: readonly RegExp[] = [
+  // "That figure and date require human verification before publication."
+  /\b(?:requires?|needs?|needed|must\s+be|should\s+be|to\s+be)\b[^.!?]{0,40}?\b(?:verif\w*|confirm\w*|fact-?check\w*)\b[^.!?]{0,40}?\bbefore\s+(?:publishing|publication|posting|it\s+is\s+(?:published|posted)|this\s+(?:is|goes)\s+(?:out|live|published))(?=\s*(?:[.!?,;:)]|$))/i,
+  // "The client’s material states that…", "the client's knowledge shelf", "the knowledge shelf"
+  /\bthe\s+client['’]s\s+(?:own\s+)?(?:materials?|notes|knowledge\s+(?:shelf|brief)|shelf)\b|\bknowledge\s+shelf\b/i,
+]
+
 /** "No injuries were reported in the coverage" — a NEGATED statement about what OUR materials hold. */
 const IN_OUR_MATERIALS = new RegExp(`\\b(?:reported|mentioned|stated|specified|named|given|disclosed|cited|confirmed|identified|included|addressed|covered|detailed|found)\\s+in\\s+(?:the|any\\s+of\\s+the|these|my)\\s+(?:(?:supplied|provided|available|cited)\\s+(?:coverage|sources|excerpts?|materials?|research|reporting)|(?:coverage|sources|excerpts?))\\b(?!\\s+period)`, 'i')
 
@@ -103,9 +117,10 @@ function namesOurCoverage(text: string, sourceNames: readonly string[]): boolean
 }
 
 /** Is this one sentence (or clause) a note about our materials or our process? */
-export function isReaderNote(text: string, sourceNames: readonly string[] = []): boolean {
+export function isReaderNote(text: string, sourceNames: readonly string[] = [], clientIdea = false): boolean {
   if (!text?.trim()) return false
   if (NOTE_PATTERNS.some((pattern) => pattern.test(text))) return true
+  if (clientIdea && CLIENT_IDEA_NOTE_PATTERNS.some((pattern) => pattern.test(text))) return true
   if (namesOurCoverage(text, sourceNames)) return true
   if (IN_OUR_MATERIALS.test(text) && NEGATION.test(text)) return true
   return ourSourceAbsenceClauses(text, sourceNames).length > 0
@@ -174,6 +189,8 @@ export interface ReaderNotesOptions {
    * that is not an article), whose bracketed cues are production directions, not notes.
    */
   asides?: boolean
+  /** ENG-1528 — the piece is written from a client idea: {@link CLIENT_IDEA_NOTE_PATTERNS} are read too. */
+  clientIdea?: boolean
 }
 
 function inOperatorWords(note: string, operatorTexts: readonly string[]): boolean {
@@ -192,6 +209,7 @@ export function findReaderNotes(
 ): { notes: FoundNote[]; stripped: string } {
   const sourceNames = options.sourceNames ?? []
   const operatorTexts = options.operatorTexts ?? []
+  const clientIdea = options.clientIdea === true
   const { body, tail } = splitSourcesTail(text ?? '')
   const notes: FoundNote[] = []
   // Each line as kept (null: the line was all notes and goes).
@@ -207,7 +225,7 @@ export function findReaderNotes(
       content = content.replace(pattern, (match) => {
         const placeholder = pattern === BRACKET_NOTE && PLACEHOLDER.test(match)
         if (options.asides === false && !placeholder) return match
-        const isNote = pattern === BRACKET_NOTE || isReaderNote(match.slice(1, -1).replace(ASIDE_LABEL, ''), sourceNames)
+        const isNote = pattern === BRACKET_NOTE || isReaderNote(match.slice(1, -1).replace(ASIDE_LABEL, ''), sourceNames, clientIdea)
         if (!isNote) return match
         const operatorWords = inOperatorWords(match, operatorTexts)
         notes.push({ text: match, standalone: !operatorWords && !placeholder, operatorWords, ...(placeholder ? { placeholder } : {}) })
@@ -221,8 +239,8 @@ export function findReaderNotes(
     for (const [start, end] of sentenceSpans(content)) {
       const sentence = content.slice(start, end)
       const parts = sentenceParts(sentence)
-      const noted = parts.filter((part) => isReaderNote(part, sourceNames))
-      if (noted.length === 0 && !isReaderNote(sentence, sourceNames)) continue
+      const noted = parts.filter((part) => isReaderNote(part, sourceNames, clientIdea))
+      if (noted.length === 0 && !isReaderNote(sentence, sourceNames, clientIdea)) continue
       const operatorWords = inOperatorWords(sentence, operatorTexts)
       // A note is standalone when every part of its sentence that says something is a note.
       const whole = noted.length === parts.length
@@ -431,7 +449,7 @@ export async function enforceReaderNotes(
   params: EnforceReaderNotesParams,
 ): Promise<{ changes: Array<{ path: FieldPath; text: string }>; record: ReaderNoteCheckRecord }> {
   const now = params.now ?? Date.now
-  const options: ReaderNotesOptions = { sourceNames: params.sourceNames, operatorTexts: params.operatorTexts, asides: params.asides }
+  const options: ReaderNotesOptions = { sourceNames: params.sourceNames, operatorTexts: params.operatorTexts, asides: params.asides, clientIdea: params.clientIdea }
   let placeholders = false
   const found: string[] = []
   const cut: string[] = []

@@ -642,6 +642,13 @@ function renderPackSections(pack: MorningPack, limits: PromptLimits): RenderedPr
   lines.push(pack.guardrails.beat ? wrapUserContent('beat', pack.guardrails.beat) : '(not declared)')
   lines.push('')
 
+  // ENG-1527 — what this client knows and cares about, so the picks suit them. Background only.
+  if (pack.guardrails.knowledge) {
+    lines.push('## What this client knows (background: use it to choose angles, never as a source or a fact)')
+    lines.push(wrapUserContent('knowledge_brief', pack.guardrails.knowledge, pack.guardrails.knowledge.length))
+    lines.push('')
+  }
+
   if (pack.guardrails.offLimits.length > 0) {
     lines.push('## Off limits today (part of gate G4)')
     // OUR wording, from a fixed table keyed on the routine's booleans — not client text, so not
@@ -778,7 +785,8 @@ function renderPackSections(pack: MorningPack, limits: PromptLimits): RenderedPr
   }
   lines.push('')
 
-  lines.push('## What we already published in the last 3 days (gate G5)')
+  // ENG-1504 — it includes what the brand posted on its own Instagram outside the Workbench.
+  lines.push('## What we already published in the last 3 days, here or on our own Instagram (gate G5)')
   lines.push(
     pack.recentOutput.length > 0
       ? wrapUserContent('recent_output', pack.recentOutput.join('\n'))

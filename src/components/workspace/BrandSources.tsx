@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
+import { PDF_REFERENCE_MAX_PAGES, isPdfFile, pdfPagesAsImages } from '@/lib/brand-kit/pdf-reference-pages'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
 import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ChevronRight, Check, LayoutGrid, Link2 } from 'lucide-react'
 import { ReferenceSetCard, type ReferenceSetTile } from './ReferenceSetCard'
@@ -499,9 +500,30 @@ export function BrandSources({
   // a reference must keep its real composition) to stay under Vercel's body limit, then POSTed to the
   // same assets route; the server ensures the brand kit and writes `brand_kit_assets`.
   async function uploadFiles(fileList: FileList | null) {
-    const files = fileList ? Array.from(fileList) : []
-    if (files.length === 0) return
+    const picked = fileList ? Array.from(fileList) : []
+    if (picked.length === 0) return
     setUploading(true)
+    // ENG-1504 — a PDF (Canva's one-file export) becomes one image per page, uploaded like picked images.
+    const files: File[] = []
+    for (const file of picked) {
+      if (!isPdfFile(file)) {
+        files.push(file)
+        continue
+      }
+      try {
+        const pages = await pdfPagesAsImages(file)
+        if (pages.totalPages > PDF_REFERENCE_MAX_PAGES) toast.message(`${file.name}: only its first ${PDF_REFERENCE_MAX_PAGES} pages are used.`)
+        files.push(...pages.images)
+      } catch {
+        toast.error(`${file.name}: this PDF could not be read. Export its pages as PNG instead.`)
+      }
+    }
+    if (files.length === 0) {
+      setUploading(false)
+      // The same PDF can be picked again once fixed.
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
     let ok = 0
     // ENG-786 — several files at once become ONE set (Andre's decision 05); one file stays loose.
     // The set is made first, then each file is sent with its id, so a failed file leaves a hole,
@@ -1805,7 +1827,7 @@ export function BrandSources({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
+          accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf"
           multiple
           hidden
           onChange={(e) => uploadFiles(e.target.files)}

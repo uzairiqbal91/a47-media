@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -36,6 +38,9 @@ function serviceClient() {
   return {
     rpc: mocks.rpc,
     from: (table: string) => {
+      if (table === 'external_workspace_allowlist') {
+        throw new Error('Who pays must not write the allowlist')
+      }
       const chain: Record<string, unknown> = {
         select: () => chain,
         eq: () => chain,
@@ -101,6 +106,13 @@ describe('billing-account route', () => {
     expect((await put({ publisherId: 'client@example.com' })).status).toBe(400)
     expect(mocks.updates).toHaveLength(0)
     expect(mocks.audit).not.toHaveBeenCalled()
+  })
+
+  it('picking Who pays never writes the Mission Control allowlist', async () => {
+    const source = readFileSync(join(process.cwd(), 'src/app/api/clients/[workspaceId]/billing-account/route.ts'), 'utf8')
+    expect(source).not.toMatch(/external_workspace_allowlist/)
+    expect((await put({ publisherId: NEW_ACCOUNT })).status).toBe(200)
+    expect(mocks.updates.every((patch) => !('email' in patch))).toBe(true)
   })
 
   it('clearing the account goes back to A47 paying, and is logged', async () => {

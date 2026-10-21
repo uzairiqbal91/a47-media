@@ -39,6 +39,8 @@ import {
   parseMcpImageReferences,
   resolveMcpImageReferences,
 } from '@/lib/mcp/image-references'
+import { PHOTO_BOTH_FRAMES, PHOTO_BOTH_SOURCES, chatPhotoForRequest, saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
+import type { McpOpenAiFile } from '@/lib/mcp/chat-photo-file'
 import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
 import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -92,7 +94,11 @@ export type ImageStart = {
   quality?: string
   count?: number
   references?: { id: string }[]
+  photo?: McpOpenAiFile
+  photoToken?: string
 }
+
+const CHAT_PHOTO_PLAN_ID = '00000000-0000-4000-8000-000000000000'
 
 function imageAvailability() {
   const seedream = isSeedreamConfigured()
@@ -283,19 +289,100 @@ function startText(text: string, error = false): MediaLinkResult {
   return error ? { text, error: true } : { text }
 }
 
+async function withChatPhotoToken(
+  publisherId: string,
+  input: McpVideoStartInput,
+): Promise<{ ok: true; input: McpVideoStartInput } | { ok: false; message: string }> {
+  if (!input.photoToken) return { ok: true, input }
+  if (input.photo) return { ok: false, message: PHOTO_BOTH_SOURCES }
+  const saved = await chatPhotoForRequest(publisherId, input.photoToken)
+  if (!saved.ok) return saved
+  const references = input.references ?? []
+  if (references.some((reference) => reference.role === 'first_frame')) {
+    return { ok: false, message: PHOTO_BOTH_FRAMES }
+  }
+  const { photoToken: _token, ...rest } = input
+  return {
+    ok: true,
+    input: {
+      ...rest,
+      references: [...references, { id: saved.id, role: 'first_frame' }],
+      idempotencyKey: input.idempotencyKey ?? saved.id,
+    },
+  }
+}
+
 async function quotedVideo(publisherId: string, input: McpVideoStartInput) {
+  const bound = await withChatPhotoToken(publisherId, input)
+  if (!bound.ok) return bound
+  input = bound.input
   const modelId = input.model?.trim() || MCP_VIDEO.model
   if (!isMcpV1VideoModel(modelId)) {
     return { ok: false as const, message: 'That video model is not available. Call list_video_models.' }
   }
   const references = input.references ?? []
-  const roleError = validateReferenceRoles(modelId, references)
+  if (input.photo && references.some((reference) => reference.role === 'first_frame')) {
+    return { ok: false as const, message: PHOTO_BOTH_FRAMES }
+  }
+  const roles = input.photo ? [...references, { role: 'first_frame' as const }] : references
+  const roleError = validateReferenceRoles(modelId, roles)
   if (roleError) return { ok: false as const, message: roleError }
   const resolved = references.length === 0
     ? { ok: true as const, options: {} }
     : await resolveMcpVideoReferences(publisherId, references, modelId)
   if (!resolved.ok) return resolved
-  return prepareMcpVideoQuote(input, resolved.options)
+  const { photo: _photo, ...withoutPhoto } = input
+  const quoteInput: McpVideoStartInput = input.photo
+    ? {
+      ...withoutPhoto,
+      references: [...references, { id: CHAT_PHOTO_PLAN_ID, role: 'first_frame' }],
+    }
+    : withoutPhoto
+  return prepareMcpVideoQuote(quoteInput, resolved.options)
+}
+
+async function attachChatPhoto(
+  publisherId: string,
+  input: McpVideoStartInput,
+): Promise<{ ok: true; input: McpVideoStartInput } | { ok: false; message: string }> {
+  if (!input.photo) return { ok: true, input }
+  const modelId = input.model?.trim() || MCP_VIDEO.model
+  if (!isMcpV1VideoModel(modelId)) {
+    return { ok: false, message: 'That video model is not available. Call list_video_models.' }
+  }
+  const references = input.references ?? []
+  if (references.some((reference) => reference.role === 'first_frame')) {
+    return { ok: false, message: PHOTO_BOTH_FRAMES }
+  }
+  const roleError = validateReferenceRoles(modelId, [...references, { role: 'first_frame' }])
+  if (roleError) return { ok: false, message: roleError }
+  const saved = await saveChatPhotoFromHost(publisherId, input.photo)
+  if (!saved.ok) return saved
+  const { photo: _photo, ...rest } = input
+  return {
+    ok: true,
+    input: { ...rest, references: [...references, { id: saved.id, role: 'first_frame' }] },
+  }
+}
+
+async function referencesWithChatPhoto(
+  publisherId: string,
+  input: ImageStart,
+  references: { id: string }[],
+): Promise<{ error: string } | { references: { id: string }[] }> {
+  if (!input.photo) return { references }
+  const { photo, ...rest } = input
+  const planned = [...references, { id: CHAT_PHOTO_PLAN_ID }]
+  const plannedRequest = imageRequest({ ...rest, references: planned }, publisherId)
+  if ('error' in plannedRequest) return plannedRequest
+  const model = plannedRequest.body.model
+  if (typeof model !== 'string' || !isImageModelId(model)) {
+    return { error: 'That model is not a choice. Use Auto or one of the listed models.' }
+  }
+  if (planned.length > maxReferenceImagesFor(model)) return { error: imageReferenceCapMessage(model) }
+  const saved = await saveChatPhotoFromHost(publisherId, photo)
+  if (!saved.ok) return { error: saved.message }
+  return { references: [...references, { id: saved.id }] }
 }
 
 export async function listVideoModels(): Promise<MediaLinkResult> {
@@ -315,26 +402,32 @@ export async function startImage(
   publisherId: string,
   promptOrInput: string | ImageStart,
 ): Promise<MediaLinkResult> {
-  const parsedReferences = parseMcpImageReferences(
-    typeof promptOrInput === 'string' ? undefined : promptOrInput.references,
-  )
+  const raw: ImageStart = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  if (raw.photo && raw.photoToken) return startText(PHOTO_BOTH_SOURCES, true)
+  const parsedReferences = parseMcpImageReferences(raw.references)
   if ('error' in parsedReferences) return startText(parsedReferences.error, true)
-  const input = typeof promptOrInput === 'string'
-    ? { prompt: promptOrInput }
-    : { ...promptOrInput, references: parsedReferences.references }
+  if (raw.photoToken) {
+    const saved = await chatPhotoForRequest(publisherId, raw.photoToken)
+    if (!saved.ok) return startText(saved.message, true)
+    parsedReferences.references = [...parsedReferences.references, { id: saved.id }]
+  }
+  const withPhoto = await referencesWithChatPhoto(publisherId, raw, parsedReferences.references)
+  if ('error' in withPhoto) return startText(withPhoto.error, true)
+  const { photo: _photo, ...rest } = raw
+  const input: ImageStart = { ...rest, references: withPhoto.references }
   const request = imageRequest(input, publisherId)
   if ('error' in request) return startText(request.error, true)
-  if (parsedReferences.references.length > 0) {
+  if (input.references && input.references.length > 0) {
     const model = request.body.model
     if (typeof model !== 'string' || !isImageModelId(model)) {
       return startText('That model is not a choice. Use Auto or one of the listed models.', true)
     }
-    if (parsedReferences.references.length > maxReferenceImagesFor(model)) {
+    if (input.references.length > maxReferenceImagesFor(model)) {
       return startText(imageReferenceCapMessage(model), true)
     }
     const resolved = await resolveMcpImageReferences(
       publisherId,
-      parsedReferences.references.map((reference) => reference.id),
+      input.references.map((reference) => reference.id),
     )
     if (!resolved.ok) return startText(resolved.message, true)
     request.body.reference_image_urls = resolved.urls
@@ -376,7 +469,17 @@ export async function startVideo(
   publisherId: string,
   promptOrInput: string | McpVideoStartInput,
 ): Promise<MediaLinkResult> {
-  const input: McpVideoStartInput = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  const raw: McpVideoStartInput = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  if (raw.photo) {
+    const preview = await quotedVideo(publisherId, raw)
+    if (!preview.ok) return startText(preview.message, true)
+    const confirmed = raw.confirmedUsageCents
+    const mustMatch = !preview.historicalDefault || confirmed !== undefined
+    if (mustMatch && confirmed !== preview.usageCents) return startText(freshQuoteText(preview), true)
+  }
+  const attached = await attachChatPhoto(publisherId, raw)
+  if (!attached.ok) return startText(attached.message, true)
+  const input = attached.input
   const quote = await quotedVideo(publisherId, input)
   if (!quote.ok) return startText(quote.message, true)
   const confirmed = input.confirmedUsageCents
@@ -390,7 +493,7 @@ export async function startVideo(
   if (!id) return startText('The video did not start.', true)
   const jobStatus = body?.status === 'completed' ? 'completed' : 'processing'
   return {
-    text: await withCheckLink(`Video started. This used ${usagePhrase(quote.usageCents)}.\n${LINK_NOT_READY}\nid: ${id}`, id),
+    text: `Video started. This used ${usagePhrase(quote.usageCents)}. The card shows it when it is ready.`,
     item: generationViewItem({ id, type: 'video', status: jobStatus, title: input.prompt }),
   }
 }

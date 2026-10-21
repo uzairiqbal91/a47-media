@@ -20,6 +20,7 @@ import { PieceBrandClaims } from './PieceBrandClaims'
 import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
 import { ContentLog } from './client-view/ContentLog'
+import { FeedbackTranscript } from './client-view/FeedbackTranscript'
 import { versionPageLinks, type ContentLogEntry } from '@/lib/content/content-log'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
@@ -329,6 +330,8 @@ interface ContentDetail {
   sourcesGateReason?: string | null
   /** ENG-892 — the client's lessons checked on this piece's copy; absent/null when never checked. */
   lessonCheck?: LessonCheckDetail | null
+  /** ENG-1528 — a piece written from a client idea: the figures nothing backs. Null on every other piece. */
+  ownCopyClaims?: { status?: string | null; claims?: string[] } | null
   /** ENG-892 — approved by the morning plan's stamp; no person reviewed it. */
   approvedAutomatically?: boolean
 }
@@ -642,6 +645,7 @@ export function ContentDetailPanel({
             })} />
           </div>
         ) : null}
+        {detail && !loading ? <FeedbackTranscript pieceId={detail.id} className="mb-4" /> : null}
         {detail && !loading && (
           <DetailBody
             detail={detail}
@@ -790,6 +794,8 @@ function DetailBody({
         decision={
           canReview ? (
             <PieceDecisionRow
+              // ENG-1504 — a fresh "What worked?" for each piece: a note never carries to the next one.
+              key={detail.id}
               detail={detail}
               workspaceId={workspaceId}
               onApproved={onApproved}
@@ -3100,6 +3106,34 @@ function buildAttentionLines(
     })
   }
 
+  // ─── 2b. A piece written from the client's own idea (ENG-1528) ───
+  //
+  // No news research stands behind it, so every figure nothing backs is listed for the person who
+  // approves it. Flagged, never removed: the client may well be right; nobody has checked yet.
+  const ideaClaims = detail.ownCopyClaims
+  if (ideaClaims?.status === 'unchecked') {
+    lines.push({
+      key: 'own-copy-idea-unchecked',
+      rule: "This piece was written from the client's own idea, and its figures could not be checked.",
+      detail: 'Nothing was measured, so nothing passed. This is not a pass.',
+      action: 'Check every figure, date and name before it goes out.',
+    })
+  } else if (ideaClaims?.status === 'flagged' && (ideaClaims.claims ?? []).length > 0) {
+    lines.push({
+      key: 'own-copy-idea-claims',
+      rule: "This piece was written from the client's own idea, with no news research behind it.",
+      detail: `Not backed by a confirmed fact or a source: ${(ideaClaims.claims ?? []).join(', ')}.`,
+      action: `Check each with the client, or take it out${orApprove}.`,
+    })
+  } else if (ideaClaims?.status === 'review') {
+    lines.push({
+      key: 'own-copy-idea-review',
+      rule: "This piece was written from the client's own idea, with no news research behind it.",
+      detail: 'No figure, name or claim stood out, but nothing in it has been checked against a source.',
+      action: 'Read it through before it goes out.',
+    })
+  }
+
   // ─── 3. The publication's structure rules (ENG-326) ───
   const requirements = detail.requirementsCheck
   if (detail.requirementsStatus === 'unchecked') {
@@ -3596,6 +3630,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   artwork_repeats_cover_subject: {
     label: 'Picture repeats the cover\'s subject',
     detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',
+  },
+  artwork_off_copy: {
+    label: 'Picture unrelated to the words',
+    detail: 'This slide\'s picture has nothing to do with its words, and repainting it once did not change that. Retry the slide, or approve knowingly.',
+  },
+  artwork_repeats_other_slide: {
+    label: 'Picture repeats another slide\'s',
+    detail: 'This slide\'s picture shows the same main subject as another slide\'s (the same person, object or scene), and repainting it once did not change that. Retry the slide for a picture of its own before approving.',
   },
   painted_photoreal_people_or_signs: {
     label: 'Photo-like people, signs or buildings with no real photo behind it',

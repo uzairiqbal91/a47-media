@@ -765,6 +765,27 @@ const isDistinctive = (word: string): boolean => word.length >= 6 && !GENERIC_WO
  * protected topic is "the subject, never the cover", and the operator's opening line may well be
  * their cover.
  */
+/** A stop that ends a short word or initials ("Dr.", "St.", "U.S.") does not end a sentence. */
+const SUBJECT_ABBREVIATION = /(?:^|[\s(])(?:\p{L}{1,3}|(?:\p{L}\.)+\p{L})$/u
+
+/**
+ * ENG-1528 — a client idea's subject: its first sentence (past a list number, never at "Dr." or
+ * "U.S."), clipped, without the closing stop; three words or fewer reads as no sentence, and the
+ * own-copy subject is used. PURE.
+ */
+export function clientIdeaSubject(idea: string): string {
+  const line = (idea.trim().split('\n')[0] ?? '').replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)/, '')
+  let end = line.length
+  for (const match of line.matchAll(/[.!?](?=\s)/g)) {
+    const at = match.index ?? 0
+    if (match[0] === '.' && SUBJECT_ABBREVIATION.test(line.slice(0, at))) continue
+    end = at
+    break
+  }
+  const first = line.slice(0, end).replace(/[.!?]+$/, '').trim()
+  return first.split(/\s+/).length > 3 ? clip(first, OWN_COPY_TITLE_MAX_CHARS) : ownCopySubject(idea)
+}
+
 export function ownCopySubject(draft: string): string {
   const tokens = draftTokens(draft)
   const names: string[] = []
@@ -845,6 +866,18 @@ export interface OwnCopyIdentity {
    * own words when the row is made; the claim gate reads them back from this server-owned row only.
    */
   brandClaims?: BrandClaimReading
+  /**
+   * ENG-1528 — where the draft came from when it is NOT the operator's typed words: a client idea the
+   * server read off the knowledge shelf (`decideClientIdea`). Server-owned, on the row only, never on
+   * `runs.metadata` (client-writable). Every idea-specific rule keys on this, never on a tool argument.
+   */
+  origin?: OwnCopyOrigin
+}
+
+/** ENG-1528 — a draft read off the client's knowledge shelf: an idea, by its shelf item. */
+export interface OwnCopyOrigin {
+  kind: 'knowledge_idea'
+  item_id: string
 }
 
 export interface OwnCopyArticleFields {
@@ -864,6 +897,7 @@ export interface OwnCopyArticleFields {
       exact?: true
       brand_claims?: BrandClaim[]
       brand_claims_checked?: CheckedBrandSentence[]
+      origin?: OwnCopyOrigin
     }
   }
 }
@@ -876,14 +910,22 @@ export interface OwnCopyArticleFields {
 export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | null, identity: OwnCopyIdentity): OwnCopyArticleFields {
   const text = readOperatorCopy(draft) ?? ''
   const research = (support?.research ?? '').trim().slice(0, OWN_COPY_SUPPORT_MAX_CHARS).trim()
-  const subject = ownCopySubject(text)
+  const idea = identity.origin?.kind === 'knowledge_idea'
+  // ENG-1528 — an idea's subject is its first sentence ("How we choose which school gets a lantern"),
+  // not three of its words ("school, parents, choose").
+  const subject = idea ? clientIdeaSubject(text) : ownCopySubject(text)
   return {
-    title: clip(`Own copy: ${subject}`, OWN_COPY_TITLE_MAX_CHARS),
+    title: clip(`${idea ? 'Client idea' : 'Own copy'}: ${subject}`, OWN_COPY_TITLE_MAX_CHARS),
     search_keyword: subject,
     summary: clip(text, OWN_COPY_SUMMARY_MAX_CHARS),
     deep_research_article: [
       "## The brand's own copy",
-      "The operator's own draft. The piece is built from it, and its opinions are the brand's own.",
+      idea
+        // ENG-1528 — two or three lines to develop, not a draft to keep: the writer builds the piece out
+        // of it in the client's voice, from what the client knows. Nothing in it has been checked.
+        ? "The client's own idea, from their knowledge shelf: a starting point to develop into the piece in their voice, from what they know. Its opinions are the brand's own; none of its facts or figures has been checked. "
+          + "Write its figures as the brand says them, in its voice (\"we reached…\"), never as checked fact. A person checks every figure before the piece is published, so the piece never mentions checking, verifying or confirming anything, this idea, or the client's material: it speaks to its reader only."
+        : "The operator's own draft. The piece is built from it, and its opinions are the brand's own.",
       '',
       text,
       '',
@@ -901,6 +943,7 @@ export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | nul
         ...(identity.exact ? { exact: true as const } : {}),
         ...(identity.brandClaims?.claims.length ? { brand_claims: identity.brandClaims.claims } : {}),
         ...(identity.brandClaims?.checked.length ? { brand_claims_checked: identity.brandClaims.checked } : {}),
+        ...(identity.origin ? { origin: identity.origin } : {}),
       },
     },
   }
@@ -917,6 +960,25 @@ export interface OwnCopyArticle {
   brandClaims?: BrandClaim[]
   /** ENG-980 — sentences about the brand that stay checked (a competitor, health / money / legal, regulated). */
   checkedBrandSentences?: CheckedBrandSentence[]
+  /** ENG-1528 — a client idea read off the knowledge shelf (see {@link OwnCopyOrigin}). */
+  origin?: OwnCopyOrigin
+}
+
+/** ENG-1528 — true for a row whose draft is a client idea from the shelf (read off the row, never an argument). */
+export function isClientIdeaArticle(article: OwnCopyArticle | null | undefined): boolean {
+  return article?.origin?.kind === 'knowledge_idea'
+}
+
+/** ENG-1528 — the formats a client idea may become in v1: a script or an article (modality `text`). */
+export const CLIENT_IDEA_MODALITIES: ReadonlySet<string> = new Set(['text'])
+
+/**
+ * The formats an own-copy row may be generated as, read off the row: the operator's own draft is made
+ * into a carousel only (ENG-893), a client idea from the shelf into {@link CLIENT_IDEA_MODALITIES} only.
+ */
+export function ownCopyRowAllowsModality(article: OwnCopyArticle, modality: string | null | undefined): boolean {
+  if (!modality) return false
+  return isClientIdeaArticle(article) ? CLIENT_IDEA_MODALITIES.has(modality) : modality === 'carousel'
 }
 
 /**
@@ -941,7 +1003,16 @@ export function readOwnCopyArticle(
     exact: record.exact === true,
     brandClaims: readBrandClaimList(record.brand_claims),
     checkedBrandSentences: readCheckedBrandSentences(record.brand_claims_checked),
+    ...(readOrigin(record.origin) ? { origin: readOrigin(record.origin)! } : {}),
   }
+}
+
+function readOrigin(raw: unknown): OwnCopyOrigin | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = raw as Record<string, unknown>
+  return value.kind === 'knowledge_idea' && typeof value.item_id === 'string' && value.item_id
+    ? { kind: 'knowledge_idea', item_id: value.item_id }
+    : null
 }
 
 /**

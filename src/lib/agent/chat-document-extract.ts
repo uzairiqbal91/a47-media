@@ -25,13 +25,28 @@ export type ChatDocumentRead =
   | { ok: true; document: ChatDocumentText }
   | { ok: false; error: string }
 
+/**
+ * ENG-1524 — how much of a document is kept. The chat's caps are sized for one tool result inside the
+ * effect ledger's 32 KB row; the knowledge shelf keeps a client's file for good and reads it in
+ * pieces, so it passes larger ones. Omitted, every reader keeps the chat's caps exactly.
+ */
+export interface DocumentReadLimits {
+  maxPages: number
+  maxTextBytes: number
+  deadlineMs: number
+}
+
+const CHAT_LIMITS: DocumentReadLimits = {
+  maxPages: CHAT_DOCUMENT_MAX_PAGES,
+  maxTextBytes: CHAT_DOCUMENT_MAX_TEXT_BYTES,
+  deadlineMs: 30_000,
+}
+
 /** What a Word file may expand to when unzipped. A real report is a few MB; a zip bomb is not. */
 const MAX_DOCX_EXPANDED_BYTES = 60 * 1024 * 1024
 const MAX_DOCX_ENTRIES = 5_000
 /** A section handed to the model (a page, or a run of Word paragraphs) is at most this long (the tool contract clips at 8,000). */
 const SECTION_CHARS = 6_000
-/** How long the upload may spend reading a PDF (finalize's function allows 60 s in all). */
-const PDF_READ_DEADLINE_MS = 30_000
 
 /** Identify a PDF (`%PDF-` near the start) or a Word .docx (a zip holding `word/document.xml`). */
 export function sniffDocument(buffer: Buffer): ChatDocumentKind | null {
@@ -169,12 +184,12 @@ export function sectionBytes(section: { label: string; text: string }): number {
 }
 
 /**
- * Keep sections in order until the byte budget ({@link CHAT_DOCUMENT_MAX_TEXT_BYTES}) is spent; the
- * one that crosses it is cut to the longest start that still fits.
+ * Keep sections in order until the byte budget (the chat's {@link CHAT_DOCUMENT_MAX_TEXT_BYTES} unless a
+ * caller passes its own) is spent; the one that crosses it is cut to the longest start that still fits.
  */
-function withinBudget(sections: Array<{ label: string; text: string }>): { sections: Array<{ label: string; text: string }>; cut: boolean } {
+function withinBudget(sections: Array<{ label: string; text: string }>, budget: number): { sections: Array<{ label: string; text: string }>; cut: boolean } {
   const kept: Array<{ label: string; text: string }> = []
-  let left = CHAT_DOCUMENT_MAX_TEXT_BYTES
+  let left = budget
   for (const section of sections) {
     const cost = sectionBytes(section)
     if (cost <= left) {
@@ -219,9 +234,9 @@ async function beforeDeadline<T>(work: Promise<T>, deadline: number): Promise<T>
 const TOOK_TOO_LONG = (name: string) =>
   `"${name}" took too long to read. Try exporting it again as a PDF, or attach just the pages you need.`
 
-async function readPdf(buffer: Buffer, name: string): Promise<ChatDocumentRead> {
+async function readPdf(buffer: Buffer, name: string, limits: DocumentReadLimits): Promise<ChatDocumentRead> {
   // ONE budget for opening and reading: a pathological PDF stops at it and says the read stopped short.
-  const deadline = Date.now() + PDF_READ_DEADLINE_MS
+  const deadline = Date.now() + limits.deadlineMs
   const { getDocumentProxy } = await import('unpdf')
   const opening = getDocumentProxy(new Uint8Array(buffer))
   let pdf: Awaited<typeof opening>
@@ -240,12 +255,12 @@ async function readPdf(buffer: Buffer, name: string): Promise<ChatDocumentRead> 
   }
   try {
     const totalPages = pdf.numPages
-    const pagesToRead = Math.min(totalPages, CHAT_DOCUMENT_MAX_PAGES)
+    const pagesToRead = Math.min(totalPages, limits.maxPages)
     const pages: Array<{ label: string; text: string }> = []
     let bytes = 0
     let visited = 0
     let timedOut = false
-    for (let n = 1; n <= pagesToRead && bytes < CHAT_DOCUMENT_MAX_TEXT_BYTES; n++) {
+    for (let n = 1; n <= pagesToRead && bytes < limits.maxTextBytes; n++) {
       let text: string
       try {
         const content = await beforeDeadline(pdf.getPage(n).then((page) => page.getTextContent()), deadline)
@@ -268,7 +283,7 @@ async function readPdf(buffer: Buffer, name: string): Promise<ChatDocumentRead> 
     }
     // A slow PDF that ran out of time before any text is not a scan: say what happened.
     if (pages.length === 0) return { ok: false, error: timedOut ? TOOK_TOO_LONG(name) : NO_TEXT(name) }
-    const { sections, cut } = withinBudget(pages)
+    const { sections, cut } = withinBudget(pages, limits.maxTextBytes)
     return {
       ok: true,
       document: {
@@ -287,7 +302,7 @@ async function readPdf(buffer: Buffer, name: string): Promise<ChatDocumentRead> 
   }
 }
 
-async function readDocx(buffer: Buffer, name: string): Promise<ChatDocumentRead> {
+async function readDocx(buffer: Buffer, name: string, limits: DocumentReadLimits): Promise<ChatDocumentRead> {
   const zip = zipEntries(buffer)
   if (!zip || !zip.names.includes('word/document.xml')) {
     return { ok: false, error: `"${name}" could not be opened as a Word document — it may be damaged. Try saving it again as .docx.` }
@@ -309,10 +324,20 @@ async function readDocx(buffer: Buffer, name: string): Promise<ChatDocumentRead>
   }
   const text = tidy(raw)
   if (!text) return { ok: false, error: `"${name}" has no text in it.` }
-  // Word has no pages to cite, so the text is split into sections on paragraph breaks.
+  const kept = withinBudget(paragraphSections(text), limits.maxTextBytes)
+  return {
+    ok: true,
+    document: { v: 1, name, kind: 'docx', total_pages: null, pages_read: null, truncated: kept.cut, sections: kept.sections },
+  }
+}
+
+/**
+ * Word has no pages to cite, so its text is split into sections on paragraph breaks. A paragraph
+ * longer than a section is cut into section-sized pieces, never dropped.
+ */
+function paragraphSections(text: string): Array<{ label: string; text: string }> {
   const sections: Array<{ label: string; text: string }> = []
   let current = ''
-  // A paragraph longer than a section is cut into section-sized pieces, never dropped.
   const pieces = text.split('\n').flatMap((paragraph) => {
     const out: string[] = []
     for (let at = 0; at < paragraph.length;) {
@@ -330,22 +355,166 @@ async function readDocx(buffer: Buffer, name: string): Promise<ChatDocumentRead>
     current = current ? `${current}\n${piece}` : piece
   }
   if (current) sections.push({ label: `section ${sections.length + 1}`, text: current })
-  const kept = withinBudget(sections)
+  return sections
+}
+
+/** The raw bytes of one zip entry, inflated under `limit`; null when it cannot be read. */
+function zipEntryBytes(buffer: Buffer, entry: ZipEntry, limit: number): Buffer | null {
+  const at = entry.localHeaderOffset
+  if (at + 30 > buffer.length || buffer.readUInt32LE(at) !== 0x04034b50) return null
+  const start = at + 30 + buffer.readUInt16LE(at + 26) + buffer.readUInt16LE(at + 28)
+  const data = buffer.subarray(start, start + entry.compressedSize)
+  if (entry.method === 0) return data.length <= limit ? data : null
+  if (entry.method !== 8) return null
+  try {
+    return inflateRawSync(data, { maxOutputLength: Math.max(1, limit) })
+  } catch {
+    return null
+  }
+}
+
+/** ENG-1524 — a PowerPoint .pptx: a zip holding `ppt/presentation.xml`. Only the knowledge shelf takes one. */
+export function isSlideDeck(buffer: Buffer): boolean {
+  const isZip = buffer.length >= 8 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04
+  return isZip && Boolean(zipEntries(buffer)?.names.includes('ppt/presentation.xml'))
+}
+
+/** A numeric entity's character, or nothing for one outside Unicode or a lone surrogate (jsonb refuses it). */
+function codePointText(code: number): string {
+  if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return ''
+  return String.fromCodePoint(code)
+}
+
+function decodeXmlText(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => codePointText(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => codePointText(Number(dec)))
+    .replace(/&amp;/g, '&')
+}
+
+/** One slide's XML is at most this once unzipped. A real slide is tens of KB. */
+const MAX_SLIDE_XML_BYTES = 2 * 1024 * 1024
+
+/**
+ * The bodies of every `<tag>` / `<tag attrs>` element in `xml`, in order. A linear scan with
+ * `indexOf`, never a lazy regex: an unclosed tag repeated a million times must cost one pass, not one
+ * pass per opening (a crafted slide made the regex quadratic — 4 s for 400 KB).
+ */
+function elementBodies(xml: string, tag: string): string[] {
+  const open = `<${tag}`
+  const close = `</${tag}>`
+  const bodies: string[] = []
+  let at = 0
+  for (;;) {
+    const start = xml.indexOf(open, at)
+    if (start < 0) break
+    const next = xml.charAt(start + open.length)
+    // `<a:pPr` and `<a:p/>` are not paragraphs with a body.
+    if (next !== '>' && next !== ' ') { at = start + open.length; continue }
+    const bodyStart = xml.indexOf('>', start)
+    if (bodyStart < 0) break
+    const end = xml.indexOf(close, bodyStart)
+    if (end < 0) break
+    bodies.push(xml.slice(bodyStart + 1, end))
+    at = end + close.length
+  }
+  return bodies
+}
+
+/**
+ * ENG-1524 — read a slide deck's words: each slide's text runs (`<a:t>`), one paragraph per `<a:p>`,
+ * slides in their file order. Pure XML reading — nothing in the deck is run. The same macro and
+ * zip-bomb refusals as a Word file. Never throws.
+ */
+export type SlideDeckRead =
+  | { ok: true; document: Omit<ChatDocumentText, 'kind'> & { kind: 'pptx' } }
+  | { ok: false; error: string }
+
+export function readSlideDeck(buffer: Buffer, name: string, limits: DocumentReadLimits): SlideDeckRead {
+  const label = name.replace(/["\n\r]/g, '').slice(0, 120) || 'The file'
+  const damaged = { ok: false as const, error: `"${label}" could not be opened as a PowerPoint file — it may be damaged. Try saving it again as .pptx or PDF.` }
+  try {
+    return readSlides(buffer, label, limits, damaged)
+  } catch (e) {
+    console.error('[chat-documents] slide deck read failed:', (e as Error)?.message)
+    return damaged
+  }
+}
+
+function readSlides(
+  buffer: Buffer,
+  label: string,
+  limits: DocumentReadLimits,
+  damaged: { ok: false; error: string },
+): SlideDeckRead {
+  const deadline = Date.now() + limits.deadlineMs
+  const zip = zipEntries(buffer)
+  if (!zip || !zip.names.includes('ppt/presentation.xml')) return damaged
+  if (zip.names.some((entry) => /(^|\/)vbaProject\.bin$/i.test(entry))) {
+    return { ok: false, error: `"${label}" contains macros, so it can't be added. Save it as a plain .pptx (or PDF) and add that.` }
+  }
+  if (!zipExpandsWithin(buffer, zip.entries, MAX_DOCX_EXPANDED_BYTES)) {
+    return { ok: false, error: `"${label}" is too large to read once unpacked. Save it as a PDF and add that.` }
+  }
+  const slides = zip.entries
+    .map((entry) => ({ entry, n: Number(/^ppt\/slides\/slide(\d+)\.xml$/.exec(entry.name)?.[1] ?? NaN) }))
+    .filter((slide) => Number.isFinite(slide.n))
+    .sort((a, b) => a.n - b.n)
+  const totalSlides = slides.length
+  const pages: Array<{ label: string; text: string }> = []
+  let read = 0
+  let timedOut = false
+  for (const slide of slides.slice(0, limits.maxPages)) {
+    if (Date.now() > deadline) { timedOut = true; break }
+    const xml = zipEntryBytes(buffer, slide.entry, MAX_SLIDE_XML_BYTES)?.toString('utf8')
+    if (xml === undefined) return damaged
+    read += 1
+    const text = tidy(
+      elementBodies(xml, 'a:p')
+        .map((paragraph) => elementBodies(paragraph, 'a:t').map(decodeXmlText).join(''))
+        .join('\n'),
+    )
+    for (let at = 0, part = 1; at < text.length; part++) {
+      const piece = cutAt(text.slice(at), SECTION_CHARS)
+      pages.push({ label: text.length > SECTION_CHARS ? `slide ${slide.n} (part ${part})` : `slide ${slide.n}`, text: piece })
+      at += piece.length
+    }
+  }
+  if (pages.length === 0) {
+    return { ok: false, error: timedOut ? TOOK_TOO_LONG(label) : `"${label}" has no text on its slides.` }
+  }
+  const { sections, cut } = withinBudget(pages, limits.maxTextBytes)
   return {
     ok: true,
-    document: { v: 1, name, kind: 'docx', total_pages: null, pages_read: null, truncated: kept.cut, sections: kept.sections },
+    document: {
+      v: 1,
+      name: label,
+      kind: 'pptx',
+      total_pages: totalSlides,
+      pages_read: read,
+      truncated: cut || read < totalSlides,
+      sections,
+    },
   }
 }
 
 /** Read an uploaded document's text. Never throws: every failure is a sentence the operator can act on. */
-export async function readUploadedDocument(buffer: Buffer, name: string): Promise<ChatDocumentRead> {
+export async function readUploadedDocument(
+  buffer: Buffer,
+  name: string,
+  limits: DocumentReadLimits = CHAT_LIMITS,
+): Promise<ChatDocumentRead> {
   const label = name.replace(/["\n\r]/g, '').slice(0, 120) || 'The file'
   const kind = sniffDocument(buffer)
   if (!kind) {
     return { ok: false, error: `"${label}" isn't a PDF or a Word (.docx) file. Older .doc files: save as .docx or PDF first.` }
   }
   try {
-    return kind === 'pdf' ? await readPdf(buffer, label) : await readDocx(buffer, label)
+    return kind === 'pdf' ? await readPdf(buffer, label, limits) : await readDocx(buffer, label, limits)
   } catch (e) {
     console.error('[chat-documents] read failed:', (e as Error)?.message)
     return { ok: false, error: `"${label}" could not be read. Try exporting it again as a PDF.` }

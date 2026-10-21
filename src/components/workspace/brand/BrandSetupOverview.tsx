@@ -51,6 +51,17 @@ export interface BrandSetupOverviewProps {
    * the version numbers beside it can never disagree.
    */
   lastChange?: UndoableReonboarding | null
+  /**
+   * ENG-1525 — what the knowledge shelf holds. `private` for a review-only guest (they may not read
+   * it); null when the count could not be read. Optional and outside the meter: the shelf is extra
+   * knowledge, not a part of the brand that is "missing" until filled.
+   */
+  knowledge?: KnowledgeShelfCount | 'private' | null
+}
+
+export interface KnowledgeShelfCount {
+  items: number
+  switchedOn: number
 }
 
 export function BrandSetupOverview({
@@ -58,6 +69,7 @@ export function BrandSetupOverview({
   status,
   canEdit,
   lastChange = null,
+  knowledge,
 }: BrandSetupOverviewProps) {
   return (
     <div className="flex-1 space-y-6 p-4 lg:p-6">
@@ -72,6 +84,9 @@ export function BrandSetupOverview({
             palette={section.id === 'identity' ? (data.visualIdentity?.palette ?? []) : []}
           />
         ))}
+        {knowledge !== undefined && knowledge !== 'private' && (
+          <KnowledgeCard count={knowledge} href={brandSetupHref(data.workspaceId, 'knowledge')} />
+        )}
       </div>
     </div>
   )
@@ -79,6 +94,9 @@ export function BrandSetupOverview({
 
 /** Which outputs read this section. Static copy; see `BRAND_SECTION_USED_BY`. */
 export function UsedByChips({ section }: { section: BrandScreen }) {
+  if (BRAND_SECTION_USED_BY[section].length === 0) {
+    return <span className="font-sans text-[11px] text-muted-foreground">Not used by the writers yet</span>
+  }
   return (
     <div className="flex flex-wrap items-center gap-1.5 font-sans text-[11px] text-muted-foreground">
       <span>Used by</span>
@@ -168,6 +186,48 @@ function SectionCard({
         <UsedByChips section={section.id} />
         <span className="inline-flex items-center gap-0.5 font-sans text-[13px] font-semibold text-primary">
           {section.state === 'unset' ? 'Set up' : 'Open'}
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </span>
+      </div>
+    </Link>
+  )
+}
+
+/** ENG-1525 — the knowledge shelf's card: the same shape as a section card, a count instead of a state. */
+function KnowledgeCard({ count, href }: { count: KnowledgeShelfCount | null; href: string }) {
+  const meta = BRAND_SECTION_META.knowledge
+  const headline =
+    count === null
+      ? 'Could not check.'
+      : count.items === 0
+        ? 'Nothing added yet.'
+        : `${count.items} item${count.items === 1 ? '' : 's'} on the shelf.`
+  const detail =
+    count === null
+      ? 'Open it to see what is there.'
+      : count.items === 0
+        ? 'Add their deck, notes, ideas and past posts.'
+        : count.switchedOn === count.items
+          ? 'All switched on.'
+          : `${count.switchedOn} switched on, ${count.items - count.switchedOn} off.`
+  return (
+    <Link
+      href={href}
+      data-testid="brand-setup-card-knowledge"
+      className="flex min-h-[44px] flex-col gap-3 rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary lg:p-5"
+    >
+      <div className="space-y-0.5">
+        <h2 className="font-display text-lg font-semibold text-foreground">{meta.title}</h2>
+        <p className="font-sans text-xs text-muted-foreground">{meta.lede}</p>
+      </div>
+      <div className="space-y-1.5 rounded-md border border-dashed border-border px-3 py-2.5">
+        <p className="font-sans text-sm font-medium text-foreground">{headline}</p>
+        <p className="font-sans text-xs text-muted-foreground">{detail}</p>
+      </div>
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
+        <UsedByChips section="knowledge" />
+        <span className="inline-flex items-center gap-0.5 font-sans text-[13px] font-semibold text-primary">
+          {count?.items ? 'Open' : 'Add'}
           <ChevronRight className="h-4 w-4" aria-hidden="true" />
         </span>
       </div>

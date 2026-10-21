@@ -223,6 +223,12 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       creator: { id: 'publisher-1', name: 'Publisher' },
     }],
   },
+  search_knowledge: {
+    status: 'ok',
+    passages: [{ item_title: 'Field guide.docx', item_kind: 'file', location: 'section 1', text: 'We use the LAMP method.' }],
+    count: 1,
+    note: 'Background only.',
+  },
   get_writer_inputs: {
     inputs: [{
       section: 'house_lens',

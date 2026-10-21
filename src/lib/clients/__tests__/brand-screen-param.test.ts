@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { brandSetupHref, parseBrandScreen } from '@/lib/clients/brand-screen-param'
 
 describe('parseBrandScreen — the overview unless a real screen is named', () => {
-  it.each(['voice', 'rules', 'identity', 'styles'] as const)('accepts %s', (screen) => {
+  it.each(['voice', 'rules', 'identity', 'styles', 'knowledge'] as const)('accepts %s', (screen) => {
     expect(parseBrandScreen(screen)).toBe(screen)
   })
 
