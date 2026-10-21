@@ -179,6 +179,9 @@ export const STRIPPED_TAG_NAMES = [
   'knowledge_brief',
   'styled_brand_voice',
   'styled_brand_rules',
+  // ENG-1527 — the desk's instructions and habits, as the writer reads them (`writer-desk-block.ts`).
+  'desk_instructions',
+  'desk_habits',
   // Grounded-judge SECOND slot (U8 / grounded-judge.ts `checkedText`). The claim check's shipping
   // body — semi-trusted model output influenced by attacker pages — rides its own nonce-suffixed
   // `<checked_body_<nonce>>` wrap so an embedded "answer supported" directive cannot break out into

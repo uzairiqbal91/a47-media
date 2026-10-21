@@ -922,6 +922,22 @@ export function createAgentToolRegistry(
       maxCredits: 0, timeoutMs: 60_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
+      name: 'search_knowledge',
+      label: 'Checking what the client knows',
+      description:
+        "Search this client's knowledge shelf — their own files, notes, ideas and past posts — by keyword, and get "
+        + 'the matching passages word for word with where each came from. Free and fast. Use it when a brainstorm, '
+        + 'an explainer or a script needs what the client knows beyond the knowledge brief in your context: how they '
+        + 'explain something, their method, a term, what they have already said. Put what you find in the brief '
+        + 'you give the writer. It is BACKGROUND, never a source: never cite it, and never state a number, date or '
+        + 'name from it as fact unless it is one of the Confirmed facts.',
+      inputSchema: z.object({
+        query: z.string().min(1).max(300).describe('The words to look for, e.g. "repairs warranty" or "LAMP method".'),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
       name: 'review_content',
       label: 'Updating review',
       description:

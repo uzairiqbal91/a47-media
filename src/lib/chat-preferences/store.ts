@@ -84,6 +84,25 @@ async function selectWorkspacePreferences(
   return filtered
 }
 
+/**
+ * ENG-1527 — {@link loadChatPreferences} that says whether the read worked. The writer's record must
+ * tell "no desk habits" from "could not read them"; `loadChatPreferences` folds both into `[]`.
+ */
+export async function loadChatPreferencesWithStatus(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<{ ok: boolean; preferences: Awaited<ReturnType<typeof loadChatPreferences>> }> {
+  const { data, error } = await selectWorkspacePreferences(client, workspaceId, 'id, rule_text, signature, source', Math.max(PROMPT_LIMIT * 4, 32))
+  if (error || !data) return { ok: false, preferences: [] }
+  return {
+    ok: true,
+    preferences: preferExplicitChatPreferences(
+      data.map((row) => ({ id: String(row.id), rule_text: String(row.rule_text), signature: String(row.signature), source: parseSource(row.source) })),
+      PROMPT_LIMIT,
+    ),
+  }
+}
+
 export async function loadChatPreferences(
   client: SupabaseClient,
   workspaceId: string,

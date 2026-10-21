@@ -248,6 +248,7 @@ const MINIMAL_ARGS: Partial<Record<AgentToolName, Record<string, unknown>>> = {
   get_carousel_layer_decompositions: { content_output_id: 'output-1', variant_id: UUID, slide_number: 1 },
   get_workspace_status: {},
   get_writer_inputs: {},
+  search_knowledge: { query: 'LAMP method' },
   review_content: { content_output_id: 'output-1', action: 'approve' },
   list_content_feed: {},
   publish_content: { content_output_id: 'output-1', platforms: ['instagram'] },

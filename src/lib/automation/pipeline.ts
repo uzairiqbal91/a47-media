@@ -4245,11 +4245,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
     'recent_production',
     'Recent production and feedback (not read by the article writer)',
   )
-  writerInputs.absent(
-    'custom_instructions',
-    'Operator custom instructions (not read by the article writer)',
-  )
-  writerInputs.absent('desk_habits', 'How this desk likes to work (not read by the article writer)')
+  // ENG-1527 — the desk's instructions and habits ride `brand_context_cache` too; `prepareRun` stamped
+  // which of the two were there, and which could not be read.
+  const desk = (run.metadata as { writer_desk?: { instructions?: string; habits?: string } } | null)?.writer_desk
+  const deskLabel = (state: string | undefined, label: string) =>
+    state === 'unavailable' ? `${label} (could not be read when this piece started)` : `${label} (none when this piece started)`
+  if (desk?.instructions === 'present') {
+    writerInputs.record({ section: 'custom_instructions', label: 'Operator custom instructions', sourceTable: 'client_workspaces', sourceId: null, contentHash: null })
+  } else {
+    writerInputs.absent('custom_instructions', deskLabel(desk?.instructions, 'Operator custom instructions'))
+  }
+  if (desk?.habits === 'present') {
+    writerInputs.record({ section: 'desk_habits', label: 'How this desk likes to work', sourceTable: 'workspace_chat_preferences', sourceId: null, contentHash: null })
+  } else {
+    writerInputs.absent('desk_habits', deskLabel(desk?.habits, 'How this desk likes to work'))
+  }
 
   // Insert content output.
   //

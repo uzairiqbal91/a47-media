@@ -10,6 +10,7 @@
  * window from a single tool call to the whole turn.
  */
 
+import { searchKnowledge } from '@/lib/knowledge/knowledge-lookup'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assertWorkspaceExecutionTask } from './execution-profile'
 import { randomUUID } from 'node:crypto'
@@ -969,6 +970,17 @@ export async function executeAgentTool(
 
       case 'get_writer_inputs':
         return await executeGetWriterInputs(scoped)
+
+      // ENG-1527 — the knowledge shelf, by keyword, for this workspace only (the scoped session's id).
+      case 'search_knowledge': {
+        // The shelf is the owner's and staff's (`shelf-access.ts`): a review-only guest's session never
+        // reads it, here as on the routes. Nothing reaches such a session today; this keeps it so.
+        if (scoped.via === 'allowlist') {
+          return { success: true, data: { status: 'unavailable', passages: [], count: 0, note: 'The knowledge shelf is private to the client\'s owner and the A47 team.' } }
+        }
+        const result = await searchKnowledge(scoped.client, scoped.workspaceId, String((validatedArgs as { query?: unknown }).query ?? ''))
+        return { success: true, data: result }
+      }
 
       case 'review_content':
         return await executeReviewContent(validatedArgs, userId, scoped, serviceClient, context)

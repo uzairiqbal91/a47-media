@@ -554,6 +554,7 @@ export const TOOLS_ALLOWED_BEFORE_THE_ASK: ReadonlySet<string> = new Set([
   'get_workspace_status',
   'reel_status',
   'get_writer_inputs',
+  'search_knowledge',
   'list_content_feed',
   'get_video_assembly',
   'get_carousel_layer_decompositions',
