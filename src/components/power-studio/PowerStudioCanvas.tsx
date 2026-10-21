@@ -169,7 +169,7 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
-import { ReframeBlockControls, ReframeInspectorFields, reframeModeOf, reframeSourceForNode } from './ReframeBlockControls'
+import { ReframeBlockFace, ReframeInspectorFields, reframeModeOf, reframeSourceForNode, reframeSummary } from './ReframeBlockControls'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
@@ -1078,7 +1078,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     ? wiredVideoDurationSec(id, flowNodes, edges)
     : null
   const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds, editing })
-  const chips = optionChips(data, editing)
+  const chips = data.kind === 'reframe' ? reframeSummary(data) : optionChips(data, editing)
   // ENG-1142 (b): "about X% of your week" for a Run above 2% of it.
   const weekPreview = useCostPreview(creditEstimate?.credits)
   const canRunImage = data.kind === 'imageGen'
@@ -1287,35 +1287,33 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             />
           </>
         ) : data.kind === 'reframe' ? (
-          <>
-            {/* No empty well before the first result: the block's settings sit right under the title. */}
-            {runBusy ? (
-              <GenerationWait kind="video" startedAt={data.runStartedAt} />
-            ) : !data.previewUrl ? null : (
-              <MediaWell
-                kind="video"
-                url={data.previewUrl}
-                versions={data.outputVersions}
-                runs={data.outputRuns}
-                activeRunId={data.activeOutputRunId}
-                onSelectRun={runId => {
-                  const next = selectOutputRunPatch(data.outputRuns, runId)
-                  if (next) patchNode(id, next)
-                }}
+          (() => {
+            // Like a video block: the well, or the wait screen. The settings and price are in the Inspector.
+            const wired = reframeSourceForNode(id, flowNodes, edges)
+            return (
+              <ReframeBlockFace
+                data={data}
+                source={wired.source}
+                sourceUrl={wired.previewUrl}
+                sourceDurationSec={wired.durationSec}
+                onPatch={partial => patchNode(id, partial)}
+                wait={<GenerationWait kind="video" startedAt={data.runStartedAt} />}
+                well={
+                  <MediaWell
+                    kind="video"
+                    url={data.previewUrl}
+                    versions={data.outputVersions}
+                    runs={data.outputRuns}
+                    activeRunId={data.activeOutputRunId}
+                    onSelectRun={runId => {
+                      const next = selectOutputRunPatch(data.outputRuns, runId)
+                      if (next) patchNode(id, next)
+                    }}
+                  />
+                }
               />
-            )}
-            {(() => {
-              const wired = reframeSourceForNode(id, flowNodes, edges)
-              return (
-                <ReframeBlockControls
-                  data={data}
-                  source={wired.source}
-                  sourceDurationSec={wired.durationSec}
-                  onPatch={partial => patchNode(id, partial)}
-                />
-              )
-            })()}
-          </>
+            )
+          })()
         ) : data.runProblem || showPromptPlaceholder ? (
           <div
             className="mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center"
@@ -3880,13 +3878,6 @@ export function PowerStudioCanvas({
                 onPatch={partial => patchNode(selected.id, partial)}
               />
             ) : null}
-            {selected.data.kind === 'reframe' ? (
-              <ReframeInspectorFields
-                data={selected.data}
-                fieldClassName={fieldClass}
-                onPatch={partial => patchNode(selected.id, partial)}
-              />
-            ) : null}
             {selected.data.kind === 'videoGen' && videoBlockShowsCamera(selected.data.modelId) ? (
               <CameraMoveField
                 mode={selected.data.options.cameraMode === 'move' ? 'move' : 'static'}
@@ -4110,6 +4101,22 @@ export function PowerStudioCanvas({
                 </div>
               )
             })()}
+            {selected.data.kind === 'reframe' ? (
+              (() => {
+                // Where a video block has its settings, cost line and Run button.
+                const wired = reframeSourceForNode(selected.id, nodes, edges)
+                return (
+                  <ReframeInspectorFields
+                    key={selected.id}
+                    data={selected.data}
+                    source={wired.source}
+                    sourceDurationSec={wired.durationSec}
+                    fieldClassName={fieldClass}
+                    onPatch={partial => patchNode(selected.id, partial)}
+                  />
+                )
+              })()
+            ) : null}
             <details className="group text-sm">
               <summary className="cursor-pointer text-muted-foreground hover:text-foreground">More settings</summary>
               <label className="mt-3 grid gap-1 text-sm">

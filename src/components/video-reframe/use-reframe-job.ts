@@ -65,6 +65,9 @@ function body(source: ReframeSourceProp, choice: ReframeRequestChoice, extra: Re
  * ENG-1249 — quote → confirm → (poll) one reframe. Crop and follow finishes inside the start call;
  * AI fill is charged and sent to fal, then polled. The server re-prices on confirm and answers 409
  * with the new price if it went up.
+ *
+ * On the canvas the Inspector quotes and confirms (`poll: false`) and the block polls the job id it
+ * is given, so a run keeps going when the Inspector closes.
  */
 export function useReframeJob({
   source,
@@ -72,9 +75,11 @@ export function useReframeJob({
   onStarted,
   onFinished,
   onFailed,
+  poll = true,
 }: {
   source: ReframeSourceProp | null;
   resumeId?: string | null;
+  poll?: boolean;
   onStarted?: (reframeId: string, quote: ReframeQuote) => void;
   onFinished?: (generationId: string) => void | Promise<void>;
   onFailed?: () => void;
@@ -83,6 +88,8 @@ export function useReframeJob({
     resumeId ? { kind: "running", id: resumeId, status: "processing" } : { kind: "idle" },
   );
   const [error, setError] = useState<string | null>(null);
+  /** The server's refusal code (e.g. `too_long`, `too_heavy`) for the last quote. */
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const credit = useOptionalCreditBalance();
   const finishedRef = useRef(onFinished);
   finishedRef.current = onFinished;
@@ -92,6 +99,7 @@ export function useReframeJob({
   const getQuote = async (choice: ReframeRequestChoice) => {
     if (!source) return;
     setError(null);
+    setErrorCode(null);
     setPhase({ kind: "quoting" });
     try {
       const res = await fetch("/api/v1/video-reframes/quote", {
@@ -103,6 +111,7 @@ export function useReframeJob({
       if (!res.ok) {
         setPhase({ kind: "idle" });
         setError(typeof json.error === "string" ? json.error : "Could not get a price.");
+        setErrorCode(typeof json.code === "string" ? json.code : null);
         return;
       }
       setPhase({ kind: "quoted", quote: { ...(json as unknown as ReframeQuote), choice } });
@@ -157,9 +166,16 @@ export function useReframeJob({
   const reset = useCallback(() => {
     setPhase({ kind: "idle" });
     setError(null);
+    setErrorCode(null);
   }, []);
 
-  const runningId = phase.kind === "running" ? phase.id : null;
+  // A job started elsewhere (the Inspector) is picked up here.
+  useEffect(() => {
+    if (!resumeId) return;
+    setPhase(current => (current.kind === "running" && current.id === resumeId ? current : { kind: "running", id: resumeId, status: "processing" }));
+  }, [resumeId]);
+
+  const runningId = poll && phase.kind === "running" ? phase.id : null;
   useEffect(() => {
     if (!runningId) return;
     let stopped = false;
@@ -198,5 +214,5 @@ export function useReframeJob({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runningId]);
 
-  return { phase, error, getQuote, confirm, reset };
+  return { phase, error, errorCode, getQuote, confirm, reset };
 }

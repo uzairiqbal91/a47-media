@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
@@ -21,6 +21,8 @@ import {
   REFRAME_PROMPT_MAX_CHARS,
   REFRAME_SECONDS_SLACK,
   resolutionAllowed,
+  sameShape,
+  shapeAwayFromSource,
   tooLongMessage,
   type ReframeMode,
   type ReframeResolution,
@@ -38,6 +40,10 @@ const PROMPT_OPTION = 'reframePrompt'
 const FOLLOW_OPTION = 'reframeFollow'
 const POS_X_OPTION = 'reframePosX'
 const POS_Y_OPTION = 'reframePosY'
+/** A refusal from the server's quote (e.g. over 4K60), shown on the block until a new clip is wired. */
+const REFUSAL_OPTION = 'reframeRefusal'
+/** The wired clip's size ("1280x720"), read from its metadata in the browser. */
+const SOURCE_SIZE_OPTION = 'reframeSourceSize'
 
 function text(data: Pick<PowerNodeData, 'options'>, key: string): string {
   const value = data.options[key]
@@ -75,16 +81,61 @@ export function reframeSourceForNode(
   nodeId: string,
   nodes: Array<{ id: string; data: PowerNodeData }>,
   edges: Pick<Edge, 'source' | 'target' | 'targetHandle'>[],
-): { source: ReframeSourceProp | null; durationSec: number | null } {
+): { source: ReframeSourceProp | null; durationSec: number | null; previewUrl: string | null } {
   const edge = edges.find(item => item.target === nodeId && item.targetHandle === 'video')
   const node = edge ? nodes.find(item => item.id === edge.source) : undefined
-  if (!node) return { source: null, durationSec: null }
+  if (!node) return { source: null, durationSec: null, previewUrl: null }
   const durationSec = typeof node.data.durationSec === 'number' ? node.data.durationSec : null
+  const url = node.data.previewUrl?.trim() || null
   if ((node.data.kind === 'videoGen' || node.data.kind === 'upscale' || node.data.kind === 'reframe') && node.data.generationId) {
-    return { source: { generationId: node.data.generationId }, durationSec }
+    return { source: { generationId: node.data.generationId }, durationSec, previewUrl: url }
   }
-  const url = node.data.previewUrl?.trim()
-  return { source: url && url.startsWith('https://') ? { uploadUrl: url } : null, durationSec }
+  return { source: url && url.startsWith('https://') ? { uploadUrl: url } : null, durationSec, previewUrl: url }
+}
+
+/** "1280x720" saved on the block → { width, height }, or null. */
+function sourceSizeOf(data: Pick<PowerNodeData, 'options'>): { width: number; height: number } | null {
+  const match = /^(\d+)x(\d+)$/.exec(text(data, SOURCE_SIZE_OPTION))
+  return match ? { width: Number(match[1]), height: Number(match[2]) } : null
+}
+
+/** Browser helper: a playable video link's pixel size, from its metadata. */
+function readVideoSize(url: string): Promise<{ width: number; height: number } | null> {
+  if (typeof document === 'undefined') return Promise.resolve(null)
+  return new Promise(resolve => {
+    const video = document.createElement('video')
+    video.preload = 'metadata'
+    video.muted = true
+    const done = (value: { width: number; height: number } | null) => {
+      video.onloadedmetadata = null
+      video.onerror = null
+      video.removeAttribute('src')
+      video.load()
+      resolve(value)
+    }
+    const timeout = window.setTimeout(() => done(null), 3_000)
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timeout)
+      done(video.videoWidth > 0 && video.videoHeight > 0 ? { width: video.videoWidth, height: video.videoHeight } : null)
+    }
+    video.onerror = () => {
+      window.clearTimeout(timeout)
+      done(null)
+    }
+    video.src = url
+  })
+}
+
+/**
+ * The options after reading the wired clip's size: the size is kept, and a picked shape that is
+ * the clip's own (the server refuses it) moves to the other way up. Any other pick is left alone.
+ */
+export function optionsForSourceSize(
+  data: Pick<PowerNodeData, 'options' | 'catalogId'>,
+  size: { width: number; height: number },
+): Record<string, PowerNodeOptionValue> {
+  const away = shapeAwayFromSource(size.width, size.height, reframeChoiceOf(data).aspectRatio)
+  return { ...data.options, [SOURCE_SIZE_OPTION]: `${size.width}x${size.height}`, ...(away ? { [RATIO_OPTION]: away } : {}) }
 }
 
 function withoutJob(options: Record<string, PowerNodeOptionValue>): Record<string, PowerNodeOptionValue> {
@@ -97,34 +148,6 @@ async function playbackUrl(generationId: string): Promise<string | null> {
   if (!res.ok) return null
   const row = (await res.json().catch(() => null)) as { video_url?: string | null } | null
   return typeof row?.video_url === 'string' && row.video_url ? row.video_url : null
-}
-
-const runButtonClass =
-  'nodrag nopan flex w-full items-center justify-between gap-2 rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40'
-const chipClass = 'nodrag nopan rounded-full border px-2 py-0.5 text-xs disabled:opacity-40'
-
-function Chip({ active, disabled, onClick, children, label }: {
-  active: boolean
-  disabled?: boolean
-  onClick: () => void
-  children: React.ReactNode
-  label?: string
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      aria-label={label}
-      disabled={disabled}
-      className={cn(chipClass, active ? 'border-primary bg-primary/15 text-stage-foreground' : 'border-stage-muted/40 text-stage-muted hover:text-stage-foreground')}
-      onClick={event => {
-        event.stopPropagation()
-        onClick()
-      }}
-    >
-      {children}
-    </button>
-  )
 }
 
 /** The source still with the crop box on it. Dragging the box pins the crop there (no follow). */
@@ -156,7 +179,7 @@ function CropBox({ quote, position, onMove, locked }: {
   return (
     <div
       ref={ref}
-      className="nodrag nopan relative mt-1 w-full overflow-hidden rounded-control bg-stage-deep"
+      className="relative mt-1 w-full overflow-hidden rounded-control bg-muted"
       style={{ aspectRatio: `${quote.source.width} / ${quote.source.height}`, maxHeight: 220 }}
       aria-label="Crop preview"
     >
@@ -192,42 +215,184 @@ function CropBox({ quote, position, onMove, locked }: {
   )
 }
 
-/** On the block: mode, shape, quality, then Preview / Get price → Reframe. Who to follow is in the Inspector. */
-export function ReframeBlockControls({
+/** The one-line summary on the block, like a video block's options line: "9:16 · 720p". */
+export function reframeSummary(data: Pick<PowerNodeData, 'options' | 'catalogId'>): string {
+  const choice = reframeChoiceOf(data)
+  return choice.mode === 'ai_fill' ? `${choice.aspectRatio} · ${choice.resolution}` : choice.aspectRatio
+}
+
+function tooLongFor(sourceDurationSec: number | null): boolean {
+  return sourceDurationSec != null && sourceDurationSec > REFRAME_MAX_SOURCE_SECONDS + REFRAME_SECONDS_SLACK
+}
+
+/** Why this block cannot run as wired, in the words the server would use; null when it can. */
+export function reframeBlockProblem(
+  data: Pick<PowerNodeData, 'options' | 'catalogId' | 'status'>,
+  source: ReframeSourceProp | null,
+  sourceDurationSec: number | null,
+): string | null {
+  const jobId = typeof data.options[JOB_OPTION] === 'string'
+  if (!source && !jobId) return `Wire in a video to ${reframeModeOf(data) === 'crop_follow' ? 'crop' : 'reframe'} it.`
+  if (data.status === 'running') return null
+  if (tooLongFor(sourceDurationSec)) return tooLongMessage(sourceDurationSec!)
+  const refusal = text(data, REFUSAL_OPTION)
+  return refusal || null
+}
+
+function finishedPatch(data: PowerNodeData, generationId: string, url: string | null): Partial<PowerNodeData> {
+  const versions = url ? [{ generationId, url }] : []
+  const { runs, activeRunId } = prependOutputRun(data.outputRuns ?? [], versions)
+  return {
+    status: 'done',
+    runStartedAt: null,
+    options: withoutJob(data.options),
+    generationId,
+    previewUrl: url,
+    ...(url ? { outputVersions: versions, outputRuns: runs, activeOutputRunId: activeRunId } : {}),
+  }
+}
+
+const problemClass = 'mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center'
+
+/**
+ * On the block: the wait screen while it runs, else a problem to fix, else the result well. The
+ * settings and the price are in the Inspector. The block polls the job, so a run finishes even
+ * when the Inspector is closed.
+ */
+export function ReframeBlockFace({
+  data,
+  source,
+  sourceUrl,
+  sourceDurationSec,
+  onPatch,
+  wait,
+  well,
+}: {
+  data: PowerNodeData
+  source: ReframeSourceProp | null
+  /** The wired clip's playable link, to read its size. */
+  sourceUrl: string | null
+  sourceDurationSec: number | null
+  onPatch: (partial: Partial<PowerNodeData>) => void
+  wait: ReactNode
+  well: ReactNode
+}) {
+  const jobId = typeof data.options[JOB_OPTION] === 'string' ? (data.options[JOB_OPTION] as string) : null
+  const { phase } = useReframeJob({
+    source: null,
+    resumeId: jobId,
+    onFailed: () => onPatch({ status: 'error', runStartedAt: null, options: withoutJob(data.options) }),
+    onFinished: async generationId => {
+      const url = await playbackUrl(generationId).catch(() => null)
+      onPatch(finishedPatch(data, generationId, url))
+    },
+  })
+
+  // A new clip wired in: the written prompt, any refusal and the size were about the previous one.
+  // The signed link's token changes on every load; the clip is its path.
+  const sourceKey = source ? ('generationId' in source ? source.generationId : source.uploadUrl.split('?')[0]) : null
+  const lastSourceKey = useRef(sourceKey)
+  useEffect(() => {
+    if (lastSourceKey.current === sourceKey) return
+    lastSourceKey.current = sourceKey
+    if (data.status === 'running') return
+    if (text(data, PROMPT_OPTION) || text(data, REFUSAL_OPTION) || text(data, SOURCE_SIZE_OPTION)) {
+      const { [PROMPT_OPTION]: _prompt, [REFUSAL_OPTION]: _refusal, [SOURCE_SIZE_OPTION]: _size, ...rest } = data.options
+      onPatch({ options: rest })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceKey])
+
+  // When a clip is wired in (or the block opens with one), read its size once. A shape equal to
+  // the clip's own is switched to the other way up; a different shape the person picked stays.
+  const latest = useRef(data)
+  latest.current = data
+  const playable = sourceUrl && !sourceUrl.startsWith('blob:') ? sourceUrl : null
+  useEffect(() => {
+    if (!sourceKey || !playable) return
+    let cancelled = false
+    void readVideoSize(playable).then(size => {
+      const current = latest.current
+      if (cancelled || !size || current.status === 'running') return
+      const next = optionsForSourceSize(current, size)
+      if (next[SOURCE_SIZE_OPTION] !== current.options[SOURCE_SIZE_OPTION] || next[RATIO_OPTION] !== current.options[RATIO_OPTION]) {
+        onPatch({ options: next })
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+    // Once per clip: the link's token changes on every load, the clip is its key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceKey])
+
+  if (data.status === 'running') {
+    return (
+      <>
+        {wait}
+        {phase.kind === 'running' && phase.status === 'checking' ? (
+          <p className="mt-1 text-xs text-stage-muted">Checking with Luma…</p>
+        ) : null}
+      </>
+    )
+  }
+  const problem = data.previewUrl ? null : reframeBlockProblem(data, source, sourceDurationSec)
+  if (problem) {
+    return (
+      <div className={problemClass} aria-label={source || jobId ? "Can't use this clip" : 'Needs a video'}>
+        <p className="text-xs text-stage-muted">{problem}</p>
+      </div>
+    )
+  }
+  if (data.status === 'error' && !data.previewUrl) {
+    return (
+      <div className={problemClass} aria-label="Didn't work">
+        <p className="text-xs text-stage-muted">{phase.kind === 'failed' ? phase.message : "Didn't work. Try again."}</p>
+      </div>
+    )
+  }
+  return <>{well}</>
+}
+
+// The Inspector's own controls, as the video block's settings and Run button look.
+const choiceClass = (active: boolean) =>
+  cn(
+    'rounded-control border px-2 py-1.5 text-sm font-medium transition-colors disabled:opacity-40',
+    active ? 'border-primary bg-primary/10 text-primary' : 'border-border bg-background text-muted-foreground hover:bg-muted',
+  )
+const runButtonClass =
+  'inline-flex min-h-12 items-center justify-between gap-2 rounded-control bg-primary px-4 text-base font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40'
+
+/** Inspector: shape, quality, who to follow (crop), then Get price → prompt → Reframe · $x. */
+export function ReframeInspectorFields({
   data,
   source,
   sourceDurationSec,
+  fieldClassName,
   onPatch,
 }: {
   data: PowerNodeData
   source: ReframeSourceProp | null
   sourceDurationSec: number | null
+  fieldClassName: string
   onPatch: (partial: Partial<PowerNodeData>) => void
 }) {
   const choice = reframeChoiceOf(data)
   const choiceKey = JSON.stringify({ ...choice, prompt: choice.mode === 'crop_follow' ? choice.prompt : '' })
-  const jobId = typeof data.options[JOB_OPTION] === 'string' ? (data.options[JOB_OPTION] as string) : null
-  const locked = data.status === 'running'
+  const running = data.status === 'running'
   const setOptions = (patch: Record<string, PowerNodeOptionValue>) => onPatch({ options: { ...data.options, ...patch } })
   const [customDraft, setCustomDraft] = useState(REFRAME_PRESETS.includes(choice.aspectRatio as never) ? '' : choice.aspectRatio)
 
-  const { phase, error, getQuote, confirm, reset } = useReframeJob({
+  const { phase, error, errorCode, getQuote, confirm, reset } = useReframeJob({
     source,
-    resumeId: jobId,
-    onStarted: id => onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...data.options, [JOB_OPTION]: id } }),
-    onFailed: () => onPatch({ status: 'error', runStartedAt: null, options: withoutJob(data.options) }),
+    poll: false,
+    // The block polls from here on. Crop and follow finishes inside the start call instead.
+    onStarted: (id, quote) => {
+      if (quote.mode === 'ai_fill') onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...data.options, [JOB_OPTION]: id } })
+    },
     onFinished: async generationId => {
       const url = await playbackUrl(generationId).catch(() => null)
-      const versions = url ? [{ generationId, url }] : []
-      const { runs, activeRunId } = prependOutputRun(data.outputRuns ?? [], versions)
-      onPatch({
-        status: 'done',
-        runStartedAt: null,
-        options: withoutJob(data.options),
-        generationId,
-        previewUrl: url,
-        ...(url ? { outputVersions: versions, outputRuns: runs, activeOutputRunId: activeRunId } : {}),
-      })
+      onPatch(finishedPatch(data, generationId, url))
     },
   })
 
@@ -245,21 +410,18 @@ export function ReframeBlockControls({
   }, [quotedKey, choiceKey, choice.mode, choice.aspectRatio, choice.resolution, choice.prompt, reset])
 
   // A new clip wired in: an old price or error was about the previous one.
-  // The signed link's token changes on every load; the clip is its path.
   const sourceKey = source ? ('generationId' in source ? source.generationId : source.uploadUrl.split('?')[0]) : null
   const lastSourceKey = useRef(sourceKey)
   useEffect(() => {
     if (lastSourceKey.current === sourceKey) return
     lastSourceKey.current = sourceKey
-    if (phase.kind === 'running' || phase.kind === 'starting') return
-    reset()
-    // The written prompt described the old clip.
-    if (text(data, PROMPT_OPTION)) {
-      const { [PROMPT_OPTION]: _prompt, ...rest } = data.options
-      onPatch({ options: rest })
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceKey])
+    if (phase.kind !== 'starting') reset()
+  }, [sourceKey, phase.kind, reset])
+
+  // Once the block has the job, this side's started job is done with.
+  useEffect(() => {
+    if (phase.kind === 'running' && !running) reset()
+  }, [phase.kind, running, reset])
 
   // The auto-written prompt lands in the block's options so it can be edited.
   const quotedPrompt = phase.kind === 'quoted' ? phase.quote.prompt : null
@@ -268,63 +430,108 @@ export function ReframeBlockControls({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quotedPrompt])
 
-  if (!source && !jobId) {
-    return <p className="mt-2 text-xs text-stage-muted">Wire in a video to {choice.mode === 'crop_follow' ? 'crop' : 'reframe'} it.</p>
-  }
+  // A clip the server refuses (over 4K60, or too long) is marked on the block too.
+  useEffect(() => {
+    if (error && (errorCode === 'too_heavy' || errorCode === 'too_long') && text(data, REFUSAL_OPTION) !== error) {
+      setOptions({ [REFUSAL_OPTION]: error })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error, errorCode])
 
-  const tooLong = sourceDurationSec != null && sourceDurationSec > REFRAME_MAX_SOURCE_SECONDS + REFRAME_SECONDS_SLACK
+  const tooLong = tooLongFor(sourceDurationSec)
+  const refusal = tooLong ? tooLongMessage(sourceDurationSec!) : text(data, REFUSAL_OPTION) || null
   const quote = phase.kind === 'quoted' || phase.kind === 'starting' ? phase.quote : null
   const short = quote?.usageLeftCents != null && quote.usageLeftCents < quote.cents
   const tallOnly720 = !resolutionAllowed(choice.aspectRatio, '1080p')
   const isPreset = REFRAME_PRESETS.includes(choice.aspectRatio as never)
   const estimate = choice.mode === 'ai_fill' && sourceDurationSec ? lumaReframeCents(choice.resolution, sourceDurationSec) : null
+  const locked = running || phase.kind === 'starting'
+  const sourceSize = sourceSizeOf(data)
+  const isClipShape = (ratio: string) => sourceSize != null && sameShape(sourceSize.width, sourceSize.height, ratio)
 
   return (
-    <div className="mt-2 flex flex-col gap-1.5" aria-label="Reframe settings">
-      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Shape">
-        {REFRAME_PRESETS.map(ratio => (
-          <Chip key={ratio} active={choice.aspectRatio === ratio} disabled={locked} onClick={() => setOptions({ [RATIO_OPTION]: ratio })}>
-            {ratio}
-          </Chip>
-        ))}
-        <input
-          aria-label="Custom shape"
-          placeholder="Custom W:H"
-          value={isPreset ? customDraft : customDraft || choice.aspectRatio}
-          disabled={locked}
-          onChange={event => {
-            const value = event.target.value.slice(0, 7)
-            setCustomDraft(value)
-            if (parseRatio(value)) setOptions({ [RATIO_OPTION]: value })
-          }}
-          className={cn(
-            'nodrag nopan w-24 rounded-full border bg-transparent px-2 py-0.5 text-xs text-stage-foreground placeholder:text-stage-muted',
-            !isPreset ? 'border-primary' : 'border-stage-muted/40',
-          )}
-        />
+    <div className="grid gap-3" aria-label="Reframe settings">
+      <div className="grid gap-1 text-sm">
+        <span className="text-muted-foreground">Shape</span>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Shape">
+          {REFRAME_PRESETS.map(ratio => (
+            <button
+              key={ratio}
+              type="button"
+              aria-pressed={choice.aspectRatio === ratio}
+              aria-label={isClipShape(ratio) ? `${ratio} — your clip is already this shape` : undefined}
+              title={isClipShape(ratio) ? 'Your clip is already this shape' : undefined}
+              disabled={locked || isClipShape(ratio)}
+              className={choiceClass(choice.aspectRatio === ratio)}
+              onClick={() => setOptions({ [RATIO_OPTION]: ratio })}
+            >
+              {ratio}
+            </button>
+          ))}
+          <input
+            aria-label="Custom shape"
+            placeholder="Custom W:H"
+            value={isPreset ? customDraft : customDraft || choice.aspectRatio}
+            disabled={locked}
+            onChange={event => {
+              const value = event.target.value.slice(0, 7)
+              setCustomDraft(value)
+              if (parseRatio(value)) setOptions({ [RATIO_OPTION]: value })
+            }}
+            className={cn(
+              'w-28 rounded-control border bg-background px-2 py-1.5 text-sm text-foreground placeholder:text-muted-foreground',
+              !isPreset ? 'border-primary' : 'border-border',
+            )}
+          />
+        </div>
       </div>
       {choice.mode === 'ai_fill' ? (
-        <div className="flex items-center gap-1" role="group" aria-label="Quality">
-          <Chip active={choice.resolution === '720p'} disabled={locked} onClick={() => setOptions({ [RESOLUTION_OPTION]: '720p' })}>
-            720p · $0.27/s
-          </Chip>
-          <Chip
-            active={choice.resolution === '1080p'}
-            disabled={locked || tallOnly720}
-            label={tallOnly720 ? '1080p — tall shapes are 720p only' : undefined}
-            onClick={() => setOptions({ [RESOLUTION_OPTION]: '1080p' })}
-          >
-            1080p · $0.81/s
-          </Chip>
+        <div className="grid gap-1 text-sm">
+          <span className="text-muted-foreground">Quality</span>
+          <div className="flex gap-1.5" role="group" aria-label="Quality">
+            <button
+              type="button"
+              aria-pressed={choice.resolution === '720p'}
+              disabled={locked}
+              className={cn(choiceClass(choice.resolution === '720p'), 'flex-1')}
+              onClick={() => setOptions({ [RESOLUTION_OPTION]: '720p' })}
+            >
+              720p · $0.27/s
+            </button>
+            <button
+              type="button"
+              aria-pressed={choice.resolution === '1080p'}
+              aria-label={tallOnly720 ? '1080p — tall shapes are 720p only' : undefined}
+              disabled={locked || tallOnly720}
+              className={cn(choiceClass(choice.resolution === '1080p'), 'flex-1')}
+              onClick={() => setOptions({ [RESOLUTION_OPTION]: '1080p' })}
+            >
+              1080p · $0.81/s
+            </button>
+          </div>
+          {tallOnly720 ? (
+            <p className="text-xs text-muted-foreground">
+              <span className="text-foreground">Tall videos come out in 720p.</span>
+              {smartCropTileEnabled() ? ' For a sharper tall video, use Smart crop — it’s free.' : null}
+            </p>
+          ) : null}
         </div>
-      ) : null}
-      {choice.mode === 'ai_fill' && tallOnly720 ? (
-        <p className="text-[11px] text-stage-muted">
-          <span className="text-stage-foreground">Tall videos come out in 720p.</span>
-          {smartCropTileEnabled() ? ' For a sharper tall video, use Smart crop — it’s free.' : null}
-        </p>
-      ) : null}
-      <p className="text-xs text-stage-muted">
+      ) : (
+        <label className="grid gap-1 text-sm">
+          <span className="text-muted-foreground">Who to follow (optional)</span>
+          <input
+            aria-label="Who to follow"
+            className={fieldClassName}
+            disabled={locked}
+            maxLength={300}
+            placeholder="e.g. the woman in the red jacket"
+            value={text(data, FOLLOW_OPTION)}
+            onChange={event => setOptions({ [FOLLOW_OPTION]: event.target.value })}
+          />
+          <span className="text-xs text-muted-foreground">Empty follows the biggest face.</span>
+        </label>
+      )}
+      <p className="text-xs text-muted-foreground">
         {quote
           ? `${quote.source.width}×${quote.source.height} → ${quote.output.width}×${quote.output.height} · ${
               quote.mode === 'crop_follow'
@@ -333,17 +540,12 @@ export function ReframeBlockControls({
             }`
           : choice.mode === 'crop_follow'
             ? 'Free. Cuts the shape out of your video and follows the biggest face.'
-            : `Keeps the whole picture and adds new picture to fill the shape.${estimate && !tooLong ? ` About ${formatUsageDollars(estimate)}.` : ''}`}
+            : `Keeps the whole picture and adds new picture to fill the shape.${estimate && !refusal ? ` About ${formatUsageDollars(estimate)}.` : ''}`}
       </p>
       {quote && quote.mode === 'crop_follow' && quote.direction === 'shorter' ? (
-        <p className="text-xs text-stage-accent">Going wider? A Reframe block is recommended: AI fill keeps the whole picture instead of cutting top and bottom.</p>
+        <p className="text-xs text-primary">Going wider? A Reframe block is recommended: AI fill keeps the whole picture instead of cutting top and bottom.</p>
       ) : quote && quote.mode === 'ai_fill' && quote.direction === 'above and below' && smartCropTileEnabled() ? (
-        <p className="text-xs text-stage-accent">Going taller? A Smart crop block is recommended: it is free and keeps the person in frame.</p>
-      ) : null}
-      {tooLong ? (
-        <p className="text-xs text-destructive">
-          {tooLongMessage(sourceDurationSec!)}
-        </p>
+        <p className="text-xs text-primary">Going taller? A Smart crop block is recommended: it is free and keeps the person in frame.</p>
       ) : null}
       {quote && quote.mode === 'crop_follow' ? (
         <CropBox
@@ -356,9 +558,8 @@ export function ReframeBlockControls({
       {quote && quote.mode === 'crop_follow' && choice.position ? (
         <button
           type="button"
-          className="nodrag nopan w-fit text-xs text-stage-accent hover:underline"
-          onClick={event => {
-            event.stopPropagation()
+          className="w-fit text-xs font-medium text-primary hover:underline"
+          onClick={() => {
             const { [POS_X_OPTION]: _x, [POS_Y_OPTION]: _y, ...rest } = data.options
             onPatch({ options: rest })
           }}
@@ -367,127 +568,86 @@ export function ReframeBlockControls({
         </button>
       ) : null}
       {quote && quote.mode === 'ai_fill' ? (
-        <label className="grid gap-1 text-xs text-stage-muted">
-          <span>Prompt (written for you — edit if you like)</span>
+        <label className="grid gap-1 text-sm">
+          <span className="text-muted-foreground">Prompt (written for you — edit if you like)</span>
           <textarea
             aria-label="AI fill prompt"
             maxLength={REFRAME_PROMPT_MAX_CHARS}
             value={text(data, PROMPT_OPTION) || quote.prompt || ''}
             disabled={phase.kind === 'starting'}
             onChange={event => setOptions({ [PROMPT_OPTION]: event.target.value })}
-            className="nodrag nopan nowheel min-h-20 resize-none rounded-control border border-input bg-background px-2 py-1.5 text-xs text-foreground"
+            className={cn(fieldClassName, 'nowheel min-h-24 resize-none')}
           />
         </label>
       ) : null}
-      {phase.kind === 'failed' || (data.status === 'error' && phase.kind === 'idle') ? (
-        <p className="text-xs text-destructive">
-          {phase.kind === 'failed' ? phase.message : 'The reframe failed.'}
-        </p>
-      ) : null}
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
-      {phase.kind === 'running' ? (
-        <button type="button" disabled aria-label="Reframing" className={runButtonClass}>
-          <span className="inline-flex items-center gap-1.5">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-            {phase.status === 'checking' ? 'Checking with Luma…' : 'AI fill running (about 2–5 min)…'}
-          </span>
-        </button>
-      ) : quote && short ? (
-        <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
-          <span>Add extra usage</span>
-          <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
-        </Link>
-      ) : quote ? (
-        <button
-          type="button"
-          aria-label={quote.cents > 0 ? `Reframe · ${formatUsageDollars(quote.cents)}` : 'Crop · Free'}
-          className={runButtonClass}
-          disabled={phase.kind === 'starting'}
-          onClick={event => {
-            event.stopPropagation()
-            const current = { ...quote, choice: { ...quote.choice, position: choice.position } }
-            void confirm(current, text(data, PROMPT_OPTION) || quote.prompt || '')
-          }}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            {phase.kind === 'starting' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
-            {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Preparing your video…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
-          </span>
-          <span className="opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
-        </button>
-      ) : (
-        <button
-          type="button"
-          className={runButtonClass}
-          disabled={!source || tooLong || phase.kind === 'quoting'}
-          onClick={event => {
-            event.stopPropagation()
-            void getQuote(choice)
-          }}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            {phase.kind === 'quoting' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
-            {phase.kind === 'quoting'
-              ? choice.mode === 'ai_fill' ? 'Writing the prompt and price…' : 'Getting preview…'
-              : choice.mode === 'ai_fill' ? 'Get price' : data.status === 'done' ? 'Reframe again' : 'Preview crop'}
-          </span>
-        </button>
-      )}
-      {quote && phase.kind === 'quoted' ? (
-        <div className="flex items-center justify-between text-xs text-stage-muted">
-          <span>
-            {quote.mode === 'crop_follow'
-              ? quote.cropRunsLeft != null ? `${quote.cropRunsLeft} free crops left today` : null
-              : quote.usageLeftCents != null ? `${formatUsageDollars(quote.usageLeftCents)} left` : null}
-          </span>
+      <div className="grid gap-2 border-t border-border pt-4">
+        {quote ? (
+          <p className="flex items-baseline justify-between text-sm text-muted-foreground">
+            <span>Costs</span>
+            <span className="font-medium text-foreground">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
+          </p>
+        ) : null}
+        {refusal && !running ? <p className="text-xs text-destructive">{refusal}</p> : null}
+        {!source && !running ? <p className="text-xs text-muted-foreground">Wire in a video to {choice.mode === 'crop_follow' ? 'crop' : 'reframe'} it.</p> : null}
+        {data.status === 'error' && phase.kind === 'idle' ? <p className="text-xs text-destructive">The reframe failed.</p> : null}
+        {error && error !== refusal ? <p className="text-xs text-destructive">{error}</p> : null}
+        {running ? (
+          <button type="button" disabled aria-label="Reframing" className={runButtonClass}>
+            <span className="inline-flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+              AI fill running (about 2–5 min)…
+            </span>
+          </button>
+        ) : quote && short ? (
+          <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
+            <span>Add extra usage</span>
+            <span className="text-sm opacity-90">{formatUsageDollars(quote.cents)}</span>
+          </Link>
+        ) : quote ? (
           <button
             type="button"
-            className="nodrag nopan hover:text-stage-foreground"
-            onClick={event => {
-              event.stopPropagation()
-              reset()
+            aria-label={quote.cents > 0 ? `Reframe · ${formatUsageDollars(quote.cents)}` : 'Crop · Free'}
+            className={runButtonClass}
+            disabled={phase.kind === 'starting'}
+            onClick={() => {
+              const current = { ...quote, choice: { ...quote.choice, position: choice.position } }
+              void confirm(current, text(data, PROMPT_OPTION) || quote.prompt || '')
             }}
           >
-            Cancel
+            <span className="inline-flex items-center gap-2">
+              {phase.kind === 'starting' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+              {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Preparing your video…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
+            </span>
+            <span className="text-sm opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
           </button>
-        </div>
-      ) : null}
+        ) : (
+          <button
+            type="button"
+            className={runButtonClass}
+            disabled={!source || Boolean(refusal) || phase.kind === 'quoting'}
+            onClick={() => void getQuote(choice)}
+          >
+            <span className="inline-flex items-center gap-2">
+              {phase.kind === 'quoting' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+              {phase.kind === 'quoting'
+                ? choice.mode === 'ai_fill' ? 'Writing the prompt and price…' : 'Getting preview…'
+                : choice.mode === 'ai_fill' ? 'Get price' : data.status === 'done' ? 'Reframe again' : 'Preview crop'}
+            </span>
+          </button>
+        )}
+        {quote && phase.kind === 'quoted' ? (
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>
+              {quote.mode === 'crop_follow'
+                ? quote.cropRunsLeft != null ? `${quote.cropRunsLeft} free crops left today` : null
+                : quote.usageLeftCents != null ? `${formatUsageDollars(quote.usageLeftCents)} left` : null}
+            </span>
+            <button type="button" className="hover:text-foreground" onClick={() => reset()}>
+              Cancel
+            </button>
+          </div>
+        ) : null}
+      </div>
     </div>
-  )
-}
-
-/** Inspector settings for Reframe: who to follow (crop) — the rest is on the block. */
-export function ReframeInspectorFields({
-  data,
-  fieldClassName,
-  onPatch,
-}: {
-  data: PowerNodeData
-  fieldClassName: string
-  onPatch: (partial: Partial<PowerNodeData>) => void
-}) {
-  const choice = reframeChoiceOf(data)
-  const locked = data.status === 'running'
-  if (choice.mode !== 'crop_follow') {
-    return (
-      <p className="text-xs text-muted-foreground">
-        AI fill writes its prompt from your clip when you get the price. Edit it on the block before you start.
-      </p>
-    )
-  }
-  return (
-    <label className="grid gap-1 text-sm">
-      <span className="text-muted-foreground">Who to follow (optional)</span>
-      <input
-        aria-label="Who to follow"
-        className={fieldClassName}
-        disabled={locked}
-        maxLength={300}
-        placeholder="e.g. the woman in the red jacket"
-        value={text(data, FOLLOW_OPTION)}
-        onChange={event => onPatch({ options: { ...data.options, [FOLLOW_OPTION]: event.target.value } })}
-      />
-      <span className="text-xs text-muted-foreground">Empty follows the biggest face.</span>
-    </label>
   )
 }

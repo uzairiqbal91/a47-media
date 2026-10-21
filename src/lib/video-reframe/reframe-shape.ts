@@ -127,6 +127,15 @@ function even(n: number): number {
   return Math.max(2, Math.floor(n / 2) * 2)
 }
 
+/**
+ * The shape to switch to when the one picked is the clip's own (the server refuses that): a wide or
+ * square clip goes tall, a tall clip goes wide. Null when the picked shape already differs.
+ */
+export function shapeAwayFromSource(width: number, height: number, picked: string): '9:16' | '16:9' | null {
+  if (!(width > 0 && height > 0) || !sameShape(width, height, picked)) return null
+  return height > width ? '16:9' : '9:16'
+}
+
 /** The largest box of `ratio` that fits inside width × height, with even sides (H.264 needs them). */
 export function fitInside(width: number, height: number, ratio: string): { width: number; height: number } {
   const r = ratioValue(ratio)

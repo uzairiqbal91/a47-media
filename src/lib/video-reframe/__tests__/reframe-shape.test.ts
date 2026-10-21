@@ -10,6 +10,7 @@ import {
   reframeOutputSize,
   resolutionAllowed,
   sameShape,
+  shapeAwayFromSource,
   smoothPath,
   sourceTooHeavy,
   tooHeavyMessage,
@@ -126,6 +127,23 @@ describe('refusal wording (block and server share it)', () => {
   it('names the size and frame rate', () => {
     expect(tooHeavyMessage(3840, 2160, 120)).toBe('This clip is 3840×2160 at 120 fps. Reframe takes up to 4K at 60 fps. Use a smaller clip.')
     expect(tooHeavyMessage(1920, 1080, 239.76)).toBe('This clip is 1920×1080 at 239.76 fps. Reframe takes up to 4K at 60 fps. Use a smaller clip.')
+  })
+})
+
+describe('shape picked away from the clip\'s own', () => {
+  it('turns a wide clip tall, a tall clip wide, a square clip tall', () => {
+    expect(shapeAwayFromSource(1920, 1080, '16:9')).toBe('9:16')
+    expect(shapeAwayFromSource(1080, 1920, '9:16')).toBe('16:9')
+    expect(shapeAwayFromSource(1080, 1080, '1:1')).toBe('9:16')
+    expect(shapeAwayFromSource(1080, 1350, '4:5')).toBe('16:9')
+  })
+  it('leaves a shape that already differs from the clip', () => {
+    expect(shapeAwayFromSource(1920, 1080, '1:1')).toBeNull()
+    expect(shapeAwayFromSource(1920, 1080, '9:16')).toBeNull()
+    expect(shapeAwayFromSource(1080, 1920, '4:5')).toBeNull()
+  })
+  it('does nothing without a size', () => {
+    expect(shapeAwayFromSource(0, 0, '16:9')).toBeNull()
   })
 })
 
