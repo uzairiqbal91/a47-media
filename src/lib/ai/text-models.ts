@@ -353,6 +353,17 @@ export const PREFERENCE_DISTILL_MAX_TOKENS = 384
 export const PREFERENCE_DISTILL_TIMEOUT_MS = 20_000
 
 /**
+ * ENG-1501 — the carousel's repeated-picture check (`findRepeatedCarouselPictures`): one vision call
+ * on every slide of a deck. Measured 21 Oct 2026 on three staging decks, three runs each (two decks
+ * with the same painted woman on two or three slides, one with none):
+ *  - `anthropic/claude-sonnet-4.5`: the repeat found 6/6, no false repeat 3/3; about 19 s a check.
+ *  - `~google/gemini-flash-latest` (the cover check's old model): found 1 of 4 in one wording, 1 of 6
+ *    in another; `openai/gpt-5.6-terra` 4/6; `google/gemini-3.6-flash` at medium effort 3/6, and one
+ *    reply cut off; `anthropic/claude-sonnet-5.5` 0/6.
+ */
+export const PICTURE_REPEATS_MODEL = 'anthropic/claude-sonnet-4.5'
+
+/**
  * Image Enhance, prompt condensing, and the UGC brief. Video Enhance is
  * {@link VIDEO_PROMPT_ENHANCER_MODEL} and is not this constant.
  *

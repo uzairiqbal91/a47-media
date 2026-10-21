@@ -269,8 +269,8 @@ export const ARTWORK_OFF_COPY_CODE = 'artwork_off_copy'
  */
 const COVER_SUBJECT_WAIT_MS = 2_000
 /** ENG-1501 — the deck's repeat check: its ceiling, and the least time worth starting it with. */
-const PICTURE_REPEAT_CHECK_TIMEOUT_MS = 30_000
-const PICTURE_REPEAT_CHECK_MIN_MS = 6_000
+const PICTURE_REPEAT_CHECK_TIMEOUT_MS = 45_000
+const PICTURE_REPEAT_CHECK_MIN_MS = 20_000
 /** ENG-1501 — the least slide time a repeat repaint starts with (a paint and its own checks). */
 const PICTURE_REPEAT_REPAINT_MIN_MS = 75_000
 /**

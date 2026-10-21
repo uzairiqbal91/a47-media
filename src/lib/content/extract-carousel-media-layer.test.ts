@@ -421,7 +421,8 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
     expect(shape).toContain('"unrelated"')
     expect(system).toContain('list each slide whose picture has NOTHING to do with them')
     expect(images.map((image) => image.label)).toEqual(['Slide 1:', 'Slide 2:', 'Slide 3:', 'Slide 4:', 'Slide 5:', 'Slide 6:'])
-    expect(options).toMatchObject({ maxTokens: 2048, reasoning: { effort: 'low', exclude: true }, tag: 'carousel.picture-repeats' })
+    expect(options).toMatchObject({ model: 'anthropic/claude-sonnet-4.5', maxTokens: 2048, reasoning: { effort: 'low', exclude: true }, tag: 'carousel.picture-repeats' })
+    expect(system).toContain('First describe each slide\'s picture in a few words')
   })
 
   it('no repeats is a verdict; an unreadable, cut-off or unkeyed check is unavailable, never "no repeats"', async () => {

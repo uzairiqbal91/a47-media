@@ -11,6 +11,7 @@ import {
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { PICTURE_REPEATS_MODEL } from '@/lib/ai/text-models'
 import {
   carouselArtworkBoxes,
   compositeGeneratedRegions,
@@ -320,19 +321,18 @@ export async function probeCarouselSlideMedia(
 }
 
 /**
- * Review round 3 (the cover comparison it replaces) — `~google/gemini-flash-latest` reasons before it
- * answers and cannot be told not to (`effort: 'none'` is refused); at 200 tokens the thinking ate the
- * reply, so every comparison came back `length` — dead — or, worse, as a fragment jsonrepair closed
- * into a verdict. `low` is the floor this model honours (watch-video, ENG-778); 1,024 finished on two
- * slides, and a whole deck of up to ten is given twice that.
+ * The reply's budget: a line per slide, the groups and the mismatches. Review round 3 of the cover
+ * comparison it replaces — a thinking budget can eat a short reply and leave a `length` stop (dead) or a
+ * fragment jsonrepair would close into a verdict; only a clean stop is an answer.
  */
 const PICTURE_REPEATS_MAX_TOKENS = 2048
 
 /**
  * ENG-1501 (Amna, 20 Oct: "two slides get the same image") — which slides of one carousel show the
  * SAME main picture subject, every slide against every other (production d3695883: the same batter on
- * slides 1, 4, 5 and 7, the same kit still life on 2 and 3). One vision call on all the slides; it
- * replaces the cover-only comparison (staging 29 Sep, item 16). Never throws: unread is `unavailable`, never "no repeats".
+ * slides 1, 4, 5 and 7, the same kit still life on 2 and 3). One vision call on all the slides
+ * (`PICTURE_REPEATS_MODEL`, chosen on measured decks); it replaces the cover-only comparison (staging
+ * 29 Sep, item 16). Never throws: unread is `unavailable`, never "no repeats".
  */
 export type CarouselPictureRepeats =
   | {
@@ -368,22 +368,26 @@ export async function findRepeatedCarouselPictures(
     })))
     const completion = await callOpenRouterVisionWithFinishReason(
       `You check the slides of one social carousel for repeated pictures. Look only at each slide's main
-PICTURE, not its text, colours or layout. Two slides repeat when their pictures show the SAME main
-subject: the same person, building, object, product, place or scene, even when it is redrawn,
-recoloured, cropped or seen from a little further away. Two different scenes of one topic (a factory
-exterior and a production line) are different subjects. A slide with no picture repeats nothing.
-List each group of slides that repeat one subject; an empty list when none do.
+PICTURE, not its text, colours, layout or drawing style (every slide shares one style on purpose).
+First describe each slide's picture in a few words: who or what is in it and the scene. Then compare
+every slide with every other. Two slides repeat when their pictures show the SAME main subject: the
+same person or character (the same face, hair or clothes, in any pose), building, object, product,
+place or scene, even when it is redrawn, recoloured, cropped or seen from a little further away.
+Two different scenes of one topic (a factory exterior and a production line) are different subjects,
+and a small prop seen again (a coin jar on a desk) is not a repeat when the main subjects differ. A
+slide with no picture repeats nothing. List each group of slides that repeat one subject; an empty
+list when none do.
 Then read each slide's own words and list each slide whose picture has NOTHING to do with them (a
 mountain path on a slide about how money raised will be spent). A picture that fits loosely or as a
 fair symbol is fine: list only a clear mismatch. Return one compact JSON object only.`,
       images,
-      'Return exactly: {"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}]}',
+      'Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}]}',
       {
-        model: GEMINI_FLASH_LATEST_MODEL,
+        model: PICTURE_REPEATS_MODEL,
         temperature: 0,
         maxTokens: PICTURE_REPEATS_MAX_TOKENS,
         reasoning: { effort: 'low', exclude: true },
-        timeout: options.timeoutMs ?? 30_000,
+        timeout: options.timeoutMs ?? 45_000,
         maxRetries: 1,
         responseFormat: { type: 'json_object' },
         tag: 'carousel.picture-repeats',
