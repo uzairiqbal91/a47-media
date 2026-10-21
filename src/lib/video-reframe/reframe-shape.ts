@@ -24,6 +24,40 @@ export const REFRAME_SECONDS_SLACK = 0.05
  */
 export const LUMA_MAX_FRAMES = 241
 export const LUMA_FRAME_RATE = 24
+/** The copy re-timed for Luma is shrunk to this long side (Luma renders 1080p at most). */
+export const LUMA_SOURCE_MAX_SIDE = 1920
+
+/**
+ * The heaviest source we decode: 4K at 60 fps, cinema 4K (4096×2160) included, either way up.
+ * 8K, 4K120 and 1080p240 slow-mo are refused.
+ */
+export const REFRAME_MAX_SOURCE_LONG_SIDE = 4096
+export const REFRAME_MAX_SOURCE_SHORT_SIDE = 2160
+export const REFRAME_MAX_SOURCE_FRAME_RATE = 60
+
+export function sourceTooHeavy(width: number, height: number, frameRate: number): boolean {
+  return (
+    Math.max(width, height) > REFRAME_MAX_SOURCE_LONG_SIDE ||
+    Math.min(width, height) > REFRAME_MAX_SOURCE_SHORT_SIDE ||
+    frameRate > REFRAME_MAX_SOURCE_FRAME_RATE
+  )
+}
+
+/** One wording for the block and the server refusal. */
+export function tooLongMessage(seconds: number): string {
+  return `This clip is ${Math.round(seconds * 10) / 10} seconds. Reframe takes up to ${REFRAME_MAX_SOURCE_SECONDS}. Use a shorter clip.`
+}
+
+export function tooHeavyMessage(width: number, height: number, frameRate: number): string {
+  return `This clip is ${width}×${height} at ${Math.round(frameRate * 100) / 100} fps. Reframe takes up to 4K at 60 fps. Use a smaller clip.`
+}
+
+/** ffmpeg args that re-time a source to 24 fps for Luma: long side at most 1920 (never up), two threads. */
+export function lumaRetimeArgs(input: string, output: string, encode: readonly string[]): string[] {
+  const max = LUMA_SOURCE_MAX_SIDE
+  const scale = `scale=w='if(gt(iw,ih),min(${max},iw),-2)':h='if(gt(iw,ih),-2,min(${max},ih))'`
+  return ['-threads', '2', '-i', input, '-vf', `fps=${LUMA_FRAME_RATE},${scale}`, '-frames:v', String(LUMA_MAX_FRAMES), '-threads', '2', ...encode, output]
+}
 
 /** The frame rate to send Luma: the source's own when it fits in 241 frames, 24 otherwise. */
 export function lumaFrameRate(durationSec: number, sourceFrameRate: number): number {

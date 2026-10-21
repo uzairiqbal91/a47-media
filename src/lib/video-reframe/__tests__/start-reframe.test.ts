@@ -97,6 +97,28 @@ describe('startReframe (AI fill)', () => {
     expect(submitLumaReframe).not.toHaveBeenCalled()
   })
 
+  it('refuses a source heavier than 4K60 before any charge', async () => {
+    probeMedia.mockResolvedValue({ durationSeconds: 8, width: 3840, height: 2160, frameRate: 120, hasAudio: true })
+    const db = fakeDb({ error: null })
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216)).rejects.toMatchObject({
+      code: 'too_heavy',
+      status: 422,
+      message: 'This clip is 3840×2160 at 120 fps. Reframe takes up to 4K at 60 fps. Use a smaller clip.',
+    })
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(db.rows).toHaveLength(0)
+  })
+
+  it('refuses a clip over 10 s with the block wording, before any charge', async () => {
+    probeMedia.mockResolvedValue({ durationSeconds: 12.34, width: 608, height: 1080, frameRate: 24, hasAudio: true })
+    const db = fakeDb({ error: null })
+    await expect(startReframe(db.client, 'user-1', ref, choice, 999)).rejects.toMatchObject({
+      code: 'too_long',
+      message: 'This clip is 12.3 seconds. Reframe takes up to 10. Use a shorter clip.',
+    })
+    expect(db.rpc).not.toHaveBeenCalled()
+  })
+
   it('asks again, without charging, when the price is above what was shown', async () => {
     const db = fakeDb({ error: null })
     const result = await startReframe(db.client, 'user-1', ref, choice, 100)

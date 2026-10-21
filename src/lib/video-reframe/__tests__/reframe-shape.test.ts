@@ -5,11 +5,15 @@ import {
   fitInside,
   LUMA_MAX_FRAMES,
   lumaFrameRate,
+  lumaRetimeArgs,
   parseRatio,
   reframeOutputSize,
   resolutionAllowed,
   sameShape,
   smoothPath,
+  sourceTooHeavy,
+  tooHeavyMessage,
+  tooLongMessage,
 } from '@/lib/video-reframe/reframe-shape'
 import { lumaReframeCents } from '@/lib/usage/prices'
 
@@ -80,6 +84,48 @@ describe('frame rate sent to Luma (it keeps at most 241 frames)', () => {
     for (const rate of [24, 25, 30, 50, 60, 120]) {
       expect(Math.floor(10 * lumaFrameRate(10, rate))).toBeLessThanOrEqual(LUMA_MAX_FRAMES)
     }
+  })
+})
+
+describe('the 24 fps copy for Luma', () => {
+  const args = lumaRetimeArgs('in.mov', 'out.mp4', ['-c:v', 'libx264'])
+  it('re-times to 24 fps and shrinks the long side to 1920 at most, never up, keeping even sizes', () => {
+    expect(args[args.indexOf('-vf') + 1]).toBe("fps=24,scale=w='if(gt(iw,ih),min(1920,iw),-2)':h='if(gt(iw,ih),-2,min(1920,ih))'")
+    expect(args[args.indexOf('-frames:v') + 1]).toBe(String(LUMA_MAX_FRAMES))
+  })
+  it('caps the decoder and the encoder at two threads', () => {
+    expect(args.slice(0, 4)).toEqual(['-threads', '2', '-i', 'in.mov'])
+    expect(args.slice(-5)).toEqual(['-threads', '2', '-c:v', 'libx264', 'out.mp4'])
+  })
+})
+
+describe('heaviest source we take (4K at 60 fps)', () => {
+  it('takes 4K60 and cinema 4K60 (either way up), 1080p60 and 59.94 fps', () => {
+    expect(sourceTooHeavy(4096, 2160, 60)).toBe(false)
+    expect(sourceTooHeavy(2160, 4096, 60)).toBe(false)
+    expect(sourceTooHeavy(3840, 2160, 60)).toBe(false)
+    expect(sourceTooHeavy(2160, 3840, 60)).toBe(false)
+    expect(sourceTooHeavy(1920, 1080, 60)).toBe(false)
+    expect(sourceTooHeavy(3840, 2160, 59.94)).toBe(false)
+  })
+  it('refuses 8K30, 4K120 and 1080p240 (the same pixel rate as 4K60)', () => {
+    expect(sourceTooHeavy(7680, 4320, 30)).toBe(true)
+    expect(sourceTooHeavy(3840, 2160, 120)).toBe(true)
+    expect(sourceTooHeavy(1920, 1080, 240)).toBe(true)
+  })
+  it('refuses anything wider than cinema 4K or taller than 2160 on the short side', () => {
+    expect(sourceTooHeavy(4097, 2160, 30)).toBe(true)
+    expect(sourceTooHeavy(3840, 2400, 30)).toBe(true)
+  })
+})
+
+describe('refusal wording (block and server share it)', () => {
+  it('names the clip length to one decimal', () => {
+    expect(tooLongMessage(12.34)).toBe('This clip is 12.3 seconds. Reframe takes up to 10. Use a shorter clip.')
+  })
+  it('names the size and frame rate', () => {
+    expect(tooHeavyMessage(3840, 2160, 120)).toBe('This clip is 3840×2160 at 120 fps. Reframe takes up to 4K at 60 fps. Use a smaller clip.')
+    expect(tooHeavyMessage(1920, 1080, 239.76)).toBe('This clip is 1920×1080 at 239.76 fps. Reframe takes up to 4K at 60 fps. Use a smaller clip.')
   })
 })
 

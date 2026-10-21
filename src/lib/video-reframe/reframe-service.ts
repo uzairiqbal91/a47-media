@@ -34,12 +34,15 @@ import {
   cropDirection,
   cropFollowFilter,
   fillDirection,
-  LUMA_MAX_FRAMES,
   lumaFrameRate,
+  lumaRetimeArgs,
   REFRAME_MAX_SOURCE_SECONDS,
   REFRAME_PROMPT_MAX_CHARS,
   REFRAME_SECONDS_SLACK,
   reframeOutputSize,
+  sourceTooHeavy,
+  tooHeavyMessage,
+  tooLongMessage,
   resolutionAllowed,
   sameShape,
   smoothPath,
@@ -244,10 +247,13 @@ export async function inspectReframeSource(service: SupabaseClient, storagePath:
     if (!durationSeconds || !width || !height || !frameRate) throw new ReframeError('Could not read this video', 422, 'unreadable')
     if (durationSeconds > REFRAME_MAX_SOURCE_SECONDS + REFRAME_SECONDS_SLACK) {
       throw new ReframeError(
-        `Reframe takes clips up to ${REFRAME_MAX_SOURCE_SECONDS} seconds. This one is ${Math.round(durationSeconds * 10) / 10} seconds. Upload a clip of ${REFRAME_MAX_SOURCE_SECONDS} seconds or less.`,
+        tooLongMessage(durationSeconds),
         422,
         'too_long',
       )
+    }
+    if (sourceTooHeavy(width, height, frameRate)) {
+      throw new ReframeError(tooHeavyMessage(width, height, frameRate), 422, 'too_heavy')
     }
     return {
       signedUrl,
@@ -474,7 +480,8 @@ export function reframeWebhookUrl(reframeId: string): string | null {
 
 /**
  * The link Luma reads. A clip over 241 frames is re-timed to 24 fps (Luma keeps only 241, so 10 s
- * at 30 fps would lose its last 2 s) and stored beside the uploads; one that fits goes as it is.
+ * at 30 fps would lose its last 2 s), shrunk to a 1920 long side, and stored beside the uploads;
+ * one that fits goes as it is.
  */
 async function lumaSourceUrl(service: SupabaseClient, userId: string, id: string, source: ReframeSource): Promise<string> {
   const rate = lumaFrameRate(source.probedDurationSec, source.frameRate)
@@ -483,7 +490,7 @@ async function lumaSourceUrl(service: SupabaseClient, userId: string, id: string
     const file = join(dir, `source.${source.container}`)
     await writeFile(file, source.bytes)
     const out = join(dir, 'luma-source.mp4')
-    await run(['-i', file, '-vf', `fps=${rate}`, '-frames:v', String(LUMA_MAX_FRAMES), ...H264_OUT, out])
+    await run(lumaRetimeArgs(file, out, H264_OUT))
     return readFile(out)
   })
   const path = `${userId}/reframe-sources/${id}.mp4`

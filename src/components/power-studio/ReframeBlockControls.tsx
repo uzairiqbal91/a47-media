@@ -21,6 +21,7 @@ import {
   REFRAME_PROMPT_MAX_CHARS,
   REFRAME_SECONDS_SLACK,
   resolutionAllowed,
+  tooLongMessage,
   type ReframeMode,
   type ReframeResolution,
 } from '@/lib/video-reframe/reframe-shape'
@@ -332,7 +333,7 @@ export function ReframeBlockControls({
             }`
           : choice.mode === 'crop_follow'
             ? 'Free. Cuts the shape out of your video and follows the biggest face.'
-            : `Keeps the whole picture and adds new picture to fill the shape.${estimate ? ` About ${formatUsageDollars(estimate)}.` : ''}`}
+            : `Keeps the whole picture and adds new picture to fill the shape.${estimate && !tooLong ? ` About ${formatUsageDollars(estimate)}.` : ''}`}
       </p>
       {quote && quote.mode === 'crop_follow' && quote.direction === 'shorter' ? (
         <p className="text-xs text-stage-accent">Going wider? A Reframe block is recommended: AI fill keeps the whole picture instead of cutting top and bottom.</p>
@@ -341,7 +342,7 @@ export function ReframeBlockControls({
       ) : null}
       {tooLong ? (
         <p className="text-xs text-destructive">
-          Reframe takes clips up to {REFRAME_MAX_SOURCE_SECONDS} seconds. This one is {Math.round(sourceDurationSec! * 10) / 10} seconds. Upload a clip of {REFRAME_MAX_SOURCE_SECONDS} seconds or less.
+          {tooLongMessage(sourceDurationSec!)}
         </p>
       ) : null}
       {quote && quote.mode === 'crop_follow' ? (
@@ -410,7 +411,7 @@ export function ReframeBlockControls({
         >
           <span className="inline-flex items-center gap-1.5">
             {phase.kind === 'starting' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
-            {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Starting…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
+            {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Preparing your video…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
           </span>
           <span className="opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
         </button>
