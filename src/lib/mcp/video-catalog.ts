@@ -187,6 +187,7 @@ export const mcpVideoStartSchema = z.object({
   confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
   references: z.array(mcpVideoReferenceSchema).max(50).optional(),
   photo: mcpOpenAiFileSchema.optional(),
+  photoToken: z.string().trim().min(20).max(4000).optional(),
   idempotencyKey: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
 })
 

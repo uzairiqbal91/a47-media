@@ -206,7 +206,8 @@ describe('start media', () => {
     ))
     const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
     expect(result.text).toContain(`Video started. This used ${formatUsageDollars(videoUsageCents({ model: 'kling-3-0', durationSec: 3, resolution: '720p', generateAudio: false }))} of usage.`)
-    expect(result.text).toContain(`id: ${VIDEO_ID}`)
+    expect(result.text).not.toContain(VIDEO_ID)
+    expect(result.text).toContain('The card shows it when it is ready.')
     expect(result.text).not.toContain('http')
     expect(result.item).toEqual({
       id: VIDEO_ID,

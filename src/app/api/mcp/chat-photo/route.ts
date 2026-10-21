@@ -5,7 +5,7 @@ import {
   PHOTO_SAVE_ERROR,
   finishChatPhotoUpload,
   prepareChatPhotoUpload,
-  readLinkToken,
+  readRequestToken,
 } from '@/lib/mcp/chat-photo'
 import { chatPhotoExpiredPage, chatPhotoUploadPage } from '@/lib/mcp/chat-photo-page'
 
@@ -46,8 +46,8 @@ function secret(): string | null {
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const key = secret()
   const token = request.nextUrl.searchParams.get('token') ?? ''
-  const link = key ? readLinkToken(token, key) : null
-  if (!link) return html(chatPhotoExpiredPage(), 401)
+  const drop = key ? readRequestToken(token, key) : null
+  if (!drop) return html(chatPhotoExpiredPage(), 401)
   return html(chatPhotoUploadPage(token), 200)
 }
 
@@ -57,11 +57,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const body: unknown = await request.json().catch(() => null)
   const prepare = prepareBody.safeParse(body)
   if (prepare.success) {
-    const link = readLinkToken(prepare.data.token, key)
-    if (!link) return json({ message: PHOTO_EXPIRED_ERROR }, 401)
-    const ready = await prepareChatPhotoUpload(link.publisherId, {
+    const drop = readRequestToken(prepare.data.token, key)
+    if (!drop) return json({ message: PHOTO_EXPIRED_ERROR }, 401)
+    const ready = await prepareChatPhotoUpload(drop.publisherId, {
       contentType: prepare.data.contentType,
       fileSize: prepare.data.fileSize,
+      photoId: drop.photoId,
     })
     if (!ready.ok) return json({ message: ready.message }, 400)
     return json({ signedUrl: ready.signedUrl, token: ready.token, contentType: ready.contentType }, 200)

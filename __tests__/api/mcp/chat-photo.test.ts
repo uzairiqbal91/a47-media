@@ -1,6 +1,7 @@
 /**
  * @vitest-environment node
  */
+import { randomUUID } from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET, POST } from '@/app/api/mcp/chat-photo/route'
@@ -14,13 +15,15 @@ import {
   PHOTO_RATE_ERROR,
   PHOTO_SIZE_ERROR,
   PHOTO_TYPE_ERROR,
+  PHOTO_WAITING,
   __resetChatPhotoLimitsForTests,
   acceptChatPhotoBytes,
+  chatPhotoForRequest,
   finishChatPhotoUpload,
-  latestChatPhoto,
   mintChatPhotoToken,
   prepareChatPhotoUpload,
   readLinkToken,
+  readRequestToken,
   readUploadToken,
   saveChatPhotoFromHost,
   type ChatPhotoStore,
@@ -71,9 +74,8 @@ function memoryStore(): ChatPhotoStore & { rows: { id: string; publisherId: stri
       rows.push(row)
       return 'ok'
     },
-    async findRecent(publisherId) {
-      const row = [...rows].reverse().find((item) => item.publisherId === publisherId)
-      return row?.id ?? null
+    async findOwned(publisherId, id) {
+      return rows.some((item) => item.publisherId === publisherId && item.id === id)
     },
   }
 }
@@ -129,7 +131,11 @@ describe('chat photo save', () => {
     expect(store.rows).toHaveLength(1)
     expect(store.rows[0]?.publisherId).toBe(PUBLISHER_ID)
     expect(store.rows[0]?.storagePath).toMatch(/\/chat-photos\/.+\.png$/)
-    if (saved.ok) expect(await latestChatPhoto(PUBLISHER_ID, { store, now: Date.now() })).toEqual({ id: saved.id })
+    if (!saved.ok) return
+    const token = mintChatPhotoToken({ kind: 'request', publisherId: PUBLISHER_ID, photoId: saved.id }, SECRET)
+    expect(await chatPhotoForRequest(PUBLISHER_ID, token, { store, secret: SECRET })).toEqual({ ok: true, id: saved.id })
+    const waiting = mintChatPhotoToken({ kind: 'request', publisherId: PUBLISHER_ID, photoId: randomUUID() }, SECRET)
+    expect(await chatPhotoForRequest(PUBLISHER_ID, waiting, { store, secret: SECRET })).toEqual({ ok: false, message: PHOTO_WAITING })
   })
 
   it('rejects a non-image, an http url, and an oversized file before writing', async () => {
@@ -188,9 +194,11 @@ describe('chat photo save', () => {
 
   it('prepares a signed upload and finishes only matching image bytes', async () => {
     const store = memoryStore()
+    const photoId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     const prepared = await prepareChatPhotoUpload(PUBLISHER_ID, {
       contentType: 'image/png',
       fileSize: 32,
+      photoId,
     }, { store, secret: SECRET, now: 5_000 })
     expect(prepared.ok).toBe(true)
     if (!prepared.ok) return
@@ -202,7 +210,8 @@ describe('chat photo save', () => {
     const finished = await finishChatPhotoUpload(PUBLISHER_ID, prepared.token, { store, secret: SECRET, now: 5_000 })
     expect(finished.ok).toBe(true)
     if (!finished.ok) return
-    expect(store.rows[0]?.id).toBe(finished.id)
+    expect(finished.id).toBe(photoId)
+    expect(store.rows[0]?.id).toBe(photoId)
     const again = await finishChatPhotoUpload(PUBLISHER_ID, prepared.token, { store, secret: SECRET, now: 5_000 })
     expect(again).toEqual(finished)
     expect(store.rows).toHaveLength(1)
@@ -228,12 +237,14 @@ describe('chat photo save', () => {
       const ready = await prepareChatPhotoUpload(PUBLISHER_ID, {
         contentType: 'image/png',
         fileSize: 32,
+        photoId: randomUUID(),
       }, { store, secret: SECRET })
       expect(ready.ok).toBe(true)
     }
     const blocked = await prepareChatPhotoUpload(PUBLISHER_ID, {
       contentType: 'image/png',
       fileSize: 32,
+      photoId: randomUUID(),
     }, { store, secret: SECRET })
     expect(blocked).toEqual({ ok: false, message: PHOTO_RATE_ERROR })
   })
@@ -242,7 +253,8 @@ describe('chat photo save', () => {
 describe('chat photo fallback page', () => {
   it('renders the form for a live link and rejects an expired one', async () => {
     process.env.SUPABASE_SERVICE_ROLE_KEY = SECRET
-    const token = mintChatPhotoToken({ kind: 'link', publisherId: PUBLISHER_ID }, SECRET)
+    const token = mintChatPhotoToken({ kind: 'request', publisherId: PUBLISHER_ID, photoId: randomUUID() }, SECRET)
+    expect(readRequestToken(token, SECRET)?.publisherId).toBe(PUBLISHER_ID)
     const live = await GET(new NextRequest(`http://localhost/api/mcp/chat-photo?token=${encodeURIComponent(token)}`))
     const html = await live.text()
     expect(live.status).toBe(200)
@@ -252,6 +264,9 @@ describe('chat photo fallback page', () => {
     const expired = await GET(new NextRequest('http://localhost/api/mcp/chat-photo?token=nope'))
     expect(expired.status).toBe(401)
     expect(await expired.text()).toContain('Link expired')
+    const link = mintChatPhotoToken({ kind: 'link', publisherId: PUBLISHER_ID }, SECRET)
+    const rejected = await GET(new NextRequest(`http://localhost/api/mcp/chat-photo?token=${encodeURIComponent(link)}`))
+    expect(rejected.status).toBe(401)
   })
 
   it('finishes through the fallback without returning an id', async () => {
@@ -275,5 +290,26 @@ describe('chat photo fallback page', () => {
     expect(body).toEqual({ saved: true })
     expect(JSON.stringify(body)).not.toContain('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
     expect(insert).toHaveBeenCalledWith(expect.objectContaining({ source: CHAT_PHOTO_SOURCE, status: 'completed' }))
+  })
+})
+
+describe('one drop, one photo', () => {
+  it('returns each drop and says so when that drop is not saved yet', async () => {
+    const store = memoryStore()
+    const firstId = randomUUID()
+    const secondId = randomUUID()
+    const decoyId = randomUUID()
+    for (const id of [decoyId, firstId, secondId]) {
+      store.rows.push({ id, publisherId: PUBLISHER_ID, storagePath: `${PUBLISHER_ID}/chat-photos/${id}.png` })
+    }
+    const first = mintChatPhotoToken({ kind: 'request', publisherId: PUBLISHER_ID, photoId: firstId }, SECRET)
+    const second = mintChatPhotoToken({ kind: 'request', publisherId: PUBLISHER_ID, photoId: secondId }, SECRET)
+    const missing = mintChatPhotoToken({ kind: 'request', publisherId: PUBLISHER_ID, photoId: randomUUID() }, SECRET)
+    const deps = { store, secret: SECRET }
+    expect(await chatPhotoForRequest(PUBLISHER_ID, first, deps)).toEqual({ ok: true, id: firstId })
+    expect(await chatPhotoForRequest(PUBLISHER_ID, second, deps)).toEqual({ ok: true, id: secondId })
+    expect(await chatPhotoForRequest(PUBLISHER_ID, missing, deps)).toEqual({ ok: false, message: PHOTO_WAITING })
+    expect(await chatPhotoForRequest(OTHER_PUBLISHER, first, deps)).toEqual({ ok: false, message: PHOTO_EXPIRED_ERROR })
+    expect(PHOTO_WAITING).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/i)
   })
 })

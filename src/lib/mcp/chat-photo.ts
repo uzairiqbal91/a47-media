@@ -11,7 +11,6 @@ export { mcpOpenAiFileSchema, type McpOpenAiFile } from '@/lib/mcp/chat-photo-fi
 export const CHAT_PHOTO_SOURCE = 'mcp-chat-photo'
 export const CHAT_PHOTO_MAX_BYTES = 10 * 1024 * 1024
 export const CHAT_PHOTO_TTL_MS = 10 * 60 * 1000
-export const CHAT_PHOTO_RECENT_MS = 15 * 60 * 1000
 export const CHAT_PHOTO_RATE_MAX = 30
 export const CHAT_PHOTO_RATE_WINDOW_MS = 60 * 60 * 1000
 
@@ -22,6 +21,8 @@ export const PHOTO_SAVE_ERROR = 'That photo could not be saved. Try again.'
 export const PHOTO_RATE_ERROR = 'Too many photo uploads. Try again in a moment.'
 export const PHOTO_READ_ERROR = 'That photo could not be read.'
 export const PHOTO_BOTH_FRAMES = 'Use the attached photo or a library frame, not both.'
+export const PHOTO_WAITING = 'No photo is saved for this drop yet.'
+export const PHOTO_BOTH_SOURCES = 'Use the attached photo or the dropped photo, not both.'
 
 const IMAGE_MIME = {
   'image/jpeg': 'jpg',
@@ -34,7 +35,7 @@ type ImageExt = (typeof IMAGE_MIME)[ImageMime]
 
 const TOKEN_VERSION = 1
 
-type TokenKind = 'upload' | 'link'
+type TokenKind = 'upload' | 'link' | 'request'
 
 type TokenBody = {
   v: 1
@@ -42,6 +43,7 @@ type TokenBody = {
   publisherId: string
   exp: number
   path?: string
+  photoId?: string
 }
 
 export type ChatPhotoStore = {
@@ -50,7 +52,7 @@ export type ChatPhotoStore = {
   writeObject: (path: string, bytes: Uint8Array, contentType: string) => Promise<boolean>
   removeObject: (path: string) => Promise<void>
   saveLibraryRow: (row: { id: string; publisherId: string; storagePath: string }) => Promise<'ok' | 'exists' | 'error'>
-  findRecent: (publisherId: string, sinceIso: string) => Promise<string | null>
+  findOwned: (publisherId: string, id: string) => Promise<boolean>
 }
 
 export type ChatPhotoDeps = {
@@ -103,7 +105,7 @@ function signPayload(payload: string, secret: string): string {
 }
 
 export function mintChatPhotoToken(
-  body: { kind: TokenKind; publisherId: string; path?: string },
+  body: { kind: TokenKind; publisherId: string; path?: string; photoId?: string },
   secret: string,
   now = Date.now(),
 ): string {
@@ -113,6 +115,7 @@ export function mintChatPhotoToken(
     publisherId: body.publisherId,
     exp: now + CHAT_PHOTO_TTL_MS,
     ...(body.path ? { path: body.path } : {}),
+    ...(body.photoId ? { photoId: body.photoId } : {}),
   }
   const payload = Buffer.from(JSON.stringify(full)).toString('base64url')
   return `${payload}.${signPayload(payload, secret)}`
@@ -136,12 +139,16 @@ function readToken(token: string, secret: string, now: number): TokenBody | null
   if (!parsed || typeof parsed !== 'object') return null
   const body = parsed as Partial<TokenBody>
   if (body.v !== TOKEN_VERSION) return null
-  if (body.kind !== 'upload' && body.kind !== 'link') return null
+  if (body.kind !== 'upload' && body.kind !== 'link' && body.kind !== 'request') return null
   if (typeof body.publisherId !== 'string' || !z.uuid().safeParse(body.publisherId).success) return null
   if (typeof body.exp !== 'number' || now > body.exp) return null
   if (body.kind === 'upload') {
     if (typeof body.path !== 'string' || !ownedChatPhotoPath(body.publisherId, body.path)) return null
     return { v: 1, kind: 'upload', publisherId: body.publisherId, exp: body.exp, path: body.path }
+  }
+  if (body.kind === 'request') {
+    if (typeof body.photoId !== 'string' || !z.uuid().safeParse(body.photoId).success) return null
+    return { v: 1, kind: 'request', publisherId: body.publisherId, exp: body.exp, photoId: body.photoId }
   }
   return { v: 1, kind: 'link', publisherId: body.publisherId, exp: body.exp }
 }
@@ -150,6 +157,16 @@ export function readLinkToken(token: string, secret: string, now = Date.now()): 
   const body = readToken(token, secret, now)
   if (!body || body.kind !== 'link') return null
   return { publisherId: body.publisherId }
+}
+
+export function readRequestToken(
+  token: string,
+  secret: string,
+  now = Date.now(),
+): { publisherId: string; photoId: string } | null {
+  const body = readToken(token, secret, now)
+  if (!body || body.kind !== 'request' || !body.photoId) return null
+  return { publisherId: body.publisherId, photoId: body.photoId }
 }
 
 export function readUploadToken(
@@ -253,20 +270,17 @@ function storeFromClient(client: Awaited<ReturnType<typeof createServiceClient>>
       if (error.code === '23505') return 'exists'
       return 'error'
     },
-    async findRecent(publisherId, sinceIso) {
+    async findOwned(publisherId, id) {
       const { data, error } = await client
         .from('ai_image_generations')
         .select('id')
+        .eq('id', id)
         .eq('publisher_id', publisherId)
         .eq('source', CHAT_PHOTO_SOURCE)
         .eq('status', 'completed')
         .is('deleted_at', null)
-        .gt('created_at', sinceIso)
-        .order('created_at', { ascending: false })
-        .limit(1)
         .maybeSingle()
-      if (error || !data || typeof data.id !== 'string') return null
-      return data.id
+      return !error && typeof data?.id === 'string'
     },
   }
 }
@@ -293,11 +307,13 @@ async function rememberBytes(
 
 export async function prepareChatPhotoUpload(
   publisherId: string,
-  input: { contentType: string; fileSize: number },
+  input: { contentType: string; fileSize: number; photoId: string },
   deps: ChatPhotoDeps = {},
 ): Promise<{ ok: true; signedUrl: string; token: string; contentType: ImageMime } | Failed> {
   const now = deps.now ?? Date.now()
-  if (!z.uuid().safeParse(publisherId).success) return { ok: false, message: PHOTO_SAVE_ERROR }
+  if (!z.uuid().safeParse(publisherId).success || !z.uuid().safeParse(input.photoId).success) {
+    return { ok: false, message: PHOTO_SAVE_ERROR }
+  }
   const mime = declaredMime(input.contentType)
   if (mime === 'rejected' || mime === null) return { ok: false, message: PHOTO_TYPE_ERROR }
   const maxBytes = deps.maxBytes ?? CHAT_PHOTO_MAX_BYTES
@@ -307,8 +323,7 @@ export async function prepareChatPhotoUpload(
   const secret = photoSecret(deps.secret)
   if (!secret) return { ok: false, message: PHOTO_SAVE_ERROR }
   if (!withinRate(publisherId, now)) return { ok: false, message: PHOTO_RATE_ERROR }
-  const id = randomUUID()
-  const path = `${publisherId}/chat-photos/${id}.${IMAGE_MIME[mime]}`
+  const path = `${publisherId}/chat-photos/${input.photoId}.${IMAGE_MIME[mime]}`
   const store = await storeOf(deps)
   const signedUrl = await store.signedUploadUrl(path)
   if (!signedUrl) return { ok: false, message: PHOTO_SAVE_ERROR }
@@ -357,15 +372,22 @@ export async function finishChatPhotoUpload(
   return { ok: true, id }
 }
 
-export async function latestChatPhoto(
+/** The photo saved for this drop. Never the newest library image. */
+export async function chatPhotoForRequest(
   publisherId: string,
+  token: string,
   deps: ChatPhotoDeps = {},
-): Promise<{ id: string } | null> {
-  if (!z.uuid().safeParse(publisherId).success) return null
-  const now = deps.now ?? Date.now()
-  const store = await storeOf(deps)
-  const id = await store.findRecent(publisherId, new Date(now - CHAT_PHOTO_RECENT_MS).toISOString())
-  return id ? { id } : null
+): Promise<OkId | Failed> {
+  if (!z.uuid().safeParse(publisherId).success) return { ok: false, message: PHOTO_SAVE_ERROR }
+  const secret = photoSecret(deps.secret)
+  if (!secret) return { ok: false, message: PHOTO_SAVE_ERROR }
+  const request = readRequestToken(token, secret, deps.now ?? Date.now())
+  if (!request || request.publisherId !== publisherId) {
+    return { ok: false, message: PHOTO_EXPIRED_ERROR }
+  }
+  const owned = await (await storeOf(deps)).findOwned(publisherId, request.photoId)
+  if (!owned) return { ok: false, message: PHOTO_WAITING }
+  return { ok: true, id: request.photoId }
 }
 
 async function fetchHostBytes(url: string, maxBytes: number): Promise<Uint8Array | 'too_big' | 'unreadable'> {
@@ -454,14 +476,7 @@ export async function saveChatPhotoFromHost(
   return rememberBytes(publisherId, bytes, deps)
 }
 
-export async function fallbackLinkForPublisher(
-  publisherId: string,
-  origin: string,
-  deps: ChatPhotoDeps = {},
-): Promise<{ url: string } | Failed> {
-  const secret = photoSecret(deps.secret)
-  if (!secret || !z.uuid().safeParse(publisherId).success) return { ok: false, message: PHOTO_SAVE_ERROR }
-  const token = mintChatPhotoToken({ kind: 'link', publisherId }, secret, deps.now ?? Date.now())
+export function fallbackLinkForToken(token: string, origin: string): string {
   const base = origin.replace(/\/$/, '')
-  return { url: `${base}/api/mcp/chat-photo?token=${encodeURIComponent(token)}` }
+  return `${base}/api/mcp/chat-photo?token=${encodeURIComponent(token)}`
 }

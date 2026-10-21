@@ -459,8 +459,16 @@ describe('POST /api/mcp gallery', () => {
     expect(content?.mimeType).toBe('text/html;profile=mcp-app')
     expect(content?.text).toContain('prepare_chat_photo_upload')
     expect(content?.text).toContain('Drop the photo once')
-    const ui = (content?._meta as { ui?: { csp?: { connectDomains?: string[] } } })?.ui
+    expect(content?.text).toContain('updateModelContext')
+    expect(content?.text).toContain('sendMessage')
+    expect(content?.text).toContain('start_video')
+    expect(save?.description).toContain('first message')
+    expect(save?.description).not.toContain('Put the id on the next line')
+    expect(startVideo?.description).toContain('Do not show an id')
+    expect(startVideo?.description).not.toContain('Put the id on the next line')
+    const ui = (content?._meta as { ui?: { csp?: { connectDomains?: string[]; resourceDomains?: string[] } } })?.ui
     expect(ui?.csp?.connectDomains).toEqual(['https://proj.supabase.co'])
+    expect(ui?.csp?.resourceDomains).toEqual(mediaPreviewResourceOrigins())
   })
 
   it('returns image, video, and voice pages over the tool', async () => {

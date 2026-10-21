@@ -1,28 +1,43 @@
+import { randomUUID } from 'node:crypto'
 import type { AuthInfo, McpServer } from '@modelcontextprotocol/server'
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server'
 import { headers } from 'next/headers'
 import { z } from 'zod'
-import { LINK_SERVER_ERROR, MCP_REPLY_GUIDE } from '@/lib/mcp/b2c-media-links'
+import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import {
-  fallbackLinkForPublisher,
-  finishChatPhotoUpload,
-  latestChatPhoto,
-  prepareChatPhotoUpload,
+  PHOTO_EXPIRED_ERROR,
   chatPhotoConnectOrigins,
+  chatPhotoForRequest,
+  fallbackLinkForToken,
+  finishChatPhotoUpload,
+  mintChatPhotoToken,
+  prepareChatPhotoUpload,
+  readRequestToken,
 } from '@/lib/mcp/chat-photo'
+import { mediaPreviewResourceOrigins } from '@/lib/mcp/preview-fetch'
 import { CHAT_PHOTO_URI } from '@/lib/mcp/gallery/constants'
 import { CHAT_PHOTO_HTML } from '@/lib/mcp/gallery/upload-html'
 import { originFromHeaderList } from '@/lib/net/request-origin'
 import { RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
 import { MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 
-const CHAT_PHOTO_GUIDE = 'When the person attached a photo, ChatGPT passes it as photo. On any other host, call save_chat_photo, then latest_chat_photo, and continue. Do not ask for an id. Do not show the photo id.'
+const CHAT_PHOTO_GUIDE = 'When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. Do not search the library. Do not ask for an id. Do not show an id. Do not ask the person to type a follow-up.'
 
 export { CHAT_PHOTO_GUIDE }
 
 const prepareInput = z.object({
+  requestToken: z.string().min(20).max(4000),
   contentType: z.string().trim().min(1).max(100),
   fileSize: z.number().finite(),
+})
+
+const saveInput = z.object({
+  prompt: z.string().trim().min(1).max(2000),
+  kind: z.enum(['video', 'image']),
+})
+
+const tokenInput = z.object({
+  token: z.string().min(20).max(4000),
 })
 
 const finishInput = z.object({
@@ -63,10 +78,15 @@ function chatPhotoUi() {
   return {
     csp: {
       connectDomains: chatPhotoConnectOrigins(),
-      resourceDomains: [] as string[],
+      resourceDomains: mediaPreviewResourceOrigins(),
     },
     prefersBorder: true,
   }
+}
+
+function requestSecret(): string | null {
+  const value = process.env.SUPABASE_SERVICE_ROLE_KEY
+  return value && value.length >= 16 ? value : null
 }
 
 export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'registerResource'>): void {
@@ -75,46 +95,47 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
     'save_chat_photo',
     {
       title: 'Save chat photo',
-      description: `Open this when the person attached a photo and the host did not pass a file. The card saves it. Then call latest_chat_photo and continue the original request. Do not ask for an id. Do not show the photo id. If the card is visible, do not also paste the link. Hosts that cannot draw the card use the link in the reply. Free until a generation starts. ${MCP_REPLY_GUIDE}`,
-      inputSchema: z.object({}),
+      description: 'Open this on the same turn a photo is attached and the host did not pass a file. That includes a new chat whose first message is the photo. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card uploads that drop and starts it. Do not answer first. Do not search the library. Do not ask for an id. Do not show an id or a token. Do not ask the person to type a follow-up. If the card is visible, do not also paste the link. Hosts that cannot draw the card use the link in the reply, then latest_chat_photo with the same token. Free until a generation starts.',
+      inputSchema: saveInput,
       annotations: { readOnlyHint: false },
       _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['model', 'app'] } },
     },
-    async (_input, ctx) => {
+    async ({ prompt, kind }, ctx) => {
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
       if (!actor.canSpend) return errorText(RECONNECT_FOR_WRITE)
+      const secret = requestSecret()
+      if (!secret) return errorText(LINK_SERVER_ERROR)
+      const photoId = randomUUID()
+      const token = mintChatPhotoToken({ kind: 'request', publisherId: actor.publisherId, photoId }, secret)
       const origin = originFromHeaderList(await headerStore(ctx) ?? new Headers())
-      const link = await fallbackLinkForPublisher(actor.publisherId, origin)
-      if (!('url' in link)) return errorText(link.message)
+      const fallbackUrl = fallbackLinkForToken(token, origin)
       return {
         content: [{
           type: 'text' as const,
-          text: `Drop the photo in the card. If the card is not there, open this link and drop it once: ${link.url} Then continue the original request. Do not ask for an id. Do not show the photo id.`,
+          text: 'Drop the photo in the card. It continues on its own. Do not ask the person to type. Do not show an id. If the card is not there, they can use the link once.',
         }],
-        structuredContent: { fallbackUrl: link.url },
+        structuredContent: { token, prompt, kind, fallbackUrl },
       }
     },
   )
 
-  registerAppTool(
-    server,
+  server.registerTool(
     'latest_chat_photo',
     {
       title: 'Latest chat photo',
-      description: `The photo just saved from this chat. Use its id as a start_video first frame or a start_image reference, then continue. Do not show the id. Do not ask the person to paste it. Free. ${MCP_REPLY_GUIDE}`,
-      inputSchema: z.object({}),
+      description: 'The photo saved for the token from save_chat_photo. Pass that same token. It never picks another library image. If the card already started the video or image, do not call this. If you do continue, pass the token as photoToken. Do not show the token or an id. Free.',
+      inputSchema: tokenInput,
       annotations: { readOnlyHint: true },
-      _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['model', 'app'] } },
     },
-    async (_input, ctx) => {
+    async ({ token }, ctx) => {
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
-      const photo = await latestChatPhoto(actor.publisherId)
-      if (!photo) return errorText('No photo is waiting. Call save_chat_photo.')
+      const photo = await chatPhotoForRequest(actor.publisherId, token)
+      if (!photo.ok) return errorText(photo.message)
       return {
-        content: [{ type: 'text' as const, text: 'A photo is ready. Continue the original request. Do not show the id.' }],
-        structuredContent: { id: photo.id },
+        content: [{ type: 'text' as const, text: 'This drop is saved. Pass the same token as photoToken. Do not use another picture. Do not show an id.' }],
+        structuredContent: { photoToken: token },
       }
     },
   )
@@ -129,11 +150,18 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
       annotations: { readOnlyHint: false },
       _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['app'] } },
     },
-    async ({ contentType, fileSize }, ctx) => {
+    async ({ requestToken, contentType, fileSize }, ctx) => {
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
       if (!actor.canSpend) return errorText(RECONNECT_FOR_WRITE)
-      const ready = await prepareChatPhotoUpload(actor.publisherId, { contentType, fileSize })
+      const secret = requestSecret()
+      const request = secret ? readRequestToken(requestToken, secret) : null
+      if (!request || request.publisherId !== actor.publisherId) return errorText(PHOTO_EXPIRED_ERROR)
+      const ready = await prepareChatPhotoUpload(actor.publisherId, {
+        contentType,
+        fileSize,
+        photoId: request.photoId,
+      })
       if (!ready.ok) return errorText(ready.message)
       return {
         content: [{ type: 'text' as const, text: 'Upload ready.' }],

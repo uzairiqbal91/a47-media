@@ -139,16 +139,17 @@ const handler = createMcpHandler(
           count: z.number().int().min(1).max(4).optional(),
           references: mcpImageReferencesSchema.optional(),
           photo: mcpOpenAiFileSchema.optional(),
+          photoToken: z.string().trim().min(20).max(4000).optional(),
         }),
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
       },
-      async ({ prompt, model, shape, quality, count, references, photo }, ctx) => {
+      async ({ prompt, model, shape, quality, count, references, photo, photoToken }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references, photo }), ctx)
+        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references, photo, photoToken }), ctx)
       },
     )
 
@@ -171,7 +172,7 @@ const handler = createMcpHandler(
       'estimate_video_cost',
       {
         title: 'Estimate video cost',
-        description: `Quotes one video in one line and returns confirmedUsageCents. Same arguments as start_video. If photo is set, quote it as the first frame. This does not download the photo and does not charge. A bad combination returns an error. Free. ${MCP_REPLY_GUIDE}`,
+        description: `Quotes one video in one line and returns confirmedUsageCents. Same arguments as start_video. If photo or photoToken is set, quote it as the first frame. photoToken is the drop from save_chat_photo. This does not download a file and does not charge. A bad combination returns an error. Free. ${MCP_REPLY_GUIDE}`,
         inputSchema: mcpVideoStartSchema,
         annotations: { readOnlyHint: true },
         _meta: { 'openai/fileParams': ['photo'] },
@@ -188,7 +189,7 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. ${CHAT_PHOTO_GUIDE} Poll get_video_job_link. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. Do not poll. Do not show an id. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
         inputSchema: mcpVideoStartSchema,
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
