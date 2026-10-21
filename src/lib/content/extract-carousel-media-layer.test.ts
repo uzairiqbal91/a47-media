@@ -15,7 +15,7 @@ vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
 vi.mock('@/lib/ai/generate-graphic-image', () => ({ generateGraphicImage: mocks.generateGraphicImage }))
 
 import {
-  compareCarouselPictureSubjects,
+  findRepeatedCarouselPictures,
   probeCarouselSlideMedia,
   probeCarouselSlideMediaAt,
   recoverPrimaryCarouselMediaLayer,
@@ -389,7 +389,7 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
   })
 })
 
-describe('staging 29 Sep (item 16) — does a slide repeat the cover\'s picture subject?', () => {
+describe('ENG-1501 — which slides repeat a picture subject, every slide against every other?', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
@@ -397,37 +397,47 @@ describe('staging 29 Sep (item 16) — does a slide repeat the cover\'s picture 
   afterEach(() => vi.unstubAllEnvs())
 
   const stop = (content: string, finishReason: string | null = 'stop') => ({ content, finishReason })
+  const deck = async (positions: number[]) => Promise.all(positions.map(async (position) => ({ position, png: await uniform() })))
 
-  it('reads same / different from one call on both slides, and anything else as unavailable, never "different"', async () => {
-    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ same_subject: true, subject: 'a factory building' })))
-    expect(await compareCarouselPictureSubjects(await uniform(), await uniform('#223344'))).toEqual({ status: 'same', subject: 'a factory building' })
-    const [system, images] = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0] as [string, Array<{ label?: string }>]
-    expect(system).toContain('Say whether the two pictures show the SAME main subject')
-    expect(images.map((image) => image.label)).toEqual(['Cover:', 'Other slide:'])
-    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ same_subject: false, subject: null })))
-    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toEqual({ status: 'different' })
-    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('they look alike'))
-    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toMatchObject({ status: 'unavailable' })
-    vi.stubEnv('OPENROUTER_API_KEY', '')
-    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toMatchObject({ status: 'unavailable' })
-    expect(mocks.callOpenRouterVisionWithFinishReason).toHaveBeenCalledTimes(3)
-    expect(mocks.callOpenRouterVision).not.toHaveBeenCalled()
+  it('one call on every slide, labelled by position; groups read off the reply, kept to the slides shown', async () => {
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [
+      { slides: [5, 1, 4, 5], subject: 'a batter raising his bat' },
+      { slides: [2, 3], subject: 'cricket kit' },
+      // A group of one, and a slide that was never shown: no repeat.
+      { slides: [6], subject: 'a stadium' },
+      { slides: [2, 9], subject: 'a trophy' },
+    ], unrelated: [{ slide: 6, picture: 'a mountain path' }, { slide: 6 }, { slide: 9, picture: 'never shown' }] })))
+    expect(await findRepeatedCarouselPictures(await deck([1, 2, 3, 4, 5, 6]))).toEqual({
+      status: 'checked',
+      repeats: [
+        { positions: [1, 4, 5], subject: 'a batter raising his bat' },
+        { positions: [2, 3], subject: 'cricket kit' },
+      ],
+      unrelated: [{ position: 6, picture: 'a mountain path' }],
+    })
+    const [system, images, shape, options] = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0] as [string, Array<{ label?: string }>, string, Record<string, unknown>]
+    expect(system).toContain('Two slides repeat when their pictures show the SAME main')
+    expect(shape).toContain('"repeats"')
+    expect(shape).toContain('"unrelated"')
+    expect(system).toContain('list each slide whose picture has NOTHING to do with them')
+    expect(images.map((image) => image.label)).toEqual(['Slide 1:', 'Slide 2:', 'Slide 3:', 'Slide 4:', 'Slide 5:', 'Slide 6:'])
+    expect(options).toMatchObject({ maxTokens: 2048, reasoning: { effort: 'low', exclude: true }, tag: 'carousel.picture-repeats' })
   })
 
-  it('review round 3 — asks with low reasoning and the face masker\'s budget, and a cut-off reply is unavailable, never a verdict', async () => {
-    // The fragment jsonrepair would close into {"same_subject":true}: a length stop must not pass.
-    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('{"same_subject":true,"subj', 'length'))
-    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toEqual({
-      status: 'unavailable',
-      reason: 'comparison unfinished (finish_reason=length)',
-    })
-    const options = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0][3] as Record<string, unknown>
-    expect(options).toMatchObject({ maxTokens: 1024, reasoning: { effort: 'low', exclude: true } })
-    // A whole reply with no stop reason is refused too.
-    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ same_subject: false, subject: null }), null))
-    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toEqual({
-      status: 'unavailable',
-      reason: 'comparison unfinished (finish_reason=missing)',
-    })
+  it('no repeats is a verdict; an unreadable, cut-off or unkeyed check is unavailable, never "no repeats"', async () => {
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [] })))
+    expect(await findRepeatedCarouselPictures(await deck([1, 2]))).toEqual({ status: 'checked', repeats: [], unrelated: [] })
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('they look alike'))
+    expect(await findRepeatedCarouselPictures(await deck([1, 2]))).toMatchObject({ status: 'unavailable' })
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('{"repeats":[{"slides":[1,2', 'length'))
+    expect(await findRepeatedCarouselPictures(await deck([1, 2]))).toEqual({ status: 'unavailable', reason: 'repeat check unfinished (finish_reason=length)' })
+    vi.stubEnv('OPENROUTER_API_KEY', '')
+    expect(await findRepeatedCarouselPictures(await deck([1, 2]))).toMatchObject({ status: 'unavailable' })
+    expect(mocks.callOpenRouterVisionWithFinishReason).toHaveBeenCalledTimes(3)
+  })
+
+  it('a single slide has nothing to repeat: no call', async () => {
+    expect(await findRepeatedCarouselPictures(await deck([1]))).toEqual({ status: 'checked', repeats: [], unrelated: [] })
+    expect(mocks.callOpenRouterVisionWithFinishReason).not.toHaveBeenCalled()
   })
 })

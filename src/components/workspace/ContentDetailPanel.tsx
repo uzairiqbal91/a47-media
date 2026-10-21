@@ -3599,6 +3599,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Picture repeats the cover\'s subject',
     detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',
   },
+  artwork_off_copy: {
+    label: 'Picture unrelated to the words',
+    detail: 'This slide\'s picture has nothing to do with its words, and repainting it once did not change that. Retry the slide, or approve knowingly.',
+  },
+  artwork_repeats_other_slide: {
+    label: 'Picture repeats another slide\'s',
+    detail: 'This slide\'s picture shows the same main subject as another slide\'s (the same person, object or scene), and repainting it once did not change that. Retry the slide for a picture of its own before approving.',
+  },
   painted_photoreal_people_or_signs: {
     label: 'Photo-like people, signs or buildings with no real photo behind it',
     detail: 'No real photo was supplied for this slide, and its painted picture looks like a real photograph of people, of real-world signs, logos or screens, or of buildings and landmarks. Such a slide is normally repainted as an illustration or drawn text-only; this one could not be. Make sure it cannot pass for a real photo before approving.',

@@ -14,7 +14,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 const mocks = vi.hoisted(() => ({
-  compare: vi.fn(async (..._args: unknown[]): Promise<{ status: 'same' | 'different' | 'unavailable'; subject?: string; reason?: string }> => ({ status: 'different' })),
+  repeats: vi.fn(async (..._args: unknown[]): Promise<{ status: 'checked'; repeats: Array<{ positions: number[]; subject?: string }>; unrelated: Array<{ position: number; picture?: string }> } | { status: 'unavailable'; reason: string }> => ({ status: 'checked', repeats: [], unrelated: [] })),
   describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
   loadContext: vi.fn(),
   generate: vi.fn(),
@@ -58,7 +58,7 @@ vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
   probeCarouselSlideMediaAt: (...args: unknown[]) => mocks.probeAt(...args),
   probeCarouselSlideMedia: (...args: unknown[]) => mocks.probe(...args),
-  compareCarouselPictureSubjects: (...args: unknown[]) => mocks.compare(...args),
+  findRepeatedCarouselPictures: (...args: unknown[]) => mocks.repeats(...args),
 }))
 // Item 16 — the cover's picture subject, read once off the anchor: no model call in this file.
 vi.mock('@/lib/ai/describe-style-reference', async (original) => ({
@@ -82,6 +82,7 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import {
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
+  ARTWORK_OFF_COPY_CODE,
   CAROUSEL_COPY_REPAINT_USAGE_TAG,
   PAINTED_ARTWORK_READS_AS_PHOTO_CODE,
   preferPaint,
@@ -250,7 +251,8 @@ async function render(options: { deckAnchor?: boolean; referenceMode?: 'raw' | '
   }
   const uploaded = (index: number) => storageApi.upload.mock.calls.find((call) => call[0] === `CarouselVariants/run-w/variant-w/slide-${index + 1}.png`)?.[1] as Buffer | undefined
   const anchorUploads = () => storageApi.upload.mock.calls.filter((call) => call[0] === 'CarouselVariants/run-w/variant-w/references/deck-anchor.png').map((call) => call[1] as Buffer)
-  return { completed, slides: completed.renderMetadata.slides, uploaded, anchorUploads }
+  const uploadedAt = (name: string) => storageApi.upload.mock.calls.find((call) => call[0] === `CarouselVariants/run-w/variant-w/${name}`)?.[1] as Buffer | undefined
+  return { completed, slides: completed.renderMetadata.slides, uploaded, uploadedAt, anchorUploads }
 }
 
 /** OCR reads the cover's words inside the window's box: a hard composite there would cover the copy. */
@@ -947,23 +949,27 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
   } as CarouselStyleProfile)
   const secondCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
 
-  it('the cover carries the LOGO where its reference shows the masthead, at that size; a slide whose reference shows none carries no logo', async () => {
+  it('the cover carries the logo where its reference shows the masthead, at that size; a slide whose reference shows none carries no logo', async () => {
     setup({ profile: mastheadOnCover(), styleUrls: [STYLE_URL, STYLE_URL_2], logoUnplaced: true, noAsk: true })
     const { slides } = await render()
     const cover = coverCalls()[0]
-    expect(optionsOf(cover).referenceLabels).toContain('logo')
+    // ENG-1501 — the brand's own file is stamped there after the paint; the painter never gets it.
+    expect(optionsOf(cover).referenceLabels).not.toContain('logo')
+    expect(optionsOf(cover).referenceImageUrls).not.toContain(LOGO_URL)
     // On GPT Image's 1080x1440 canvas: 45 trimmed rows + 0.645 x 1350 down. The brand's mark is a
     // square: fitted to the 74 px slot's HEIGHT at its own proportions, centred where the masthead is
     // (staging run 51373c39: a stacked mark was painted across the slot's width and ate the photo).
-    expect(promptOf(cover)).toContain('LOGO PLACEMENT: STYLE shows a publisher\'s mark on this slide; the LOGO takes its place, inside x 500 to 574 px and y 916 to 990 px of your 1080 x 1440 canvas')
-    expect(promptOf(cover)).toContain('at most 74 px tall — a tall or stacked mark is set smaller, never taller than that')
+    expect(promptOf(cover)).toContain('The brand logo is added to this slide AFTER you paint, inside x 500 to 574 px and y 916 to 990 px of your 1080 x 1440 canvas, where STYLE shows a publisher\'s mark')
+    expect(promptOf(cover)).not.toContain('LOGO PLACEMENT')
     expect(promptOf(cover)).not.toContain('NO LOGO MARK ON THIS SLIDE')
     const second = secondCall()
     expect(optionsOf(second).referenceLabels).not.toContain('logo')
     expect(optionsOf(second).referenceImageUrls).not.toContain(LOGO_URL)
     expect(promptOf(second)).toContain('NO LOGO MARK ON THIS SLIDE')
     expect(promptOf(second)).not.toContain('LOGO PLACEMENT')
-    expect(slides[0].reason_codes).toContain('workspace_logo_fidelity_review_required')
+    expect(slides[0].reason_codes).toContain('workspace_logo_stamped')
+    expect(slides[0].reason_codes).not.toContain('workspace_logo_fidelity_review_required')
+    expect(slides[0].reference_manifest).toMatchObject({ logo_stamped: true, logo_placement: 'style_mark' })
     expect(slides[1].reason_codes).toContain('workspace_logo_omitted_by_style')
     expect(slides[1].reason_codes).not.toContain('workspace_logo_missing')
     expect((slides[1].reference_manifest as { logo_placement?: string }).logo_placement).toBe('none')
@@ -972,16 +978,16 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
     for (const call of mocks.words.mock.calls) expect((call[1] as { allowed: string[] }).allowed).toContain('A47')
   })
 
-  it('a set that shows no mark anywhere keeps the logo on every slide, as a small corner mark', async () => {
+  it('a set that shows no mark anywhere keeps the logo on every slide, stamped as a small corner mark', async () => {
     const noMarks = mastheadOnCover()
     noMarks.referenceSequence = noMarks.referenceSequence.map((entry) => ({ ...entry, layout: layoutWith(false) }))
     setup({ profile: noMarks, styleUrls: [STYLE_URL, STYLE_URL_2], logoUnplaced: true, noAsk: true })
     const { slides } = await render()
     for (const call of [coverCalls()[0], secondCall()]) {
-      expect(optionsOf(call).referenceLabels).toContain('logo')
-      expect(promptOf(call)).toContain('LOGO PLACEMENT: this piece\'s style references show no publisher\'s mark, so the LOGO is a small mark in the top-right corner, inside x 886 to 1037 px and y 99 to 261 px of your 1080 x 1440 canvas')
+      expect(optionsOf(call).referenceLabels).not.toContain('logo')
+      expect(promptOf(call)).toContain('The brand logo is added to this slide AFTER you paint, inside x 886 to 1037 px and y 99 to 261 px of your 1080 x 1440 canvas.')
     }
-    expect(slides[1].reason_codes).toContain('workspace_logo_fidelity_review_required')
+    for (const slide of slides) expect(slide.reason_codes).toContain('workspace_logo_stamped')
   })
 
   it('review round 2 — a slide with no mark has no brand-mark region: a word in the default logo corner is not waved through as the brand\'s', async () => {
@@ -1179,36 +1185,140 @@ describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture
 
 describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture subject', () => {
   const secondCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+  const secondCalls = () => mocks.generate.mock.calls.filter((call) => promptOf(call).includes('Built for riders'))
 
-  it('an artwork slide under the anchor is told its own subject and the cover\'s, and a repeat is flagged for review', async () => {
+  it('an artwork slide under the anchor is told its own subject and the cover\'s; no repeat, no repaint', async () => {
     setup({ second: 'artwork', noAsk: true })
     mocks.describe.mockResolvedValue({ summary: '', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: ['a factory building'] })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
-    mocks.compare.mockResolvedValue({ status: 'same', subject: 'factory building' })
     const { completed, slides } = await render({ deckAnchor: true })
     const prompt = promptOf(secondCall())
     expect(prompt).toContain('PICTURE SUBJECT — THIS SLIDE\'S OWN:')
     expect(prompt).toContain('This slide\'s picture shows what THIS slide\'s copy is about: Built for riders — Body copy for slide 2.')
     expect(prompt).toContain('The cover\'s picture shows a factory building (the cover is about "Blue Line opens").')
-    // The cover's composite was described once, and compared with slide 2's paint.
+    expect(prompt).not.toContain('REPEATED PICTURE')
     expect(mocks.describe).toHaveBeenCalledTimes(1)
-    expect(mocks.compare).toHaveBeenCalledTimes(1)
-    expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
-    expect(slides[1].picture_subject).toMatchObject({ cover_subjects: ['a factory building'], style_picture: true, cover_check: { status: 'same' } })
-    // A review note, not a publish hold.
-    expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
-    expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 repeats the cover\'s picture subject')
-    // The cover itself is never compared with itself, nor told of its own subject.
+    // ENG-1501 — ONE check of every shipped slide against every other, the cover's included.
+    expect(mocks.repeats).toHaveBeenCalledTimes(1)
+    expect((mocks.repeats.mock.calls[0][0] as Array<{ position: number }>).map((slide) => slide.position)).toEqual([1, 2])
+    expect(secondCalls()).toHaveLength(1)
+    expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(slides[1].picture_subject).toMatchObject({ cover_subjects: ['a factory building'], style_picture: true })
+    expect(completed.renderMetadata.picture_repeats).toEqual({ first: { status: 'checked', repeats: [] } })
+    // The cover itself is never told of its own subject.
     expect(promptOf(coverCalls()[0])).not.toContain('PICTURE SUBJECT')
   })
 
-  it('a different subject is not flagged', async () => {
+  it('ENG-1501 — a slide repeating the cover\'s picture is repainted once, told what the cover shows, and ships when it no longer repeats', async () => {
     setup({ second: 'artwork', noAsk: true })
     mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
-    mocks.compare.mockResolvedValue({ status: 'different' })
-    const { slides } = await render({ deckAnchor: true })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [] })
+    const { completed, slides, uploadedAt } = await render({ deckAnchor: true })
+    const [firstPaint, repaint] = secondCalls()
+    expect(promptOf(firstPaint)).not.toContain('REPEATED PICTURE')
+    expect(promptOf(repaint)).toContain('- REPEATED PICTURE: slide 1 already shows factory building. This slide\'s picture shows something clearly different')
+    expect(mocks.repeats).toHaveBeenCalledTimes(2)
+    // The repaint ships under its own name; the first paint is left where it was.
+    expect(uploadedAt('slide-2-repeat.png')).toBeDefined()
+    expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-repeat.png')
     expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
-    expect(slides[1].picture_subject).toMatchObject({ style_picture: true, cover_check: { status: 'different' } })
+    expect(slides[1].picture_subject).toMatchObject({ avoid: [{ positions: [1], subject: 'factory building' }] })
+    expect(completed.renderMetadata.picture_repeats).toEqual({
+      first: { status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }] },
+      repainted: [{ position: 2, status: 'kept' }],
+      final: { status: 'checked', repeats: [] },
+    })
+    // Only slide 2 was repainted: the cover keeps its picture.
+    expect(coverCalls().filter((call) => !promptOf(call).includes('Built for riders'))).toHaveLength(1)
+    expect(completed.qaSnapshot.reasonCodes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+  })
+
+  it('ENG-1501 — a repeat that survives its repaint is flagged on the slide and the summary, which holds an unattended publish', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(secondCalls()).toHaveLength(2)
+    expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(slides[1].picture_repeats).toEqual([{ positions: [1], subject: 'factory building' }])
+    expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 repeats the cover\'s picture subject')
+  })
+
+  it('ENG-1501 (C6) — a picture with nothing to do with its words is repainted once, told so; still off, it is a review note', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [{ position: 2, picture: 'a mountain path' }] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [{ position: 2, picture: 'a hill' }] })
+    const { completed, slides } = await render({ deckAnchor: true })
+    const [, repaint] = secondCalls()
+    expect(promptOf(repaint)).toContain('- UNRELATED PICTURE: this slide\'s first picture showed a mountain path, which has nothing to do with its words.')
+    expect(promptOf(repaint)).not.toContain('REPEATED PICTURE')
+    expect(slides[1].reason_codes).toContain(ARTWORK_OFF_COPY_CODE)
+    expect(slides[1].picture_off_copy).toEqual({ picture: 'a hill' })
+    expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_OFF_COPY_CODE)
+    expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 has a picture with nothing to do with its words')
+    // Not a repeat: no repeat code, so no publish hold.
+    expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+  })
+
+  it('ENG-1501 review — no time for the repaint: the repeat the check found is flagged, never dropped', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats.mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+    // 70 s above the route headroom: the slides paint, a repaint (75 s + the re-check) does not start.
+    const { completed, slides } = await render({ deckAnchor: true, deadlineAt: Date.now() + 130_000 })
+    expect(secondCalls()).toHaveLength(1)
+    expect(mocks.repeats).toHaveBeenCalledTimes(1)
+    expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 2, status: 'skipped' }] })
+  })
+
+  it('ENG-1501 review — a re-check that could not run keeps a kept repaint unflagged, and says so', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'repeat check unfinished (finish_reason=length)' })
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(secondCalls()).toHaveLength(2)
+    expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({
+      repainted: [{ position: 2, status: 'kept' }],
+      final: { status: 'unavailable' },
+    })
+  })
+
+  it('ENG-1501 review — a repaint whose words fail their check is not kept: the first paint ships, flagged as a repeat', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [{ positions: [1, 2], subject: 'factory building' }], unrelated: [] })
+    // Every word check after the first paints is unreadable: the repaint brings a problem the first paint had not.
+    let checks = 0
+    mocks.words.mockImplementation(async () => (++checks <= 2 ? { status: 'match', cutAtEdge: [] } : { status: 'unavailable', reason: 'ocr down' }))
+    const { completed, slides } = await render({ deckAnchor: true })
+    mocks.repeats.mockReset()
+    mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [], unrelated: [] })
+    expect(secondCalls().length).toBeGreaterThanOrEqual(2)
+    expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+    expect(slides[1].reason_codes).not.toContain('word_check_unavailable')
+    expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 2, status: 'not_kept', reason: 'new_problem' }] })
+  })
+
+  it('ENG-1501 — a check that could not run is no verdict: nothing repainted, nothing flagged', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats.mockResolvedValueOnce({ status: 'unavailable', reason: 'repeat check unfinished (finish_reason=length)' })
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(secondCalls()).toHaveLength(1)
+    expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(completed.renderMetadata.picture_repeats).toEqual({ first: { status: 'unavailable', reason: 'repeat check unfinished (finish_reason=length)' } })
   })
 
   type WithNote = PaintOptions & { closingNote?: string }
@@ -1230,10 +1340,9 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
       // Fix 6 — the last word agrees: no picture, never "this slide's picture is artwork".
       expect((optionsOf(secondCall()) as WithNote).closingNote).toBe(NO_PICTURE_CLOSING_NOTE)
       expect((optionsOf(secondCall()) as WithNote).closingNote).not.toContain('ARTWORK')
-      // Fix 12 — no picture to compare: the paid comparison is skipped.
-      expect(mocks.compare).not.toHaveBeenCalled()
+      // Fix 12 — no picture to compare: the paid repeat check is skipped.
+      expect(mocks.repeats).not.toHaveBeenCalled()
       expect(slides[1].picture_subject).toMatchObject({ style_picture: false })
-      expect(slides[1].picture_subject).not.toHaveProperty('cover_check')
     }
   })
 

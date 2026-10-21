@@ -679,6 +679,10 @@ describe('ENG-889 — the painted slides a reviewer must look at, by name', () =
     expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], repeatsCoverSubject: [2, 6] })).toBe(
       'Slides 2 and 6 repeat the cover\'s picture subject; retry them for a picture of their own.',
     )
+    // ENG-1501 — a repeat of another slide's picture, not the cover's.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], repeatsOtherSlide: [3] })).toBe(
+      'Slide 3 repeats another slide\'s picture subject; retry it for a picture of its own.',
+    )
     // ENG-891 (staging run 51373c39) — a photo window still short of the set's photo.
     expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], windowShort: [2, 3] })).toBe(
       'The photo on slides 2 and 3 stops well short of where the style set\'s photo reaches (the copy was set large); check they read as a full photo before approving.',

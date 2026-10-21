@@ -320,72 +320,92 @@ export async function probeCarouselSlideMedia(
 }
 
 /**
- * Staging, 29 Sep (review round 2, item 16) — do a painted slide and the deck's cover show the SAME
- * main picture subject (the same building, object, place or scene, redrawn or not)? The Aurum deck of
- * run 7bd4c0d9 painted the cover's factory on two more slides, and A47's reviewer rejects decks for
- * "repetitive building imagery". One vision call on both slides, the detector's model. Never throws:
- * no key, a timeout or a reply it cannot read is `unavailable`, never "different".
+ * Review round 3 (the cover comparison it replaces) — `~google/gemini-flash-latest` reasons before it
+ * answers and cannot be told not to (`effort: 'none'` is refused); at 200 tokens the thinking ate the
+ * reply, so every comparison came back `length` — dead — or, worse, as a fragment jsonrepair closed
+ * into a verdict. `low` is the floor this model honours (watch-video, ENG-778); 1,024 finished on two
+ * slides, and a whole deck of up to ten is given twice that.
  */
-export type CarouselPictureSubjectComparison =
-  | { status: 'same' | 'different'; subject?: string }
-  | { status: 'unavailable'; reason: string }
+const PICTURE_REPEATS_MAX_TOKENS = 2048
 
 /**
- * Review round 3 — the comparison's budget. `~google/gemini-flash-latest` reasons before it answers
- * and cannot be told not to (`effort: 'none'` is refused); at 200 tokens the thinking ate the reply,
- * so every comparison came back `length` — dead — or, worse, as a fragment jsonrepair closed into a
- * verdict. `low` is the floor this model honours (watch-video, ENG-778), and the face masker's 1,024
- * is the budget measured to finish on it.
+ * ENG-1501 (Amna, 20 Oct: "two slides get the same image") — which slides of one carousel show the
+ * SAME main picture subject, every slide against every other (production d3695883: the same batter on
+ * slides 1, 4, 5 and 7, the same kit still life on 2 and 3). One vision call on all the slides; it
+ * replaces the cover-only comparison (staging 29 Sep, item 16). Never throws: unread is `unavailable`, never "no repeats".
  */
-const PICTURE_SUBJECT_MAX_TOKENS = 1024
+export type CarouselPictureRepeats =
+  | {
+      status: 'checked'
+      repeats: Array<{ positions: number[]; subject?: string }>
+      /** C6 (Aurum 13d3668a: a mountain path on "use of proceeds") — a picture with nothing to do with its slide's words. */
+      unrelated: Array<{ position: number; picture?: string }>
+    }
+  | { status: 'unavailable'; reason: string }
 
-const pictureSubjectReplySchema = z.object({
-  same_subject: z.boolean(),
-  subject: z.string().max(200).nullable().optional(),
+const pictureRepeatsReplySchema = z.object({
+  repeats: z.array(z.object({
+    slides: z.array(z.number().int()),
+    subject: z.string().max(200).nullable().optional(),
+  }).passthrough()),
+  unrelated: z.array(z.object({
+    slide: z.number().int(),
+    picture: z.string().max(200).nullable().optional(),
+  }).passthrough()).optional(),
 }).passthrough()
 
-export async function compareCarouselPictureSubjects(
-  cover: Buffer,
-  slide: Buffer,
+export async function findRepeatedCarouselPictures(
+  slides: Array<{ position: number; png: Buffer }>,
   options: { timeoutMs?: number } = {},
-): Promise<CarouselPictureSubjectComparison> {
+): Promise<CarouselPictureRepeats> {
+  if (slides.length < 2) return { status: 'checked', repeats: [], unrelated: [] }
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
   try {
-    const small = (source: Buffer) => sharp(source).resize({ width: 512, height: 640, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()
-    const [a, b] = await Promise.all([small(cover), small(slide)])
+    const images = await Promise.all(slides.map(async (slide) => ({
+      base64: (await sharp(slide.png).resize({ width: 384, height: 480, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()).toString('base64'),
+      mimeType: 'image/jpeg',
+      label: `Slide ${slide.position}:`,
+    })))
     const completion = await callOpenRouterVisionWithFinishReason(
-      `You compare two slides of one social carousel. Look only at each slide's main PICTURE, not its
-text, colours or layout. Say whether the two pictures show the SAME main subject: the same building,
-object, product, place or scene, even when it is redrawn, recoloured, cropped or seen from a little
-further away. Two different scenes of one industry (a factory exterior and a production line) are
-different subjects. A slide with no picture shares no subject. Return one compact JSON object only.`,
-      [
-        { base64: a.toString('base64'), mimeType: 'image/jpeg', label: 'Cover:' },
-        { base64: b.toString('base64'), mimeType: 'image/jpeg', label: 'Other slide:' },
-      ],
-      'Return exactly: {"same_subject":true|false,"subject":"the shared subject in a few words, or null"}',
+      `You check the slides of one social carousel for repeated pictures. Look only at each slide's main
+PICTURE, not its text, colours or layout. Two slides repeat when their pictures show the SAME main
+subject: the same person, building, object, product, place or scene, even when it is redrawn,
+recoloured, cropped or seen from a little further away. Two different scenes of one topic (a factory
+exterior and a production line) are different subjects. A slide with no picture repeats nothing.
+List each group of slides that repeat one subject; an empty list when none do.
+Then read each slide's own words and list each slide whose picture has NOTHING to do with them (a
+mountain path on a slide about how money raised will be spent). A picture that fits loosely or as a
+fair symbol is fine: list only a clear mismatch. Return one compact JSON object only.`,
+      images,
+      'Return exactly: {"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}]}',
       {
         model: GEMINI_FLASH_LATEST_MODEL,
         temperature: 0,
-        maxTokens: PICTURE_SUBJECT_MAX_TOKENS,
+        maxTokens: PICTURE_REPEATS_MAX_TOKENS,
         reasoning: { effort: 'low', exclude: true },
-        timeout: options.timeoutMs ?? 20_000,
+        timeout: options.timeoutMs ?? 30_000,
         maxRetries: 1,
         responseFormat: { type: 'json_object' },
-        tag: 'carousel.cover-subject-compare',
+        tag: 'carousel.picture-repeats',
       },
     )
-    // A `length` (or missing) stop is a cut-off reply: jsonrepair would close the fragment into a
-    // plausible verdict. Only a clean stop is an answer.
     if (completion.finishReason !== 'stop') {
-      return { status: 'unavailable', reason: `comparison unfinished (finish_reason=${completion.finishReason ?? 'missing'})` }
+      return { status: 'unavailable', reason: `repeat check unfinished (finish_reason=${completion.finishReason ?? 'missing'})` }
     }
-    const parsed = pictureSubjectReplySchema.safeParse(parseAIResponse(completion.content))
-    if (!parsed.success) return { status: 'unavailable', reason: 'comparison reply could not be read' }
-    return {
-      status: parsed.data.same_subject ? 'same' : 'different',
-      ...(parsed.data.subject ? { subject: parsed.data.subject } : {}),
-    }
+    const parsed = pictureRepeatsReplySchema.safeParse(parseAIResponse(completion.content))
+    if (!parsed.success) return { status: 'unavailable', reason: 'repeat check reply could not be read' }
+    const shown = new Set(slides.map((slide) => slide.position))
+    const repeats = parsed.data.repeats.flatMap((group) => {
+      // Only slides that were shown, each once, in order; a "group" of one is no repeat.
+      const positions = Array.from(new Set(group.slides.filter((position) => shown.has(position)))).sort((a, b) => a - b)
+      return positions.length >= 2 ? [{ positions, ...(group.subject ? { subject: group.subject } : {}) }] : []
+    })
+    // A slide that was shown, once (its first entry), in order.
+    const unrelated = (parsed.data.unrelated ?? [])
+      .filter((entry, index, all) => shown.has(entry.slide) && all.findIndex((other) => other.slide === entry.slide) === index)
+      .map((entry) => ({ position: entry.slide, ...(entry.picture ? { picture: entry.picture } : {}) }))
+      .sort((a, b) => a.position - b.position)
+    return { status: 'checked', repeats, unrelated }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
   }
