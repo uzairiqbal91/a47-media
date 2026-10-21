@@ -44,6 +44,8 @@ const POS_Y_OPTION = 'reframePosY'
 const REFUSAL_OPTION = 'reframeRefusal'
 /** The wired clip's size ("1280x720"), read from its metadata in the browser. */
 const SOURCE_SIZE_OPTION = 'reframeSourceSize'
+/** Set by the block's Reframe button: the side panel writes the prompt and price, then clears it. */
+const ASK_OPTION = 'reframeAsk'
 
 function text(data: Pick<PowerNodeData, 'options'>, key: string): string {
   const value = data.options[key]
@@ -215,6 +217,90 @@ function CropBox({ quote, position, onMove, locked }: {
   )
 }
 
+/** The shape you'll get: the wired clip whole inside the new frame, striped where Luma adds picture. */
+function ReframePreview({ aspectRatio, clipUrl, clipSize }: {
+  aspectRatio: string
+  clipUrl: string | null
+  clipSize: { width: number; height: number } | null
+}) {
+  const target = parseRatio(aspectRatio) ?? { w: 9, h: 16 }
+  const box = { w: 240, h: 168 }
+  const frame = target.w / target.h > box.w / box.h
+    ? { w: box.w, h: Math.round((box.w * target.h) / target.w) }
+    : { w: Math.round((box.h * target.w) / target.h), h: box.h }
+  // 16:9 until the clip's size is read.
+  const source = clipSize ? { w: clipSize.width, h: clipSize.height } : { w: 16, h: 9 }
+  const inner = source.w / source.h > frame.w / frame.h
+    ? { w: 100, h: (frame.w * source.h * 100) / (source.w * frame.h) }
+    : { w: (frame.h * source.w * 100) / (source.h * frame.w), h: 100 }
+  return (
+    <div className="nodrag nopan mt-2 flex h-44 items-center justify-center rounded-card bg-stage-deep">
+      <div
+        role="img"
+        aria-label={`Preview: your clip in a ${aspectRatio} frame, new picture around it`}
+        className="relative overflow-hidden rounded-sm outline outline-1 outline-stage-input"
+        style={{
+          width: frame.w,
+          height: frame.h,
+          backgroundImage: 'repeating-linear-gradient(135deg, hsl(var(--stage-foreground) / 0.16) 0 2px, transparent 2px 7px)',
+        }}
+      >
+        {clipUrl ? (
+          <video
+            src={`${clipUrl.split('#')[0]}#t=0.1`}
+            muted
+            playsInline
+            preload="metadata"
+            aria-hidden
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 object-cover"
+            style={{ width: `${inner.w}%`, height: `${inner.h}%` }}
+          />
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+/** Width and height as typed (a shape or pixel sizes) → the smallest ratio, e.g. 1080 × 1350 → 4:5. */
+export function customShapeRatio(width: string, height: string): string | null {
+  let w = Number(width)
+  let h = Number(height)
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) return null
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+  const g = gcd(w, h)
+  w /= g
+  h /= g
+  // Odd pixel sizes (1081 × 1350) keep their shape at three digits a side.
+  while (w > 999 || h > 999) {
+    w = Math.max(1, Math.round(w / 10))
+    h = Math.max(1, Math.round(h / 10))
+  }
+  const ratio = `${w}:${h}`
+  return parseRatio(ratio) ? ratio : null
+}
+
+const SHAPE_TILES: Array<{ ratio: (typeof REFRAME_PRESETS)[number]; name: string }> = [
+  { ratio: '9:16', name: 'Tall' },
+  { ratio: '1:1', name: 'Square' },
+  { ratio: '4:5', name: 'Feed' },
+  { ratio: '16:9', name: 'Wide' },
+]
+
+/** A small outline of the shape, fitted in a 34 × 32 box. */
+function ShapeIcon({ ratio }: { ratio: string }) {
+  const r = parseRatio(ratio) ?? { w: 1, h: 1 }
+  const wide = r.w / r.h > 34 / 32
+  const w = wide ? 34 : Math.round((32 * r.w) / r.h)
+  const h = wide ? Math.round((34 * r.h) / r.w) : 32
+  return <span aria-hidden className="block rounded-[3px] border-[1.5px] border-current" style={{ width: w, height: h }} />
+}
+
+const tileClass = 'flex h-[84px] flex-col items-center justify-center gap-1.5 rounded-card border text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-40'
+const tileOn = 'border-primary bg-primary/10 text-primary'
+const tileOff = 'border-input bg-card text-foreground hover:bg-muted'
+const blockRunClass =
+  'nodrag nopan mt-2 flex w-full items-center justify-between gap-2 rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40'
+
 /** The one-line summary on the block, like a video block's options line: "9:16 · 720p". */
 export function reframeSummary(data: Pick<PowerNodeData, 'options' | 'catalogId'>): string {
   const choice = reframeChoiceOf(data)
@@ -265,15 +351,18 @@ export function ReframeBlockFace({
   sourceUrl,
   sourceDurationSec,
   onPatch,
+  onOpenSettings,
   wait,
   well,
 }: {
   data: PowerNodeData
   source: ReframeSourceProp | null
-  /** The wired clip's playable link, to read its size. */
+  /** The wired clip's playable link, to read its size and show it in the preview. */
   sourceUrl: string | null
   sourceDurationSec: number | null
   onPatch: (partial: Partial<PowerNodeData>) => void
+  /** Opens the side panel, where the prompt is written and the run starts. */
+  onOpenSettings?: () => void
   wait: ReactNode
   well: ReactNode
 }) {
@@ -351,7 +440,28 @@ export function ReframeBlockFace({
       </div>
     )
   }
-  return <>{well}</>
+  // Fish, 21 Oct: the block shows the new shape and one button; the settings are in the side panel.
+  const choice = reframeChoiceOf(data)
+  if (choice.mode !== 'ai_fill') return <>{well}</>
+  const estimate = sourceDurationSec ? lumaReframeCents(choice.resolution, sourceDurationSec) : null
+  return (
+    <>
+      {data.previewUrl ? well : <ReframePreview aspectRatio={choice.aspectRatio} clipUrl={playable} clipSize={sourceSizeOf(data)} />}
+      <button
+        type="button"
+        className={blockRunClass}
+        disabled={!source}
+        onClick={event => {
+          event.stopPropagation()
+          onOpenSettings?.()
+          onPatch({ options: { ...data.options, [ASK_OPTION]: Date.now() } })
+        }}
+      >
+        <span>{data.previewUrl ? 'Reframe again' : 'Reframe'}</span>
+        {estimate ? <span className="opacity-90">~{formatUsageDollars(estimate)}</span> : null}
+      </button>
+    </>
+  )
 }
 
 // The Inspector's own controls, as the video block's settings and Run button look.
@@ -363,7 +473,7 @@ const choiceClass = (active: boolean) =>
 const runButtonClass =
   'inline-flex min-h-12 items-center justify-between gap-2 rounded-control bg-primary px-4 text-base font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40'
 
-/** Inspector: shape, quality, who to follow (crop), then Get price → prompt → Reframe · $x. */
+/** Side panel (Fish, 21 Oct): shape tiles, width × height, quality switch, prompt, then Reframe · ~$x → Start · $x. */
 export function ReframeInspectorFields({
   data,
   source,
@@ -381,7 +491,22 @@ export function ReframeInspectorFields({
   const choiceKey = JSON.stringify({ ...choice, prompt: choice.mode === 'crop_follow' ? choice.prompt : '' })
   const running = data.status === 'running'
   const setOptions = (patch: Record<string, PowerNodeOptionValue>) => onPatch({ options: { ...data.options, ...patch } })
-  const [customDraft, setCustomDraft] = useState(REFRAME_PRESETS.includes(choice.aspectRatio as never) ? '' : choice.aspectRatio)
+  const startsCustom = !REFRAME_PRESETS.includes(choice.aspectRatio as never)
+  const [customOpen, setCustomOpen] = useState(startsCustom)
+  const [customW, setCustomW] = useState(startsCustom ? (choice.aspectRatio.split(':')[0] ?? '') : '')
+  const [customH, setCustomH] = useState(startsCustom ? (choice.aspectRatio.split(':')[1] ?? '') : '')
+  // A new shape needs a new prompt: the written one says which sides to fill.
+  const setShape = (ratio: string) => {
+    if (ratio === choice.aspectRatio) return
+    const { [PROMPT_OPTION]: _prompt, ...rest } = data.options
+    onPatch({ options: { ...rest, [RATIO_OPTION]: ratio } })
+  }
+  const setCustom = (w: string, h: string) => {
+    setCustomW(w)
+    setCustomH(h)
+    const ratio = w && h ? customShapeRatio(w, h) : null
+    if (ratio) setShape(ratio)
+  }
 
   const { phase, error, errorCode, getQuote, confirm, reset } = useReframeJob({
     source,
@@ -443,75 +568,119 @@ export function ReframeInspectorFields({
   const quote = phase.kind === 'quoted' || phase.kind === 'starting' ? phase.quote : null
   const short = quote?.usageLeftCents != null && quote.usageLeftCents < quote.cents
   const tallOnly720 = !resolutionAllowed(choice.aspectRatio, '1080p')
-  const isPreset = REFRAME_PRESETS.includes(choice.aspectRatio as never)
-  const estimate = choice.mode === 'ai_fill' && sourceDurationSec ? lumaReframeCents(choice.resolution, sourceDurationSec) : null
+  const estimate = choice.mode === 'ai_fill' && sourceDurationSec && !refusal ? lumaReframeCents(choice.resolution, sourceDurationSec) : null
   const locked = running || phase.kind === 'starting'
   const sourceSize = sourceSizeOf(data)
   const isClipShape = (ratio: string) => sourceSize != null && sameShape(sourceSize.width, sourceSize.height, ratio)
+  const customInvalid = Boolean(customW && customH) && !customShapeRatio(customW, customH)
+
+  // The block's Reframe button asks for the prompt and price here.
+  const ask = data.options[ASK_OPTION]
+  useEffect(() => {
+    if (typeof ask !== 'number') return
+    const { [ASK_OPTION]: _ask, ...rest } = data.options
+    onPatch({ options: rest })
+    if (phase.kind === 'idle' && source && !refusal && !running) void getQuote(choice)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ask])
 
   return (
     <div className="grid gap-3" aria-label="Reframe settings">
-      <div className="grid gap-1 text-sm">
-        <span className="text-muted-foreground">Shape</span>
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Shape">
-          {REFRAME_PRESETS.map(ratio => (
-            <button
-              key={ratio}
-              type="button"
-              aria-pressed={choice.aspectRatio === ratio}
-              aria-label={isClipShape(ratio) ? `${ratio} — your clip is already this shape` : undefined}
-              title={isClipShape(ratio) ? 'Your clip is already this shape' : undefined}
-              disabled={locked || isClipShape(ratio)}
-              className={choiceClass(choice.aspectRatio === ratio)}
-              onClick={() => setOptions({ [RATIO_OPTION]: ratio })}
-            >
-              {ratio}
-            </button>
-          ))}
-          <input
-            aria-label="Custom shape"
-            placeholder="Custom W:H"
-            value={isPreset ? customDraft : customDraft || choice.aspectRatio}
+      <div className="grid gap-2" role="group" aria-label="Shape">
+        <span className="text-sm text-muted-foreground">Shape</span>
+        <div className="grid grid-cols-3 gap-2">
+          {SHAPE_TILES.map(tile => {
+            const on = !customOpen && choice.aspectRatio === tile.ratio
+            const own = isClipShape(tile.ratio)
+            return (
+              <button
+                key={tile.ratio}
+                type="button"
+                aria-pressed={on}
+                aria-label={own ? `${tile.name} · ${tile.ratio} — your clip is already this shape` : undefined}
+                title={own ? 'Your clip is already this shape' : undefined}
+                disabled={locked || own}
+                className={cn(tileClass, on ? tileOn : tileOff)}
+                onClick={() => {
+                  setCustomOpen(false)
+                  setShape(tile.ratio)
+                }}
+              >
+                <ShapeIcon ratio={tile.ratio} />
+                {tile.name} · {tile.ratio}
+              </button>
+            )
+          })}
+          <button
+            type="button"
+            aria-pressed={customOpen}
             disabled={locked}
-            onChange={event => {
-              const value = event.target.value.slice(0, 7)
-              setCustomDraft(value)
-              if (parseRatio(value)) setOptions({ [RATIO_OPTION]: value })
-            }}
-            className={cn(
-              'w-28 rounded-control border bg-background px-2 py-1.5 text-sm text-foreground placeholder:text-muted-foreground',
-              !isPreset ? 'border-primary' : 'border-border',
-            )}
-          />
+            className={cn(tileClass, customOpen ? tileOn : cn(tileOff, 'border-dashed'))}
+            onClick={() => setCustomOpen(true)}
+          >
+            <span aria-hidden className="text-lg leading-none">+</span>
+            Custom
+          </button>
         </div>
+        {customOpen ? (
+          <div className="grid gap-1">
+            <div className="flex items-center gap-3">
+              <input
+                aria-label="Width"
+                inputMode="numeric"
+                className={cn(fieldClassName, 'h-12 text-center text-base')}
+                disabled={locked}
+                placeholder="Width"
+                value={customW}
+                onChange={event => setCustom(event.target.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, 4), customH)}
+              />
+              <span aria-hidden className="text-lg text-muted-foreground">×</span>
+              <input
+                aria-label="Height"
+                inputMode="numeric"
+                className={cn(fieldClassName, 'h-12 text-center text-base')}
+                disabled={locked}
+                placeholder="Height"
+                value={customH}
+                onChange={event => setCustom(customW, event.target.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, 4))}
+              />
+            </div>
+            {customInvalid ? (
+              <span className="text-xs text-destructive">Pick a shape up to 4 times wider than tall, or 4 times taller than wide.</span>
+            ) : (
+              <span className="text-xs text-muted-foreground">A shape, not pixels: 2 × 3 or 1080 × 1350 both work.</span>
+            )}
+          </div>
+        ) : null}
       </div>
       {choice.mode === 'ai_fill' ? (
-        <div className="grid gap-1 text-sm">
-          <span className="text-muted-foreground">Quality</span>
-          <div className="flex gap-1.5" role="group" aria-label="Quality">
-            <button
-              type="button"
-              aria-pressed={choice.resolution === '720p'}
-              disabled={locked}
-              className={cn(choiceClass(choice.resolution === '720p'), 'flex-1')}
-              onClick={() => setOptions({ [RESOLUTION_OPTION]: '720p' })}
-            >
-              720p · $0.27/s
-            </button>
-            <button
-              type="button"
-              aria-pressed={choice.resolution === '1080p'}
-              aria-label={tallOnly720 ? '1080p — tall shapes are 720p only' : undefined}
-              disabled={locked || tallOnly720}
-              className={cn(choiceClass(choice.resolution === '1080p'), 'flex-1')}
-              onClick={() => setOptions({ [RESOLUTION_OPTION]: '1080p' })}
-            >
-              1080p · $0.81/s
-            </button>
+        <div className="grid gap-2" role="group" aria-label="Quality">
+          <span className="text-sm text-muted-foreground">Quality</span>
+          <div className="grid grid-cols-2 gap-[3px] rounded-card bg-muted p-[3px]">
+            {(['720p', '1080p'] as const).map(resolution => {
+              const on = choice.resolution === resolution
+              const tallOff = resolution === '1080p' && tallOnly720
+              return (
+                <button
+                  key={resolution}
+                  type="button"
+                  aria-pressed={on}
+                  aria-label={tallOff ? '1080p — tall shapes are 720p only' : undefined}
+                  disabled={locked || tallOff}
+                  className={cn(
+                    'h-9 rounded-control text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40',
+                    on ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+                  )}
+                  onClick={() => setOptions({ [RESOLUTION_OPTION]: resolution })}
+                >
+                  {resolution}
+                </button>
+              )
+            })}
           </div>
           {tallOnly720 ? (
             <p className="text-xs text-muted-foreground">
-              <span className="text-foreground">Tall videos come out in 720p.</span>
+              <span>Tall videos come out in 720p.</span>
               {smartCropTileEnabled() ? ' For a sharper tall video, use Smart crop — it’s free.' : null}
             </p>
           ) : null}
@@ -531,17 +700,15 @@ export function ReframeInspectorFields({
           <span className="text-xs text-muted-foreground">Empty follows the biggest face.</span>
         </label>
       )}
-      <p className="text-xs text-muted-foreground">
-        {quote
-          ? `${quote.source.width}×${quote.source.height} → ${quote.output.width}×${quote.output.height} · ${
-              quote.mode === 'crop_follow'
-                ? `crops it ${quote.direction}${choice.position ? ', box pinned' : ', follows the subject'}`
-                : `adds picture ${quote.direction}`
-            }`
-          : choice.mode === 'crop_follow'
-            ? 'Free. Cuts the shape out of your video and follows the biggest face.'
-            : `Keeps the whole picture and adds new picture to fill the shape.${estimate && !refusal ? ` About ${formatUsageDollars(estimate)}.` : ''}`}
-      </p>
+      {choice.mode === 'crop_follow' ? (
+        <p className="text-xs text-muted-foreground">
+          {quote
+            ? `${quote.source.width}×${quote.source.height} → ${quote.output.width}×${quote.output.height} · crops it ${quote.direction}${
+                choice.position ? ', box pinned' : ', follows the subject'
+              }`
+            : 'Free. Cuts the shape out of your video and follows the biggest face.'}
+        </p>
+      ) : null}
       {quote && quote.mode === 'crop_follow' && quote.direction === 'shorter' ? (
         <p className="text-xs text-primary">Going wider? A Reframe block is recommended: AI fill keeps the whole picture instead of cutting top and bottom.</p>
       ) : quote && quote.mode === 'ai_fill' && quote.direction === 'above and below' && smartCropTileEnabled() ? (
@@ -567,26 +734,21 @@ export function ReframeInspectorFields({
           Follow the subject again
         </button>
       ) : null}
-      {quote && quote.mode === 'ai_fill' ? (
+      {choice.mode === 'ai_fill' ? (
         <label className="grid gap-1 text-sm">
-          <span className="text-muted-foreground">Prompt (written for you — edit if you like)</span>
+          <span className="text-muted-foreground">Prompt</span>
           <textarea
             aria-label="AI fill prompt"
             maxLength={REFRAME_PROMPT_MAX_CHARS}
-            value={text(data, PROMPT_OPTION) || quote.prompt || ''}
-            disabled={phase.kind === 'starting'}
+            placeholder="Written from your clip when you press Reframe."
+            value={text(data, PROMPT_OPTION) || quote?.prompt || ''}
+            disabled={locked}
             onChange={event => setOptions({ [PROMPT_OPTION]: event.target.value })}
             className={cn(fieldClassName, 'nowheel min-h-24 resize-none')}
           />
         </label>
       ) : null}
       <div className="grid gap-2 border-t border-border pt-4">
-        {quote ? (
-          <p className="flex items-baseline justify-between text-sm text-muted-foreground">
-            <span>Costs</span>
-            <span className="font-medium text-foreground">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
-          </p>
-        ) : null}
         {refusal && !running ? <p className="text-xs text-destructive">{refusal}</p> : null}
         {!source && !running ? <p className="text-xs text-muted-foreground">Wire in a video to {choice.mode === 'crop_follow' ? 'crop' : 'reframe'} it.</p> : null}
         {data.status === 'error' && phase.kind === 'idle' ? <p className="text-xs text-destructive">The reframe failed.</p> : null}
@@ -606,7 +768,7 @@ export function ReframeInspectorFields({
         ) : quote ? (
           <button
             type="button"
-            aria-label={quote.cents > 0 ? `Reframe · ${formatUsageDollars(quote.cents)}` : 'Crop · Free'}
+            aria-label={quote.cents > 0 ? `Start · ${formatUsageDollars(quote.cents)}` : 'Crop · Free'}
             className={runButtonClass}
             disabled={phase.kind === 'starting'}
             onClick={() => {
@@ -616,7 +778,7 @@ export function ReframeInspectorFields({
           >
             <span className="inline-flex items-center gap-2">
               {phase.kind === 'starting' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
-              {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Preparing your video…') : quote.mode === 'crop_follow' ? 'Crop' : 'Reframe'}
+              {phase.kind === 'starting' ? (quote.mode === 'crop_follow' ? 'Cropping…' : 'Preparing your video…') : quote.mode === 'crop_follow' ? 'Crop' : 'Start'}
             </span>
             <span className="text-sm opacity-90">{quote.cents > 0 ? formatUsageDollars(quote.cents) : 'Free'}</span>
           </button>
@@ -630,9 +792,10 @@ export function ReframeInspectorFields({
             <span className="inline-flex items-center gap-2">
               {phase.kind === 'quoting' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
               {phase.kind === 'quoting'
-                ? choice.mode === 'ai_fill' ? 'Writing the prompt and price…' : 'Getting preview…'
-                : choice.mode === 'ai_fill' ? 'Get price' : data.status === 'done' ? 'Reframe again' : 'Preview crop'}
+                ? choice.mode === 'ai_fill' ? 'Writing the prompt…' : 'Getting preview…'
+                : choice.mode === 'ai_fill' ? (data.status === 'done' ? 'Reframe again' : 'Reframe') : data.status === 'done' ? 'Reframe again' : 'Preview crop'}
             </span>
+            {estimate && phase.kind !== 'quoting' ? <span className="text-sm opacity-90">~{formatUsageDollars(estimate)}</span> : null}
           </button>
         )}
         {quote && phase.kind === 'quoted' ? (

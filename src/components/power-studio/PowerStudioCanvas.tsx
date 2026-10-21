@@ -1288,7 +1288,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           </>
         ) : data.kind === 'reframe' ? (
           (() => {
-            // Like a video block: the well, or the wait screen. The settings and price are in the Inspector.
+            // The new shape (or the result) and one Reframe button; the settings and run are in the side panel.
             const wired = reframeSourceForNode(id, flowNodes, edges)
             return (
               <ReframeBlockFace
@@ -1297,6 +1297,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 sourceUrl={wired.previewUrl}
                 sourceDurationSec={wired.durationSec}
                 onPatch={partial => patchNode(id, partial)}
+                onOpenSettings={() => selectNode(id)}
                 wait={<GenerationWait kind="video" startedAt={data.runStartedAt} />}
                 well={
                   <MediaWell

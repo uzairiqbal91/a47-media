@@ -66,12 +66,38 @@ describe('Reframe block (settings live in the Inspector)', () => {
     expect(reframeSummary(reframe({ options: { reframeRatio: '16:9', reframeResolution: '1080p' } }))).toBe('16:9 · 1080p')
   })
 
-  it('shows only the well once a clip is wired — no shape, price or Get price', () => {
+  it('shows the new shape and one Reframe button with the price — no shape or quality choices', () => {
     face(reframe(), { source, durationSec: 8 })
-    expect(screen.getByText('result well')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /get price/i })).toBeNull()
+    expect(screen.getByRole('img', { name: /your clip in a 9:16 frame/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Reframe/ })).toHaveTextContent('~$2.16')
     expect(screen.queryByRole('group', { name: 'Shape' })).toBeNull()
-    expect(screen.queryByText(/about \$/i)).toBeNull()
+    expect(screen.queryByRole('button', { name: /get price/i })).toBeNull()
+  })
+
+  it('shows the result well once there is a result', () => {
+    face(reframe({ status: 'done', previewUrl: 'https://example.com/out.mp4' }), { source, durationSec: 8 })
+    expect(screen.getByText('result well')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Reframe again/ })).toBeInTheDocument()
+  })
+
+  it('the block button asks the side panel for the prompt and price', () => {
+    const onPatch = vi.fn()
+    const onOpenSettings = vi.fn()
+    render(
+      <ReframeBlockFace
+        data={reframe()}
+        source={source}
+        sourceUrl={null}
+        sourceDurationSec={8}
+        onPatch={onPatch}
+        onOpenSettings={onOpenSettings}
+        wait={<p>waiting</p>}
+        well={<p>result well</p>}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
+    expect(onOpenSettings).toHaveBeenCalled()
+    expect(onPatch).toHaveBeenCalledWith({ options: expect.objectContaining({ reframeAsk: expect.any(Number) }) })
   })
 
   it('asks for a video when none is wired', () => {
@@ -111,20 +137,37 @@ describe('shape when a clip is wired in', () => {
 })
 
 describe('Reframe Inspector', () => {
-  it('turns off the chip for the clip\'s own shape, with a hint', () => {
+  it('turns off the tile for the clip\'s own shape, with a hint', () => {
     inspector(reframe({ options: { reframeRatio: '9:16', reframeSourceSize: '1920x1080' } }), { source, durationSec: 8 })
-    expect(screen.getByRole('button', { name: '16:9 — your clip is already this shape' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '1:1' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Wide · 16:9 — your clip is already this shape' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Square · 1:1/ })).toBeEnabled()
   })
 
-  it('holds the shape and quality choices and the Get price button', () => {
+  it('holds shape tiles, a quality switch with no prices, and Reframe · ~price', () => {
     const onPatch = inspector(reframe(), { source, durationSec: 8 })
     expect(screen.getByRole('group', { name: 'Shape' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '720p · $0.27/s' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /get price/i })).toBeEnabled()
-    expect(screen.getByText(/About \$2\.16\./)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '16:9' }))
+    expect(screen.getByRole('button', { name: '720p' })).toBeInTheDocument()
+    expect(screen.queryByText(/\/s/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /get price/i })).toBeNull()
+    expect(screen.getByRole('button', { name: /^Reframe/ })).toHaveTextContent('~$2.16')
+    fireEvent.click(screen.getByRole('button', { name: /Wide · 16:9/ }))
     expect(onPatch).toHaveBeenCalledWith({ options: expect.objectContaining({ reframeRatio: '16:9' }) })
+  })
+
+  it('a new shape clears the written prompt (it named the sides to fill)', () => {
+    const onPatch = inspector(reframe({ options: { reframePrompt: 'Extend the room above and below.' } }), { source, durationSec: 8 })
+    fireEvent.click(screen.getByRole('button', { name: /Wide · 16:9/ }))
+    const patch = onPatch.mock.calls.at(-1)![0] as { options: Record<string, unknown> }
+    expect(patch.options.reframeRatio).toBe('16:9')
+    expect(patch.options).not.toHaveProperty('reframePrompt')
+  })
+
+  it('takes a custom shape as width × height, pixel sizes too', () => {
+    const onPatch = inspector(reframe(), { source, durationSec: 8 })
+    fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Width' }), { target: { value: '1080' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Height' }), { target: { value: '1350' } })
+    expect(onPatch).toHaveBeenLastCalledWith({ options: expect.objectContaining({ reframeRatio: '4:5' }) })
   })
 
   it('keeps 1080p off for tall shapes and says why', () => {
@@ -136,15 +179,15 @@ describe('Reframe Inspector', () => {
   it('shows the too-long message and no price, and will not quote', () => {
     inspector(reframe(), { source, durationSec: 12.34 })
     expect(screen.getByText('This clip is 12.3 seconds. Reframe takes up to 10. Use a shorter clip.')).toBeInTheDocument()
-    expect(screen.queryByText(/About \$/)).toBeNull()
-    expect(screen.getByRole('button', { name: /get price/i })).toBeDisabled()
+    expect(screen.queryByText(/~\$/)).toBeNull()
+    expect(screen.getByRole('button', { name: /^Reframe/ })).toBeDisabled()
   })
 
-  it('quotes, then offers the editable prompt and Reframe · price', async () => {
+  it('writes the prompt, then offers Start · price', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(quote), { status: 200 }))
     inspector(reframe(), { source, durationSec: 8 })
-    fireEvent.click(screen.getByRole('button', { name: /get price/i }))
-    expect(await screen.findByRole('button', { name: 'Reframe · $2.16' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
+    expect(await screen.findByRole('button', { name: 'Start · $2.16' })).toBeEnabled()
     expect(screen.getByRole('textbox', { name: 'AI fill prompt' })).toHaveValue('Extend the room above and below.')
   })
 
@@ -152,7 +195,7 @@ describe('Reframe Inspector', () => {
     const message = 'This clip is 3840×2160 at 120 fps. Reframe takes up to 4K at 60 fps. Use a smaller clip.'
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ error: message, code: 'too_heavy' }), { status: 422 }))
     const onPatch = inspector(reframe(), { source, durationSec: 8 })
-    fireEvent.click(screen.getByRole('button', { name: /get price/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Reframe/ }))
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ options: expect.objectContaining({ reframeRefusal: message }) }))
   })
 })
