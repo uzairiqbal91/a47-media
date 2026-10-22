@@ -1006,6 +1006,7 @@ Hard constraints:
 - Follow fonts.heading.style exactly. When it is normal, keep the headline upright and do not invent italic styling. Do not introduce cursive, script, brush, or handwritten styling unless fonts.heading.family explicitly names such a family.
 - Preserve the detected font size, weight, line height, letter spacing, target line count, and text box. Reduce size only as much as required to fit the exact copy safely.
 - Colour a headline phrase only when copy.fields.highlightedPhrase is present. Use layout.headline.value.colorSemantics.emphasisColor when supplied, otherwise use colors.accent. Keep all remaining headline words in colorSemantics.baseColor (or the specified base text colour). Never recolour the whole headline merely because an emphasis colour exists.
+- When copy.fields.highlightedPhrase is absent, the headline itself is one block: no second headline banner or accent block, and never words from the body or any other field in a headline banner. Small labels (eyebrow, date badge) still follow their own rules.
 - Return only the image.`
 }
 
@@ -1492,5 +1493,6 @@ ${params.deckConstants
   ? '- Follow the DECK CONSTANTS, and maintain strong text/background contrast.'
   : '- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.'}
 - If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
+- If no highlighted phrase is supplied, the headline itself is one block: no second headline banner or accent block, and never words from the body or any other field in a headline banner. Small labels (eyebrow, date badge) still follow their own rules.
 - Return only the image.`
 }

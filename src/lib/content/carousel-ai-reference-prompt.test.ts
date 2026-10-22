@@ -553,6 +553,8 @@ describe('AI-reference carousel prompt', () => {
 
     expect(guidance.fonts.heading.value).toMatchObject({ family: 'Saira SemiCondensed', style: 'normal', sizePx: 60, weight: 700 })
     expect(guidance.copy.fields).not.toHaveProperty('highlightedPhrase')
+    // ENG-1581 — with no phrase, no second banner filled from the body.
+    expect(prompt).toContain('When copy.fields.highlightedPhrase is absent, the headline itself is one block')
     expect(prompt).toContain('fonts.heading is the only font-family authority')
     expect(prompt).toContain('do not invent italic styling')
   })
