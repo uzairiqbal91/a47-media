@@ -4,6 +4,7 @@
  * could not be watched, or with no brand verdict, is never a fit. A download nobody will use is not
  * kept. The cap is checked before any spend, and every cost is named on the row.
  */
+import { existsSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const m = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ const m = vi.hoisted(() => ({
   watch: vi.fn(),
   remove: vi.fn(async () => undefined),
   findCopy: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
+  thumb: vi.fn(async (..._a: unknown[]): Promise<string | null> => null),
 }))
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), findCleanCopy: m.findCopy }))
 vi.mock('../candidate-store', async (orig) => ({
@@ -31,6 +33,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 vi.mock('../prepare-reel', async (orig) => ({ ...(await orig<typeof import('../prepare-reel')>()), keepSource: m.keep }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: m.watch }))
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: m.remove, uploadVideoToStorage: vi.fn() }))
+vi.mock('../clip-thumbnail', () => ({ storeClipThumbnail: m.thumb }))
 
 import { NOT_JUDGED_REASON, vetCandidate } from '../vet-candidate'
 
@@ -83,6 +86,19 @@ describe('vetCandidate', () => {
     expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit', reason: 'A gym advert, not news.' })
     expect(lastWrite()[2]).toMatchObject({ status: 'unfit', reason: 'A gym advert, not news.', source_storage_path: null })
     expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
+  })
+
+  it('ENG-1582 — an unfit clip keeps its still: the work folder outlives the still being cut', async () => {
+    let folderThere: boolean | null = null
+    m.thumb.mockImplementationOnce(async (_s: unknown, opts: unknown) => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      folderThere = existsSync((opts as { workDir: string }).workDir)
+      return 'https://cdn/thumb.jpg'
+    })
+    m.watch.mockResolvedValue({ ...WATCH_OK, fit: { fits: false, score: 2, reason: 'A gym advert, not news.', hardRule: 'advert', viralScore: 6 } })
+    expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'unfit' })
+    expect(folderThere).toBe(true)
+    expect(lastWrite()[2]).toMatchObject({ status: 'unfit', thumbnail_url: 'https://cdn/thumb.jpg' })
   })
 
   it('fails closed: no brand verdict, or no watch at all, is never a fit', async () => {

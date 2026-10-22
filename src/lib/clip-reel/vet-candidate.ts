@@ -89,15 +89,17 @@ export async function vetCandidate(
   }
 
   let workDir: string | null = null
+  // ENG-1582 — every exit below is `return await finish(...)`: a bare `return finish(...)` lets the
+  // `finally` delete the work folder while the clip's still is being cut from it ("No preview").
   try {
     const hunt = await getHunt(service, candidate.plan_id)
-    if (!hunt || hunt.stage !== 'watching') return finish('skipped', 'Today\'s videos were already chosen.')
+    if (!hunt || hunt.stage !== 'watching') return await finish('skipped', 'Today\'s videos were already chosen.')
     if (overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
-      return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
+      return await finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
     }
 
     const target = classifyReelSourceUrl(candidate.post_url)
-    if (!target.ok || target.platform === 'youtube') return finish('failed', 'That post link could not be read as a video.')
+    if (!target.ok || target.platform === 'youtube') return await finish('failed', 'That post link could not be read as a video.')
     workDir = await mkdtemp(join(tmpdir(), `vet-${candidate.id.slice(0, 8)}-`))
     // ENG-1141 — the hunt's spend is written against the morning run that started it.
     const link = { runId: hunt.brief.runId ?? null }
@@ -116,17 +118,17 @@ export async function vetCandidate(
     if (!acquired.ok && acquired.code === 'vendor_error' && timeLeft() > DOWNLOAD_RETRY_NEEDS_MS) acquired = await download()
     if (!acquired.ok) {
       if (isApifyQuotaError(acquired.reason)) await reportApifyQuotaExhausted(service, acquired.reason)
-      return finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
+      return await finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
     }
 
     // 2 — what the file really is.
     const probed = await probeMedia(acquired.path)
     if (probed.durationSeconds == null || probed.width == null || probed.height == null) {
-      return finish('failed', 'The downloaded file could not be read as a video.')
+      return await finish('failed', 'The downloaded file could not be read as a video.')
     }
-    if (!probed.hasAudio) return finish('skipped', 'This clip has no sound, so it is not used.')
-    if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS) return finish('skipped', 'This video is over 5 minutes long, so it is not used.')
-    if (probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) return finish('skipped', 'This video is too short to make a reel from.')
+    if (!probed.hasAudio) return await finish('skipped', 'This clip has no sound, so it is not used.')
+    if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS) return await finish('skipped', 'This video is over 5 minutes long, so it is not used.')
+    if (probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) return await finish('skipped', 'This video is too short to make a reel from.')
 
     // 3 — kept, so the reel is made from it without a second download.
     const keeping = await keepSource(service, hunt.brief.ownerUserId, `vet-src-${candidate.id}-${randomUUID()}`, acquired.path)
@@ -141,7 +143,7 @@ export async function vetCandidate(
     }
 
     // 4 — watch: the trim, and the brand verdict.
-    if (timeLeft() < AFTER_DOWNLOAD_MS) return finish('failed', 'Watching this video took too long, so it was stopped.')
+    if (timeLeft() < AFTER_DOWNLOAD_MS) return await finish('failed', 'Watching this video took too long, so it was stopped.')
     const watched = await watchReel({
       service,
       workspaceId: candidate.client_workspace_id,
@@ -163,8 +165,8 @@ export async function vetCandidate(
     costRefs.push(...watched.costRefs)
     await saveCosts()
     // ENG-1229 — the watch's times ran past the clip's end even after a re-ask: no trim to trust.
-    if (watched.held) return finish('skipped', watched.held)
-    if (!watched.analysis) return finish('failed', 'The video could not be watched, so it is not used.')
+    if (watched.held) return await finish('skipped', watched.held)
+    if (!watched.analysis) return await finish('failed', 'The video could not be watched, so it is not used.')
     // ENG-1503 — its still for the card's clip picker (one that did not fit is listed too), from this
     // download at its main moment, beside the checks below; every way out of here waits for it.
     thumbnail = storeClipThumbnail(service, {
@@ -175,10 +177,10 @@ export async function vetCandidate(
       workDir: workDir!,
     })
     const fit = watched.fit ?? null
-    if (!fit) return finish('failed', NOT_JUDGED_REASON)
+    if (!fit) return await finish('failed', NOT_JUDGED_REASON)
 
     const status: 'fit' | 'unfit' = fit.fits ? 'fit' : 'unfit'
-    if (status === 'unfit') return finish('unfit', fit.reason)
+    if (status === 'unfit') return await finish('unfit', fit.reason)
 
     // 5 — ENG-1173: always the cleanest copy. A fit with clutter in its window is searched for on X
     //     and TikTok; a clean copy of the same footage replaces it (credited to the ORIGINAL creator);
@@ -292,7 +294,7 @@ export async function vetCandidate(
       }
     }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
-    if (plan.kind === 'drop') return finish('unfit', plan.reason)
+    if (plan.kind === 'drop') return await finish('unfit', plan.reason)
     // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
     if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, storedBreaksOf(analysis), { duration: facts.seconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, 'started after the clutter'] }
     if (plan.kind === 'crop' || plan.kind === 'blur') analysis = { ...analysis, clean_plan: plan }
@@ -320,7 +322,7 @@ export async function vetCandidate(
     // With no kept file the reel downloads the post again and makes it with no crop or cut: a clip
     // with clutter to remove is not used then (ENG-1173). A clean one may be, as before.
     if (!kept && plan.kind !== 'clean') {
-      return finish('skipped', keepLater
+      return await finish('skipped', keepLater
         ? 'This video is too large to store, so its clutter cannot be cropped or cut off; it is not used.'
         : 'This video could not be stored, so its clutter cannot be cropped or cut off; it is not used.')
     }
@@ -349,7 +351,7 @@ export async function vetCandidate(
     return { status, candidateId: candidate.id, planId: candidate.plan_id, reason: fit.reason }
   } catch (error) {
     console.error('[vet-candidate] failed', { candidateId: candidate.id, error: error instanceof Error ? error.message : String(error) })
-    return finish('failed', 'The video could not be watched, so it is not used.')
+    return await finish('failed', 'The video could not be watched, so it is not used.')
   } finally {
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
