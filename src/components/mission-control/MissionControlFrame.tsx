@@ -56,6 +56,8 @@ export function MissionControlFrame({
       isStaff={isStaff}
       isExternal={isExternal}
       padding={padding}
+      product="mission-control"
+      productSubtitle={clients.length === 1 ? '1 client' : `${clients.length} clients`}
       banner={(
         <>
           <MissionControlHeader user={user} publisherName={publisherName} title={title} subtitle={subtitle} inShell />

@@ -64,6 +64,9 @@ export interface AppShellProps {
   padding?: 'default' | 'none'
   /** ENG-1486 — extra nav rows under the items; see `SidebarProps.renderExtra`. */
   renderExtra?: SidebarProps['renderExtra']
+  /** ENG-1486 — see `SidebarProps.product`. */
+  product?: SidebarProps['product']
+  productSubtitle?: string
   children: ReactNode
   className?: string
 }
@@ -122,6 +125,8 @@ export function AppShell({
   bleed = false,
   padding = 'default',
   renderExtra,
+  product,
+  productSubtitle,
   children,
   className,
 }: AppShellProps) {
@@ -166,6 +171,8 @@ export function AppShell({
           variant={variant}
           animate={animate}
           renderExtra={renderExtra}
+          product={product}
+          productSubtitle={productSubtitle}
         />
       </div>
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">

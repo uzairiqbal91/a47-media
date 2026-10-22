@@ -22,6 +22,8 @@ function renderNav(props: Partial<React.ComponentProps<typeof ClientsNav>> = {})
 describe('ClientsNav (ENG-1486)', () => {
   it('lists Studio, every client and Add client for staff, with the active client marked', () => {
     renderNav()
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('href', '/mission-control')
+    expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
     expect(screen.getByRole('link', { name: 'Studio' })).toHaveAttribute('href', '/mission-control/studio')
     expect(screen.getByRole('link', { name: 'Pandan Lane' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Orum' })).not.toHaveAttribute('aria-current')
@@ -45,6 +47,7 @@ describe('ClientsNav (ENG-1486)', () => {
   it('renders closed with the names as tooltips (no crash without labels)', () => {
     pathname = '/mission-control'
     renderNav({ open: false })
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Pandan Lane' })).not.toHaveAttribute('aria-current')
     expect(screen.getByRole('list', { name: 'Clients' }).querySelectorAll('li')).toHaveLength(2)
   })
