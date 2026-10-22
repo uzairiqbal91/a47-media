@@ -2530,8 +2530,9 @@ export async function renderAiReferenceCarouselForRun(params: {
                 const photographed = photographicLadder && round === 1
                 try {
                   const repainted = withPaintProvenance(await paintOnce({
-                    // What is left less the floors of the checks that read it.
-                    budgetMs: roundLeftMs - (reserveMs - FALLBACK_RUNG_RESERVE_MS),
+                    // What is left less the floors of the checks that read it. ENG-1583 — the photographed
+                    // object also leaves the flat icon its whole reserve: it is never kept unread.
+                    budgetMs: roundLeftMs - (reserveMs - FALLBACK_RUNG_RESERVE_MS) - (photographed ? reserveMs : 0),
                     model: result.model,
                     fallbackModels: [],
                     usageTag: photographed
@@ -2643,7 +2644,18 @@ export async function renderAiReferenceCarouselForRun(params: {
                   }
                 }
               }
-              const firstRepaint = await repaintOnce(1)
+              // ENG-1583 — with too little time for the photographed object AND the flat icon after it
+              // (22 Oct, berita ks 62849f24: the object took the time, the icon was skipped, the slide went
+              // text-only), the photographed object is skipped and the flat icon goes first.
+              const firstRepaint: RepaintRound = photographicLadder && leftMs < 2 * reserveMs
+                ? {
+                    record: { status: 'skipped', reason: 'no_time_for_flat_icon_after', left_ms: leftMs, reserve_ms: reserveMs, for: repaintFor },
+                    kept: false,
+                    stillPhotoreal: false,
+                    wordsFailed: false,
+                    wordCorrections: null,
+                  }
+                : await repaintOnce(1)
               repaintRecord = firstRepaint.record
               // ENG-1358 — on a photographic slide ANY photographed object not kept (still flagged, unread,
               // words broken, or failed) is followed by the flat icon.
