@@ -1,0 +1,163 @@
+'use client'
+
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { Clapperboard, Plus } from 'lucide-react'
+import { Named, ShellDivider } from '@/components/shell/sidebar'
+import { initials } from '@/lib/format/initials'
+import { cn } from '@/lib/utils'
+
+/**
+ * ENG-1486 — Mission Control's rows under the creator sidebar's nav items: Studio, the client list
+ * and Add client. Rendered through `AppShell`'s `renderExtra` slot, so it sits inside the one scrolling
+ * list and follows the nav's open state: 44 px tiles that stay at x 12 when the nav is closed, labels
+ * that fade with `shell-nav-reveal`, names as tooltips when closed. The tiles are the same classes
+ * `NavItem` uses (`shell-nav-row`, `shell-nav-tile`), so nothing here has its own geometry.
+ *
+ * What the old `WorkspaceSidebar` had that this drops: the per-client status dot. Both layouts passed
+ * `status: 'idle'` for every client, so it never showed anything.
+ */
+
+export interface ClientsNavClient {
+  id: string
+  name: string
+  pendingReviewCount?: number
+}
+
+export interface ClientsNavProps {
+  open: boolean
+  onNavigate?: () => void
+  clients: ClientsNavClient[]
+  /** ENG-721: the viewer's Studio results that are ready and not yet looked at. */
+  studioNewCount?: number
+  /** ENG-885: external users see no Studio and no Add client. */
+  isExternal?: boolean
+}
+
+const focusRing =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar'
+
+function CountBadge({ count, label }: { count: number; label: string }) {
+  if (count <= 0) return null
+  return (
+    <span
+      aria-label={label}
+      className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-pill bg-sidebar-primary px-1 text-xs font-bold leading-none text-primary-foreground"
+    >
+      {count > 9 ? '9+' : count}
+    </span>
+  )
+}
+
+function Row({
+  href,
+  label,
+  active,
+  onNavigate,
+  tile,
+  badge,
+  dashed = false,
+}: {
+  href: string
+  label: string
+  active?: boolean
+  onNavigate?: () => void
+  tile: React.ReactNode
+  badge?: React.ReactNode
+  dashed?: boolean
+}) {
+  return (
+    <Link
+      href={href}
+      onClick={onNavigate}
+      aria-label={label}
+      aria-current={active ? 'page' : undefined}
+      className={cn('shell-nav-row rounded-control', focusRing)}
+    >
+      <span className="relative shrink-0">
+        <span
+          aria-hidden="true"
+          className={cn(
+            'shell-nav-tile rounded-control type-label-sm',
+            active
+              ? 'bg-sidebar-primary text-primary-foreground'
+              : dashed
+                ? 'border border-dashed border-sidebar-border text-sidebar-foreground'
+                : 'bg-sidebar-accent text-sidebar-primary',
+          )}
+        >
+          {tile}
+        </span>
+        {badge}
+      </span>
+      <span className={cn('shell-nav-reveal type-nav-md truncate', active ? 'text-sidebar-primary' : 'text-sidebar-foreground')}>
+        {label}
+      </span>
+    </Link>
+  )
+}
+
+export function ClientsNav({ open, onNavigate, clients, studioNewCount = 0, isExternal = false }: ClientsNavProps) {
+  const pathname = usePathname()
+  const studioActive = pathname?.startsWith('/mission-control/studio') ?? false
+
+  return (
+    <div className="mt-2 flex flex-col gap-2" data-testid="clients-nav">
+      {!isExternal && (
+        <Named open={open} label="Studio">
+          <Row
+            href="/mission-control/studio"
+            label="Studio"
+            active={studioActive}
+            onNavigate={onNavigate}
+            tile={<Clapperboard className="size-5" strokeWidth={1.75} />}
+            badge={<CountBadge count={studioNewCount} label={`${studioNewCount} new in Studio`} />}
+          />
+        </Named>
+      )}
+
+      <div className="pt-2" aria-hidden="true">
+        {open ? (
+          <span className="shell-nav-reveal block px-3 type-caption font-semibold uppercase tracking-wider text-muted-foreground">
+            Clients
+          </span>
+        ) : (
+          <ShellDivider />
+        )}
+      </div>
+
+      <ul role="list" aria-label="Clients" className="flex flex-col gap-2">
+        {clients.map((ws) => {
+          const active = pathname === `/w/${ws.id}` || (pathname?.startsWith(`/w/${ws.id}/`) ?? false)
+          const pending = ws.pendingReviewCount ?? 0
+          return (
+            <li key={ws.id}>
+              <Named open={open} label={ws.name}>
+                <Row
+                  href={`/w/${ws.id}`}
+                  label={ws.name}
+                  active={active}
+                  onNavigate={onNavigate}
+                  tile={initials(ws.name)}
+                  badge={<CountBadge count={pending} label={`${pending} awaiting review`} />}
+                />
+              </Named>
+            </li>
+          )
+        })}
+      </ul>
+
+      {!isExternal && (
+        <Named open={open} label="Add client">
+          <Row
+            href="/mission-control?action=create"
+            label="Add client"
+            onNavigate={onNavigate}
+            dashed
+            tile={<Plus className="size-5" strokeWidth={1.75} />}
+          />
+        </Named>
+      )}
+    </div>
+  )
+}

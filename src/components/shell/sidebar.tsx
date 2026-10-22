@@ -70,13 +70,19 @@ export interface SidebarProps {
   onToggle?: (open: boolean) => void
   /** AppShell's variant. At 1024–1279 the app variant shows the closed nav whatever `open` says (globals.css › Block 4). */
   variant?: 'app' | 'studio'
+  /**
+   * ENG-1486 — extra rows under the nav items, inside the scrolling list (Mission Control's Studio,
+   * Clients and Add client). Gets the resolved open state, so the rows can fade their labels and show
+   * tooltips exactly as the built-in items do.
+   */
+  renderExtra?: (ctx: { open: boolean; onNavigate?: () => void }) => ReactNode
   /** Transitions run only while true. AppShell turns it on once the stored state has painted, so a page load never animates. */
   animate?: boolean
   className?: string
 }
 
 /** Closed: the name is a tooltip to the right, as the Rail's tools always were. Open: nothing extra. */
-function Named({ open, label, children }: { open: boolean; label: string; children: ReactNode }) {
+export function Named({ open, label, children }: { open: boolean; label: string; children: ReactNode }) {
   if (open) return <>{children}</>
   return (
     <Tooltip>
@@ -122,6 +128,7 @@ export function Sidebar({
   variant = 'app',
   animate = false,
   className,
+  renderExtra,
 }: SidebarProps) {
   const pathname = usePathname()
   const navRef = useRef<HTMLElement>(null)
@@ -220,6 +227,7 @@ export function Sidebar({
               </li>
             ))}
           </ul>
+          {renderExtra?.({ open: labelsOpen, onNavigate })}
         </div>
 
         <ShellDivider />

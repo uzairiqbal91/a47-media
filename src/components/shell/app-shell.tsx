@@ -33,7 +33,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
-import { Sidebar } from './sidebar'
+import { Sidebar, type SidebarProps } from './sidebar'
 
 export type ShellVariant = 'app' | 'studio'
 
@@ -60,6 +60,10 @@ export interface AppShellProps {
   banner?: ReactNode
   /** Home + studios: true. Everything else: false (see header). */
   bleed?: boolean
+  /** ENG-1486 — `none`: main carries no padding at any width; pages that bring their own (Mission Control) use it. */
+  padding?: 'default' | 'none'
+  /** ENG-1486 — extra nav rows under the items; see `SidebarProps.renderExtra`. */
+  renderExtra?: SidebarProps['renderExtra']
   children: ReactNode
   className?: string
 }
@@ -116,6 +120,8 @@ export function AppShell({
   mobileHeader,
   banner,
   bleed = false,
+  padding = 'default',
+  renderExtra,
   children,
   className,
 }: AppShellProps) {
@@ -159,6 +165,7 @@ export function AppShell({
           onToggle={toggle}
           variant={variant}
           animate={animate}
+          renderExtra={renderExtra}
         />
       </div>
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -167,8 +174,9 @@ export function AppShell({
         <main
           id="main-content"
           className={cn(
-            'mobile-nav-clearance min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4',
-            bleed ? 'lg:p-0' : 'lg:px-6 lg:py-5',
+            'mobile-nav-clearance min-h-0 flex-1 overflow-y-auto',
+            padding === 'none' ? null : 'px-3 py-4 sm:px-4',
+            padding === 'none' ? null : bleed ? 'lg:p-0' : 'lg:px-6 lg:py-5',
           )}
         >
           {children}

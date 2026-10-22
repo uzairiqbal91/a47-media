@@ -1,6 +1,7 @@
 'use client'
 
 import { useRouter, usePathname } from 'next/navigation'
+import { cn } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
 import {
   DropdownMenu,
@@ -23,6 +24,11 @@ interface MissionControlHeaderProps {
   publisherName?: string | null
   title?: string
   subtitle?: string
+  /**
+   * ENG-1486 — inside the creator `AppShell`, the sidebar already carries the usage meter and the
+   * account menu, so the header keeps them for phones only (below `lg`, where the nav is hidden).
+   */
+  inShell?: boolean
 }
 
 export function MissionControlHeader({
@@ -30,6 +36,7 @@ export function MissionControlHeader({
   publisherName,
   title,
   subtitle,
+  inShell = false,
 }: MissionControlHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
@@ -64,10 +71,13 @@ export function MissionControlHeader({
 
       <div className="flex shrink-0 items-center gap-3 lg:gap-5">
         {/* ENG-1142 (b): the weekly usage bar replaces the credit chip. */}
-        <UsageMeter usage={usage} variant="inline" />
+        <div className={cn(inShell && 'lg:hidden')}>
+          <UsageMeter usage={usage} variant="inline" />
+        </div>
 
         <NotificationBell userId={user.id} />
 
+        <div className={cn(inShell && 'lg:hidden')}>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label="Account menu" className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
@@ -94,6 +104,7 @@ export function MissionControlHeader({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        </div>
       </div>
     </header>
   )

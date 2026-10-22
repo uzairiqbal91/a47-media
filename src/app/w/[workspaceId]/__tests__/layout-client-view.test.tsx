@@ -34,6 +34,8 @@ vi.mock('@/lib/usage/workspace-billing-display', () => ({ getClientUsageDisplay:
 vi.mock('@/components/mission-control/ClientUsageBar', () => ({ ClientUsageBar: () => null }))
 vi.mock('@/components/workspace/client-view/ClientWorkspaceShell', () => ({ ClientWorkspaceShell: () => null }))
 vi.mock('@/components/workspace/WorkspaceSidebar', () => ({ WorkspaceSidebar: () => null }))
+// ENG-1486: the staff chrome is the creator app shell behind `MissionControlFrame` (a client component).
+vi.mock('@/components/mission-control/MissionControlFrame', () => ({ MissionControlFrame: () => null }))
 vi.mock('@/components/workspace/WorkspaceProvider', () => ({ WorkspaceProvider: () => null }))
 vi.mock('@/components/workspace/WorkspaceTabs', () => ({ WorkspaceTabs: () => null }))
 vi.mock('@/components/workspace/ChatPanelWrapper', () => ({ ChatPanelWrapper: () => null }))
@@ -49,7 +51,7 @@ vi.mock('@/app/fonts', () => ({ fraunces: { variable: 'font-fraunces-var' } }))
 import WorkspaceLayout from '../layout'
 import { ClientWorkspaceShell } from '@/components/workspace/client-view/ClientWorkspaceShell'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
-import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
+import { MissionControlFrame } from '@/components/mission-control/MissionControlFrame'
 import { ClientUsageBar } from '@/components/mission-control/ClientUsageBar'
 
 const WS = '04cc1ba2-822d-4435-91e5-c1bec04dcf87'
@@ -71,7 +73,10 @@ function findAll(node: ReactNode, type: unknown, out: ReactElement[] = []): Reac
   if (Array.isArray(node)) node.forEach((n) => findAll(n, type, out))
   else if (isValidElement(node)) {
     if (node.type === type) out.push(node)
-    findAll((node.props as { children?: ReactNode }).children, type, out)
+    const props = node.props as { children?: ReactNode; banner?: ReactNode }
+    findAll(props.children, type, out)
+    // ENG-1486: `MissionControlFrame` carries the usage bar in its `banner` slot, not as a child.
+    findAll(props.banner, type, out)
   }
   return out
 }
@@ -115,7 +120,7 @@ describe('workspace layout — invited client', () => {
       canReview: true,
     })
     expect(findAll(tree, WorkspaceProvider)).toHaveLength(0)
-    expect(findAll(tree, WorkspaceSidebar)).toHaveLength(0)
+    expect(findAll(tree, MissionControlFrame)).toHaveLength(0)
   })
 
   it('never selects the whole workspace row or loads staff-only data', async () => {
@@ -156,7 +161,7 @@ describe('workspace layout — staff and owners are unchanged', () => {
     })
     const tree = await WorkspaceLayout(props)
     expect(findAll(tree, ClientWorkspaceShell)).toHaveLength(0)
-    expect(findAll(tree, WorkspaceSidebar)).toHaveLength(1)
+    expect(findAll(tree, MissionControlFrame)).toHaveLength(1)
     expect(mocks.selects.some((s) => s.includes('*'))).toBe(true)
   })
 })
