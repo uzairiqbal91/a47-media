@@ -8,7 +8,7 @@
 2. `npm run tokens:build`. This writes:
    - `src/styles/tokens.css` (loaded in `src/app/layout.tsx` before `globals.css`)
    - `tokens/TOKENS.md` (the table)
-   - `tokens/build/figma-sync.js`
+   - `tokens/figma-sync.js`
 3. Commit the JSON and the generated files together.
 
 Never edit a generated file. `npm run tokens:check` and `scripts/tokens/build-tokens.test.ts` fail when a generated file doesn't match the JSON.
@@ -27,7 +27,7 @@ Never edit a generated file. `npm run tokens:check` and `scripts/tokens/build-to
 
 ## Figma sync (after every token merge)
 
-`tokens/build/figma-sync.js` writes the tokens into A47 New Direction (`EqAXCLtFdZJ3NY6hgVVzaI`) › `A47 / Theme` and `A47 / Space`. It then reads them back and reports every difference.
+`tokens/figma-sync.js` writes the tokens into A47 New Direction (`EqAXCLtFdZJ3NY6hgVVzaI`) › `A47 / Theme` and `A47 / Space`. It then reads them back and reports every difference.
 
 1. Run the file's contents with the Figma MCP `use_figma` tool.
 2. Set `DRY_RUN = true` at the top first to see what would change.

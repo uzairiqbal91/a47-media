@@ -5,7 +5,7 @@
  *                                `.theme-product`, `.theme-site` and `.theme-creator` (an alias kept so open
  *                                branches keep working), motion on :root, and the `.type-*` text styles
  *   tokens/TOKENS.md             the token table (name, value, CSS variable, Figma variable)
- *   tokens/build/figma-sync.js   plugin code that writes the tokens into A47 New Direction › A47 / Theme and
+ *   tokens/figma-sync.js         plugin code that writes the tokens into A47 New Direction › A47 / Theme and
  *                                A47 / Space, reads them back and reports every difference (run with the Figma
  *                                MCP `use_figma` tool; see tokens/README.md)
  *
@@ -25,7 +25,7 @@ export const SOURCE_PATH = join(ROOT, 'tokens', 'a47.tokens.json')
 export const OUTPUTS = {
   css: join(ROOT, 'src', 'styles', 'tokens.css'),
   docs: join(ROOT, 'tokens', 'TOKENS.md'),
-  figma: join(ROOT, 'tokens', 'build', 'figma-sync.js'),
+  figma: join(ROOT, 'tokens', 'figma-sync.js'),
 } as const
 
 type Json = Record<string, unknown>
