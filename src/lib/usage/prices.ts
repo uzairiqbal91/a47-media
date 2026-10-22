@@ -453,3 +453,43 @@ export const REEL_CENTS = usageCents(0.016)
 export const BRAND_RESEARCH_CENTS = usageCents(0.5)
 /** ENG-1144 — the most one piece can use: a 20-slide carousel (an audio piece tops out lower). The tool quote. */
 export const PIECE_MAX_QUOTE_CENTS = PIECE_CENTS.carousel + 20 * CAROUSEL_SLIDE_CENTS
+
+/**
+ * ENG-1541 — a Make-it-mine round of five style sets (Andre, 22 Oct 2026).
+ *
+ * Prototype vendor cost, about $1.15: planning 35¢, twenty Flare slides 67¢, checks 9¢, reading
+ * the reference 5¢. Those parts sum to $1.16. Usage is that cost × {@link USAGE_MARKUP}, rounded
+ * up, about $2.60. A redo of one set is about 20¢ of vendor cost, $0.45 of usage. The figures
+ * here are the hold. The charge settles to the exact cost × 2.25 afterwards.
+ */
+export const STYLE_SET_ROUND_SIZE = 5
+/** Rounds per brand per week. A redo of one set does not count. */
+export const STYLE_ROUNDS_PER_BRAND_PER_WEEK = 3
+export const STYLE_ROUND_COST_USD = {
+  planning: 0.35,
+  flareSlides: 0.67,
+  checks: 0.09,
+  referenceRead: 0.05,
+} as const
+export const STYLE_ROUND_COST_TOTAL_USD =
+  STYLE_ROUND_COST_USD.planning
+  + STYLE_ROUND_COST_USD.flareSlides
+  + STYLE_ROUND_COST_USD.checks
+  + STYLE_ROUND_COST_USD.referenceRead
+/** About $0.20 of vendor cost to paint one set again. */
+export const STYLE_REDO_COST_USD = 0.20
+
+/** Usage held for one set in a fresh round, before that set is painted. */
+export function styleSetHoldCents(): number {
+  return usageCents(STYLE_ROUND_COST_TOTAL_USD / STYLE_SET_ROUND_SIZE)
+}
+
+/** Usage held for a redo of one set. */
+export function styleRedoHoldCents(): number {
+  return usageCents(STYLE_REDO_COST_USD)
+}
+
+/** Five set-holds. A few cents above the round's own usageCents because each hold rounds up. */
+export function styleRoundHoldCents(): number {
+  return styleSetHoldCents() * STYLE_SET_ROUND_SIZE
+}
