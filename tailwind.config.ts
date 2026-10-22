@@ -43,10 +43,13 @@ const config: Config = {
   				DEFAULT: 'hsl(var(--accent) / var(--accent-alpha,1))',
   				foreground: 'hsl(var(--accent-foreground))'
   			},
+			// D7 status colours (tokens/a47.tokens.json). On the charcoal stage use the `stage-*` twins.
   			destructive: {
   				DEFAULT: 'hsl(var(--destructive))',
   				foreground: 'hsl(var(--destructive-foreground))'
   			},
+			success: 'hsl(var(--success))',
+			warning: 'hsl(var(--warning))',
   			border: 'hsl(var(--border))',
   			input: 'hsl(var(--input))',
   			ring: 'hsl(var(--ring))',
@@ -68,7 +71,10 @@ const config: Config = {
   				border: 'hsl(var(--stage-border) / var(--stage-border-alpha,1))',
   				accent: 'hsl(var(--stage-accent))',
   				foreground: 'hsl(var(--stage-foreground))',
-  				muted: 'hsl(var(--stage-muted) / var(--stage-muted-alpha,1))'
+				muted: 'hsl(var(--stage-muted) / var(--stage-muted-alpha,1))',
+				destructive: 'hsl(var(--stage-destructive))',
+				success: 'hsl(var(--stage-success))',
+				warning: 'hsl(var(--stage-warning))'
   			},
   			overlay: 'hsl(var(--overlay) / var(--overlay-alpha,0.6))',
   			placeholder: 'hsl(var(--placeholder))',
@@ -145,7 +151,18 @@ const config: Config = {
   		},
   		boxShadow: {
   			// A47 New Direction: shadow/overlay (preview dialog)
-  			overlay: '0 24px 64px 0 rgb(0 0 0 / 0.45)'
+			overlay: 'var(--shadow-overlay)'
+		},
+		// D8 motion (tokens/a47.tokens.json): duration-fast/base/slow, ease-motion-out / ease-motion-in-out.
+		// Named `motion-*` so Tailwind's own ease-out / ease-in-out keep their values.
+		transitionDuration: {
+			fast: 'var(--motion-fast)',
+			base: 'var(--motion-base)',
+			slow: 'var(--motion-slow)'
+		},
+		transitionTimingFunction: {
+			'motion-out': 'var(--ease-out)',
+			'motion-in-out': 'var(--ease-in-out)'
   		},
   		animation: {
   			float: 'float 6s ease-in-out infinite',

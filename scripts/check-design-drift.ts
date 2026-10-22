@@ -11,6 +11,10 @@
  *                Select, Tooltip, …) whose className carries no theme class (`theme-creator`,
  *                `theme-a47`, `theme-product`, `theme-site`). Those portals mount on <body> and fall
  *                back to the wrong token block (ENG-1444).
+ *   palette      Tailwind palette colours instead of tokens: `bg-red-500`, `text-amber-600/80`,
+ *                `border-emerald-200` (added ENG-1459; D7 retires red-*, emerald-*, amber-*)
+ *   radix        `@radix-ui/*` imports outside `components/ui` (the primitives are wrapped once there)
+ *   rawButton    a raw `<button` outside `components/ui` (use `ui/button`)
  *
  * ── Why a ratchet ──
  * The design-system cleanup (04_Design/design-system/Design-System-Cleanup_Plan_v1_2026-10-14.md,
@@ -25,17 +29,21 @@
  *   npx --yes tsx scripts/check-design-drift.ts            # table + exit 1 if any count went up
  *   npx --yes tsx scripts/check-design-drift.ts --update   # lower the baseline to today's counts
  *   npx --yes tsx scripts/check-design-drift.ts --json     # counts as JSON, no check
+ *   npx --yes tsx scripts/check-design-drift.ts --record-new  # record newly added metrics and lower what went down,
+ *                                                           # without accepting any rise (rises keep failing)
  *   npm run check:design
  *
  * `--update` refuses while any count is above its baseline (pass `--force` to accept new drift on
  * purpose, e.g. a folder rename; say why in the PR).
+ *
+ * A metric the baseline doesn't have yet (a newly added count) is never a rise: `--update` records it.
  */
 
 import { readdirSync, readFileSync, statSync, writeFileSync, existsSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
-export const METRICS = ['hex', 'rgb', 'textPx', 'rounded', 'shadow', 'portals'] as const
+export const METRICS = ['hex', 'rgb', 'textPx', 'rounded', 'shadow', 'portals', 'palette', 'radix', 'rawButton'] as const
 export type Metric = (typeof METRICS)[number]
 export type Counts = Record<Metric, number>
 export type FolderCounts = Record<string, Counts>
@@ -53,7 +61,8 @@ export const ALLOWLIST_PATHS = [
   'lib/content/', // render templates
   'lib/clip-reel/', // video render templates
   'lib/email/', // email templates
-  'app/globals.css', // the token source
+  'app/globals.css', // the legacy editorial tokens
+  'styles/tokens.css', // generated from tokens/a47.tokens.json (ENG-1459)
 ]
 
 /** Social brand colours are fixed by the platforms, not by us. */
@@ -67,8 +76,15 @@ const PORTAL_CONTENT =
   /<((?:AlertDialog|Dialog|Sheet|Drawer|Popover|DropdownMenu|DropdownMenuSub|ContextMenu|ContextMenuSub|Menubar|MenubarSub|Select|Tooltip|HoverCard)Content|(?:AlertDialog|Dialog|Sheet|Drawer|Popover|DropdownMenu|ContextMenu|Menubar|Select|Tooltip|HoverCard)Primitive\.(?:Sub)?Content)\b/g
 
 export function emptyCounts(): Counts {
-  return { hex: 0, rgb: 0, textPx: 0, rounded: 0, shadow: 0, portals: 0 }
+  return { hex: 0, rgb: 0, textPx: 0, rounded: 0, shadow: 0, portals: 0, palette: 0, radix: 0, rawButton: 0 }
 }
+
+const PALETTE_NAMES = 'slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose'
+const PALETTE_PROPS = 'bg|text|border(?:-[trblxy])?|ring|ring-offset|outline|divide|from|via|to|fill|stroke|decoration|placeholder|accent|caret|shadow'
+const PALETTE = new RegExp(`(?<![\\w-])(?:${PALETTE_PROPS})-(?:${PALETTE_NAMES})-(?:50|[1-9]00|950)(?![\\w-])`, 'g')
+
+/** `components/ui/…` holds the primitives: Radix imports and raw buttons are expected there. */
+export const isUiPrimitive = (relPath: string) => relPath.startsWith('components/ui/')
 
 /**
  * Removes block comments (and, outside CSS, line comments), keeping strings and `https://` inside
@@ -136,7 +152,7 @@ function openingTag(source: string, start: number): string {
   return source.slice(start)
 }
 
-export function countSource(source: string, isCss: boolean): Counts {
+export function countSource(source: string, isCss: boolean, relPath = ''): Counts {
   const code = stripComments(source, isCss)
   const counts = emptyCounts()
 
@@ -147,6 +163,11 @@ export function countSource(source: string, isCss: boolean): Counts {
   counts.textPx = (code.match(/\btext-\[\d*\.?\d+(?:px|rem|em)\]/g) ?? []).length
   counts.rounded = (code.match(/\brounded(?:-[a-z]{1,2})?-\[[^\]\s]+\]/g) ?? []).length
   counts.shadow = (code.match(/\bshadow-\[[^\]\s]+\]/g) ?? []).length
+  counts.palette = (code.match(PALETTE) ?? []).length
+  if (!isCss && !isUiPrimitive(relPath)) {
+    counts.radix = (code.match(/\bfrom\s+['"]@radix-ui\//g) ?? []).length
+    counts.rawButton = (code.match(/<button(?=[\s>/])/g) ?? []).length
+  }
 
   if (!isCss) {
     for (const match of code.matchAll(PORTAL_CONTENT)) {
@@ -199,7 +220,7 @@ export function scan(): FolderCounts {
     if (!isScanned(rel)) continue
     const full = join(SRC, rel)
     if (!existsSync(full)) continue
-    const counts = countSource(readFileSync(full, 'utf8'), rel.endsWith('.css'))
+    const counts = countSource(readFileSync(full, 'utf8'), rel.endsWith('.css'), rel)
     if (METRICS.every((m) => counts[m] === 0)) continue
     const folder = (folders[folderOf(rel)] ??= emptyCounts())
     for (const m of METRICS) folder[m] += counts[m]
@@ -220,11 +241,14 @@ export interface Rise {
   current: number
 }
 
-/** Every folder × metric that is above its baseline. A folder missing from the baseline counts as 0. */
-export function rises(current: FolderCounts, baseline: FolderCounts): Rise[] {
+/**
+ * Every folder × metric that is above its baseline. A folder missing from the baseline counts as 0.
+ * Only `tracked` metrics can rise: a count the baseline has never recorded is reported, not failed.
+ */
+export function rises(current: FolderCounts, baseline: FolderCounts, tracked: readonly Metric[] = METRICS): Rise[] {
   const out: Rise[] = []
   for (const [folder, counts] of Object.entries(current)) {
-    for (const metric of METRICS) {
+    for (const metric of tracked) {
       const base = baseline[folder]?.[metric] ?? 0
       if (counts[metric] > base) out.push({ folder, metric, baseline: base, current: counts[metric] })
     }
@@ -284,7 +308,28 @@ function main() {
   }
 
   const baseline: Baseline | null = existsSync(BASELINE_PATH) ? JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) : null
-  const up = baseline ? rises(current, baseline.folders) : []
+  const tracked = baseline ? METRICS.filter((m) => m in (baseline.totals ?? {})) : []
+  const untracked = METRICS.filter((m) => !tracked.includes(m))
+  if (baseline) for (const folder of Object.values(baseline.folders)) for (const m of untracked) folder[m] ??= 0
+  const up = baseline ? rises(current, baseline.folders, tracked) : []
+  if (baseline && untracked.length && !args.has('--update'))
+    console.log(`(not in the baseline yet, so not checked: ${untracked.join(', ')}. Record them with --update.)\n`)
+
+  if (args.has('--record-new') && baseline) {
+    const folders: FolderCounts = {}
+    for (const name of new Set([...Object.keys(current), ...Object.keys(baseline.folders)])) {
+      const now = current[name] ?? emptyCounts()
+      const base = baseline.folders[name]
+      const merged = emptyCounts()
+      for (const m of METRICS) merged[m] = tracked.includes(m) && base ? Math.max(Math.min(base[m] ?? 0, now[m]), up.some((r) => r.folder === name && r.metric === m) ? base[m] ?? 0 : 0) : now[m]
+      if (METRICS.some((m) => merged[m] > 0)) folders[name] = merged
+    }
+    const next: Baseline = { ...baseline, generatedAt: new Date().toISOString().slice(0, 10), commit: headCommit(), totals: totals(folders), folders }
+    writeFileSync(BASELINE_PATH, JSON.stringify(next, null, 2) + '\n')
+    printTable(current, folders)
+    console.log(`\n✓ Recorded ${untracked.length ? untracked.join(', ') : 'no new metrics'}; lowered what went down; ${up.length} rise(s) left failing.`)
+    return
+  }
 
   if (args.has('--update') || !baseline) {
     if (up.length && !args.has('--force')) {

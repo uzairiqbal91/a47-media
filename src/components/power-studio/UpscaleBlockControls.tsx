@@ -173,9 +173,9 @@ export function UpscaleBlockControls({
         {upscaleTargetLabel(quote?.target ?? target)} · {findTopazModel(quote?.modelId)?.label ?? model.label}
       </p>
       {phase.kind === 'failed' || (data.status === 'error' && phase.kind === 'idle') ? (
-        <p className="text-xs text-destructive">The upscale failed. Your usage was returned.</p>
+        <p className="text-xs text-stage-destructive">The upscale failed. Your usage was returned.</p>
       ) : null}
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? <p className="text-xs text-stage-destructive">{error}</p> : null}
       {phase.kind === 'running' ? (
         <button type="button" disabled aria-label="Upscaling" className={runButtonClass}>
           <span className="inline-flex items-center gap-1.5">

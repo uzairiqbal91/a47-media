@@ -1,14 +1,17 @@
 {
-  "generatedAt": "2026-10-21",
-  "commit": "0cb896acc",
+  "generatedAt": "2026-10-22",
+  "commit": "f3df837fc",
   "note": "Design drift ratchet baseline. Counts may only go down. Regenerate with `npm run check:design -- --update`.",
   "totals": {
-    "hex": 389,
-    "rgb": 126,
-    "textPx": 990,
+    "hex": 354,
+    "rgb": 118,
+    "textPx": 989,
     "rounded": 92,
     "shadow": 37,
-    "portals": 39
+    "portals": 39,
+    "palette": 789,
+    "radix": 8,
+    "rawButton": 645
   },
   "folders": {
     "app": {
@@ -17,7 +20,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "app/(marketing)": {
       "hex": 0,
@@ -25,7 +31,10 @@
       "textPx": 17,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "app/(site)": {
       "hex": 5,
@@ -33,7 +42,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "app/auth": {
       "hex": 8,
@@ -41,7 +53,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 10,
+      "radix": 0,
+      "rawButton": 5
     },
     "app/dashboard": {
       "hex": 1,
@@ -49,7 +64,10 @@
       "textPx": 11,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 51,
+      "radix": 0,
+      "rawButton": 5
     },
     "app/mission-control": {
       "hex": 2,
@@ -57,7 +75,21 @@
       "textPx": 2,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 1,
+      "radix": 0,
+      "rawButton": 0
+    },
+    "app/oauth": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 2
     },
     "app/w": {
       "hex": 0,
@@ -65,7 +97,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 1
+      "portals": 1,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 4
     },
     "components": {
       "hex": 0,
@@ -73,7 +108,10 @@
       "textPx": 0,
       "rounded": 1,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "components/about": {
       "hex": 27,
@@ -81,7 +119,21 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 5
+    },
+    "components/account": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "components/ai-images": {
       "hex": 0,
@@ -89,7 +141,10 @@
       "textPx": 7,
       "rounded": 1,
       "shadow": 2,
-      "portals": 0
+      "portals": 0,
+      "palette": 15,
+      "radix": 0,
+      "rawButton": 19
     },
     "components/ai-videos": {
       "hex": 0,
@@ -97,7 +152,10 @@
       "textPx": 52,
       "rounded": 0,
       "shadow": 2,
-      "portals": 0
+      "portals": 0,
+      "palette": 11,
+      "radix": 0,
+      "rawButton": 50
     },
     "components/ai-voice": {
       "hex": 0,
@@ -105,7 +163,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 2,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 10
     },
     "components/audio-studio": {
       "hex": 0,
@@ -113,7 +174,21 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 4,
-      "portals": 1
+      "portals": 1,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 25
+    },
+    "components/auth": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "components/automations": {
       "hex": 0,
@@ -121,7 +196,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 1
+      "portals": 1,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 7
     },
     "components/clients": {
       "hex": 0,
@@ -129,7 +207,10 @@
       "textPx": 7,
       "rounded": 0,
       "shadow": 0,
-      "portals": 7
+      "portals": 7,
+      "palette": 146,
+      "radix": 0,
+      "rawButton": 10
     },
     "components/compliance": {
       "hex": 0,
@@ -137,7 +218,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 1
+      "portals": 1,
+      "palette": 33,
+      "radix": 0,
+      "rawButton": 5
     },
     "components/content-display": {
       "hex": 1,
@@ -145,7 +229,10 @@
       "textPx": 27,
       "rounded": 1,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 52,
+      "radix": 0,
+      "rawButton": 22
     },
     "components/creation": {
       "hex": 5,
@@ -153,7 +240,10 @@
       "textPx": 1,
       "rounded": 4,
       "shadow": 3,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 2,
+      "rawButton": 18
     },
     "components/dashboard": {
       "hex": 0,
@@ -161,7 +251,10 @@
       "textPx": 23,
       "rounded": 5,
       "shadow": 4,
-      "portals": 2
+      "portals": 2,
+      "palette": 5,
+      "radix": 0,
+      "rawButton": 31
     },
     "components/editorial": {
       "hex": 0,
@@ -169,7 +262,21 @@
       "textPx": 16,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 2,
+      "radix": 0,
+      "rawButton": 8
+    },
+    "components/feed": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 35,
+      "radix": 0,
+      "rawButton": 3
     },
     "components/help": {
       "hex": 0,
@@ -177,7 +284,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 1,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 3
     },
     "components/history": {
       "hex": 0,
@@ -185,7 +295,21 @@
       "textPx": 4,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 2,
+      "radix": 0,
+      "rawButton": 14
+    },
+    "components/home": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "components/image-edit": {
       "hex": 0,
@@ -193,15 +317,21 @@
       "textPx": 0,
       "rounded": 20,
       "shadow": 2,
-      "portals": 0
+      "portals": 0,
+      "palette": 15,
+      "radix": 0,
+      "rawButton": 0
     },
     "components/landing": {
-      "hex": 60,
-      "rgb": 52,
+      "hex": 47,
+      "rgb": 48,
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 22
     },
     "components/library": {
       "hex": 2,
@@ -209,7 +339,10 @@
       "textPx": 1,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 7,
+      "radix": 0,
+      "rawButton": 2
     },
     "components/marketing": {
       "hex": 0,
@@ -217,7 +350,10 @@
       "textPx": 45,
       "rounded": 0,
       "shadow": 1,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 3
     },
     "components/media-library": {
       "hex": 1,
@@ -225,7 +361,10 @@
       "textPx": 0,
       "rounded": 15,
       "shadow": 6,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 1,
+      "rawButton": 26
     },
     "components/mission-control": {
       "hex": 0,
@@ -233,15 +372,32 @@
       "textPx": 49,
       "rounded": 6,
       "shadow": 5,
-      "portals": 6
+      "portals": 6,
+      "palette": 27,
+      "radix": 0,
+      "rawButton": 25
     },
     "components/mission-control-demo": {
-      "hex": 87,
-      "rgb": 13,
+      "hex": 76,
+      "rgb": 10,
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 1,
+      "rawButton": 25
+    },
+    "components/notifications": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 7,
+      "radix": 0,
+      "rawButton": 3
     },
     "components/onboarding": {
       "hex": 0,
@@ -249,15 +405,21 @@
       "textPx": 1,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 2
     },
     "components/power-studio": {
       "hex": 0,
       "rgb": 1,
-      "textPx": 20,
+      "textPx": 19,
       "rounded": 3,
       "shadow": 0,
-      "portals": 1
+      "portals": 1,
+      "palette": 0,
+      "radix": 1,
+      "rawButton": 77
     },
     "components/pricing": {
       "hex": 11,
@@ -265,7 +427,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "components/settings": {
       "hex": 4,
@@ -273,7 +438,10 @@
       "textPx": 8,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 22,
+      "radix": 0,
+      "rawButton": 10
     },
     "components/shared": {
       "hex": 7,
@@ -281,7 +449,10 @@
       "textPx": 4,
       "rounded": 22,
       "shadow": 1,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 3,
+      "rawButton": 13
     },
     "components/shell": {
       "hex": 0,
@@ -289,15 +460,21 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 1
+      "portals": 1,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 2
     },
     "components/site": {
-      "hex": 14,
-      "rgb": 7,
+      "hex": 3,
+      "rgb": 6,
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 2
     },
     "components/studio": {
       "hex": 99,
@@ -305,7 +482,10 @@
       "textPx": 52,
       "rounded": 7,
       "shadow": 1,
-      "portals": 1
+      "portals": 1,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 39
     },
     "components/ui": {
       "hex": 0,
@@ -313,7 +493,21 @@
       "textPx": 1,
       "rounded": 2,
       "shadow": 0,
-      "portals": 5
+      "portals": 5,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
+    },
+    "components/usage": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 4,
+      "radix": 0,
+      "rawButton": 1
     },
     "components/video-assembly": {
       "hex": 0,
@@ -321,7 +515,10 @@
       "textPx": 26,
       "rounded": 0,
       "shadow": 0,
-      "portals": 1
+      "portals": 1,
+      "palette": 22,
+      "radix": 0,
+      "rawButton": 1
     },
     "components/workspace": {
       "hex": 16,
@@ -329,7 +526,10 @@
       "textPx": 616,
       "rounded": 5,
       "shadow": 3,
-      "portals": 11
+      "portals": 11,
+      "palette": 322,
+      "radix": 0,
+      "rawButton": 138
     },
     "lib/agent": {
       "hex": 1,
@@ -337,7 +537,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "lib/ai": {
       "hex": 5,
@@ -345,7 +548,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "lib/automation": {
       "hex": 4,
@@ -353,7 +559,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "lib/brand": {
       "hex": 6,
@@ -361,7 +570,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "lib/compliance": {
       "hex": 1,
@@ -369,7 +581,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "lib/constants": {
       "hex": 2,
@@ -377,7 +592,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "lib/ingest": {
       "hex": 3,
@@ -385,7 +603,21 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
+    },
+    "lib/mcp": {
+      "hex": 0,
+      "rgb": 0,
+      "textPx": 0,
+      "rounded": 0,
+      "shadow": 0,
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 1
     },
     "lib/og": {
       "hex": 11,
@@ -393,7 +625,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     },
     "types": {
       "hex": 5,
@@ -401,7 +636,10 @@
       "textPx": 0,
       "rounded": 0,
       "shadow": 0,
-      "portals": 0
+      "portals": 0,
+      "palette": 0,
+      "radix": 0,
+      "rawButton": 0
     }
   }
 }

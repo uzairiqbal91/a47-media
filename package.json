@@ -39,7 +39,9 @@
     "studio:camera-previews": "node scripts/studio/camera-previews.mjs",
     "lint:bloat": "node scripts/lint/check-repo-bloat.mjs",
     "lint:server-traces": "node scripts/lint/check-repo-bloat.mjs --traces",
-    "check:design": "tsx scripts/check-design-drift.ts"
+    "check:design": "tsx scripts/check-design-drift.ts",
+    "tokens:build": "tsx scripts/tokens/build-tokens.ts",
+    "tokens:check": "tsx scripts/tokens/build-tokens.ts --check"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.18",
