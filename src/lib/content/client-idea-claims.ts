@@ -53,22 +53,43 @@ const CAPITALISED_LIST = /(?:\p{Lu}\p{Ll}+,\s+){2,}(?:and\s+)?\p{Lu}\p{Ll}+/gu
 /**
  * Is this "name" an ordinary word written with a capital ("Power" in a title-case headline, "Assess" in
  * "Listen, Assess, Map, Power")? One capitalised word, never a month ("May" is a date), that the piece or
- * the idea also uses in lower case, and whose every capitalised use in the piece is in the headline (its
- * first line), at the start of a sentence, or in such a list. A name used mid-sentence ("we asked Will")
- * stays. PURE.
+ * the idea also uses in lower case — in either number, "Schools" / "school", "City" / "cities" — and
+ * whose every capitalised use in the piece is in the headline (its first line), in a heading where its
+ * capital says nothing ({@link capitalSaysNothing}), at the start of a sentence, or in such a list. A
+ * name used mid-sentence ("we asked Will") stays. PURE.
  */
 function isOrdinaryWord(claim: string, written: string, idea: string): boolean {
   if (!/^\p{Lu}\p{Ll}+$/u.test(claim) || MONTH.test(claim)) return false
-  const word = claim.toLocaleLowerCase()
-  if (![written, idea].some((text) => new RegExp(`(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`, 'u').test(text))) return false
+  const lowerCase = new RegExp(`(?<![\\p{L}\\p{N}])(?:${numberForms(claim.toLocaleLowerCase()).join('|')})(?![\\p{L}\\p{N}])`, 'u')
+  if (![written, idea].some((text) => lowerCase.test(text))) return false
   const headlineEnd = written.indexOf('\n') < 0 ? written.length : written.indexOf('\n')
   const lists = [...written.matchAll(CAPITALISED_LIST)].map((match) => [match.index ?? 0, (match.index ?? 0) + match[0].length])
-  return [...written.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${claim}(?![\\p{L}\\p{N}])`, 'gu'))].every((match) => {
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${claim}(?![\\p{L}\\p{N}])`, 'gu')
+  return [...written.matchAll(pattern)].every((match) => {
     const at = match.index ?? 0
     if (at < headlineEnd) return true
     if (/(?:^|[.!?:]["”’)]*\s+|\n\s*)$/u.test(written.slice(Math.max(0, at - 4), at)) || at === 0) return true
+    const lineStart = written.lastIndexOf('\n', at - 1) + 1
+    const lineEnd = written.indexOf('\n', at) < 0 ? written.length : written.indexOf('\n', at)
+    if (capitalSaysNothing(written.slice(lineStart, lineEnd), pattern)) return true
     return lists.some(([from, to]) => at >= from && at < to)
   })
+}
+
+/**
+ * A lower-case word and its simple singular / plural ("school" ⇄ "schools", "box" ⇄ "boxes", "city" ⇄
+ * "cities"); a short word keeps its "s" ("Wes" is not "we"). Like "Will" / "will", a name only ever at a
+ * sentence start whose singular the piece uses ("Wells" / "well") reads as ordinary. Letters only, so
+ * safe inside a pattern. PURE.
+ */
+function numberForms(word: string): string[] {
+  const forms = new Set([word, `${word}s`])
+  if (/(?:s|x|z|ch|sh)$/u.test(word)) forms.add(`${word}es`)
+  if (/[^aeiou]y$/u.test(word)) forms.add(`${word.slice(0, -1)}ies`)
+  if (/ies$/u.test(word)) forms.add(`${word.slice(0, -3)}y`)
+  else if (/(?:s|x|z|ch|sh)es$/u.test(word)) forms.add(word.slice(0, -2))
+  else if (/^\p{L}{3,}[^s]s$/u.test(word)) forms.add(word.slice(0, -1))
+  return [...forms]
 }
 
 /** A Markdown heading line: "## Spot". */
@@ -90,12 +111,12 @@ function isTitleCase(text: string): boolean {
 }
 
 /**
- * Is line `index` of the written piece its title in title case ("How We Pick the School")? The caller
- * puts the title on the first line; with no title that line is the body's, so a sentence-case first line
- * is never taken for one. PURE.
+ * Is line `index` of the written piece its title in title case ("How Schools Are Selected")? The caller
+ * puts the title on the first line; with no title that line is the body's, so a sentence-case first line,
+ * or one that ends a sentence ("Meet Jamal Rahman."), is never taken for one. PURE.
  */
 function isTitleLine(line: string, index: number): boolean {
-  return index === 0 && !HEADING_LINE.test(line) && isTitleCase(line)
+  return index === 0 && !HEADING_LINE.test(line) && !/[.!]["”’)]*\s*$/u.test(line) && isTitleCase(line)
 }
 
 /**
@@ -110,19 +131,18 @@ function capitalSaysNothing(line: string, pattern: RegExp): boolean {
 }
 
 /**
- * ENG-1578 / ENG-1596 — is this "name" only ever in the piece's section headings ("Spot" from "## Spot",
- * "Took" from "## Spot: The Lounge Took Over the Ad")? At least one use on a Markdown heading line, and
- * every use, whatever the heading's length, on such a line where its capital says nothing
- * ({@link capitalSaysNothing}) — or in a title-case title that the heading repeats ("Pick" from the
- * title "How We Pick the School" and "## Spot: How We Pick the School"). A name only in the title, one
- * the body also uses, one mid-way through a sentence-case heading ("## Why we backed Khazanah"), or a
- * date or figure, stays. PURE.
+ * ENG-1578 / ENG-1596 — is this "name" only ever in the piece's title and section headings ("Spot" from
+ * "## Spot", "Took" from "## Spot: The Lounge Took Over the Ad", "Selected" from the title "How Schools
+ * Are Selected")? At least one use, and every use, whatever the length, in a title-case title
+ * ({@link isTitleLine}) or on a Markdown heading line where its capital says nothing
+ * ({@link capitalSaysNothing}). A name the body also uses, one mid-way through a sentence-case title or
+ * heading ("## Why we backed Khazanah"), or a date or figure, stays. PURE.
  */
 function isHeadingOnly(claim: string, written: string): boolean {
   if (/\d/.test(claim)) return false
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(claim)}(?![\\p{L}\\p{N}])`, 'gu')
-  const used = written.split('\n').filter((line, index) => line.match(pattern) && !isTitleLine(line, index))
-  return used.length > 0 && used.every((line) => capitalSaysNothing(line, pattern))
+  const used = written.split('\n').map((line, index) => ({ line, index })).filter(({ line }) => line.match(pattern))
+  return used.length > 0 && used.every(({ line, index }) => isTitleLine(line, index) || capitalSaysNothing(line, pattern))
 }
 
 /** A day of the week: "Tuesday" is a date, never half of a name. */
