@@ -821,11 +821,13 @@ export function mayWaitForOwnSlot(page: Pick<StyledPage, 'pendingLong' | 'longTr
  * The clips waiting for the page's next slot, in order. They replace whatever was waiting before, so
  * a clip watched in this slot is never left on the list to be watched again. PURE.
  */
-export function waitingClips(deferred: readonly ChatCandidate[]): Pick<StyledPage, 'pendingLong' | 'pendingShort' | 'pendingMore'> {
+export function waitingClips(deferred: readonly ChatCandidate[], tooLargeForNow: ReadonlySet<string> = new Set()): Pick<StyledPage, 'pendingLong' | 'pendingShort' | 'pendingLarge' | 'pendingMore'> {
   const [first, ...rest] = deferred
   return {
     pendingLong: { postUrl: first.postUrl, platform: first.platform, account: first.account, caption: first.caption },
     pendingShort: first.long ? undefined : true,
+    // Any waiting clip too large for a shared slot makes the page's own slot a long one.
+    pendingLarge: deferred.some((c) => tooLargeForNow.has(c.postUrl)) ? true : undefined,
     pendingMore: rest.length ? rest.slice(0, 3).map((c) => ({ postUrl: c.postUrl, platform: c.platform, account: c.account, caption: c.caption, ...(c.long ? { long: true } : {}) })) : undefined,
   }
 }
@@ -914,7 +916,8 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
     return planStyledVideo(service, reelId, deps)
   }
   // ENG-1326 — a carousel from a long YouTube video: every slot downloads and shrinks its parts.
-  const longSlot = request.plan.pages.some((p) => p.pendingLong && !p.pendingShort) || isTalkCarousel(request)
+  // ENG-1600 — and a clip too large to keep in a shared slot: its smaller copy needs up to ~2 minutes.
+  const longSlot = request.plan.pages.some((p) => p.pendingLong && (!p.pendingShort || p.pendingLarge)) || isTalkCarousel(request)
   const deadline = Date.now() + (longSlot ? LONG_VIDEO_SLOT_BUDGET_MS : STEP_BUDGET_MS)
   const timeLeft = () => deadline - Date.now()
   const costRefs = existingCosts(row)
@@ -936,7 +939,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
       service, reelId, workspaceId: row.client_workspace_id, requestedBy: row.requested_by, sink, blocked,
       // The operator named the stories: the clip must show its story, never fit the brand's beat.
       brief: { ...(await chatBrandFitBrief(service, row.client_workspace_id)), storyChosen: true, styledPaste: true },
-      costRefs, reasons: [], brandRejected: new Set(), tooLarge: new Set(), workDirs, timeLeft,
+      costRefs, reasons: [], brandRejected: new Set(), tooLarge: new Set(), tooLargeForNow: new Set(), workDirs, timeLeft,
       // ENG-1272 — this hunt alone may download a YouTube clip (paid, a few minutes at most).
       allowYouTube: true,
     }
@@ -1070,7 +1073,13 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         // A pasted long video is still cut for a story: what the operator asked for, and its own title.
         const story = operatorChose ? (candidate.long ? [clipStory, candidate.caption].filter(Boolean).join(' — ') || null : null) : (clipStory ?? null)
         const watched = await watch(pageCtx, candidate, story, operatorChose).catch(() => null)
-        if (!watched) continue
+        if (!watched) {
+          // ENG-1600 (staging, 22 Oct) — a clip refused as too large to keep for want of time in a shared
+          // slot waits, once, for a long slot of its own, where its smaller copy can be made. One no slot
+          // could copy is not put off.
+          if (!page.pendingLong && !page.longTried && pageCtx.tooLargeForNow?.has(candidate.postUrl)) deferred.push(candidate)
+          continue
+        }
         const workDir = await mkdtemp(join(tmpdir(), `styled-clean-${reelId.slice(0, 8)}-`))
         workDirs.push(workDir)
         const clean = await findCleanArea({ service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by, videoPath: watched.local.path, workDir, width: watched.probed.width, height: watched.probed.height, window: watched.local.window, costRefs, account: watched.video.account })
@@ -1079,7 +1088,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         chosen.push(clip)
         fresh.push(clip)
       }
-      const longDone = page.pendingLong ? { pendingLong: undefined, pendingShort: undefined, pendingMore: undefined, longTried: true } : {}
+      const longDone = page.pendingLong ? { pendingLong: undefined, pendingShort: undefined, pendingLarge: undefined, pendingMore: undefined, longTried: true } : {}
       // A long video's own slot keeps the alternates the first slot found (its only candidate is that video).
       const alternates = page.pendingLong ? page.alternates : candidates.filter((c) => !tried.has(c.postUrl)).slice(0, 4)
       if (chosen.length) {
@@ -1093,7 +1102,7 @@ export async function huntStyledClips(service: SupabaseClient, reelId: string, d
         pages[index] = { ...page, ...longDone, ...found, ...words, clip: chosen[0], moreClips: chosen.slice(1, 4), alternates }
       } else if (deferred.length) {
         // Still a video page with no clip and no note: the plan saves and the next slot hunts it again.
-        pages[index] = { ...page, ...waitingClips(deferred), alternates }
+        pages[index] = { ...page, ...waitingClips(deferred, pageCtx.tooLargeForNow), alternates }
       } else {
         const why = pageCtx.reasons.slice(0, 2).join(' ') || (candidates.length ? 'No clip could be used.' : 'No recent video of this story turned up.')
         pages[index] = { ...page, ...longDone, kind: 'photo', clipNote: why, alternates }

@@ -277,14 +277,15 @@ describe('findChatReelClip', () => {
     })
 
     it('is kept as a smaller copy cut to its window: the row\'s times are the copy\'s, and the cut is recorded', async () => {
-      m.keep.mockResolvedValueOnce({ kept: { source_storage_path: 'u/cut.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/cut.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285 }, path: '/tmp/x.mp4.kept.mp4' })
+      m.keep.mockResolvedValueOnce({ kept: { source_storage_path: 'u/cut.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/cut.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285, width: 640, height: 480 }, path: '/tmp/x.mp4.kept.mp4' })
       const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never, dispatchMake: vi.fn(async () => undefined) })
       expect(out.status).toBe('found')
       // The keep is given the chosen window, so it can cut to it.
       // ENG-1600 — and the frame's pixels, so a full-HD copy is costed at a server's pace (ENG-1463).
       expect((m.keep.mock.calls[0] as unknown[])[4]).toMatchObject({ durationSeconds: 285, pixels: 960 * 720, window: { startSeconds: 200, endSeconds: 230 } })
       const row = m.updates.at(-1)!
-      expect(row).toMatchObject({ status: 'queued', source_storage_path: 'u/cut.mp4', source_seconds: 90, window_start: 30, window_end: 60 })
+      // ENG-1600 — and its frame is the copy's own (a smaller copy is not the source's size).
+      expect(row).toMatchObject({ status: 'queued', source_storage_path: 'u/cut.mp4', source_seconds: 90, source_width: 640, source_height: 480, window_start: 30, window_end: 60 })
       // The cover's moment and the sentence ends move with it; a sentence end the cut left out is dropped.
       expect(row.analysis).toMatchObject({ main_action_seconds: 45, sentence_end_seconds: [59.5], kept_cut: { from_seconds: 170, seconds: 90, original_seconds: 285 } })
     })
@@ -323,9 +324,35 @@ describe('findChatReelClip', () => {
       expect(out.status).toBe('found')
       const kept = m.updates.at(-1)!.chat_request as { left_out: Array<{ story: string; reason: string }> }
       expect(kept.left_out).toEqual([{ story: expect.any(String), reason: 'its video is too large to store' }])
-      // A roundup's clips are not kept after the reel: their copy is costed as before (ENG-1600 review).
-      for (const call of m.keep.mock.calls) expect((call as unknown[])[4]).not.toHaveProperty('pixels')
+      // A roundup's clips are not kept after the reel: a large one's copy is the smaller one (at most
+      // 720 px on its shorter side; this 960×720 clip already is), costed for that frame (ENG-1600,
+      // staging 22 Oct: a full-HD copy was started and killed).
+      for (const call of m.keep.mock.calls) {
+        expect((call as unknown[])[4]).toMatchObject({ pixels: Math.round(960 * 720 * 1.25) })
+        expect((call as unknown[])[4]).not.toHaveProperty('shortSide')
+      }
     })
+  })
+
+  it('ENG-1600 — a large full-HD roundup clip is kept as the 720 px copy, costed for that frame, and the clip reports the copy\'s size', async () => {
+    m.row = { ...m.row, chat_request: { story: 'a | b', stories: ['Garden reopens', 'Metro opens'] } }
+    m.probe.mockResolvedValue({ durationSeconds: 85.4, width: 1920, height: 1080, hasAudio: true })
+    m.acquire.mockResolvedValue({ ok: true, platform: 'x', path: '/tmp/x.mp4', bytes: 56_532_141, caption: 'cap' })
+    m.watch.mockResolvedValue(fitWatch(8))
+    // The copy's frame could not be read: the size ffmpeg gives it is used.
+    const copied = { kept: { source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4' }, cut: { fromSeconds: 0, seconds: 60, originalSeconds: 85.4 }, path: '/tmp/x.mp4.kept.mp4' }
+    m.keep.mockResolvedValueOnce(copied).mockResolvedValueOnce(copied)
+    const search = vi.fn(async ({ topic }: { topic: string }) => ({ videos: [found(topic === 'Garden reopens' ? '1' : '2')], searches: [] }))
+    try {
+      const out = await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(out.status).toBe('found')
+      for (const call of m.keep.mock.calls) expect((call as unknown[])[4]).toMatchObject({ shortSide: 720, pixels: Math.round(1280 * 720 * 1.25) })
+      const clips = (m.updates.at(-1)!.chat_request as { roundup_clips: Array<{ width: number; height: number }> }).roundup_clips
+      expect(clips.map((c) => [c.width, c.height])).toEqual([[1280, 720], [1280, 720]])
+    } finally {
+      m.probe.mockResolvedValue({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+      m.watch.mockReset()
+    }
   })
 
   it('another slot has it: nothing happens', async () => {

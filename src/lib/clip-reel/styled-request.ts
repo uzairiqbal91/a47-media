@@ -156,6 +156,11 @@ export const styledPageSchema = z.object({
    */
   pendingShort: z.boolean().optional(),
   /**
+   * ENG-1600 — the clip put off was refused as too large to keep in a shared slot (staging, 22 Oct: an
+   * 85 s full-HD X clip): its own slot is a long one, so its smaller copy has the time it needs.
+   */
+  pendingLarge: z.boolean().optional(),
+  /**
    * The other clips of the page reached too late in the same slot (staging, 14 Oct: a second clip,
    * @yahoofinance, was still refused "no time left"). Watched in the page's own slot, in order; one
    * still reached too late there waits for the next (each such slot watches at least one, so it ends).

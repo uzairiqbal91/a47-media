@@ -54,7 +54,7 @@ import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
-import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
+import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, smallerCopyFrame, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
@@ -152,11 +152,10 @@ export function afterWatchNeedsMs(reelSeconds: number): number {
 }
 /**
  * ENG-1468 — a clip too large to keep before the render (a long full-HD one, whose copy cannot finish
- * in time) is kept once the reel is made, whole and with its shorter side at 720 px: a cheaper copy
- * on the same timeline, so a later headline, trim or style change can re-render the reel.
+ * in time) is kept once the reel is made, whole and with its shorter side at 720 px (`smallerCopyFrame`):
+ * a cheaper copy on the same timeline, so a later headline, trim or style change can re-render the reel.
+ * What that copy leaves of the slot: its upload and the row's update.
  */
-const AFTER_REEL_KEEP_SHORT_SIDE = 720
-/** ENG-1468 — what that copy leaves of the slot: its upload and the row's update. */
 const AFTER_REEL_KEEP_RESERVE_MS = 25_000
 /**
  * ENG-1460 — a morning reel that runs out of time is queued again and handed to a fresh slot to be
@@ -1379,14 +1378,10 @@ export async function prepareReel(
     // reel's cost: a failure only logs. (A full-HD clip over ~86 s cannot be copied inside ffmpeg's limit even
     // at 720 px; it is still not kept, and says so.) ENG-1600 — a chat reel's clip too.
     if (!edit && !kept && keptTooLarge && options.deadlineMs === undefined) {
-      const shortSide = Math.min(probed.width, probed.height)
-      const scale = shortSide > AFTER_REEL_KEEP_SHORT_SIDE ? AFTER_REEL_KEEP_SHORT_SIDE / shortSide : 1
       const after = await keepSource(service, context.ownerUserId, keepName(), source.path, {
         durationSeconds: probed.durationSeconds,
-        // The frames are still decoded at full size: a quarter more than the scaled frame's pace.
-        pixels: Math.round(probed.width * scale * probed.height * scale * 1.25),
+        ...smallerCopyFrame(probed.width, probed.height),
         window: null,
-        ...(scale < 1 ? { shortSide: AFTER_REEL_KEEP_SHORT_SIDE } : {}),
         budgetMs: () => timeLeft() - AFTER_REEL_KEEP_RESERVE_MS,
         onCompute: async (seconds) => {
           costRefs.push(await recordComposeCost(service, {
@@ -1796,9 +1791,10 @@ export async function keepSource(
         return { kept: null, why: 'too_large' }
       }
       let startedAt: number | null = null
+      let room = 0
       try {
         const made = await withRenderSlot(fit.budgetMs() - needs, async () => {
-          const room = fit.budgetMs()
+          room = fit.budgetMs()
           if (room < needs) return false
           startedAt = Date.now()
           await shrinkForKeeping(path, copyPath, plan, room)
@@ -1806,11 +1802,12 @@ export async function keepSource(
         })
         if (!made) {
           console.warn('[prepare-reel] no time to make a smaller copy of a large clip', { bytes })
-          return { kept: null, why: 'too_large' }
+          return { kept: null, why: 'too_large', noTime: true }
         }
       } catch (error) {
         console.warn('[prepare-reel] a smaller copy of a large clip could not be made', { bytes, error: (error as Error).message })
-        return { kept: null, why: 'too_large' }
+        // ENG-1600 — cut short by the slot (its limit was under ffmpeg's own): a longer slot might finish it.
+        return room < FFMPEG_TIMEOUT_MS ? { kept: null, why: 'too_large', noTime: true } : { kept: null, why: 'too_large' }
       } finally {
         if (startedAt !== null) await fit.onCompute?.((Date.now() - startedAt) / 1000).catch(() => undefined)
       }
@@ -1820,7 +1817,12 @@ export async function keepSource(
         return { kept: null, why: 'too_large' }
       }
       const probed = await probeMedia(copyPath).catch(() => null)
-      cut = { fromSeconds: plan.fromSeconds, seconds: probed?.durationSeconds ?? plan.seconds, originalSeconds: fit.durationSeconds }
+      cut = {
+        fromSeconds: plan.fromSeconds,
+        seconds: probed?.durationSeconds ?? plan.seconds,
+        originalSeconds: fit.durationSeconds,
+        ...(probed?.width && probed.height ? { width: probed.width, height: probed.height } : {}),
+      }
       keepPath = copyPath
     }
     const uploaded = await uploadVideoToStorage(await readFile(keepPath), ownerUserId, rowId, service, true)

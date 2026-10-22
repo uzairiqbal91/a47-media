@@ -52,6 +52,25 @@ export function shrinkNeedsMs(plan: Pick<KeptCopyPlan, 'seconds'>, pixels?: numb
   return Math.max(SHRINK_MIN_MS, Math.ceil(plan.seconds * 300))
 }
 
+/** ENG-1468 — a smaller kept copy's shorter side, at most. */
+export const SMALLER_COPY_SHORT_SIDE = 720
+/**
+ * ENG-1468 / ENG-1600 — the frame of a smaller kept copy: its shorter side at most 720 px, costed at a
+ * quarter more than that frame (the frames are still decoded at full size). PURE.
+ */
+export function smallerCopyFrame(width: number, height: number): { pixels: number; shortSide?: number } {
+  const scale = Math.min(1, SMALLER_COPY_SHORT_SIDE / Math.min(width, height))
+  return { pixels: Math.round(width * scale * height * scale * 1.25), ...(scale < 1 ? { shortSide: SMALLER_COPY_SHORT_SIDE } : {}) }
+}
+
+/** ENG-1600 — the size ffmpeg gives that smaller copy (its longer side rounded to an even number). PURE. */
+export function smallerCopySize(width: number, height: number): { width: number; height: number } {
+  const short = Math.min(width, height)
+  if (short <= SMALLER_COPY_SHORT_SIDE) return { width, height }
+  const long = Math.round((Math.max(width, height) * SMALLER_COPY_SHORT_SIDE) / short / 2) * 2
+  return width >= height ? { width: long, height: SMALLER_COPY_SHORT_SIDE } : { width: SMALLER_COPY_SHORT_SIDE, height: long }
+}
+
 export interface KeptSource {
   source_storage_path: string
   source_storage_provider: string
@@ -63,12 +82,16 @@ export interface KeptCut {
   fromSeconds: number
   seconds: number
   originalSeconds: number
+  /** ENG-1600 — the copy's frame, when read (a smaller copy is 720 px on its shorter side). */
+  width?: number
+  height?: number
 }
 
 export type KeepResult =
   /** `path` is the local file that was kept (the smaller copy when `cut` is set). */
   | { kept: KeptSource; cut: KeptCut | null; path: string }
-  | { kept: null; why: 'too_large' | 'failed' }
+  /** ENG-1600 — `noTime`: refused only for want of time in this slot (a slot with more could keep it). */
+  | { kept: null; why: 'too_large' | 'failed'; noTime?: true }
 
 export interface KeptCopyPlan {
   fromSeconds: number

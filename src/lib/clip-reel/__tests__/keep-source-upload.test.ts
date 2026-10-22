@@ -62,7 +62,8 @@ describe('keepSource (ENG-1230)', () => {
     const path = await file('src.mp4', 62_893_481)
     const onCompute = vi.fn(async () => undefined)
     const out = await keepSource(service, 'owner-1', 'chat-reel-src-1', path, fit({ onCompute }))
-    expect(out).toMatchObject({ kept: { source_storage_path: 'owner-1/chat-reel-src-1.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285 }, path: `${path}.kept.mp4` })
+    // ENG-1600 — with the copy's own frame (as read), for the makers' crops.
+    expect(out).toMatchObject({ kept: { source_storage_path: 'owner-1/chat-reel-src-1.mp4' }, cut: { fromSeconds: 170, seconds: 90, originalSeconds: 285, width: 960, height: 720 }, path: `${path}.kept.mp4` })
     expect(m.shrink).toHaveBeenCalledWith(path, `${path}.kept.mp4`, expect.objectContaining({ fromSeconds: 170, seconds: 90 }), expect.any(Number))
     // What reached the bucket is the copy, under its limit.
     expect(m.upload).toHaveBeenCalledTimes(1)
@@ -87,7 +88,8 @@ describe('keepSource (ENG-1230)', () => {
 
   it('no time left for the copy: too large, and nothing is started', async () => {
     const path = await file('src.mp4', 62_893_481)
-    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 5_000 }))).toEqual({ kept: null, why: 'too_large' })
+    // ENG-1600 — said to be for want of time: a longer slot may keep it.
+    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 5_000 }))).toEqual({ kept: null, why: 'too_large', noTime: true })
     expect(m.shrink).not.toHaveBeenCalled()
   })
 
@@ -95,6 +97,14 @@ describe('keepSource (ENG-1230)', () => {
     m.shrink.mockRejectedValueOnce(new Error('ffmpeg exited 1'))
     const path = await file('src.mp4', 62_893_481)
     expect(await keepSource(service, 'owner-1', 'r', path, fit())).toEqual({ kept: null, why: 'too_large' })
+  })
+
+  it('ENG-1600 — a copy cut short by the slot (its limit under ffmpeg\'s own) is for want of time; one killed at ffmpeg\'s own limit is not', async () => {
+    const path = await file('src.mp4', 62_893_481)
+    m.shrink.mockRejectedValueOnce(new Error('killed'))
+    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 60_000 }))).toEqual({ kept: null, why: 'too_large', noTime: true })
+    m.shrink.mockRejectedValueOnce(new Error('killed'))
+    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 200_000 }))).toEqual({ kept: null, why: 'too_large' })
   })
 
   it('an upload that fails for another reason is a plain failure', async () => {

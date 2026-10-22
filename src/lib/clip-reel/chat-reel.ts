@@ -35,7 +35,7 @@ import type { BrandFitBrief } from './brand-fit'
 import { planAroundClutter, planPatches, type ClutterPatch } from './clean-copy'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
-import { rebaseOntoCut } from './keep-source'
+import { rebaseOntoCut, smallerCopyFrame, smallerCopySize } from './keep-source'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, showsBurnedInWords, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanByStored } from './clip-edges'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
@@ -110,6 +110,7 @@ export interface Watched {
   video: { postUrl: string; account: string; platform: ClipPlatform; caption: string }
   fitScore: number
   kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
+  /** The kept file's length and frame (a cut or smaller copy's own, ENG-1230 / ENG-1600). */
   probed: { durationSeconds: number; width: number; height: number }
   window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
   analysis: Record<string, unknown>
@@ -150,6 +151,8 @@ export interface WatchContext {
   /** ENG-1230 — the clips judged not to fit, and those too large to store: the summary names the true cause. */
   brandRejected: Set<string>
   tooLarge: Set<string>
+  /** ENG-1600 — of those, the ones refused only for want of time in this slot (a longer one may keep them). */
+  tooLargeForNow?: Set<string>
   workDirs: string[]
   timeLeft: () => number
   /** ENG-1272 — a YouTube clip may be downloaded (paid): only the style-matched video's hunt. */
@@ -191,7 +194,7 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
 type ChatWatched = Omit<Watched, 'kept'> & { kept: Watched['kept'] | null }
 
 async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose: boolean, keepAfterReel: boolean): Promise<ChatWatched | null> {
-  const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
+  const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, tooLargeForNow, workDirs, timeLeft } = ctx
   const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
   const link = { taskId: sink.taskId ?? null }
   const target = classifyReelSourceUrl(candidate.postUrl)
@@ -294,9 +297,12 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
   const keeping = await keepSource(service, reel.requested_by, keepName, acquired.path, {
     durationSeconds: probed.durationSeconds,
-    // ENG-1600 — a full-HD copy is costed at a server's pace (ENG-1463): one that cannot finish is not
-    // started, as the clip is kept after the reel instead. (Elsewhere a refusal drops the clip: unchanged.)
-    ...(keepAfterReel ? { pixels: probed.width * probed.height } : {}),
+    // ENG-1600 — a copy is costed at a server's pace for its frame (ENG-1463), so one that cannot finish
+    // is never started. A one-clip chat reel keeps its clip after the reel instead (at full HD it is
+    // refused at once); elsewhere (a roundup, a style-matched video's hunt) the copy is the smaller one
+    // kept after a morning reel (ENG-1468): 720 px on its shorter side, about half the work (staging,
+    // 22 Oct: an 85 s full-HD copy was started at full size and killed).
+    ...(keepAfterReel ? { pixels: probed.width * probed.height } : smallerCopyFrame(probed.width, probed.height)),
     window: ctx.keepWhole ? { ...window, startSeconds: 0, endSeconds: probed.durationSeconds } : window,
     budgetMs: () => timeLeft() - 15_000,
     onCompute: async (seconds) => {
@@ -310,20 +316,27 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   if (!keeping.kept && keeping.why === 'too_large' && keepAfterReel) analysis.keep_after_reel = true
   else if (!keeping.kept) {
     if (keeping.why === 'too_large') tooLarge.add(candidate.postUrl)
+    if (keeping.why === 'too_large' && keeping.noTime) tooLargeForNow?.add(candidate.postUrl)
     reasons.push(keeping.why === 'too_large' ? `${account}: the clip is too large to store, so it is not used.` : `${account}: the clip could not be kept.`)
     return null
   }
   const local = { path: acquired.path, window: { startSeconds: window.startSeconds, endSeconds: window.endSeconds } }
   let sourceSeconds = probed.durationSeconds
+  let frame = { width: probed.width, height: probed.height }
   if (keeping.kept && keeping.cut) {
     ({ window, analysis } = rebaseOntoCut(window, analysis, keeping.cut))
     sourceSeconds = keeping.cut.seconds
+    // ENG-1600 — a smaller copy's own frame: the makers place their crops on the kept file in pixels.
+    // Unread, it is the size ffmpeg gives that copy.
+    frame = keeping.cut.width && keeping.cut.height
+      ? { width: keeping.cut.width, height: keeping.cut.height }
+      : keepAfterReel ? frame : smallerCopySize(probed.width, probed.height)
   }
   return {
     video: { postUrl: candidate.postUrl, account, platform: candidate.platform, caption: acquired.caption ?? candidate.caption },
     fitScore: (watched.fit.score ?? 0) * 10 + (watched.fit.viralScore ?? 0),
     kept: keeping.kept,
-    probed: { durationSeconds: sourceSeconds, width: probed.width, height: probed.height },
+    probed: { durationSeconds: sourceSeconds, ...frame },
     window,
     analysis,
     local,
