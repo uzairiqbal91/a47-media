@@ -5,7 +5,7 @@ import { carouselBoxesOverlap, resolveCarouselSafeAreaContract } from './carouse
 
 function input(photo = 'https://assets.example/photo.webp', logo = 'https://assets.example/logo.png'): CarouselRenderInput {
   return {
-    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1350,
+    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1440,
     theme: {
       background: '#09080a', surface: '#111111', foreground: '#ffffff', muted: '#999999', accent: '#c33436',
       headingFont: 'Montserrat', headingFontWeight: 700, bodyFont: 'Montserrat', accentFont: 'Montserrat',

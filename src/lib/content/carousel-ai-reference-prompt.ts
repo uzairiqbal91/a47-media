@@ -1,3 +1,4 @@
+import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
   CarouselFontProvenance,
@@ -20,13 +21,16 @@ import {
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 import {
+  formatInstagramSafeZonePrompt,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
   type CarouselSafeAreaContract,
+  type InstagramCarouselSafeZone,
 } from '@/lib/content/carousel-safe-areas'
 
+// v10 (ENG-1539): the Instagram carousel safe zone rides with the text safe area.
 // v9 (ENG-889): the no-picture and figure rules, the small-label rule and the one word repaint.
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v9'
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v10'
 // v3, not v2: upstream shipped its own raw-v2 (the no-content-reference identity rule) while this
 // branch was open. The raw prompt now carries BOTH that rule and the ENG-416 safe-area block, so it
 // is a different prompt from either v2 and must not reuse the name.
@@ -35,9 +39,10 @@ export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v9'
 // v5 (ENG-891, staging run 51373c39): every slide is told its STYLE reference's measured TYPE SIZE, the
 // DECK ANCHOR gives typeface, weight, case and palette (sizes from the TYPE SIZE line where given), a
 // masthead logo states its height, and a short photo window gets one repaint told where to reach.
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v5'
-// 5 (ENG-889): the prompt the contract rides in changed with v9 above; the version moves with it.
-export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 5
+// v6 (ENG-1539): the Instagram carousel safe zone, beside the text safe area.
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v6'
+// 6 (ENG-1539): the guidance contract now carries the Instagram zone. 5 was ENG-889.
+export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 6
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
 
@@ -98,6 +103,8 @@ export interface CarouselAiGuidanceContract {
     marginsPx: { top: number; right: number; bottom: number; left: number }
     source: CarouselSafeAreaContract['source']
     note: string
+    /** ENG-1539. The painter reads this; `enforcement` says whether it limits the slide. */
+    instagram: InstagramCarouselSafeZone
   }
   copy: {
     enforcement: 'hard'
@@ -159,11 +166,24 @@ export function resolvePromptSafeMargins(params: {
   canvas: { width: number; height: number }
   margins: CarouselSafeAreaContract['margins']
   providerCanvas?: CarouselAiProviderCanvas
+  /** ENG-1539. When the zone is a hard limit, the pixel margins are at least the Instagram rules. */
+  instagram?: InstagramCarouselSafeZone
 }): {
   px: { top: number; right: number; bottom: number; left: number }
   trim: { canvasPx: { width: number; height: number }; cropPx: number; ratio: string } | null
 } {
-  const { canvas, margins, providerCanvas } = params
+  const { canvas, providerCanvas } = params
+  // A generated set's prompt cannot promise a margin thinner than Instagram. Advisory leaves the
+  // contract's own margins untouched, so an existing set's prompt stays the one it already had.
+  const zone = params.instagram
+  const margins = zone?.enforcement === 'hard'
+    ? {
+        top: Math.max(params.margins.top, zone.margins.top),
+        right: Math.max(params.margins.right, zone.margins.right),
+        bottom: Math.max(params.margins.bottom, zone.margins.bottom),
+        left: Math.max(params.margins.left, zone.margins.left),
+      }
+    : params.margins
   const projection = providerCanvas
     ? projectSafeMarginsOntoProviderCanvas({ margins, canvas, providerAspect: providerCanvas.aspect })
     : null
@@ -196,8 +216,9 @@ function describeCanvas(
   canvas: { width: number; height: number },
   trim: ReturnType<typeof resolvePromptSafeMargins>['trim'],
 ): string {
-  if (!trim) return `${canvas.width} x ${canvas.height} pixels (4:5 portrait)`
-  return `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central 4:5 (${canvas.width} x ${canvas.height}) is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
+  const shape = aspectRatioLabel(canvas.width, canvas.height)
+  if (!trim) return `${canvas.width} x ${canvas.height} pixels (${shape} portrait)`
+  return `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central ${shape} (${canvas.width} x ${canvas.height}) is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
 }
 
 function clean(value: string | undefined): string {
@@ -247,7 +268,11 @@ function visibleCopyBlock(slide: CarouselRenderSlide): string {
     const line = rows.length > 1
       ? `${field.label} (${rows.length} lines, each on its own line, in this order):\n${rows.join('\n')}`
       : `${field.label}: ${field.text}`
-    return field.field === 'headline' && highlight ? [line, `Highlighted phrase: ${highlight}`] : [line]
+    // ENG-1581 (staging, 22 Oct: "Test headline here" was painted, then "HEADLINE HERE" again as a second
+    // banner) — the phrase is words OF the headline, painted once, never a line of its own.
+    return field.field === 'headline' && highlight
+      ? [line, `Highlighted phrase (words of the headline above, not a separate line: paint the headline's words once, with these in the accent treatment): ${highlight}`]
+      : [line]
   }).join('\n')
 }
 
@@ -448,6 +473,7 @@ export function buildCarouselAiGuidanceContract(params: {
       },
       source: safeAreaContract.source,
       note: 'No glyph of any text element may cross this rectangle, at any font size.',
+      instagram: safeAreaContract.instagram,
     },
     copy: { enforcement: 'hard', fields: copyFields },
     layout: {
@@ -929,7 +955,12 @@ export function buildCarouselAiReferencePrompt(params: {
   const visibleCopy = visibleCopyBlock(slide)
 
   const safe = guidance.safeArea
-  const { px, trim } = resolvePromptSafeMargins({ canvas: safe.canvasPx, margins: safe.margins, providerCanvas })
+  const { px, trim } = resolvePromptSafeMargins({
+    canvas: safe.canvasPx,
+    margins: safe.margins,
+    providerCanvas,
+    instagram: safe.instagram,
+  })
   const canvasLine = trim
     ? `- Your canvas is ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels (${trim.ratio}). The top ${trim.cropPx}px and the bottom ${trim.cropPx}px are TRIMMED after you paint; the delivered slide is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels, and STRUCTURED GUIDANCE below is stated on that delivered canvas.`
     : `- The canvas is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels.`
@@ -938,7 +969,10 @@ ${canvasLine}
 - Every glyph of every text element — headline, highlighted phrase, eyebrow, body, attribution, date badge, source footer, CTA — must sit entirely inside the rectangle x ${safe.box.x} to ${Number((safe.box.x + safe.box.width).toFixed(4))}, y ${safe.box.y} to ${Number((safe.box.y + safe.box.height).toFixed(4))} in normalized coordinates${trim ? ' of the delivered canvas' : ''}.
 - In pixels that is a clear margin of at least ${px.top}px top, ${px.right}px right, ${px.bottom}px bottom and ${px.left}px left${trim ? ' on YOUR canvas, the trimmed rows included' : ''}. Nothing readable may enter those margins.
 - No text may be cropped, bleed off an edge, or be cut by the canvas border. If the supplied copy will not fit, reduce the type size within the stated box rather than letting a single character leave the safe area.
-- Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.`
+- ${safe.instagram.enforcement === 'hard'
+    ? 'Decorative rules, pills, underlines and gradients may extend past the text safe area. Text and the brand mark may not: both stay inside the Instagram safe zone, clear of the slide counter.'
+    : 'Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.'}
+${formatInstagramSafeZonePrompt(safe.instagram)}`
 
   return `Create one finished editorial Instagram carousel slide at ${describeCanvas(safe.canvasPx, trim)}.
 
@@ -1006,6 +1040,7 @@ Hard constraints:
 - Follow fonts.heading.style exactly. When it is normal, keep the headline upright and do not invent italic styling. Do not introduce cursive, script, brush, or handwritten styling unless fonts.heading.family explicitly names such a family.
 - Preserve the detected font size, weight, line height, letter spacing, target line count, and text box. Reduce size only as much as required to fit the exact copy safely.
 - Colour a headline phrase only when copy.fields.highlightedPhrase is present. Use layout.headline.value.colorSemantics.emphasisColor when supplied, otherwise use colors.accent. Keep all remaining headline words in colorSemantics.baseColor (or the specified base text colour). Never recolour the whole headline merely because an emphasis colour exists.
+- When copy.fields.highlightedPhrase is absent, the headline itself is one block: no second headline banner or accent block, and never words from the body or any other field in a headline banner. Small labels (eyebrow, date badge) still follow their own rules.
 - Return only the image.`
 }
 
@@ -1296,6 +1331,20 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   ].join('\n')
 }
 
+/**
+ * ENG-1579 (production, 22 Oct: 2 of 3 repeat repaints drew another slide's subject — a gavel repainted
+ * as documents, slide 7 as coins) — the subjects a repeat repaint must not draw, said LAST: the same list
+ * mid-prompt lost to the STYLE description (as ENG-1366 found for end cards). Undefined with none.
+ */
+export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures'>): string | undefined {
+  const subjects = [...new Set([
+    ...(subject.avoid ?? []).flatMap((repeat) => (repeat.subject ? [subjectText(repeat.subject, 80)] : [])),
+    ...(subject.otherPictures ?? []).map((other) => subjectText(other.shows, 80)),
+  ].filter(Boolean))].slice(0, 10)
+  if (subjects.length === 0) return undefined
+  return `LAST WORD ON THIS SLIDE'S PICTURE: other slides of this carousel already show ${subjects.join('; ')}. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw one clearly different subject that fits this slide's own words.`
+}
+
 /** ENG-891 — a slide's picture rules from the photo desk; built in `carousel-photo-window.ts`. */
 export interface CarouselPhotoPromptRules {
   picture: string
@@ -1443,7 +1492,12 @@ export function buildCarouselAiRawReferencePrompt(params: {
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
   const canvas = { width: input.width, height: input.height }
-  const { px, trim } = resolvePromptSafeMargins({ canvas, margins: safeArea.margins, providerCanvas })
+  const { px, trim } = resolvePromptSafeMargins({
+    canvas,
+    margins: safeArea.margins,
+    providerCanvas,
+    instagram: safeArea.instagram,
+  })
   const trimLine = trim
     ? `\n- Your canvas is ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels (${trim.ratio}). The top ${trim.cropPx}px and the bottom ${trim.cropPx}px will be TRIMMED after you paint; the margins below already include those rows.`
     : ''
@@ -1453,7 +1507,10 @@ export function buildCarouselAiRawReferencePrompt(params: {
 TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
 - Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
 - No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
-- Decorative shapes and the brand mark may extend past it. Text may not.
+- ${safeArea.instagram.enforcement === 'hard'
+    ? 'Decorative shapes may extend past it. Text and the brand mark may not: both stay inside the Instagram safe zone, clear of the slide counter.'
+    : 'Decorative shapes and the brand mark may extend past it. Text may not.'}
+${formatInstagramSafeZonePrompt(safeArea.instagram)}
 ${stampedLogoRule(manifest, input.theme.logoPlacement, { slide: canvas, trim })}
 Use the attached references according to their labels:
 ${roleGuide}
@@ -1491,6 +1548,7 @@ ${textOnly
 ${params.deckConstants
   ? '- Follow the DECK CONSTANTS, and maintain strong text/background contrast.'
   : '- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.'}
-- If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
+- If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline. The phrase is part of the headline: every headline word appears once, so never paint the phrase again as a second line.
+- If no highlighted phrase is supplied, the headline itself is one block: no second headline banner or accent block, and never words from the body or any other field in a headline banner. Small labels (eyebrow, date badge) still follow their own rules.
 - Return only the image.`
 }

@@ -58,6 +58,7 @@ import {
 import type { CreateQuestionSetInput } from '@/lib/agent/durable/approval-store'
 import {
   assistantTextFromModelMessages,
+  finalAssistantReply,
   historyToModelMessages,
   workflowAssistantEventKey,
   workflowInterviewEventKey,
@@ -112,6 +113,7 @@ import { preferenceNapWorkflow } from './preference-nap'
 import {
   automationDraftSummary,
   automationNothingNewSummary,
+  automationStopReason,
   createAutomationFinishLine,
 } from '@/lib/agent/automation-finish-line'
 import {
@@ -2512,6 +2514,13 @@ export async function runProductionAgent(input: {
       })
       persistedAssistantCount += 1
     }
+    // ENG-1580 — an unattended turn that made no draft and stopped on purpose: its own last words go on
+    // the task, so the routine's card says why instead of "the run finished without producing a piece".
+    // Only a closing reply counts: never one the step limit or the failure guard cut off (review).
+    const closingReply = finishLine && !finishedDraft && !nothingNew && !repeatedFailures.tripped()
+      ? finalAssistantReply(result.messages, result.inputMessageCount)
+      : null
+    const stopReason = closingReply ? automationStopReason([closingReply]) : null
     const shouldFallbackPersistMessages = persistedAssistantCount === 0
     for (let index = 0; shouldFallbackPersistMessages && index < assistantTexts.length; index += 1) {
       const content = assistantTexts[index]
@@ -2583,6 +2592,7 @@ export async function runProductionAgent(input: {
         runtime: AGENT_RUNTIME,
         assistantMessageCount: Math.max(persistedAssistantCount, assistantTexts.length),
         ...(nothingNew ? { nothingNew: true } : {}),
+        ...(stopReason ? { stopReason } : {}),
       },
     })
     if (computeSlotHeld) {

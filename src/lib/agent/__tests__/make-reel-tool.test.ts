@@ -377,6 +377,34 @@ describe('ENG-1236 — the note says what the reel is made from', () => {
   })
 })
 
+describe('ENG-1500 — a link the model passed and nobody pasted is said to be ignored', () => {
+  const conversation = (rows: Array<{ content: string }> | null, error: unknown = null) => ({
+    from: () => {
+      const chain = { select: () => chain, eq: () => chain, ilike: () => chain, limit: async () => ({ data: rows, error }) }
+      return chain
+    },
+  }) as never
+  const made = 'https://www.youtube.com/watch?v=abc123def45'
+
+  it('names a link nobody pasted and tells the agent not to warn the operator', async () => {
+    const { ignoredLinksSentence, madeUpLinks } = await import('@/lib/agent/make-reel-tool')
+    const found = await madeUpLinks(conversation([]), 'conv-1', [made], [null])
+    expect(found).toEqual([made])
+    expect(ignoredLinksSentence(found)).toMatch(/link you passed \(https:\/\/www\.youtube\.com\/watch\?v=abc123def45\) was not pasted by the operator, so it was ignored/)
+    expect(ignoredLinksSentence(found)).toMatch(/Do not mention it or warn the operator/)
+  })
+
+  it('review — never calls a link the operator DID paste (earlier or now) "not pasted", nor one it could not check, nor a used one or a non-link', async () => {
+    const { madeUpLinks } = await import('@/lib/agent/make-reel-tool')
+    expect(await madeUpLinks(conversation([{ content: `look at ${made}` }]), 'conv-1', [made], [])).toEqual([])
+    expect(await madeUpLinks(conversation(null, { message: 'down' }), 'conv-1', [made], [])).toEqual([])
+    expect(await madeUpLinks({ from: () => { throw new Error('boom') } } as never, 'conv-1', [made], [])).toEqual([])
+    expect(await madeUpLinks(conversation([]), null, [made], [])).toEqual([])
+    expect(await madeUpLinks(conversation([]), 'conv-1', ['https://x.com/a/status/1234567890'], ['https://x.com/a/status/1234567890/'])).toEqual([])
+    expect(await madeUpLinks(conversation([]), 'conv-1', ['A47 News style', null, ''], [])).toEqual([])
+  })
+})
+
 describe('Andre, 15 Oct — pasted YouTube Shorts', () => {
   it('are links only where the caller asks for them', async () => {
     const { pastedVideoLinks } = await import('@/lib/agent/make-reel-tool')

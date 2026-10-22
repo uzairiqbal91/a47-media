@@ -65,6 +65,8 @@ const FILE_ITEM_UI = {
   'openai/fileParams': ['photo'],
 }
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
+/** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
+const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
 
 const handler = createMcpHandler(
   (server) => {
@@ -130,7 +132,7 @@ const handler = createMcpHandler(
       'start_image',
       {
         title: 'Start an image',
-        description: `${MCP_IMAGE_PRICE_LINE}. A prompt alone makes the usual image. Optional references are library image ids, never a URL. ${CHAT_PHOTO_GUIDE} Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_IMAGE_PRICE_LINE}. A prompt alone makes the usual image. Optional references are library image ids, never a URL. ${CHAT_PHOTO_GUIDE} Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. ${ITEM_VIEW_LINE} ${IMAGE_REPLY_GUIDE}`,
         inputSchema: z.object({
           prompt: z.string().trim().min(1).max(4000),
           model: z.string().trim().min(1).max(40).optional(),

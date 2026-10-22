@@ -92,6 +92,6 @@ describe('settleExactCost', () => {
     const settled = await settleExactCost({ rpc } as never, {
       publisherId: 'p', dedupeKey: 'z', holdCents: 27, costUsd: 0.01, complete: true, description: 'd',
     })
-    expect(settled).toEqual({ chargedCents: 27, refundedCents: 0 })
+    expect(settled).toEqual({ chargedCents: 27, refundedCents: 0, failed: true })
   })
 })

@@ -1221,6 +1221,12 @@ export const carouselStyleProfileSchema = z.object({
   referenceAnalysis: referenceCarouselAnalysisSchema.optional(),
   /** Normalized semantic style evidence derived from raw scan and website CSS provenance. */
   semanticStyleSystem: carouselSemanticStyleSystemSchema.optional(),
+  /**
+   * ENG-1539 — Instagram carousel safe zones. `hard` on a generated style set (text and the logo
+   * must stay inside). Absent, or `advisory`, on a set that already exists: the zones are reported
+   * and do not move a layout that already shipped.
+   */
+  safeZoneEnforcement: z.enum(['hard', 'advisory']).optional(),
 })
 
 export type CarouselStyleProfile = z.infer<typeof carouselStyleProfileSchema>

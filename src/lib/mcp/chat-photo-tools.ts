@@ -18,7 +18,8 @@ import { mediaPreviewResourceOrigins } from '@/lib/mcp/preview-fetch'
 import { CHAT_PHOTO_URI } from '@/lib/mcp/gallery/constants'
 import { CHAT_PHOTO_HTML } from '@/lib/mcp/gallery/upload-html'
 import { originFromHeaderList } from '@/lib/net/request-origin'
-import { RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
+import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 
 const CHAT_PHOTO_GUIDE = 'When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. Do not search the library. Do not ask for an id. Do not show an id. Do not ask the person to type a follow-up.'
@@ -74,6 +75,15 @@ function errorText(text: string) {
   return { isError: true as const, content: [{ type: 'text' as const, text }] }
 }
 
+async function externalSpendRefused(publisherId: string): Promise<boolean> {
+  const denial = await forbidExternalUser(publisherId)
+  return denial !== null
+}
+
+function textResult(text: string) {
+  return { content: [{ type: 'text' as const, text }] }
+}
+
 function chatPhotoUi() {
   return {
     csp: {
@@ -104,6 +114,7 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
       if (!actor.canSpend) return errorText(RECONNECT_FOR_WRITE)
+      if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
       const secret = requestSecret()
       if (!secret) return errorText(LINK_SERVER_ERROR)
       const photoId = randomUUID()
@@ -154,6 +165,7 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
       if (!actor.canSpend) return errorText(RECONNECT_FOR_WRITE)
+      if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
       const secret = requestSecret()
       const request = secret ? readRequestToken(requestToken, secret) : null
       if (!request || request.publisherId !== actor.publisherId) return errorText(PHOTO_EXPIRED_ERROR)
@@ -184,6 +196,7 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
       if (!actor.canSpend) return errorText(RECONNECT_FOR_WRITE)
+      if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
       const saved = await finishChatPhotoUpload(actor.publisherId, token)
       if (!saved.ok) return errorText(saved.message)
       return {

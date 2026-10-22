@@ -1305,6 +1305,21 @@ describe('ENG-1358 — a slide with no real photo is photographic: its checks an
     // The flat icon is an illustration: no photo-style label.
     expect(slides[0]).not.toHaveProperty('picture_register')
   })
+
+  it('ENG-1583 — too little time for the photographed object AND the flat icon: the flat icon goes first', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValue(icon)
+    // 150 s to the deadline: the slide's budget (~90 s) covers one repaint's reserve, not two.
+    const { slides } = await render({ deadlineAt: Date.now() + 150_000 })
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(photographed()).toHaveLength(0)
+    expect(illustrated()).toHaveLength(1)
+    expect(slides[0]).toMatchObject({
+      model: 'gpt-image-2.5-flare',
+      picture_repaint: { outcome: 'repainted' },
+      word_check: { repaint: { status: 'skipped', reason: 'no_time_for_flat_icon_after', kept: 'repaint_simplified', simplified: { status: 'painted', kept: 'repaint', after: 'photographic_not_kept' } } },
+    })
+  })
 })
 
 describe('ENG-1358 — a photographic paint the check could not read never ships', () => {

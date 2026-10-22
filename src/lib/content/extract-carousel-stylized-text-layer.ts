@@ -1,9 +1,8 @@
 import sharp from 'sharp'
 
+import { carouselSlideCanvas, type CarouselSlideCanvas } from '@/lib/content/carousel-slide-canvas'
 import type { EditableCarouselBox } from './editable-carousel-manifest'
 
-const CANVAS_WIDTH = 1080
-const CANVAS_HEIGHT = 1350
 const LOW_DIFFERENCE = 14
 const HIGH_DIFFERENCE = 72
 const ACTIVE_ALPHA = 40
@@ -22,7 +21,8 @@ export type StylizedTextLayerResult =
   | { status: 'extracted'; bytes: Buffer; box: EditableCarouselBox; diagnostics: StylizedTextDiagnostics }
   | { status: 'fallback'; reasonCode: string; diagnostics: StylizedTextDiagnostics }
 
-function cropBounds(box: EditableCarouselBox) {
+function cropBounds(box: EditableCarouselBox, canvas: CarouselSlideCanvas) {
+  const { width: CANVAS_WIDTH, height: CANVAS_HEIGHT } = canvas
   const left = Math.max(0, Math.floor(box.x * CANVAS_WIDTH))
   const top = Math.max(0, Math.floor(box.y * CANVAS_HEIGHT))
   return {
@@ -34,9 +34,10 @@ function cropBounds(box: EditableCarouselBox) {
 }
 
 async function rawCrop(source: Buffer, box: EditableCarouselBox) {
+  const canvas = await carouselSlideCanvas(source)
   const result = await sharp(source)
-    .resize(CANVAS_WIDTH, CANVAS_HEIGHT, { fit: 'fill' })
-    .extract(cropBounds(box))
+    .resize(canvas.width, canvas.height, { fit: 'fill' })
+    .extract(cropBounds(box, canvas))
     .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true })

@@ -21,7 +21,7 @@ import { styledVideoCents } from '@/lib/usage/prices'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import { longVideosEnabled } from '@/lib/ingest/youtube-clips'
 
-import { chooseTurnLink, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
+import { chooseTurnLink, ignoredLinksSentence, madeUpLinks, pastedVideoLinks, postKey, readTurnMessage, unusedTurnLinks, type ToolResult } from './make-reel-tool'
 
 export const STYLED_PLANNING_NOTE = 'The video is being planned: researching each story with dated sources, writing every page and finding a clip for each, '
   + 'in the brand\'s video style. In a few minutes the PLAN appears in this chat for the operator to check — they can swap a clip or change '
@@ -427,7 +427,7 @@ export async function executeMakeStyledVideo(
       status: 'started',
       format,
       heldCents: cents,
-      note: `${STYLED_PLANNING_NOTE}${from}${handed.started.length > 0 ? '' : ' (It starts within a couple of minutes.)'}`,
+      note: `${STYLED_PLANNING_NOTE}${from}${ignoredLinksSentence(await madeUpLinks(service, conversationId, [text(args.post_url), offered], [...pastedUrls, referenceUrl]))}${handed.started.length > 0 ? '' : ' (It starts within a couple of minutes.)'}`,
     },
   }
 }

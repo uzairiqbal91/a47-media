@@ -19,8 +19,10 @@
  * Nothing here touches tesseract, sharp or storage; the renderer feeds it and acts on it.
  */
 import {
+  carouselBoxesOverlap,
   DEFAULT_CAROUSEL_SAFE_MARGINS,
   type CarouselSafeAreaContract,
+  type InstagramCarouselSafeZone,
 } from '@/lib/content/carousel-safe-areas'
 import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-analysis'
 
@@ -28,7 +30,10 @@ import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-an
  * What the gate reads of a contract: the boundary and the regions a brand mark may occupy.
  * A `Pick`, so the renderer can hand it {@link paintedTextSafeArea} rather than the full contract.
  */
-export type PaintedTextBoundary = Pick<CarouselSafeAreaContract, 'margins' | 'safeArea' | 'protectedRegions'>
+export type PaintedTextBoundary = Pick<CarouselSafeAreaContract, 'margins' | 'safeArea' | 'protectedRegions'> & {
+  /** ENG-1539. Present when the caller resolved a carousel contract. Advisory does not move the floor. */
+  instagram?: InstagramCarouselSafeZone
+}
 
 /**
  * The boundary painted text is held to: the app's 5% FLOOR, with the contract's protected regions.
@@ -41,8 +46,22 @@ export type PaintedTextBoundary = Pick<CarouselSafeAreaContract, 'margins' | 'sa
  * is not where the reference's was" is not "your text is unsafe". The floor is the safety rule;
  * the reference inset is a layout instruction.
  */
-export function paintedTextSafeArea(contract: Pick<CarouselSafeAreaContract, 'protectedRegions'>): PaintedTextBoundary {
-  const margins = { ...DEFAULT_CAROUSEL_SAFE_MARGINS }
+export function paintedTextSafeArea(
+  contract: Pick<CarouselSafeAreaContract, 'protectedRegions'> & { instagram?: InstagramCarouselSafeZone },
+): PaintedTextBoundary {
+  const floor = { ...DEFAULT_CAROUSEL_SAFE_MARGINS }
+  // Generated sets: the floor is at least the Instagram zone (the 5% floor still wins where it is
+  // already stricter, which is the image-slide bottom). Existing sets keep the 5% floor; holding
+  // a painter to a reference inset failed every slide the first time it was tried.
+  const zone = contract.instagram
+  const margins = zone?.enforcement === 'hard'
+    ? {
+        top: Math.max(floor.top, zone.margins.top),
+        right: Math.max(floor.right, zone.margins.right),
+        bottom: Math.max(floor.bottom, zone.margins.bottom),
+        left: Math.max(floor.left, zone.margins.left),
+      }
+    : floor
   return {
     margins,
     safeArea: {
@@ -52,6 +71,7 @@ export function paintedTextSafeArea(contract: Pick<CarouselSafeAreaContract, 'pr
       height: Number((1 - margins.top - margins.bottom).toFixed(6)),
     },
     protectedRegions: contract.protectedRegions,
+    ...(zone ? { instagram: zone } : {}),
   }
 }
 
@@ -609,15 +629,27 @@ export function auditPaintedText(params: {
       ['right', word.x1 - safe.right, canvas.width - word.x1],
     ]
     const worst = overshoot.reduce((a, b) => (b[1] > a[1] ? b : a))
-    if (worst[1] > PAINTED_TEXT_TOLERANCE_PX) {
+    const edgeGapPx = Math.round(Math.min(...overshoot.map(([, , gap]) => gap)))
+    const inCounter = contract.instagram?.enforcement === 'hard'
+      && carouselBoxesOverlap(
+        {
+          x: word.x0 / canvas.width,
+          y: word.y0 / canvas.height,
+          width: (word.x1 - word.x0) / canvas.width,
+          height: (word.y1 - word.y0) / canvas.height,
+        },
+        contract.instagram.counter,
+      )
+    if (worst[1] > PAINTED_TEXT_TOLERANCE_PX || inCounter) {
       offenders.push({
         text: word.text,
         edge: worst[0],
-        overshootPx: Math.round(worst[1]),
+        overshootPx: Math.round(Math.max(worst[1], inCounter ? PAINTED_TEXT_TOLERANCE_PX + 1 : 0)),
         // The NEAREST edge, not the worst-overshoot one: the top/bottom margin is wider than the
         // sides, so a word 14 px from the right edge can overshoot the bottom by more and would
         // otherwise report a comfortable bottom gap and slip past the cut line.
-        edgeGapPx: Math.round(Math.min(...overshoot.map(([, , gap]) => gap))),
+        // A word in the slide counter is a hard miss even when it is clear of the canvas edge.
+        edgeGapPx: inCounter ? 0 : edgeGapPx,
       })
     }
   }
@@ -627,8 +659,11 @@ export function auditPaintedText(params: {
   }
   offenders.sort((a, b) => b.overshootPx - a.overshootPx)
   const cut = offenders.some((offender) => offender.edgeGapPx < PAINTED_TEXT_CUT_PX)
+  // Generated sets: any word inside the Instagram zone fails the slide, not only a word cut at the
+  // edge. Existing sets keep the old split (inside the margin is a review note, a cut is a redraw).
+  const hardZone = contract.instagram?.enforcement === 'hard' && offenders.length > 0
   return {
-    status: cut ? 'outside_safe_area' : offenders.length > 0 ? 'inside_margin' : 'inside_safe_area',
+    status: cut || hardZone ? 'outside_safe_area' : offenders.length > 0 ? 'inside_margin' : 'inside_safe_area',
     wordCount,
     brandWordCount,
     gapsPx: {

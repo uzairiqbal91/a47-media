@@ -5,6 +5,8 @@ import type { CarouselRenderVariant } from '@/lib/content/carousel-render-varian
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
+vi.mock('./client-view/FeedbackTranscript', () => ({ FeedbackTranscript: () => null }))
+
 const nav = vi.hoisted(() => ({ search: null as string | null }))
 
 // Default stays null so these tests still crash if the panel reads search params unguarded.
@@ -1234,10 +1236,12 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await screen.findByText(RED_LINE)
 
-    // The one request is the GET that loaded the piece. Nothing about showing someone a reason may
-    // change what the piece IS.
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(fetchMock.mock.calls[0]?.[1]).toBeUndefined()
+    // Showing the reason may read. It must not write. The feedback transcript's mount GET is a read.
+    const writes = fetchMock.mock.calls.filter((call) => {
+      const method = call[1]?.method
+      return typeof method === 'string' && method.toUpperCase() !== 'GET'
+    })
+    expect(writes).toEqual([])
   })
 
   it('AE4: approving calls the EXISTING review endpoint and reports the change upward', async () => {

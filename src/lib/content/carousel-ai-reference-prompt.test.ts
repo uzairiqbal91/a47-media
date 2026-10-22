@@ -74,7 +74,18 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v5')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v6')
+  })
+
+  it('ENG-1581 — a highlighted phrase is words OF the headline, painted once, never a second line', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: { runId: 'run-raw', contentOutputId: 'output-raw', width: 1080, height: 1350, slides: [{ position: 1 }], theme: { brandName: 'T', background: '#000', foreground: '#fff', accent: '#e6bd32', headingFont: 'sans', bodyFont: 'sans' } } as never,
+      slide: { position: 1, kind: 'body', headline: 'Test headline here', highlightPhrase: 'headline here', body: 'Body.', asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } } as never,
+      manifest: { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] },
+    })
+    expect(prompt).toContain('Headline: Test headline here')
+    expect(prompt).toContain('Highlighted phrase (words of the headline above, not a separate line: paint the headline\'s words once, with these in the accent treatment): headline here')
+    expect(prompt).toContain('every headline word appears once, so never paint the phrase again as a second line')
   })
 
   it('forbids invented people, products, and logos when no content reference exists', () => {
@@ -307,8 +318,8 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v9')
-    expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(5)
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v10')
+    expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(6)
   })
 
   it('makes user locks hard while keeping high-confidence reference geometry strong', () => {
@@ -553,6 +564,8 @@ describe('AI-reference carousel prompt', () => {
 
     expect(guidance.fonts.heading.value).toMatchObject({ family: 'Saira SemiCondensed', style: 'normal', sizePx: 60, weight: 700 })
     expect(guidance.copy.fields).not.toHaveProperty('highlightedPhrase')
+    // ENG-1581 — with no phrase, no second banner filled from the body.
+    expect(prompt).toContain('When copy.fields.highlightedPhrase is absent, the headline itself is one block')
     expect(prompt).toContain('fonts.heading is the only font-family authority')
     expect(prompt).toContain('do not invent italic styling')
   })
@@ -728,8 +741,48 @@ describe('text safe area in the generation prompt (ENG-416)', () => {
     expect(guidance.safeArea.enforcement).toBe('hard')
     expect(guidance.safeArea.canvasPx).toEqual({ width: 1080, height: 1350 })
     expect(guidance.safeArea.marginsPx.left).toBe(54)
+    expect(guidance.safeArea.instagram.enforcement).toBe('advisory')
+    expect(guidance.safeArea.instagram.framePx.margins).toEqual({ top: 80, right: 64, bottom: 64, left: 64 })
     expect(guidance.layout.headline.value.maxCharacters).toBeGreaterThan(0)
     expect(Array.isArray(guidance.layout.protectedRegions)).toBe(true)
+  })
+})
+
+describe('ENG-1539 Instagram safe zone in the painter prompt', () => {
+  const manifest = { version: 1 as const, slidePosition: 1, entries: [] }
+
+  it('an existing set is told the zone as advisory and keeps the 5% text safe area', () => {
+    const raw = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
+    const structured = buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
+
+    for (const prompt of [raw, structured]) {
+      expect(prompt).toContain('INSTAGRAM SAFE ZONE — ADVISORY')
+      expect(prompt).toContain('80px clear at the top, 64px on the right, 64px at the bottom and 64px on the left')
+      expect(prompt).toContain('160×90px at x 920, y 0')
+      expect(prompt).toContain('these zones are advisory')
+    }
+    expect(raw).toContain('54px from the left edge')
+    expect(structured).toContain('54px right')
+    expect(structured).toContain('Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.')
+  })
+
+  it('a generated video slide treats the zone as a hard limit, with the bottom 120 px clear', () => {
+    const input = {
+      ...(baseInput() as object),
+      styleProfile: { ...DEFAULT_CAROUSEL_STYLE_PROFILE, safeZoneEnforcement: 'hard' as const },
+    } as never
+    const slide = { ...(baseSlide() as object), videoSlide: true } as never
+    const raw = buildCarouselAiRawReferencePrompt({ input, slide, manifest })
+    const guidance = buildCarouselAiGuidanceContract({ input, slide })
+
+    expect(raw).toContain('INSTAGRAM SAFE ZONE — HARD LIMIT')
+    expect(raw).toContain('keep the bottom 120px clear')
+    expect(raw).toContain('at least 80px from the top, 64px from the right, 120px from the bottom and 64px from the left edge')
+    expect(raw).toContain('Text and the brand mark may not')
+    expect(guidance.safeArea.instagram.enforcement).toBe('hard')
+    expect(guidance.safeArea.instagram.videoSlide).toBe(true)
+    expect(guidance.safeArea.instagram.framePx.margins.bottom).toBe(120)
+    expect(guidance.safeArea.marginsPx).toEqual({ top: 80, right: 64, bottom: 120, left: 64 })
   })
 })
 
@@ -1413,5 +1466,18 @@ describe('ENG-1358 — the no-content picture in the photographic register', () 
     expect(pictureSubjectRule({ ...subject, offCopy: { picture: 'a mountain path' } })).toContain('- UNRELATED PICTURE: this slide\'s first picture showed a mountain path, which has nothing to do with its words. Never that again')
     expect(pictureSubjectRule(subject)).not.toContain('UNRELATED PICTURE')
     expect(pictureSubjectRule({ ...subject, otherPictures: [{ position: 1, shows: 'a coin jar on a desk' }, { position: 4, shows: 'a phone app' }] })).toContain('- THE OTHER SLIDES ALREADY SHOW: slide 1, a coin jar on a desk; slide 4, a phone app. This slide\'s picture is none of those.')
+  })
+})
+
+describe('ENG-1579 — a repeat repaint is told, last, the subjects it must not draw', () => {
+  it('lists the repeated subjects and what the other slides show, once each; nothing to avoid, no note', async () => {
+    const { repeatRepaintClosingNote } = await import('./carousel-ai-reference-prompt')
+    const note = repeatRepaintClosingNote({
+      avoid: [{ positions: [6], subject: 'documents' }],
+      otherPictures: [{ position: 2, shows: 'stacks of coins' }, { position: 6, shows: 'documents' }],
+    })
+    expect(note).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show documents; stacks of coins. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw one clearly different subject that fits this slide\'s own words.')
+    expect(repeatRepaintClosingNote({})).toBeUndefined()
+    expect(repeatRepaintClosingNote({ avoid: [{ positions: [1] }] })).toBeUndefined()
   })
 })

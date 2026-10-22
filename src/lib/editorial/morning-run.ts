@@ -56,6 +56,7 @@ import {
 import { finishRoutineRun, startRoutineRun } from './run-store'
 import { deadlineAtFor, isMorningWindow, localDateFor } from './time'
 import type { PlanContext } from './types'
+import { HEADLINE_CHECK_LATEST_START_MS, aiHeadlineSourceJudge, enforceHeadlineMatchesSource, type HeadlineSourceJudge } from './headline-source-check'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
@@ -123,6 +124,8 @@ export interface MorningRunDeps {
   /** ENG-1032 — hands each video to its own making slot; default live. */
   /** ENG-1171 — hands each video contender to its own watching slot; default live. */
   dispatchVets?: typeof dispatchCandidateVets
+  /** ENG-1580 — the headline-against-source check's model call; default live. */
+  headlineJudge?: HeadlineSourceJudge
 }
 
 export interface RunMorningPlanInput {
@@ -505,7 +508,7 @@ async function planTheDay(
     }
   }
 
-  const { validated, gateSearched } = await validateAndSource(client, { pack, routine, response: asked.response, now, deps, attribution })
+  const { validated, gateSearched } = await validateAndSource(client, { pack, routine, response: asked.response, now, deps, attribution, startedAt })
   const context = { ...buildPlanContext(pack, validated, asked), two_source_gate_searches: gateSearched }
 
   if (validated.thinDay || validated.picks.length === 0) {
@@ -718,7 +721,7 @@ function videoPickContext(result: ChooseVideosResult): NonNullable<PlanContext['
  */
 export async function validateAndSource(
   client: SupabaseClient,
-  input: { pack: MorningPack; routine: EditorialRoutineRow; response: MorningResponse; now: Date; deps?: MorningRunDeps; attribution?: CostAttribution },
+  input: { pack: MorningPack; routine: EditorialRoutineRow; response: MorningResponse; now: Date; deps?: MorningRunDeps; attribution?: CostAttribution; startedAt?: number },
 ): Promise<{ validated: ValidatedPlan; gateSearched: number }> {
   const { pack, routine, response, now, deps } = input
   const { plan: validated, searched } = await enforceTwoSources(
@@ -738,7 +741,17 @@ export async function validateAndSource(
       ...(input.attribution ? { attribution: input.attribution } : {}),
     },
   )
-  return { validated, gateSearched: searched }
+  // ENG-1580 — after the gate, so each headline is read against the sources it will carry. A morning
+  // past the check's latest start skips it (fail open) so its plan is still written.
+  if (input.startedAt !== undefined && Date.now() - input.startedAt > HEADLINE_CHECK_LATEST_START_MS) {
+    console.warn('[morning-run] headline check skipped: the morning is late', { routineId: routine.id, elapsedMs: Date.now() - input.startedAt })
+    return { validated, gateSearched: searched }
+  }
+  const { plan: matched } = await enforceHeadlineMatchesSource(validated, pack, {
+    judge: deps?.headlineJudge ?? aiHeadlineSourceJudge(),
+    ...(input.attribution ? { attribution: input.attribution } : {}),
+  })
+  return { validated: matched, gateSearched: searched }
 }
 
 export type AskResult =
