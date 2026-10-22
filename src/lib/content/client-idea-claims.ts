@@ -10,8 +10,8 @@
  *   - the names, dates and scale words the own-copy check finds unbacked (`writtenClaims`, computed by
  *     the caller with `ownCopyUnsupportedClaims` against the same support);
  *   - (never an ordinary word written with a capital — "Power" in a title-case headline — that the piece
- *     or the idea also uses in lower case, nor a word only used in section headings — "## Spot",
- *     "## Spot: The Lounge Took Over the Ad"; two names side by side in the body read as one,
+ *     or the idea also uses in lower case, nor a word only used in headings — "## Spot",
+ *     "## Spot: The Lounge Took Over the Ad", a title-case title; two names side by side in the body read as one,
  *     "Eiffel Tower");
  *   - the idea's own unbacked claims that the written piece carries (one it left out cannot mislead a
  *     reader; the idea's format words — "60-second" — would only be noise), except words of the brand's
@@ -82,26 +82,47 @@ const TITLE_CASE_SMALL_WORDS = new Set([
   'onto', 'per', 'to', 'up', 'via', 'vs', 'from', 'into', 'over', 'than', 'that', 'upon', 'with',
 ])
 
+/** Is this text in title case: every word but the small ones ("the", "of", "with") capitalised? PURE. */
+function isTitleCase(text: string): boolean {
+  const words = text.split(/\s+/).filter((word) => /^\p{L}/u.test(word))
+  return words.length > 0
+    && words.every((word) => /^\p{Lu}/u.test(word) || TITLE_CASE_SMALL_WORDS.has(word.toLocaleLowerCase().replace(/\P{L}+$/u, '')))
+}
+
 /**
- * ENG-1578 / ENG-1596 — is this "name" only ever in a script's section headings ("Spot" from "## Spot",
- * "Took" from "## Spot: The Lounge Took Over the Ad")? At least one use, and every use on a heading line,
- * whatever its length, where its capital says nothing: the heading is in title case (every word but the
- * small ones — "the", "of", "with" — capitalised), or the word opens the heading or follows a colon
- * ("## Spot: why it works"). A name the body also uses, one mid-way through a sentence-case heading
- * ("## Why we backed Khazanah"), or a date or figure, stays. PURE.
+ * Is line `index` of the written piece its title in title case ("How We Pick the School")? The caller
+ * puts the title on the first line; with no title that line is the body's, so a sentence-case first line
+ * is never taken for one. PURE.
+ */
+function isTitleLine(line: string, index: number): boolean {
+  return index === 0 && !HEADING_LINE.test(line) && isTitleCase(line)
+}
+
+/**
+ * Does the capital of each use of `pattern` on this Markdown heading line say nothing? Yes when the
+ * heading is in title case, or the use opens the heading or follows a colon ("## Spot: why it works"). PURE.
+ */
+function capitalSaysNothing(line: string, pattern: RegExp): boolean {
+  if (!HEADING_LINE.test(line)) return false
+  const heading = line.replace(HEADING_LINE, '')
+  if (isTitleCase(heading)) return true
+  return [...heading.matchAll(pattern)].every((match) => /^\s*$|[.!?:]\s+$/u.test(heading.slice(0, match.index ?? 0)))
+}
+
+/**
+ * ENG-1578 / ENG-1596 — is this "name" only ever in the piece's section headings ("Spot" from "## Spot",
+ * "Took" from "## Spot: The Lounge Took Over the Ad")? At least one use on a Markdown heading line, and
+ * every use, whatever the heading's length, on such a line where its capital says nothing
+ * ({@link capitalSaysNothing}) — or in a title-case title that the heading repeats ("Pick" from the
+ * title "How We Pick the School" and "## Spot: How We Pick the School"). A name only in the title, one
+ * the body also uses, one mid-way through a sentence-case heading ("## Why we backed Khazanah"), or a
+ * date or figure, stays. PURE.
  */
 function isHeadingOnly(claim: string, written: string): boolean {
   if (/\d/.test(claim)) return false
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(claim)}(?![\\p{L}\\p{N}])`, 'gu')
-  const lines = written.split('\n').filter((line) => line.match(pattern))
-  const capitalSaysNothing = (line: string) => {
-    if (!HEADING_LINE.test(line)) return false
-    const heading = line.replace(HEADING_LINE, '')
-    const words = heading.split(/\s+/).filter((word) => /^\p{L}/u.test(word))
-    if (words.every((word) => /^\p{Lu}/u.test(word) || TITLE_CASE_SMALL_WORDS.has(word.toLocaleLowerCase().replace(/\P{L}+$/u, '')))) return true
-    return [...heading.matchAll(pattern)].every((match) => /^\s*$|[.!?:]\s+$/u.test(heading.slice(0, match.index ?? 0)))
-  }
-  return lines.length > 0 && lines.every(capitalSaysNothing)
+  const used = written.split('\n').filter((line, index) => line.match(pattern) && !isTitleLine(line, index))
+  return used.length > 0 && used.every((line) => capitalSaysNothing(line, pattern))
 }
 
 /** A day of the week: "Tuesday" is a date, never half of a name. */
@@ -113,7 +134,7 @@ const WEEKDAY = /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$/i
  * whole joined name stands on a body line — never words that just meet in a title-case heading. PURE.
  */
 function joinAdjacentNames(claims: readonly string[], written: string): string[] {
-  const body = written.split('\n').filter((line) => !HEADING_LINE.test(line)).join('\n')
+  const body = written.split('\n').filter((line, index) => !HEADING_LINE.test(line) && !isTitleLine(line, index)).join('\n')
   const isWord = (claim: string) => /^\p{Lu}[\p{L}'’-]*$/u.test(claim) && !MONTH.test(claim) && !WEEKDAY.test(claim)
   const joined: string[] = []
   for (const claim of claims) {

@@ -77,6 +77,34 @@ describe('clientIdeaClaims', () => {
     expect(record.claims).toEqual(['Eiffel Tower', 'Jamal', 'Rahman'])
   })
 
+  it('ENG-1596 (staging 02b1ad27) — the title is a heading too: its words, repeated in a "## Spot:" heading, are not claims', () => {
+    const title = 'How We Pick the School'
+    const body = '## Spot: How We Pick the School\n\nA child sits down with homework after dark. The question is not which school applied first.\n\nTorchlight uses the LAMP method to decide where a lantern goes.\n\nFirst: Listen. The process begins with the head teacher’s account of the school’s evening study conditions.\n\nSecond: Assess. The team records how many evening study hours are lost.\n\nThird: Map. The nearest charging point is identified. A lantern needs a practical charging arrangement.\n\nOnly then comes Power. The classroom receives a lantern after the first three steps are complete.\n\nTorchlight reached its 1,000th school in 2025.\n\nThe process is not a first-come system. It documents learning time, local conditions and the capacity to keep the lantern in use.'
+    const record = clientIdeaClaims({
+      ...base,
+      written: [title, body].join('\n'),
+      writtenClaims: ['1,000th', '2025', 'Pick', 'School', 'LAMP', 'Power'],
+      brandNames: ['Torchlight 10'],
+    })
+    expect(record.claims).toEqual(['1,000th', '2025', 'LAMP', 'Power'])
+  })
+
+  it('ENG-1596 (review) — a name only in the title stays, title case or not; so does one on a short first body line when there is no title', () => {
+    const titleOnly = ['Khazanah Backs the Lantern Drive', 'The fund put money in this year.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: titleOnly, writtenClaims: ['Khazanah'] }).claims).toEqual(['Khazanah'])
+    const acronym = ['The LAMP Method', 'We follow four steps.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: acronym, writtenClaims: ['LAMP'] }).claims).toEqual(['LAMP'])
+    const noTitle = ['Meet Jamal Rahman.', 'He runs the night class.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: noTitle, writtenClaims: ['Jamal', 'Rahman'] }).claims).toEqual(['Jamal', 'Rahman'])
+    const sentenceTitle = ['Why we backed Khazanah', '## Spot: Why We Backed Khazanah', 'The fund put money in.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: sentenceTitle, writtenClaims: ['Khazanah'] }).claims).toEqual(['Khazanah'])
+  })
+
+  it('ENG-1596 (review) — a name the body uses ("Will said yes" after "We will see") stays even when a title-case heading repeats it', () => {
+    const written = ['A trip', '## Meet Will at the Door', 'We will see. Will said yes.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written, writtenClaims: ['Will'] }).claims).toEqual(['Will'])
+  })
+
   it('ENG-1596 (review) — small words in a title-case heading, a short sentence-case heading, a chain, a date and a repeat', () => {
     const smallWords = ['A trip', '## Takeaway: Price the Product You Are Buying from Them', 'Come by.'].join('\n')
     expect(clientIdeaClaims({ ...base, written: smallWords, writtenClaims: ['Takeaway', 'Price', 'Product', 'You', 'Are', 'Buying', 'Them'] }).claims).toEqual([])
