@@ -1215,7 +1215,7 @@ export function createAgentToolRegistry(
         + 'If no usable clip is found, use make_slideshow (it says how). If the operator names SEVERAL stories, first ask '
         + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
       inputSchema: z.object({
-        story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
+        story: z.string().trim().max(500).optional().describe('What the reel is about, as a short news headline (e.g. "Dubai launches its 2026-27 sports events calendar"). Never instructions about the footage ("use the operator\'s video", "keep the whole clip"): the pasted link goes in post_url.'),
         post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (YouTube, Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess, and never a placeholder: with find_video, leave post_url out (staging, 15 Oct: a made-up YouTube link was sent beside find_video). A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
         stories: z.array(z.string().trim().min(1).max(300)).max(styledVideoEnabled() ? STYLED_MAX_STORIES : 4).optional()

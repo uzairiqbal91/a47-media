@@ -222,6 +222,12 @@ export const styledRequestSchema = z.object({
    */
   findVideo: z.string().max(300).optional(),
   /**
+   * ENG-1599 — a reel of the operator's pasted video whose OWN topic ("a reel about <story> with this clip")
+   * found nothing dated: made from that video, but a news claim with no outside source is never classed
+   * as their own footage (`pastedVideoIsTheSource`); it stays `factual_unverified`.
+   */
+  topicUnresearched: z.boolean().optional(),
+  /**
    * ENG-1341 — `pastedUrls` holds a video found by search, not one the operator pasted (a highlight reel
    * of a found long X video goes on as ENG-1382's one moment): never classed as their own footage.
    */

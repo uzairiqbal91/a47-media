@@ -23,7 +23,7 @@ import { z } from 'zod'
 
 import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { researchTopicToArticle, type ResearchFailureReason } from '@/lib/ai/research-topic'
 import { WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { knowledgeBriefExcerpt, loadKnowledgeBrief } from '@/lib/knowledge/brief-delivery'
@@ -543,12 +543,21 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       return
     }
 
+    // ENG-1599 (production, 22 Oct) — a reel of the operator's pasted post: the post's own words and
+    // account join the story's, so research looks for what the post is about, not the chat's wording.
+    const pastedPost = pastedPostOf(request)
+    const postWords = pastedPost && !request.storyLink
+      ? await (deps.readPost ?? readPostText)(pastedPost, { service, workspaceId: row.client_workspace_id, actorUserId: row.requested_by }).catch(() => null)
+      : null
+    const account = pastedPost ? postAccount(pastedPost) : null
+    const topicOf = (story: string) => (postWords ? `${story} (${account ? `@${account}: ` : ''}${postWords})` : story)
+
     // Each story researched on its own (one survivor list each), in parallel.
     const researched = await Promise.all(request.stories.map(async (story) => {
       const pinned = request.storyLink && story === request.stories[0] ? { sourceUrls: [request.storyLink] } : {}
-      const result = await research({ topic: story, userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: request.brief ? briefRecency : storyRecency, posture: 'current_news', ...pinned })
+      const result = await research({ topic: topicOf(story), userId: row.requested_by, serviceClient: service, workspaceId: row.client_workspace_id, deadlineAt: deadline - WRITER_NEEDS_MS, recency: request.brief ? briefRecency : storyRecency, posture: 'current_news', ...pinned })
         .catch((error: unknown) => ({ ok: false as const, error: (error as Error).message }))
-      if (!result.ok) return { story, error: 'error' in result ? result.error : 'research failed' }
+      if (!result.ok) return { story, error: 'error' in result ? result.error : 'research failed', ...('reason' in result ? { reason: result.reason } : {}) }
       const a = result.article
       return {
         story,
@@ -560,7 +569,20 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
       } satisfies ResearchedStory
     }))
     const ok = researched.filter((r): r is ResearchedStory => 'newsId' in r)
-    const dropped = researched.filter((r): r is { story: string; error: string } => !('newsId' in r)).map((r) => ({ story: r.story, reason: r.error.slice(0, 300) }))
+    const failed = researched.filter((r): r is { story: string; error: string; reason?: ResearchFailureReason } => !('newsId' in r))
+    const dropped = failed.map((r) => ({ story: r.story, reason: r.error.slice(0, 300) }))
+    // ENG-1599 — research's verdict that nothing dated is there (never an outage, a deadline or an unreadable post).
+    const foundNothing = failed.length > 0 && failed.every((r) => r.reason === 'no_survivors' || r.reason === 'absence_report')
+    if (!ok.length && pastedPost && foundNothing) {
+      // ENG-1599 — nothing dated about the operator's own video: it is made from that video, as a reel
+      // whose story only describes it is (ENG-1380); nothing else is searched. When the post itself was
+      // the story it is their footage; a news topic of their own that found no source stays unverified.
+      const findVideo = (request.stories[0] || pastedPost).slice(0, 300)
+      request = { ...request, stories: [], storyLink: undefined, findVideo, ...(request.storyLink ? {} : { topicUnresearched: true }), plan: { status: 'hunting', pages: [{ role: 'reel', story: findVideo, sources: [], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }], dropped: [] } }
+      if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
+      await deps.dispatchHunt?.(reelId)
+      return
+    }
     if (!ok.length) return failStyled(service, row, `None of the stories could be researched with dated sources. ${dropped.map((d) => `"${d.story}": ${d.reason}`).join(' ')}`, costRefs, request)
 
     const written = await writePages(service, row, request, ok, await loadStyledBrand(service, row.client_workspace_id, identity), write, costRefs, deadline)
@@ -1399,10 +1421,11 @@ export function companyPostOnly(request: Pick<StyledRequest, 'storyLink' | 'mome
  * client write policy), never from a request field. A searched clip (`findVideo` with no pasted link),
  * a news reel, a carousel, or a reel that also cites any other source is not this. PURE.
  */
-export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | 'findVideo' | 'pastedUrls' | 'storyLink' | 'moments' | 'foundUrl'>, pages: readonly Pick<StyledPage, 'sources' | 'clip' | 'moreClips'>[]): boolean {
+export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | 'findVideo' | 'pastedUrls' | 'storyLink' | 'moments' | 'foundUrl' | 'topicUnresearched'>, pages: readonly Pick<StyledPage, 'sources' | 'clip' | 'moreClips'>[]): boolean {
   // ENG-1341 — a highlight reel cut from the moments of the video they PASTED is one too; one of a video
   // found by search (`moments.find`: `pastedUrls` holds what was found) and a one-video carousel are not.
-  if (request.format !== 'reel' || !request.findVideo || request.pastedUrls.length !== 1 || request.storyLink || request.foundUrl || (request.moments && (!request.moments.highlight || request.moments.find))) return false
+  // ENG-1599 — nor a news topic of the operator's own whose research found nothing (`topicUnresearched`).
+  if (request.format !== 'reel' || !request.findVideo || request.pastedUrls.length !== 1 || request.storyLink || request.foundUrl || request.topicUnresearched || (request.moments && (!request.moments.highlight || request.moments.find))) return false
   // A YouTube link is keyed by its video id (`postKeyOf` drops the query, so every /watch link would match).
   const keyOf = (url: string) => youtubeVideoId(url) ?? postKeyOf(url)
   const pasted = keyOf(request.pastedUrls[0])
@@ -1411,6 +1434,17 @@ export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | '
   return sources.length > 0 && clips.length > 0
     && sources.every((s) => keyOf(s.url) === pasted)
     && clips.every((c) => keyOf(c.postUrl) === pasted)
+}
+
+/**
+ * ENG-1599 — the operator's one pasted video of a one-story reel (an Instagram, TikTok, X or YouTube
+ * post; never an article), or null. Its post names the research topic and, when nothing dated is
+ * found, it is the reel's source. PURE.
+ */
+export function pastedPostOf(request: Pick<StyledRequest, 'format' | 'stories' | 'brief' | 'pastedUrls' | 'moments' | 'findVideo'>): string | null {
+  if (request.format !== 'reel' || request.stories.length !== 1 || request.brief || request.moments || request.findVideo || request.pastedUrls.length !== 1) return null
+  const target = classifyReelSourceUrl(request.pastedUrls[0])
+  return target.ok && isReelPlatform(target.platform) ? request.pastedUrls[0] : null
 }
 
 /** Every page hunted: the cover takes a clip that exists, the draft piece is made, and the plan waits for a person. */
