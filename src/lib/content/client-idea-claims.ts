@@ -10,7 +10,7 @@
  *   - the names, dates and scale words the own-copy check finds unbacked (`writtenClaims`, computed by
  *     the caller with `ownCopyUnsupportedClaims` against the same support);
  *   - (never an ordinary word written with a capital — "Power" in a title-case headline — that the piece
- *     or the idea also uses in lower case);
+ *     or the idea also uses in lower case, nor a word only used as a section heading — "## Spot");
  *   - the idea's own unbacked claims that the written piece carries (one it left out cannot mislead a
  *     reader; the idea's format words — "60-second" — would only be noise), except words of the brand's
  *     own name.
@@ -69,6 +69,24 @@ function isOrdinaryWord(claim: string, written: string, idea: string): boolean {
   })
 }
 
+/** A Markdown heading line: "## Spot". */
+const HEADING_LINE = /^[ \t]{0,3}#{1,6}[ \t]/
+
+/**
+ * ENG-1578 — is this "name" only ever a script's section label ("Spot" from "## Spot")? At least one use,
+ * and every use on a heading line of at most two words that are not figures ("## Takeaway in 2027"). A
+ * name the body also uses, one in a heading that reads as a sentence ("## Why Khazanah Backed the
+ * Lounge"), or a date or figure, stays. PURE.
+ */
+function isHeadingOnly(claim: string, written: string): boolean {
+  if (/\d/.test(claim)) return false
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${claim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u')
+  const lines = written.split('\n').filter((line) => pattern.test(line))
+  const isLabel = (line: string) => HEADING_LINE.test(line)
+    && line.replace(HEADING_LINE, '').split(/\s+/).filter((word) => word && !/\d/.test(word)).length <= 2
+  return lines.length > 0 && lines.every(isLabel)
+}
+
 /** Is this claim only words of a brand name ("10", "10’s", "Torchlight 10")? PURE. */
 function isPartOfBrandName(claim: string, brandNames: readonly string[] | undefined): boolean {
   const words = claim.replace(/['’]s$/i, '').trim().toLocaleLowerCase()
@@ -107,6 +125,9 @@ export function clientIdeaClaims(input: {
   const figures = inventedFigures({ caption: written }, buildNumberPool(support), allowedYearsAt(input.now), buildClaimWordPool(support))
     .map((figure) => figure.surface)
   // Names only: a figure or a brand-claim word ("Best", "First") the figure check found always stays.
-  const claims = [...new Set([...known.filter((claim) => !isOrdinaryWord(claim, input.written, input.idea ?? '')), ...figures])]
+  const claims = [...new Set([
+    ...known.filter((claim) => !isOrdinaryWord(claim, input.written, input.idea ?? '') && !isHeadingOnly(claim, input.written)),
+    ...figures,
+  ])]
   return { version: 1, origin: 'knowledge_idea', status: claims.length > 0 ? 'flagged' : 'review', claims: claims.slice(0, CLIENT_IDEA_CLAIMS_SHOWN) }
 }

@@ -22,6 +22,32 @@ describe('clientIdeaClaims', () => {
     expect(record.claims.join(' ')).not.toMatch(/42/)
   })
 
+  it('ENG-1578 — a script\'s section headings are not claims; a name the body uses, and a dated heading, still are', () => {
+    const written = [
+      'The Lounge Is the Product',
+      '## Spot',
+      'Most people walk past the lounge.',
+      '## Explain',
+      'Jamal Rahman built it for the night shift.',
+      '## Joke',
+      'Even the coffee clocks in.',
+      '## Takeaway in 2027',
+      'Come by.',
+    ].join('\n')
+    const record = clientIdeaClaims({ ...base, written, writtenClaims: ['Spot', 'Explain', 'Joke', 'Takeaway', 'Jamal Rahman', '2027'] })
+    expect(record.claims).not.toEqual(expect.arrayContaining(['Spot']))
+    expect(record.claims).not.toContain('Explain')
+    expect(record.claims).not.toContain('Joke')
+    expect(record.claims).not.toContain('Takeaway')
+    expect(record.claims).toEqual(expect.arrayContaining(['Jamal Rahman', '2027']))
+  })
+
+  it('ENG-1578 (review) — a name only in a heading that reads as a sentence is still a claim', () => {
+    const written = ['The Lounge Is the Product', '## Why Khazanah Backed the Lounge', 'The fund put money in.'].join('\n')
+    const record = clientIdeaClaims({ ...base, written, writtenClaims: ['Khazanah'] })
+    expect(record.claims).toContain('Khazanah')
+  })
+
   it('flags a brand-claim word ("best") even with no figure', () => {
     const record = clientIdeaClaims({ ...base, written: "Torchlight makes Malaysia's best school lanterns." })
     expect(record.status).toBe('flagged')
