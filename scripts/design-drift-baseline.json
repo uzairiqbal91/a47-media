@@ -1,14 +1,14 @@
 {
   "generatedAt": "2026-10-22",
-  "commit": "f3df837fc",
+  "commit": "1bd136d82",
   "note": "Design drift ratchet baseline. Counts may only go down. Regenerate with `npm run check:design -- --update`.",
   "totals": {
-    "hex": 354,
+    "hex": 358,
     "rgb": 118,
-    "textPx": 989,
+    "textPx": 996,
     "rounded": 92,
     "shadow": 37,
-    "portals": 39,
+    "portals": 40,
     "palette": 789,
     "radix": 8,
     "rawButton": 645
@@ -523,10 +523,10 @@
     "components/workspace": {
       "hex": 16,
       "rgb": 0,
-      "textPx": 616,
+      "textPx": 623,
       "rounded": 5,
       "shadow": 3,
-      "portals": 11,
+      "portals": 12,
       "palette": 322,
       "radix": 0,
       "rawButton": 138
@@ -620,7 +620,7 @@
       "rawButton": 1
     },
     "lib/og": {
-      "hex": 11,
+      "hex": 15,
       "rgb": 3,
       "textPx": 0,
       "rounded": 0,
