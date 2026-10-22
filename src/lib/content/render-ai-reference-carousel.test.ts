@@ -150,7 +150,7 @@ describe('ENG-848 (A7) — the painter paints eight at once, never more', () => 
     } as CarouselRenderSlide))
     loadContextMock.mockResolvedValue({
       input: {
-        runId: 'run-12', contentOutputId: 'output-12', width: 1080, height: 1350,
+        runId: 'run-12', contentOutputId: 'output-12', width: 1080, height: 1440,
         theme: {
           background: '#000000', surface: '#111111', foreground: '#ffffff', muted: '#888888',
           accent: '#00aa88', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
@@ -222,7 +222,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2.5 Flare comparison)', ()
       runId: 'run-7',
       contentOutputId: 'output-7',
       width: 1080,
-      height: 1350,
+      height: 1440,
       theme: {
         background: '#000000', surface: '#111111', foreground: '#ffffff', muted: '#888888',
         accent: '#00aa88', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
@@ -307,14 +307,14 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2.5 Flare comparison)', ()
       const prompt = call[0].prompt('gpt-image-2.5-flare')
       expect(prompt).toContain('STYLE controls visual language only')
       expect(prompt).not.toContain('STRUCTURED GUIDANCE')
-      // ENG-711 — GPT Image paints 3:4 and the renderer crops to 4:5; the prompt must say so and
-      // state margins that survive the crop, not the 1080x1350 canvas the model never has.
-      expect(prompt).toContain('3:4 portrait, 1080 x 1440 pixels')
-      expect(prompt).toContain('113px from the top, 54px from the right, 113px from the bottom')
-      // The Nano rung of the same slide is told the exact 4:5 canvas it paints — not GPT's.
+      // ENG-1591 — the carousel is 3:4, GPT Image's own canvas: the prompt states the whole canvas
+      // and says nothing is trimmed (ENG-711's crop sentence is for a 4:5 Graphic now).
+      expect(prompt).toContain('1080 x 1440 pixels (3:4 portrait)')
+      expect(prompt).not.toContain('trimmed after you paint')
+      // The Nano rung of the same slide is told the same canvas.
       const fallbackPrompt = call[0].prompt('nano-banana-pro')
-      expect(fallbackPrompt).toContain('1080 x 1350 pixels (4:5 portrait)')
-      expect(fallbackPrompt).not.toContain('1080 x 1440')
+      expect(fallbackPrompt).toContain('1080 x 1440 pixels (3:4 portrait)')
+      expect(fallbackPrompt).not.toContain('1080 x 1350')
     }
     expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
@@ -341,7 +341,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2.5 Flare comparison)', ()
         guidance_mode: 'raw',
         requested_model: 'gpt-image-2.5-flare',
         // ENG-711 — what the normalization cut, on the record.
-        slides: expect.arrayContaining([expect.objectContaining({ provider_aspect: '3:4', crop_px: 45 })]),
+        slides: expect.arrayContaining([expect.objectContaining({ provider_aspect: '3:4', crop_px: 0 })]),
       }),
       qaSnapshot: expect.objectContaining({ reasonCodes: expect.arrayContaining(['generated_figure_refused']) }),
     })
@@ -395,7 +395,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
 
     loadContextMock.mockResolvedValue({
       input: {
-        runId: 'run-454', contentOutputId: 'output-454', width: 1080, height: 1350,
+        runId: 'run-454', contentOutputId: 'output-454', width: 1080, height: 1440,
         theme: {
           background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
           accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
@@ -807,7 +807,7 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
 
     loadContextMock.mockResolvedValue({
       input: {
-        runId: 'run-615', contentOutputId: 'output-615', width: 1080, height: 1350,
+        runId: 'run-615', contentOutputId: 'output-615', width: 1080, height: 1440,
         theme: {
           background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
           accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
@@ -1015,7 +1015,7 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
  */
 describe('ENG-712 — painted text is measured and the crop follows the words', () => {
   const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
-  /** A 3:4 provider image, as GPT Image returns for a 4:5 request; scales to 1080x1440. */
+  /** A 3:4 provider image, as GPT Image returns; scales to 1080x1440, the slide itself (ENG-1591). */
   const threeByFourPng = () => sharp({ create: { width: 30, height: 40, channels: 3, background: '#123456' } }).png().toBuffer()
 
   /** One recognition with the given word boxes, in the coordinates of the SCALED provider image. */
@@ -1050,7 +1050,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     } as CarouselRenderSlide))
     loadContextMock.mockResolvedValue({
       input: {
-        runId: 'run-712', contentOutputId: 'output-712', width: 1080, height: 1350,
+        runId: 'run-712', contentOutputId: 'output-712', width: 1080, height: 1440,
         theme: {
           background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
           accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
@@ -1116,19 +1116,19 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
       status: 'inside_safe_area',
       words: 2,
       provider_px: { width: 1080, height: 1440 },
-      crop_range_px: 90,
+      crop_range_px: 0,
     })
-    // The window slid down: body ends at 1230 on the provider, 1230 - offset on the slide.
+    // ENG-1591 — the 3:4 slide IS the provider canvas: no row is dropped, the body ends 210 px up.
     const geometry = slide.text_geometry as { crop_offset_px: number; gaps_px: { bottom: number; top: number } }
-    expect(geometry.crop_offset_px).toBeGreaterThan(45)
-    expect(geometry.gaps_px.bottom).toBe(1350 - (1230 - geometry.crop_offset_px))
-    // The delivered PNG is the slide size, cut from the scaled image at that offset.
+    expect(geometry.crop_offset_px).toBe(0)
+    expect(geometry.gaps_px.bottom).toBe(1440 - 1230)
+    // The delivered PNG is the slide size, the whole scaled image.
     const delivered = uploaded.get('CarouselVariants/run-712/variant-712/slide-1.png')
     expect(delivered).toBeDefined()
     const meta = await sharp(delivered!).metadata()
-    expect([meta.width, meta.height]).toEqual([1080, 1350])
+    expect([meta.width, meta.height]).toEqual([1080, 1440])
     // ENG-711's record stays; the summary now says the text was measured inside.
-    expect(slide).toMatchObject({ provider_aspect: '3:4', crop_px: 45 })
+    expect(slide).toMatchObject({ provider_aspect: '3:4', crop_px: 0 })
     expect(lastVariant().qaSnapshot.reasonCodes).toContain('text_inside_safe_area')
     expect(lastVariant().qaSnapshot.reasonCodes).not.toContain('exact_copy_ocr_pending')
     // OCR was read on the FULL provider image, before any row was dropped.
@@ -1196,8 +1196,8 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     const { serviceClient } = harness()
     generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     // The measured production shape: headline high, last body line 40 px above the provider's
-    // bottom edge. The window slides down (offset 90) and the line lands 40 px from the slide's
-    // edge — whole, clear of the 20 px cut line, inside the 67.5 px margin.
+    // bottom edge. Nothing is trimmed (ENG-1591), so the line lands 40 px from the slide's edge —
+    // whole, clear of the 20 px cut line, inside the 72 px margin.
     ocrRecognizeMock.mockResolvedValue(recognition([
       { text: 'HEADLINE', y0: 900, y1: 980 },
       { text: 'VIEWS.', y0: 1350, y1: 1400 },
@@ -1210,14 +1210,14 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     expect(slide.model).toBe('gpt-image-2.5-flare')
     expect(slide.reason_codes).toContain('text_inside_margin')
     expect(slide.reason_codes).not.toContain('html_fallback')
-    expect(slide.text_geometry).toMatchObject({ status: 'inside_margin', crop_offset_px: 90 })
+    expect(slide.text_geometry).toMatchObject({ status: 'inside_margin', crop_offset_px: 0 })
     expect((slide.text_geometry as { gaps_px: { bottom: number } }).gaps_px.bottom).toBe(40)
     expect(composeFallbackMock).not.toHaveBeenCalled()
     expect(lastVariant().qaSnapshot.reasonCodes).toContain('text_inside_margin')
     expect(lastVariant().qaSnapshot.reasonCodes).not.toContain('text_inside_safe_area')
   })
 
-  it('a slide OCR could not read gets the centre crop it always had, still marked pending', async () => {
+  it('a slide OCR could not read ships whole (nothing to trim on 3:4), still marked pending', async () => {
     const { serviceClient } = harness()
     generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     ocrRecognizeMock.mockRejectedValue(new Error('OCR disabled for the rest of this batch: tesseract recognize exceeded 45000ms'))
@@ -1230,7 +1230,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     expect(slide.reason_codes).toEqual(expect.arrayContaining(['exact_copy_ocr_pending', 'text_geometry_unmeasured']))
     expect(slide.text_geometry).toMatchObject({
       status: 'unmeasured',
-      crop_offset_px: 45,
+      crop_offset_px: 0,
       error: expect.stringContaining('recognize exceeded'),
     })
     expect(composeFallbackMock).not.toHaveBeenCalled()
@@ -1258,10 +1258,10 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
   async function run(logoPlacement: unknown, logoAvailable = true) {
     const red = await sharp({ create: { width: 200, height: 200, channels: 4, background: '#ff0000' } }).png().toBuffer()
     downloadLogoMock.mockImplementation(async () => (logoAvailable ? { base64: red.toString('base64'), mimeType: 'image/png' } : null))
-    const white = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#ffffff' } }).png().toBuffer()
+    const white = await sharp({ create: { width: 1080, height: 1440, channels: 3, background: '#ffffff' } }).png().toBuffer()
     loadContextMock.mockResolvedValue({
       input: {
-        runId: 'run-803', contentOutputId: 'output-803', width: 1080, height: 1350,
+        runId: 'run-803', contentOutputId: 'output-803', width: 1080, height: 1440,
         theme: {
           background: '#000', surface: '#111', foreground: '#fff', muted: '#888', accent: '#0a8',
           headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
@@ -1299,8 +1299,8 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
 
   it('stamps the real logo in the chosen corner and never sends it to the painter', async () => {
     const { isRed, slide, refs } = await run({ position: 'bottom-left', size: 'small' })
-    // Small bottom-left box on 1080x1350: x 43–151, y 1188–1296; the square logo hugs the left.
-    expect(isRed(60, 1270)).toBe(true)
+    // Small bottom-left box on the 1080x1440 slide: x 43–151, y 1267–1382; the square logo hugs the left.
+    expect(isRed(60, 1320)).toBe(true)
     // Nothing in the old top-right default spot.
     expect(isRed(1000, 100)).toBe(false)
     expect(refs).not.toContain('logo')
@@ -1310,7 +1310,7 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
 
   it('ENG-1501 — without a setting the brand\'s own file is still stamped (the corner mark), never sent to the painter', async () => {
     const { isRed, refs, slide } = await run(null)
-    expect(isRed(60, 1270)).toBe(false)
+    expect(isRed(60, 1320)).toBe(false)
     // The corner default (x 0.82–0.96, y 0.04–0.16 of the slide).
     expect(isRed(960, 130)).toBe(true)
     expect(refs).not.toContain('logo')
@@ -1327,7 +1327,7 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
 
   it('a logo that cannot be fetched ships the slide unstamped and says so', async () => {
     const { isRed, slide } = await run({ position: 'bottom-left', size: 'small' }, false)
-    expect(isRed(60, 1270)).toBe(false)
+    expect(isRed(60, 1320)).toBe(false)
     expect(slide.reason_codes).toContain('workspace_logo_stamp_failed')
   })
 })
@@ -1355,7 +1355,7 @@ describe('ENG-808 — the painter takes the references warmed during the photo s
     }
     loadContextMock.mockResolvedValue({
       input: {
-        runId: 'run-808', contentOutputId: 'output-808', width: 1080, height: 1350,
+        runId: 'run-808', contentOutputId: 'output-808', width: 1080, height: 1440,
         theme: {
           background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
           accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',

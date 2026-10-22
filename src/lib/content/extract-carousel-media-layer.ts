@@ -25,9 +25,8 @@ import {
   type CarouselMediaAlphaResult,
 } from './extract-carousel-media-alpha'
 import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
+import { carouselSlideCanvas, type CarouselSlideCanvas } from '@/lib/content/carousel-slide-canvas'
 
-const WIDTH = 1080
-const HEIGHT = 1350
 const MIN_MEDIA_AREA = 0.035
 const MAX_MEDIA_AREA = 0.82
 const MIN_CONFIDENCE = 0.76
@@ -227,7 +226,7 @@ async function detectPrimaryMedia(
     .jpeg({ quality: 84 })
     .toBuffer()
   const raw = await callOpenRouterVision(
-    `You inspect a finished 4:5 social carousel slide. Find at most one primary visual asset that
+    `You inspect a finished portrait social carousel slide. Find at most one primary visual asset that
 could be separated as a rectangular movable image layer: an editorial photo, generated illustration,
 chart, screenshot, or document. Ignore the full-slide background, texture, grid, logo, typography,
 dividers, badges, and tiny decorative marks. Return normalized full-slide coordinates. Do not select a
@@ -467,6 +466,7 @@ function rejectionReason(
 }
 
 async function cropMedia(source: Buffer, box: CarouselCleanPlateBox): Promise<Buffer> {
+  const { width: WIDTH, height: HEIGHT } = await carouselSlideCanvas(source)
   const normalized = await sharp(source).resize(WIDTH, HEIGHT, { fit: 'fill' }).png().toBuffer()
   const left = Math.max(0, Math.floor(box.x * WIDTH))
   const top = Math.max(0, Math.floor(box.y * HEIGHT))
@@ -565,16 +565,18 @@ async function generatedBaseWithoutMedia(params: {
   sourceImageUrl: string
   candidate: CarouselPrimaryMediaCandidate
   headline: string
+  canvas: CarouselSlideCanvas
 }): Promise<{ bytes: Buffer; model: GraphicModel }> {
   const { box } = params.candidate
+  const { width: WIDTH, height: HEIGHT, aspectRatio } = params.canvas
   const generated = await generateGraphicImage({
     model: DEFAULT_GPT_IMAGE_MODEL,
-    prompt: `Reconstruct a clean editable 4:5 carousel background from this finished slide.
+    prompt: `Reconstruct a clean editable ${aspectRatio} carousel background from this finished slide.
 
 Remove every readable word, number, logo, watermark, badge label, and slide counter. Also remove the single primary visual asset inside normalized box x=${box.x.toFixed(4)}, y=${box.y.toFixed(4)}, width=${box.width.toFixed(4)}, height=${box.height.toFixed(4)}. Continue the surrounding background, grid, panel, texture, palette, lighting, and borders naturally through that rectangle. Do not add replacement copy, logos, charts, photos, people, icons, or new objects. Preserve everything outside the removed regions.
 
 The original headline begins "${params.headline.slice(0, 120)}"; it is removal context only and must not appear.`,
-    aspectRatio: '4:5',
+    aspectRatio,
     resolution: '1K',
     quality: 'medium',
     referenceImageUrls: [params.sourceImageUrl],
@@ -645,6 +647,7 @@ export async function recoverPrimaryCarouselMediaLayer(params: {
       sourceImageUrl: params.sourceImageUrl,
       candidate,
       headline: params.headline,
+      canvas: await carouselSlideCanvas(params.source),
     })
     // Only the picture's own rectangle takes generated pixels; the rest of the base stays the clean plate.
     const generatedFor = (box: CarouselCleanPlateBox) =>

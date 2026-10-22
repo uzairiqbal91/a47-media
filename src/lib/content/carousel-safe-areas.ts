@@ -26,6 +26,7 @@ import {
 import {
   CAROUSEL_RENDER_HEIGHT,
   CAROUSEL_RENDER_WIDTH,
+  LEGACY_CAROUSEL_RENDER_HEIGHT,
 } from '@/lib/content/carousel-render-contract'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -468,11 +469,13 @@ export function deriveCarouselCopyBudget(params: {
   }
 }
 
+/**
+ * The minimums were set on the 4:5 canvas. ENG-1591 — the 3:4 carousel is the same 1080 wide and is
+ * read at the same size on a phone, so it keeps them; a Graphic of another shape still scales from 4:5.
+ */
 function scaledMinimum(name: CarouselTextSlotName, canvas: { height: number }): number {
-  return Math.max(
-    10,
-    Math.round(MINIMUM_READABLE_FONT_PX[name] * (canvas.height / CAROUSEL_RENDER_HEIGHT)),
-  )
+  const scale = canvas.height === CAROUSEL_RENDER_HEIGHT ? 1 : canvas.height / LEGACY_CAROUSEL_RENDER_HEIGHT
+  return Math.max(10, Math.round(MINIMUM_READABLE_FONT_PX[name] * scale))
 }
 
 function slotTypography(
@@ -823,6 +826,9 @@ export function resolveCarouselSafeAreaContract(params: {
  * A provider whose canvas is not taller than the target (Seedream paints 4:5 exactly) gets the
  * contract back unchanged with a zero crop — the projection is the identity, and a prompt built for
  * GPT Image that lands on a Seedream fallback is merely a little conservative, never wrong.
+ *
+ * ENG-1591 — the carousel is now 3:4 itself, so for a carousel this is the identity (zero crop). It
+ * still does the work for a 4:5 Graphic.
  */
 export const GPT_IMAGE_PROVIDER_ASPECT = { width: 3, height: 4 } as const
 

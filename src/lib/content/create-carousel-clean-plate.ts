@@ -1,10 +1,9 @@
 import sharp from 'sharp'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { DEFAULT_GPT_IMAGE_MODEL, type GraphicModel } from '@/lib/ai/graphic-ladder-limits'
+import { carouselSlideCanvas, type CarouselSlideCanvas } from '@/lib/content/carousel-slide-canvas'
 import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 
-const WIDTH = 1080
-const HEIGHT = 1350
 const FLAT_REGION_THRESHOLD = 0.94
 const FLAT_REGION_MAX_CHANNEL_RANGE = 28
 const NATIVE_DECORATION_MIN_CONFIDENCE = 0.65
@@ -158,6 +157,7 @@ export async function createDeterministicCarouselPatch(
   boxes: CarouselCleanPlateBox[],
   protectedBoxes: CarouselCleanPlateBox[] = [],
 ): Promise<Buffer | null> {
+  const { width: WIDTH, height: HEIGHT } = await carouselSlideCanvas(source)
   const normalized = await sharp(source).resize(WIDTH, HEIGHT, { fit: 'fill' }).removeAlpha().raw()
     .toBuffer({ resolveWithObject: true })
   const patches = boxes.map((box) => {
@@ -200,6 +200,7 @@ export async function compositeGeneratedRegions(params: {
   generated: Buffer
   boxes: CarouselCleanPlateBox[]
 }): Promise<Buffer> {
+  const { width: WIDTH, height: HEIGHT } = await carouselSlideCanvas(params.original)
   const rectangles = params.boxes.map((box) => {
     const expanded = expandBox(box, GENERATED_REGION_MARGIN_X, GENERATED_REGION_MARGIN_Y)
     return `<rect x="${Math.round(expanded.x * WIDTH)}" y="${Math.round(expanded.y * HEIGHT)}" width="${Math.max(1, Math.round(expanded.width * WIDTH))}" height="${Math.max(1, Math.round(expanded.height * HEIGHT))}" fill="#fff"/>`
@@ -242,15 +243,17 @@ function repaintedArtworkRatio(boxes: CarouselCleanPlateBox[], artworkBoxes: Car
 async function generatedCleanPlate(params: {
   sourceImageUrl: string
   headline: string
+  canvas: CarouselSlideCanvas
 }): Promise<{ bytes: Buffer; model: GraphicModel }> {
+  const { width: WIDTH, height: HEIGHT, aspectRatio } = params.canvas
   const generated = await generateGraphicImage({
     model: DEFAULT_GPT_IMAGE_MODEL,
     prompt: `Create a clean editable background from this finished carousel slide.
 
-Remove every readable word, letter, number, slide counter, logo, watermark, badge label, and text-shaped mark. Also remove divider rules and date-pill outlines or fills that sit with the copy; those will be restored as separate editable shapes. Preserve the same composition, photographic subjects, crops, lighting, palette, texture, graphic panels, and empty-space structure. Reconstruct the pixels hidden underneath the removed content naturally. Do not add replacement copy, symbols, logos, new objects, or replacement divider/pill decorations. The result must be the same 4:5 slide as a text-free and logo-free clean plate.
+Remove every readable word, letter, number, slide counter, logo, watermark, badge label, and text-shaped mark. Also remove divider rules and date-pill outlines or fills that sit with the copy; those will be restored as separate editable shapes. Preserve the same composition, photographic subjects, crops, lighting, palette, texture, graphic panels, and empty-space structure. Reconstruct the pixels hidden underneath the removed content naturally. Do not add replacement copy, symbols, logos, new objects, or replacement divider/pill decorations. The result must be the same ${aspectRatio} slide as a text-free and logo-free clean plate.
 
 The original headline begins "${params.headline.slice(0, 120)}"; it is removal context only and must not appear in the result.`,
-    aspectRatio: '4:5',
+    aspectRatio,
     resolution: '1K',
     quality: 'medium',
     referenceImageUrls: [params.sourceImageUrl],
@@ -281,6 +284,7 @@ export async function createCarouselCleanPlate(params: {
   const generated = await generatedCleanPlate({
     sourceImageUrl: params.sourceImageUrl,
     headline: params.headline,
+    canvas: await carouselSlideCanvas(params.source),
   })
   return {
     bytes: await compositeGeneratedRegions({ original: params.source, generated: generated.bytes, boxes }),

@@ -366,13 +366,13 @@ export function CarouselSeedreamCanvaPanel({
                     <div className="grid grid-cols-2 gap-1 bg-muted/40 p-1">
                       <figure className="relative">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={pendingFix.beforeImageUrl} alt={`Slide ${position} before`} className="aspect-[4/5] w-full rounded-md object-cover" />
+                        <img src={pendingFix.beforeImageUrl} alt={`Slide ${position} before`} className="h-auto w-full rounded-md" />
                         <figcaption className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">Before</figcaption>
                       </figure>
                       <figure className="relative">
                         <a href={pendingFix.imageUrl} target="_blank" rel="noreferrer">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={pendingFix.imageUrl} alt={`Slide ${position} after`} className="aspect-[4/5] w-full rounded-md object-cover" />
+                          <img src={pendingFix.imageUrl} alt={`Slide ${position} after`} className="h-auto w-full rounded-md" />
                         </a>
                         <figcaption className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">After · click to enlarge</figcaption>
                       </figure>
@@ -380,7 +380,7 @@ export function CarouselSeedreamCanvaPanel({
                   ) : (
                     <>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={url} alt="" className={cn('aspect-[4/5] w-full object-cover', active && 'opacity-60')} />
+                      <img src={url} alt="" className={cn('h-auto w-full', active && 'opacity-60')} />
                       {active && (
                         <div className="absolute inset-0 flex items-center justify-center bg-black/25">
                           <Loader2 aria-hidden className="h-7 w-7 animate-spin text-white drop-shadow" />

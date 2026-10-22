@@ -112,7 +112,14 @@ import {
   slideCarriesStoryPicture,
   type PaintHedgeRecord,
 } from '@/lib/content/carousel-paint-hedge'
-import { isNamedPersonSlideAsset, type CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
+import {
+  CAROUSEL_ASPECT_RATIO,
+  CAROUSEL_RENDER_HEIGHT,
+  CAROUSEL_RENDER_WIDTH,
+  isNamedPersonSlideAsset,
+  type CarouselRenderSlide,
+} from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
@@ -199,16 +206,17 @@ import {
 } from '@/lib/content/carousel-typography-mode'
 import { runCostAttribution } from '@/lib/costs/attribution'
 
-export const WIDTH = 1080
-export const HEIGHT = 1350
+export const WIDTH = CAROUSEL_RENDER_WIDTH
+export const HEIGHT = CAROUSEL_RENDER_HEIGHT
 
 /**
- * ENG-853 — the size the Seedream rung is asked for: 4:5 at twice the slide, 5.8 MP.
+ * ENG-853 — the size the Seedream rung is asked for: the slide's shape at twice its size (2160x2880
+ * since ENG-1591's 3:4, 6.2 MP; it was 2160x2700 at 4:5).
  *
  * Seedream 5.0 Lite refuses anything under 3,686,400 px ("image size must be at least 3686400
- * pixels", prod variant d626ef25, 17 Sept), and the slide itself (1080x1350) is 1.46 MP — so this
- * rung, asked for the slide's own size, could never paint. It paints 2160x2700 instead, the same
- * 4:5, and {@link normalizePaintedSlide} scales it down to 1080x1350 (sharp, as every painted slide
+ * pixels", prod variant d626ef25, 17 Sept), and the slide itself is about 1.5 MP — so this rung,
+ * asked for the slide's own size, could never paint. It paints twice the size instead, the same
+ * shape, and {@link normalizePaintedSlide} scales it down to the slide (sharp, as every painted slide
  * is scaled) before its words are read; nothing is cropped.
  */
 export const CAROUSEL_SEEDREAM_SIZE = `${WIDTH * 2}x${HEIGHT * 2}`
@@ -408,8 +416,11 @@ function ownStyleReferenceUrl(manifest: CarouselReferenceManifest): string | und
  * had, and 35% of a week's slides (343 measured, 2026-09-10 → 16) ended with text inside the bottom
  * margin, 15% cut through. Telling the model the truth moved nothing (measured 2026-09-16: it keeps
  * ~45–56 px above ITS bottom edge whatever number it is given), so ENG-712 chooses WHICH 90 rows go
- * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints 4:5 exactly
- * ({@link CAROUSEL_SEEDREAM_SIZE}, scaled down to the slide), so nothing of it is trimmed.
+ * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints the slide's shape
+ * exactly ({@link CAROUSEL_SEEDREAM_SIZE}, scaled down to the slide), so nothing of it is trimmed.
+ *
+ * ENG-1591 — the carousel is 3:4 now, the same shape GPT Image paints, so a carousel slide loses no
+ * rows (`cropPxFor` is 0). The trim still applies to a 4:5 Graphic.
  */
 export function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
   return isGptImageModelId(model) ? { aspect: GPT_IMAGE_PROVIDER_ASPECT } : undefined
@@ -490,7 +501,7 @@ export interface PaintedTextGeometry {
 }
 
 export interface NormalizedPaintedSlide {
-  /** The 1080x1350 slide, cropped where the words leave the most room. */
+  /** The slide at its target size, cropped where the words leave the most room. */
   png: Buffer
   verdict: PaintedTextVerdict | null
   geometry: PaintedTextGeometry
@@ -524,7 +535,7 @@ export async function normalizePaintedSlide(params: {
   ocr: CarouselOcrWorker | null
   contract: PaintedTextBoundary
   brandTokens: Set<string>
-  /** ENG-708 — the canvas to keep. A carousel slide is always 1080x1350; a Graphic's shape varies. */
+  /** ENG-708 — the canvas to keep. A carousel slide is always the carousel canvas (1080x1440); a Graphic's shape varies. */
   target?: { width: number; height: number }
   /**
    * ENG-993 — the box the painter was told to paint the LOGO in, normalized on the delivered slide
@@ -1113,6 +1124,11 @@ export async function loadRepaintSource(
     return { ok: false, error: 'The slides to keep and to paint do not line up with that render, so no slide was painted.' }
   }
   const metadata = (row.render_metadata && typeof row.render_metadata === 'object' ? row.render_metadata : {}) as Record<string, unknown>
+  // ENG-1591 — a deck painted 4:5 before the 3:4 switch: a slide painted now would be 3:4 beside its
+  // 4:5 slides, and Instagram cuts every slide to the first one's shape.
+  if (readVariantCanvas(metadata).height !== HEIGHT) {
+    return { ok: false, error: 'This carousel was made in the old 4:5 shape, before carousels moved to 3:4, so one slide cannot be redone without mixing the two shapes. Nothing was painted. Make the carousel again to change it; the new one comes out 3:4.' }
+  }
   const slides = (Array.isArray(metadata.slides) ? metadata.slides : [])
     .filter((entry): entry is Record<string, unknown> & { position: number } => Boolean(entry) && typeof (entry as { position?: unknown }).position === 'number')
   const layoutMetrics = (Array.isArray(metadata.layout_metrics) ? metadata.layout_metrics : [])
@@ -1512,7 +1528,7 @@ export async function renderAiReferenceCarouselForRun(params: {
 
     /**
      * ENG-803 — the brand set where its logo goes, so the painter was told to leave that corner
-     * clear and the exact logo file is stamped there now, on the final 1080x1350 slide (after the
+     * clear and the exact logo file is stamped there now, on the final slide (after the
      * crop, so it cannot be trimmed). A logo that cannot be fetched leaves the slide unstamped and
      * says so on the record — never a painted stand-in.
      */
@@ -2186,7 +2202,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         const closingNote = [endingNote, repeatNote].filter(Boolean).join('\n\n') || undefined
         return generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
-        // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly),
+        // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
         // so the availability fallback on the other vendor, and every rung of the `auto`
         // ladder, is told ITS margins rather than the model's that was tried first.
         prompt: (model) => {
@@ -2216,7 +2232,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           })
         },
         model: options.model ?? requestedModel,
-        aspectRatio: '4:5',
+        aspectRatio: CAROUSEL_ASPECT_RATIO,
         // ENG-853 — at least Seedream 5.0 Lite's 3.69 MP; scaled down to the slide below.
         seedreamSize: CAROUSEL_SEEDREAM_SIZE,
         referenceImageUrls: paintManifest.entries.map((entry) => entry.url),
@@ -2234,7 +2250,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         budgetMs: options.budgetMs,
         fallbackModels: options.fallbackModels,
         quality: 'medium',
-        // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
+        // The carousel is normalized to the slide size below. Asking GPT Image 2 for 2K only adds
         // provider latency and was the last avoidable source of 180-second foreground aborts.
         resolution: '1K',
         // ENG-808 — the style references began preparing while the photo search ran. ENG-891 — and
@@ -3038,7 +3054,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           // ENG-711 — the canvas the painting model was given and what the normalization cut.
           provider_aspect: providerCanvasFor(result.model)
             ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
-            : '4:5',
+            : CAROUSEL_ASPECT_RATIO,
           crop_px: cropPxFor(result.model),
           text_geometry: normalized.geometry,
         }

@@ -1,3 +1,4 @@
+import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
   CarouselFontProvenance,
@@ -196,8 +197,9 @@ function describeCanvas(
   canvas: { width: number; height: number },
   trim: ReturnType<typeof resolvePromptSafeMargins>['trim'],
 ): string {
-  if (!trim) return `${canvas.width} x ${canvas.height} pixels (4:5 portrait)`
-  return `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central 4:5 (${canvas.width} x ${canvas.height}) is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
+  const shape = aspectRatioLabel(canvas.width, canvas.height)
+  if (!trim) return `${canvas.width} x ${canvas.height} pixels (${shape} portrait)`
+  return `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central ${shape} (${canvas.width} x ${canvas.height}) is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
 }
 
 function clean(value: string | undefined): string {

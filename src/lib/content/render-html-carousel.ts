@@ -119,6 +119,7 @@ import {
   type CarouselImageMatchSlide,
 } from '@/lib/content/carousel-image-matcher'
 import {
+  CAROUSEL_ASPECT_RATIO,
   CAROUSEL_RENDER_HEIGHT,
   CAROUSEL_RENDER_WIDTH,
   type CarouselRenderInput,
@@ -1534,7 +1535,7 @@ export async function resolveAiAsset(params: {
     const draw = async (attemptPrompt: string, attemptBudgetMs: number) => {
       const generated = await generateGraphicImage({
         prompt: attemptPrompt,
-        aspectRatio: '4:5',
+        aspectRatio: CAROUSEL_ASPECT_RATIO,
         seedreamSize: '2K',
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
@@ -1878,6 +1879,11 @@ export async function loadHtmlCarouselContext(
      * silently falls back to pairing photos by array position.
      */
     semanticAssignmentSource?: unknown
+    /**
+     * ENG-1591 — the height of the finished slides this context describes, when they already exist (an
+     * export of a deck painted 4:5 before the 3:4 switch is 1350). Absent, the carousel canvas.
+     */
+    canvasHeight?: number
     /**
      * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes
      * `CAROUSEL_STORY_PICTURE_SETTINGS.model` (ENG-848: GPT Image 2.5 Flare, was Seedream): these
@@ -3252,7 +3258,7 @@ export async function loadHtmlCarouselContext(
       runId,
       contentOutputId: contentOutput.id,
       width: CAROUSEL_RENDER_WIDTH,
-      height: CAROUSEL_RENDER_HEIGHT,
+      height: options.canvasHeight ?? CAROUSEL_RENDER_HEIGHT,
       theme,
       styleProfile: paintedStyleProfile,
       referenceLed: adHocReferences.length > 0,
@@ -3577,7 +3583,7 @@ export async function composeHtmlFallbackSlide(params: {
 export function textOnlyPageSlots(
   headline: CarouselTextSlotContract,
   body: CarouselTextSlotContract,
-  canvasHeight = 1350,
+  canvasHeight: number = CAROUSEL_RENDER_HEIGHT,
 ): { headline: CarouselTextSlotContract; body: CarouselTextSlotContract } {
   const HEADLINE_BOX = { x: 0.08, y: 0.16, width: 0.84, height: 0.3 }
   const BODY_BOX = { x: 0.08, y: 0.5, width: 0.84, height: 0.36 }

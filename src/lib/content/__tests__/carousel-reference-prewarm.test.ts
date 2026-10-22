@@ -339,7 +339,7 @@ describe('renderHtmlCarouselForRun — the "use real photos" path draws on the s
       expect(call[0]).toMatchObject({
         model: CAROUSEL_STORY_PICTURE_SETTINGS.model,
         resolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution,
-        aspectRatio: '4:5',
+        aspectRatio: '3:4',
         usageTag: 'carousel.content-picture',
       })
       // No Seedream (or any other model) behind it: one attempt, as on the painted path.
@@ -354,7 +354,7 @@ describe('renderHtmlCarouselForRun — the "use real photos" path draws on the s
 
 describe('painterStyleReferenceUrls — which painter references are warmed (ENG-808)', () => {
   const input = (count: number): CarouselRenderInput => ({
-    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1350,
+    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1440,
     theme: {} as CarouselRenderInput['theme'],
     styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
     referenceLed: false,
