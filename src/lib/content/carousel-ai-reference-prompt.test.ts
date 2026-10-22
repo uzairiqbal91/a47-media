@@ -74,7 +74,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v5')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v6')
   })
 
   it('ENG-1581 — a highlighted phrase is words OF the headline, painted once, never a second line', () => {
@@ -318,8 +318,8 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v9')
-    expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(5)
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v10')
+    expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(6)
   })
 
   it('makes user locks hard while keeping high-confidence reference geometry strong', () => {
@@ -741,8 +741,48 @@ describe('text safe area in the generation prompt (ENG-416)', () => {
     expect(guidance.safeArea.enforcement).toBe('hard')
     expect(guidance.safeArea.canvasPx).toEqual({ width: 1080, height: 1350 })
     expect(guidance.safeArea.marginsPx.left).toBe(54)
+    expect(guidance.safeArea.instagram.enforcement).toBe('advisory')
+    expect(guidance.safeArea.instagram.framePx.margins).toEqual({ top: 80, right: 64, bottom: 64, left: 64 })
     expect(guidance.layout.headline.value.maxCharacters).toBeGreaterThan(0)
     expect(Array.isArray(guidance.layout.protectedRegions)).toBe(true)
+  })
+})
+
+describe('ENG-1539 Instagram safe zone in the painter prompt', () => {
+  const manifest = { version: 1 as const, slidePosition: 1, entries: [] }
+
+  it('an existing set is told the zone as advisory and keeps the 5% text safe area', () => {
+    const raw = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
+    const structured = buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
+
+    for (const prompt of [raw, structured]) {
+      expect(prompt).toContain('INSTAGRAM SAFE ZONE — ADVISORY')
+      expect(prompt).toContain('80px clear at the top, 64px on the right, 64px at the bottom and 64px on the left')
+      expect(prompt).toContain('160×90px at x 920, y 0')
+      expect(prompt).toContain('these zones are advisory')
+    }
+    expect(raw).toContain('54px from the left edge')
+    expect(structured).toContain('54px right')
+    expect(structured).toContain('Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.')
+  })
+
+  it('a generated video slide treats the zone as a hard limit, with the bottom 120 px clear', () => {
+    const input = {
+      ...(baseInput() as object),
+      styleProfile: { ...DEFAULT_CAROUSEL_STYLE_PROFILE, safeZoneEnforcement: 'hard' as const },
+    } as never
+    const slide = { ...(baseSlide() as object), videoSlide: true } as never
+    const raw = buildCarouselAiRawReferencePrompt({ input, slide, manifest })
+    const guidance = buildCarouselAiGuidanceContract({ input, slide })
+
+    expect(raw).toContain('INSTAGRAM SAFE ZONE — HARD LIMIT')
+    expect(raw).toContain('keep the bottom 120px clear')
+    expect(raw).toContain('at least 80px from the top, 64px from the right, 120px from the bottom and 64px from the left edge')
+    expect(raw).toContain('Text and the brand mark may not')
+    expect(guidance.safeArea.instagram.enforcement).toBe('hard')
+    expect(guidance.safeArea.instagram.videoSlide).toBe(true)
+    expect(guidance.safeArea.instagram.framePx.margins.bottom).toBe(120)
+    expect(guidance.safeArea.marginsPx).toEqual({ top: 80, right: 64, bottom: 120, left: 64 })
   })
 })
 

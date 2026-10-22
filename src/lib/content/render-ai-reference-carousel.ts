@@ -56,6 +56,7 @@ import {
   GPT_IMAGE_PROVIDER_ASPECT,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
+  resolveInstagramCarouselSafeZone,
   type StampedLogoBox,
 } from '@/lib/content/carousel-safe-areas'
 import {
@@ -1563,6 +1564,11 @@ export async function renderAiReferenceCarouselForRun(params: {
                 ? { detectedBox: croppedLogoBox(manifest.logo.box, crop, HEIGHT) }
                 : {}),
               avoid: textBoxes,
+              // ENG-1539 — a generated set's stamp stays inside the Instagram zone, clear of the counter.
+              instagram: resolveInstagramCarouselSafeZone({
+                enforcement: context.input.styleProfile?.safeZoneEnforcement ?? 'advisory',
+                canvas: { width: WIDTH, height: HEIGHT },
+              }),
               // ENG-979 follow-up — a logo that would not read on the painted pixels under it gets a plate.
               background: png,
             })

@@ -18,6 +18,8 @@ import {
   type CarouselSafeAreaContract,
   type CarouselSlotAdjustment,
   type CarouselTextSlotName,
+  type InstagramCarouselSafeZone,
+  type InstagramSafeZoneEnforcement,
 } from '@/lib/content/carousel-safe-areas'
 import type { CarouselNormalizedBox } from '@/lib/content/carousel-style-profile'
 
@@ -28,6 +30,15 @@ export type CarouselSafeAreaViolationCode =
   | 'text_overlaps_text'
   | 'font_fallback_overflow'
   | 'copy_over_budget'
+  | 'text_outside_instagram_safe_zone'
+  | 'text_in_slide_counter'
+
+export type InstagramSafeZoneSubject = CarouselTextSlotName | 'logo'
+
+export interface InstagramSafeZoneBreach {
+  subject: InstagramSafeZoneSubject
+  where: 'margin' | 'slide_counter'
+}
 
 export interface CarouselTextPlacement {
   slot: CarouselTextSlotName
@@ -67,6 +78,34 @@ export interface CarouselSafeAreaAudit {
     truncated: boolean
   }>
   violations: CarouselSafeAreaViolation[]
+  /**
+   * ENG-1539. Always recorded. Advisory breaches do not change `status` and do not become reason
+   * codes — an existing set must not be held for a zone it was not built against. Hard breaches fail.
+   */
+  instagram: {
+    version: InstagramCarouselSafeZone['version']
+    enforcement: InstagramSafeZoneEnforcement
+    videoSlide: boolean
+    breaches: InstagramSafeZoneBreach[]
+  }
+}
+
+/** Text or a logo that leaves the Instagram zone. Pure. The audit and the tests share this. */
+export function instagramSafeZoneBreaches(params: {
+  zone: InstagramCarouselSafeZone
+  boxes: ReadonlyArray<{ subject: InstagramSafeZoneSubject; box: CarouselNormalizedBox }>
+}): InstagramSafeZoneBreach[] {
+  const breaches: InstagramSafeZoneBreach[] = []
+  for (const item of params.boxes) {
+    if (item.box.width <= 0 || item.box.height <= 0) continue
+    if (!carouselBoxInside(item.box, params.zone.safeArea)) {
+      breaches.push({ subject: item.subject, where: 'margin' })
+    }
+    if (carouselBoxesOverlap(item.box, params.zone.counter)) {
+      breaches.push({ subject: item.subject, where: 'slide_counter' })
+    }
+  }
+  return breaches
 }
 
 /** Validate what a renderer or exporter actually placed against the resolved contract. */
@@ -129,15 +168,48 @@ export function evaluateCarouselSafeAreaFit(params: {
     }
   }
 
-  // Only the safe area and visible clipping fail a render. A logo overlap is a review note: the
-  // reference owns that placement, and a false hard failure there blocks a legitimate layout.
+  const instagramBreaches = instagramSafeZoneBreaches({
+    zone: contract.instagram,
+    boxes: [
+      ...placed.map((placement) => ({ subject: placement.slot, box: placement.box })),
+      ...contract.protectedRegions
+        .filter((region) => region.kind === 'logo')
+        .map((region) => ({ subject: 'logo' as const, box: region.box })),
+    ],
+  })
+  // Generated sets: a breach fails the slide. Existing sets: the breach is recorded and status is unchanged.
+  if (contract.instagram.enforcement === 'hard') {
+    for (const breach of instagramBreaches) {
+      if (breach.subject === 'logo') continue
+      const code: CarouselSafeAreaViolationCode = breach.where === 'slide_counter'
+        ? 'text_in_slide_counter'
+        : 'text_outside_instagram_safe_zone'
+      violations.push({
+        slot: breach.subject,
+        code,
+        detail: breach.where === 'slide_counter'
+          ? 'Placed text covers the Instagram slide counter.'
+          : 'Placed text crosses the Instagram carousel safe zone.',
+        required: true,
+      })
+    }
+  }
+
+  // Only the safe area, visible clipping, and (for a generated set) the Instagram zone fail a
+  // render. A logo overlap with a reference's own mark is a review note: the reference owns that
+  // placement, and a false hard failure there blocks a legitimate layout. A generated set's logo
+  // that leaves the Instagram zone is not that case.
   const hardCodes = new Set<CarouselSafeAreaViolationCode>([
     'text_outside_safe_area',
     'text_clipped',
+    'text_outside_instagram_safe_zone',
+    'text_in_slide_counter',
   ])
-  const status: CarouselSafeAreaAudit['status'] = violations.length === 0
+  const logoOutsideInstagram = contract.instagram.enforcement === 'hard'
+    && instagramBreaches.some((breach) => breach.subject === 'logo')
+  const status: CarouselSafeAreaAudit['status'] = violations.length === 0 && !logoOutsideInstagram
     ? 'pass'
-    : violations.some((violation) => violation.required && hardCodes.has(violation.code))
+    : logoOutsideInstagram || violations.some((violation) => violation.required && hardCodes.has(violation.code))
       ? 'fail'
       : 'needs_review'
 
@@ -163,6 +235,12 @@ export function evaluateCarouselSafeAreaFit(params: {
       }
     }),
     violations,
+    instagram: {
+      version: contract.instagram.version,
+      enforcement: contract.instagram.enforcement,
+      videoSlide: contract.instagram.videoSlide,
+      breaches: instagramBreaches,
+    },
   }
 }
 
@@ -173,6 +251,11 @@ export function carouselSafeAreaReasonCodes(audit: CarouselSafeAreaAudit): strin
     codes.add(violation.code)
     if (violation.required && violation.code === 'text_outside_safe_area') {
       codes.add('required_copy_outside_safe_area')
+    }
+  }
+  if (audit.instagram.enforcement === 'hard') {
+    for (const breach of audit.instagram.breaches) {
+      if (breach.subject === 'logo') codes.add('logo_outside_instagram_safe_zone')
     }
   }
   return [...codes]

@@ -227,6 +227,8 @@ export async function renderGraphicForRun(params: {
       hasBrandMark,
       logoPlacement: context.input.theme.logoPlacement,
       copySample: expectedWords.join(' '),
+      // ENG-1539 — a Graphic is one picture, not a carousel slide: no slide counter, no carousel zone.
+      instagramEnforcement: 'advisory',
     }))
     const promptFor = (model: string, misspelled: string[]) => {
       const providerCanvas = graphicProviderCanvasFor(model, aspectRatio)

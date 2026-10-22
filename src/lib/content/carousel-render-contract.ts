@@ -209,6 +209,11 @@ export interface CarouselRenderSlide {
   styleArchetypeRole?: import('@/lib/content/carousel-style-profile').CarouselArchetypeRole
   styleArchetypeReason?: string
   /**
+   * ENG-1539 — a video page inside a carousel. The Instagram zone then keeps the bottom 120 px
+   * clear for the mute button and tag icons. Absent on an image slide.
+   */
+  videoSlide?: boolean
+  /**
    * ENG-995 — the deck's closing call to action (the brand end card, or the style's own CTA closer:
    * `isCarouselEndCardSlide` on the stored copy meaning), never a story slide on a closer's layout.
    */
