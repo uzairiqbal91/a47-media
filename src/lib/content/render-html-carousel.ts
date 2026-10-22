@@ -2519,7 +2519,8 @@ export async function loadHtmlCarouselContext(
         runId,
         contentOutputId: contentOutput.id,
         width: CAROUSEL_RENDER_WIDTH,
-        height: CAROUSEL_RENDER_HEIGHT,
+        // ENG-1591 — an export describes slides that exist: a deck painted 4:5 is 1350 tall.
+        height: options.canvasHeight ?? CAROUSEL_RENDER_HEIGHT,
         theme,
         styleProfile,
         referenceLed: adHocReferences.length > 0,

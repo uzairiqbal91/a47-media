@@ -270,6 +270,13 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
     expect(context!.referencePrewarm).toBeUndefined()
     expect(mocks.safeFetch).not.toHaveBeenCalled()
   })
+
+  it('ENG-1591 — the export path describes the slides that exist: a deck painted 4:5 is 1350 tall, a new one 1440', async () => {
+    const old = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { assetResolution: 'stored_only', canvasHeight: 1350 })
+    expect(old!.input).toMatchObject({ width: 1080, height: 1350 })
+    const current = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { assetResolution: 'stored_only' })
+    expect(current!.input).toMatchObject({ width: 1080, height: 1440 })
+  })
 })
 
 describe('loadHtmlCarouselContext — the story-picture model reaches every picture (ENG-848)', () => {
