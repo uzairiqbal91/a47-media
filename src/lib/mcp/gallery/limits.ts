@@ -17,3 +17,12 @@ export function statusCallAllowed(publisherId: string): boolean {
     GALLERY_RATE_WINDOW_MS,
   ).allowed
 }
+
+/** Reference card pages. Separate from the browse gallery. */
+export function referenceCallAllowed(publisherId: string): boolean {
+  return checkRateLimit(
+    `mcp-reference-images:${publisherId}`,
+    GALLERY_RATE_MAX,
+    GALLERY_RATE_WINDOW_MS,
+  ).allowed
+}

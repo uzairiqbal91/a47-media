@@ -16,6 +16,7 @@ import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { coordinateVideoIdempotency } from '@/lib/ai/video-idempotency'
 import { PHOTO_BOTH_FRAMES, PHOTO_BOTH_SOURCES, PHOTO_WAITING, mintChatPhotoToken, saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
+import { REFERENCE_ONE_PICTURE, REFERENCE_OUT_OF_RANGE } from '@/lib/mcp/reference-images'
 import { estimateVideoCost, startVideo } from '@/lib/mcp/start-media'
 import { MCP_PUBLIC_TOOLS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
 import {
@@ -707,5 +708,134 @@ describe('chat photo on start_video', () => {
     const missing = await startVideo(PUBLISHER_ID, { prompt: 'animate this', photoToken: waiting })
     expect(missing).toEqual({ text: PHOTO_WAITING, error: true })
     delete process.env.SUPABASE_SERVICE_ROLE_KEY
+  })
+})
+
+describe('referenceChoice', () => {
+  const NEWER = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const PROCESSING = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
+  function library() {
+    const rows = [
+      {
+        id: IMAGE_ID,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Older boat',
+        created_at: '2026-08-01T00:00:00.000Z',
+        status: 'completed',
+        storage_path: `${PUBLISHER_ID}/library/${IMAGE_ID}.png`,
+        image_url: null,
+        deleted_at: null,
+      },
+      {
+        id: PROCESSING,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Still working',
+        created_at: '2026-08-03T00:00:00.000Z',
+        status: 'processing',
+        storage_path: `${PUBLISHER_ID}/library/${PROCESSING}.png`,
+        image_url: null,
+        deleted_at: null,
+      },
+      {
+        id: NEWER,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Newer boat',
+        created_at: '2026-08-02T00:00:00.000Z',
+        status: 'completed',
+        storage_path: `${PUBLISHER_ID}/library/${NEWER}.png`,
+        image_url: null,
+        deleted_at: null,
+      },
+      {
+        id: FOREIGN_ID,
+        publisher_id: '11111111-1111-4111-8111-111111111111',
+        prompt: 'Not mine',
+        created_at: '2026-08-04T00:00:00.000Z',
+        status: 'completed',
+        storage_path: '11111111-1111-4111-8111-111111111111/library/x.png',
+        image_url: null,
+        deleted_at: null,
+      },
+    ]
+    const download = vi.fn(async () => ({ data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }))
+    const upload = vi.fn(async () => ({ error: null }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => {
+        let byId = false
+        const builder: Record<string, unknown> = {}
+        const self = () => builder
+        builder.select = self
+        builder.eq = self
+        builder.is = self
+        builder.order = self
+        builder.or = self
+        builder.in = () => {
+          byId = true
+          return builder
+        }
+        builder.limit = async () => ({ data: rows, error: null })
+        builder.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => (
+          Promise.resolve({
+            data: byId ? rows.filter((row) => row.publisher_id === PUBLISHER_ID) : rows,
+            error: null,
+          }).then(resolve, reject)
+        )
+        return builder
+      },
+      storage: { from: () => ({ download, upload }) },
+    } as never)
+  }
+
+  it('maps the number to that completed picture, not a newer or foreign one', async () => {
+    library()
+    vi.mocked(runPublisherVideoPost).mockImplementation(async () => NextResponse.json(
+      { ids: [VIDEO_ID], status: 'pending' },
+      { status: 202 },
+    ))
+    const estimate = await estimateVideoCost(PUBLISHER_ID, { prompt: 'float', referenceChoice: 2 })
+    expect(estimate.error).toBeUndefined()
+    expect(estimate.text).toContain(`confirmedUsageCents: ${MCP_VIDEO_CENTS}`)
+    expect(estimate.text).not.toMatch(UUID)
+
+    const started = await startVideo(PUBLISHER_ID, {
+      prompt: 'float',
+      referenceChoice: 2,
+      confirmedUsageCents: MCP_VIDEO_CENTS,
+    })
+    expect(started.error).toBeUndefined()
+    expect(started.text).not.toMatch(UUID)
+    const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
+    expect(body.idempotencyKey).toBe(IMAGE_ID)
+    expect(body.options.firstFrameUrl).toContain(IMAGE_ID)
+    expect(body.options.firstFrameUrl).not.toContain(NEWER)
+    expect(body.referenceChoice).toBeUndefined()
+
+    const first = await startVideo(PUBLISHER_ID, {
+      prompt: 'float',
+      referenceChoice: 1,
+      confirmedUsageCents: MCP_VIDEO_CENTS,
+    })
+    expect(first.error).toBeUndefined()
+    const firstBody = await vi.mocked(runPublisherVideoPost).mock.calls[1]?.[0]?.json()
+    expect(firstBody.idempotencyKey).toBe(NEWER)
+    expect(firstBody.options.firstFrameUrl).not.toContain(PROCESSING)
+  })
+
+  it('refuses a number that is not in the list, or a number plus another picture', async () => {
+    library()
+    const missing = await startVideo(PUBLISHER_ID, { prompt: 'float', referenceChoice: 9 })
+    expect(missing).toEqual({ text: REFERENCE_OUT_OF_RANGE, error: true })
+    expect(missing.text).not.toMatch(UUID)
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
+
+    const both = await startVideo(PUBLISHER_ID, {
+      prompt: 'float',
+      referenceChoice: 1,
+      photo: CHAT_PHOTO,
+    })
+    expect(both).toEqual({ text: REFERENCE_ONE_PICTURE, error: true })
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
   })
 })
