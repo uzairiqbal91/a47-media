@@ -223,8 +223,8 @@ export const styledRequestSchema = z.object({
   findVideo: z.string().max(300).optional(),
   /**
    * ENG-1599 — a reel of the operator's pasted video whose OWN topic ("a reel about <story> with this clip")
-   * found nothing dated: made from that video, but a news claim with no outside source is never classed
-   * as their own footage (`pastedVideoIsTheSource`); it stays `factual_unverified`.
+   * found nothing dated: made from that video and posted as their own footage (Andre, 23 Oct). Its words
+   * are written from the clip only (`foundVideoStory`): the topic is never stated as news or fact.
    */
   topicUnresearched: z.boolean().optional(),
   /**

@@ -18,8 +18,10 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
 }))
 
 import { asksForHighlightReel, executeMakeStyledVideo, linkIsTheSubject, storyTopic } from '@/lib/agent/make-styled-video'
+import { pastedVideoFlagLine } from '@/lib/content/pasted-video-source'
 import { videoFailedMessage } from '../chat-reel-store'
-import { pastedPostOf, pastedVideoIsTheSource, planStyledVideo } from '../styled-video-planner'
+import { styledContentClass } from '../styled-video-maker'
+import { foundVideoStory, pastedPostOf, pastedVideoIsTheSource, planStyledVideo, writerUser } from '../styled-video-planner'
 
 const X = 'https://x.com/DXBMediaOffice/status/2112180740779806856'
 /** The @DXBMediaOffice post's own words, as the post reader returns them. */
@@ -130,10 +132,11 @@ describe('ENG-1599 — the two 22 Oct production requests, replayed', () => {
 
   it.each([
     // The post itself was the story: a reel of their own footage once the hunt keeps that clip (ENG-1383).
-    ['3d3a911c', `Make a reel from this video, using the whole clip: ${X}`, 'Make a reel from the operator\'s linked video using the whole clip', POST, true],
-    // A news topic of their own that found no source: made from their video, but it stays unverified.
-    ['67649cd3', `Make a reel about Dubai's new 2026-27 sports events calendar, using this video as the footage (keep the whole clip): ${X}`, 'Dubai\'s new 2026-27 sports events calendar; use the operator\'s linked video as footage and keep the whole clip', 'Dubai\'s new 2026-27 sports events calendar', false],
-  ])('%s with no dated sources: made from the pasted video as its source, never failed', async (key, message, story, findVideo, theirFootage) => {
+    ['3d3a911c', `Make a reel from this video, using the whole clip: ${X}`, 'Make a reel from the operator\'s linked video using the whole clip', POST, false],
+    // A news topic of their own that found no source (Andre, 23 Oct): posted as their own footage too,
+    // its words written from the clip, never the topic as news (`topicUnresearched`).
+    ['67649cd3', `Make a reel about Dubai's new 2026-27 sports events calendar, using this video as the footage (keep the whole clip): ${X}`, 'Dubai\'s new 2026-27 sports events calendar; use the operator\'s linked video as footage and keep the whole clip', 'Dubai\'s new 2026-27 sports events calendar', true],
+  ])('%s with no dated sources: made from the pasted video as their own footage, never failed', async (key, message, story, findVideo, unresearched) => {
     const research = vi.fn(async () => NO_SOURCES)
     const { saved, failed, dispatchHunt, reelId } = await plan(message, { story, post_url: X }, research, `eng-1599-none-${key}`)
     expect(research).toHaveBeenCalledTimes(1)
@@ -141,12 +144,35 @@ describe('ENG-1599 — the two 22 Oct production requests, replayed', () => {
     expect(saved.status).toBe('queued')
     expect(saved.styled).toMatchObject({ stories: [], findVideo, pastedUrls: [X], plan: { status: 'hunting', dropped: [] } })
     expect(saved.styled.storyLink).toBeUndefined()
-    expect(saved.styled.topicUnresearched).toBe(theirFootage ? undefined : true)
+    expect(saved.styled.topicUnresearched).toBe(unresearched ? true : undefined)
     expect(saved.styled.plan.pages).toEqual([expect.objectContaining({ role: 'reel', kind: 'video', story: findVideo, sources: [] })])
     expect(dispatchHunt).toHaveBeenCalledWith(reelId)
     // The pages as the hunt leaves them when it keeps the pasted clip (a found video is its own source).
     const clip = { postUrl: X } as never
-    expect(pastedVideoIsTheSource(saved.styled as never, [{ sources: [{ url: X, title: '', source_name: '@DXBMediaOffice' }], clip, moreClips: [] }])).toBe(theirFootage)
+    const pages = [{ sources: [{ url: X, title: '', source_name: '@DXBMediaOffice' }], clip, moreClips: [] }]
+    expect(pastedVideoIsTheSource(saved.styled as never, pages)).toBe(true)
+    // The finished piece is classed as their own footage, and its caption says so.
+    expect(styledContentClass(saved.styled as never, pages as never, pages[0].sources)).toBe('pasted_video')
+    expect(pastedVideoFlagLine(pages[0].sources)).toBe('From @DXBMediaOffice\'s own footage.')
+  })
+
+  it('an own topic with no source: the writer is told what the clip shows, never the topic as news', () => {
+    const topic = 'Dubai\'s new 2026-27 sports events calendar'
+    const page = { story: topic, sources: [{ url: X, title: '', source_name: '@DXBMediaOffice' }] } as never
+    const clip = { caption: '', shows: 'Officials speaking on a stage to a crowd', postUrl: X, account: '@DXBMediaOffice' } as never
+    const told = foundVideoStory({ findVideo: topic, topicUnresearched: true } as never, page, clip, 'Welcome, everyone')
+    // The topic is never the story, the title or the research the writer checks numbers against.
+    expect(told.title).toBe('')
+    expect(`${told.title} ${told.summary} ${told.article}`).not.toContain('2026-27')
+    // The topic never reaches the writer at all: not a name, a claim or a number of it.
+    expect(writerUser([told])).not.toMatch(/Dubai|calendar|2026/)
+    expect(told.story).toMatch(/state no news or fact beyond what the clip shows/i)
+    expect(told.summary).toBe('Officials speaking on a stage to a crowd')
+    expect(writerUser([told])).toContain('Sources: @DXBMediaOffice')
+    // A found video of a story they asked for (no flag) is written as before.
+    const plain = foundVideoStory({ findVideo: topic } as never, page, clip, '')
+    expect(plain.story).toBe(topic)
+    expect(plain.title).toBe(topic)
   })
 
   it.each([

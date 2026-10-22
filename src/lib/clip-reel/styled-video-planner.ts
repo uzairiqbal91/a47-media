@@ -575,8 +575,9 @@ export async function planStyledVideo(service: SupabaseClient, reelId: string, d
     const foundNothing = failed.length > 0 && failed.every((r) => r.reason === 'no_survivors' || r.reason === 'absence_report')
     if (!ok.length && pastedPost && foundNothing) {
       // ENG-1599 — nothing dated about the operator's own video: it is made from that video, as a reel
-      // whose story only describes it is (ENG-1380); nothing else is searched. When the post itself was
-      // the story it is their footage; a news topic of their own that found no source stays unverified.
+      // whose story only describes it is (ENG-1380), and posts as their own footage; nothing else is
+      // searched. A news topic of their own that found no source (Andre, 23 Oct) is marked
+      // `topicUnresearched`, so its words describe the clip and never state that topic as news.
       const findVideo = (request.stories[0] || pastedPost).slice(0, 300)
       request = { ...request, stories: [], storyLink: undefined, findVideo, ...(request.storyLink ? {} : { topicUnresearched: true }), plan: { status: 'hunting', pages: [{ role: 'reel', story: findVideo, sources: [], headline: '', body: '', clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }], dropped: [] } }
       if (!(await saveAndQueue(service, reelId, request, costRefs, 'planning'))) return
@@ -720,20 +721,35 @@ async function writePages(
 }
 
 /**
- * A found video's headline and words, from the clip itself (its title, what it shows, what is said in
- * it): the writer's own rules, its numbers checked against those words. Its title when the writer fails.
+ * What the writer is told about a found video: the clip's title, what it shows and what is said in it.
+ * ENG-1599 (Andre, 23 Oct) — an own topic that research found no source for (`topicUnresearched`) posts
+ * as the operator's own footage: the topic never reaches the writer (not its story, title or research),
+ * so the words describe the clip and never state that topic as news. PURE.
  */
-async function writeFoundVideoWords(service: SupabaseClient, row: StyledRow, request: StyledRequest, page: StyledPage, clip: StyledClip, said: string, deps: Deps, costRefs: ReelCostRef[], deadline: number): Promise<Pick<StyledPage, 'headline' | 'body' | 'stat'>> {
-  const fallback = { headline: clip.caption.slice(0, 90) || page.story || '', body: '' }
-  const identity = await loadBrandIdentity(row.client_workspace_id, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null)
-  const story: ResearchedStory = {
-    story: page.story ?? request.findVideo ?? '',
+export function foundVideoStory(request: Pick<StyledRequest, 'findVideo' | 'topicUnresearched'>, page: Pick<StyledPage, 'story' | 'sources'>, clip: Pick<StyledClip, 'caption' | 'shows'>, said: string): ResearchedStory {
+  const unresearched = request.topicUnresearched === true
+  const topic = page.story ?? request.findVideo ?? ''
+  return {
+    // The topic is never in the prompt at all: only what the clip shows and says can reach its words.
+    story: unresearched
+      ? 'What the clip shows, from the account\'s own video. No source confirms any news about it: state no news or fact beyond what the clip shows and says.'
+      : topic,
     newsId: '',
-    title: clip.caption || page.story || '',
+    title: clip.caption || (unresearched ? '' : page.story || ''),
     summary: clip.shows,
     article: said ? `Said in the clip: ${said}` : clip.shows,
     sources: page.sources,
   }
+}
+
+/**
+ * A found video's headline and words, from the clip itself (its title, what it shows, what is said in
+ * it): the writer's own rules, its numbers checked against those words. Its title when the writer fails.
+ */
+async function writeFoundVideoWords(service: SupabaseClient, row: StyledRow, request: StyledRequest, page: StyledPage, clip: StyledClip, said: string, deps: Deps, costRefs: ReelCostRef[], deadline: number): Promise<Pick<StyledPage, 'headline' | 'body' | 'stat'>> {
+  const story = foundVideoStory(request, page, clip, said)
+  const fallback = { headline: clip.caption.slice(0, 90) || (request.topicUnresearched ? clip.shows.slice(0, 90) : page.story) || '', body: '' }
+  const identity = await loadBrandIdentity(row.client_workspace_id, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null)
   const brand = await loadStyledBrand(service, row.client_workspace_id, identity)
   const written = await writePages(service, row, { ...request, format: 'reel' }, [story], brand, deps.write ?? callOpenRouterWithFinishReason, costRefs, deadline).catch(() => null)
   const words = written && !('failed' in written) ? written.pages[0] : null
@@ -1419,13 +1435,14 @@ export function companyPostOnly(request: Pick<StyledRequest, 'storyLink' | 'mome
  * video and its only source is that video. Read from the server-owned request (`findVideo` and
  * `pastedUrls` are written by make_reel from the operator's own message; `editorial_reels` has no
  * client write policy), never from a request field. A searched clip (`findVideo` with no pasted link),
- * a news reel, a carousel, or a reel that also cites any other source is not this. PURE.
+ * a news reel, a carousel, or a reel that also cites any other source is not this. A reel of the pasted
+ * video whose own topic found nothing dated is (ENG-1599, `topicUnresearched`): its words come from the
+ * clip only (`foundVideoStory`). PURE.
  */
-export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | 'findVideo' | 'pastedUrls' | 'storyLink' | 'moments' | 'foundUrl' | 'topicUnresearched'>, pages: readonly Pick<StyledPage, 'sources' | 'clip' | 'moreClips'>[]): boolean {
+export function pastedVideoIsTheSource(request: Pick<StyledRequest, 'format' | 'findVideo' | 'pastedUrls' | 'storyLink' | 'moments' | 'foundUrl'>, pages: readonly Pick<StyledPage, 'sources' | 'clip' | 'moreClips'>[]): boolean {
   // ENG-1341 — a highlight reel cut from the moments of the video they PASTED is one too; one of a video
   // found by search (`moments.find`: `pastedUrls` holds what was found) and a one-video carousel are not.
-  // ENG-1599 — nor a news topic of the operator's own whose research found nothing (`topicUnresearched`).
-  if (request.format !== 'reel' || !request.findVideo || request.pastedUrls.length !== 1 || request.storyLink || request.foundUrl || request.topicUnresearched || (request.moments && (!request.moments.highlight || request.moments.find))) return false
+  if (request.format !== 'reel' || !request.findVideo || request.pastedUrls.length !== 1 || request.storyLink || request.foundUrl || (request.moments && (!request.moments.highlight || request.moments.find))) return false
   // A YouTube link is keyed by its video id (`postKeyOf` drops the query, so every /watch link would match).
   const keyOf = (url: string) => youtubeVideoId(url) ?? postKeyOf(url)
   const pasted = keyOf(request.pastedUrls[0])
