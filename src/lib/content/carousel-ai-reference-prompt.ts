@@ -1297,6 +1297,20 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   ].join('\n')
 }
 
+/**
+ * ENG-1579 (production, 22 Oct: 2 of 3 repeat repaints drew another slide's subject — a gavel repainted
+ * as documents, slide 7 as coins) — the subjects a repeat repaint must not draw, said LAST: the same list
+ * mid-prompt lost to the STYLE description (as ENG-1366 found for end cards). Undefined with none.
+ */
+export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures'>): string | undefined {
+  const subjects = [...new Set([
+    ...(subject.avoid ?? []).flatMap((repeat) => (repeat.subject ? [subjectText(repeat.subject, 80)] : [])),
+    ...(subject.otherPictures ?? []).map((other) => subjectText(other.shows, 80)),
+  ].filter(Boolean))].slice(0, 10)
+  if (subjects.length === 0) return undefined
+  return `LAST WORD ON THIS SLIDE'S PICTURE: other slides of this carousel already show ${subjects.join('; ')}. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw one clearly different subject that fits this slide's own words.`
+}
+
 /** ENG-891 — a slide's picture rules from the photo desk; built in `carousel-photo-window.ts`. */
 export interface CarouselPhotoPromptRules {
   picture: string

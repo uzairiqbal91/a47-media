@@ -26,6 +26,7 @@ import {
   type CarouselPaintedCopyCorrections,
   type CarouselPhotoPromptRules,
   type CarouselPictureSubject,
+  repeatRepaintClosingNote,
   slidePictureSubject,
   paintedLogoArea,
 } from '@/lib/content/carousel-ai-reference-prompt'
@@ -1378,6 +1379,9 @@ export async function renderAiReferenceCarouselForRun(params: {
   const aiPictureSlides = new Set<number>()
   const ownPictureSlides = new Set<number>()
   const repeatRepaints = new Map<number, { avoid?: Array<{ positions: number[]; subject?: string }>; offCopy?: { picture?: string }; otherPictures?: Array<{ position: number; shows: string }> }>()
+  /** ENG-1579 — the slides on their second repeat repaint, which ship under their own file name. */
+  const secondRepaints = new Set<number>()
+  const repeatSuffix = (index: number) => (secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
   try {
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
@@ -1591,7 +1595,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         slide,
         logo: manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo(),
       })
-      const fileStem = `slide-${index + 1}${repeatRepaints.has(index) ? '-repeat' : ''}`
+      const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
       const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, fallback.composite, {
         contentType: 'image/png',
@@ -1917,7 +1921,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       const slideStartedAt = Date.now()
       // ENG-1501 — a repeat repaint ships under its own file name, so the first paint survives until
       // the repaint is known to be better (`repaintRepeatedPictures`).
-      const fileStem = `slide-${index + 1}${repeatRepaints.has(index) ? '-repeat' : ''}`
+      const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const timing: SlideTiming = {
         wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
         paint: null,
@@ -2174,9 +2178,12 @@ export async function renderAiReferenceCarouselForRun(params: {
         // ENG-1366 — an end card painted from the set's own Ending is told, last, that STYLE's other
         // text boxes stay empty: the STYLE description just before names them, and the painter
         // filled them with the follow line again or with STYLE's own words.
-        const closingNote = slide.endCard && manifest.endCard === 'set_ending' && !window && referenceMode === 'raw'
+        const endingNote = slide.endCard && manifest.endCard === 'set_ending' && !window && referenceMode === 'raw'
           ? [lookNote, END_CARD_SET_ENDING_CLOSING_NOTE].filter(Boolean).join('\n\n')
           : lookNote
+        // ENG-1579 — a repeat repaint is told, last, the subjects it must not draw.
+        const repeatNote = pictureSubject && repeatRepaints.has(index) && !noPicture ? repeatRepaintClosingNote(pictureSubject) : undefined
+        const closingNote = [endingNote, repeatNote].filter(Boolean).join('\n\n') || undefined
         return generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly),
@@ -3437,62 +3444,85 @@ export async function renderAiReferenceCarouselForRun(params: {
         if (!toRepaint.includes(index)) repainted.push({ position: positionOf(index), status: 'skipped', reason: 'not_anchored' })
       }
       let final = first
+      /** ENG-1579 — the check after round 1, kept when a round 2 runs (its own check may not). */
+      let afterRound1: CarouselPictureRepeats | null = null
       /** The slides whose repaint shipped in place of their first paint. */
       const kept = new Set<number>()
       // The repaint's time, and the second check's after it.
       if (toRepaint.length > 0 && repaintBudgetMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
         repainted.push(...toRepaint.map((index) => ({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: repaintBudgetMs })))
       } else if (toRepaint.length > 0) {
-        const before = new Map(toRepaint.map((index) => [index, { url: urls[index], record: slideMetadata[index], png: shippedSlidePngs.get(index) }]))
         const templateBefore = models.has('html')
-        for (const index of toRepaint) {
-          // What every OTHER slide shows (as the check read it): a repaint lands on none of them.
-          const otherPictures = first.status === 'checked' ? first.pictures.filter((picture) => picture.position !== positionOf(index)) : []
-          repeatRepaints.set(index, {
-            ...(firstRepeats.has(index) ? { avoid: firstRepeats.get(index) } : {}),
-            ...(firstOffCopy.has(index) ? { offCopy: firstOffCopy.get(index) } : {}),
-            ...(otherPictures.length > 0 ? { otherPictures } : {}),
-          })
-        }
-        await Promise.all(toRepaint.map(async (index) => {
-          const previous = before.get(index)!
-          await paintSlots.hold()
-          try {
-            // A repaint that waited for a slot is started only with its time still there.
-            const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
-            if (leftMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
-              repainted.push({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: leftMs })
+        /** One round of repaints, told what `check` found; a repaint not kept leaves the slide as it was. */
+        const repaintRound = async (indexes: number[], check: CarouselPictureRepeats, round: 1 | 2): Promise<void> => {
+          const roundRepeats = repeatedSlides(check)
+          const roundOffCopy = offCopySlides(check)
+          const before = new Map(indexes.map((index) => [index, { url: urls[index], record: slideMetadata[index], png: shippedSlidePngs.get(index) }]))
+          const roundTag = round === 2 ? { round: 2 } : {}
+          for (const index of indexes) {
+            // What every OTHER slide shows (as the check read it): a repaint lands on none of them.
+            const otherPictures = check.status === 'checked' ? check.pictures.filter((picture) => picture.position !== positionOf(index)) : []
+            repeatRepaints.set(index, {
+              ...(roundRepeats.has(index) ? { avoid: roundRepeats.get(index) } : {}),
+              ...(roundOffCopy.has(index) ? { offCopy: roundOffCopy.get(index) } : {}),
+              ...(otherPictures.length > 0 ? { otherPictures } : {}),
+            })
+            if (round === 2) secondRepaints.add(index)
+          }
+          await Promise.all(indexes.map(async (index) => {
+            const previous = before.get(index)!
+            await paintSlots.hold()
+            try {
+              // A repaint that waited for a slot is started only with its time still there.
+              const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+              if (leftMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
+                repainted.push({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: leftMs, ...roundTag })
+                return
+              }
+              await renderSlide(index)
+            } catch (error) {
+              console.warn('[ai-reference-carousel] repeat repaint failed', { runId: params.runId, position: positionOf(index), round, error: error instanceof Error ? error.message : String(error) })
+            } finally {
+              paintSlots.release()
+            }
+            const record = slideMetadata[index]
+            // Kept only when it painted (not the template) and brings no review problem the first paint did
+            // not have: a repeat is never traded for cut words or a failed word check.
+            const problems = (value: Record<string, unknown> | undefined) => new Set((Array.isArray(value?.reason_codes) ? value.reason_codes as string[] : []).filter((code) => REPEAT_REPAINT_PROBLEM_CODES.has(code)))
+            const firstProblems = problems(previous.record)
+            const painted = Boolean(urls[index]) && urls[index] !== previous.url && record?.status === 'needs_review' && record.model !== 'html'
+              && [...problems(record)].every((code) => firstProblems.has(code))
+            const ownBackground = (metric: { position: number; backgroundUrl: string }) => metric.position !== positionOf(index) || metric.backgroundUrl.includes(`/slide-${index + 1}${repeatSuffix(index)}-bg.png`) === painted
+            fallbackLayoutMetrics.splice(0, fallbackLayoutMetrics.length, ...fallbackLayoutMetrics.filter(ownBackground))
+            if (painted) {
+              kept.add(index)
+              repainted.push({ position: positionOf(index), status: 'kept', ...roundTag })
               return
             }
-            await renderSlide(index)
-          } catch (error) {
-            console.warn('[ai-reference-carousel] repeat repaint failed', { runId: params.runId, position: positionOf(index), error: error instanceof Error ? error.message : String(error) })
-          } finally {
-            paintSlots.release()
+            const reason = record?.model === 'html' ? 'template' : urls[index] !== previous.url && record?.status === 'needs_review' ? 'new_problem' : 'not_painted'
+            urls[index] = previous.url
+            slideMetadata[index] = previous.record
+            if (previous.png) shippedSlidePngs.set(index, previous.png)
+            repainted.push({ position: positionOf(index), status: 'not_kept', reason, ...roundTag })
+          }))
+        }
+        await repaintRound(toRepaint, first, 1)
+        final = await checkShipped()
+        // ENG-1579 (production, 22 Oct: 2 of 3 repaints drew another slide's subject) — a kept repaint that
+        // STILL repeats gets one more, told what the deck shows now (the other repaints included). Never a third.
+        const again = final.status === 'checked' ? [...repeatedSlides(final).keys()].filter((index) => kept.has(index)).sort((a, b) => a - b) : []
+        if (again.length > 0) {
+          const againLeftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+          if (againLeftMs < PICTURE_REPEAT_REPAINT_MIN_MS + PICTURE_REPEAT_CHECK_MIN_MS) {
+            repainted.push(...again.map((index) => ({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: againLeftMs, round: 2 })))
+          } else {
+            afterRound1 = final
+            await repaintRound(again, final, 2)
+            final = await checkShipped()
           }
-          const record = slideMetadata[index]
-          // Kept only when it painted (not the template) and brings no review problem the first paint did
-          // not have: a repeat is never traded for cut words or a failed word check.
-          const problems = (value: Record<string, unknown> | undefined) => new Set((Array.isArray(value?.reason_codes) ? value.reason_codes as string[] : []).filter((code) => REPEAT_REPAINT_PROBLEM_CODES.has(code)))
-          const firstProblems = problems(previous.record)
-          const painted = Boolean(urls[index]) && urls[index] !== previous.url && record?.status === 'needs_review' && record.model !== 'html'
-            && [...problems(record)].every((code) => firstProblems.has(code))
-          const ownBackground = (metric: { position: number; backgroundUrl: string }) => metric.position !== positionOf(index) || metric.backgroundUrl.includes(`/slide-${index + 1}-repeat-bg.png`) === painted
-          fallbackLayoutMetrics.splice(0, fallbackLayoutMetrics.length, ...fallbackLayoutMetrics.filter(ownBackground))
-          if (painted) {
-            kept.add(index)
-            repainted.push({ position: positionOf(index), status: 'kept' })
-            return
-          }
-          const reason = record?.model === 'html' ? 'template' : urls[index] !== previous.url && record?.status === 'needs_review' ? 'new_problem' : 'not_painted'
-          urls[index] = previous.url
-          slideMetadata[index] = previous.record
-          if (previous.png) shippedSlidePngs.set(index, previous.png)
-          repainted.push({ position: positionOf(index), status: 'not_kept', reason })
-        }))
+        }
         // A template repaint that was not kept leaves no template slide behind: no `html_fallback` hold.
         if (!templateBefore && !toRepaint.some((index) => slideMetadata[index]?.model === 'html')) models.delete('html')
-        final = await checkShipped()
       }
       // Whatever still repeats is flagged on the slide (the cover's subject, or another slide's), and so
       // is a picture still off its words (a review note, not a hold: "fits loosely" is a judgement).
@@ -3505,8 +3535,11 @@ export async function renderAiReferenceCarouselForRun(params: {
       // A second check that could not run is no all-clear: what the first found stands on every slide
       // whose repaint did not ship.
       const unchanged = <T,>(found: Map<number, T>) => new Map([...found].filter(([index]) => !kept.has(index)))
-      const finalRepeats = final.status === 'checked' ? repeatedSlides(final) : unchanged(firstRepeats)
-      const finalOffCopy = final.status === 'checked' ? offCopySlides(final) : unchanged(firstOffCopy)
+      // ENG-1579 (review) — a round-2 check that could not run is no all-clear either: the round-1 check
+      // stands (its repeats were confirmed; a round-2 repaint that shipped has no newer verdict).
+      const verdict = final.status === 'checked' ? final : afterRound1?.status === 'checked' ? afterRound1 : null
+      const finalRepeats = verdict ? repeatedSlides(verdict) : unchanged(firstRepeats)
+      const finalOffCopy = verdict ? offCopySlides(verdict) : unchanged(firstOffCopy)
       for (const [index, repeats] of finalRepeats) {
         flag(index, repeats.some((repeat) => repeat.positions.includes(positionOf(0))) ? ARTWORK_REPEATS_COVER_SUBJECT_CODE : ARTWORK_REPEATS_OTHER_SLIDE_CODE, { picture_repeats: repeats })
       }
@@ -3517,6 +3550,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       pictureRepeatsRecord = {
         first: checkRecord(first),
         ...(repainted.length > 0 ? { repainted: repainted.sort((a, b) => Number(a.position) - Number(b.position)) } : {}),
+        ...(afterRound1 ? { after_round_1: checkRecord(afterRound1) } : {}),
         ...(final !== first ? { final: checkRecord(final) } : {}),
       }
     }

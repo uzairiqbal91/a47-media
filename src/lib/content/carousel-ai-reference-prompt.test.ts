@@ -1417,3 +1417,16 @@ describe('ENG-1358 — the no-content picture in the photographic register', () 
     expect(pictureSubjectRule({ ...subject, otherPictures: [{ position: 1, shows: 'a coin jar on a desk' }, { position: 4, shows: 'a phone app' }] })).toContain('- THE OTHER SLIDES ALREADY SHOW: slide 1, a coin jar on a desk; slide 4, a phone app. This slide\'s picture is none of those.')
   })
 })
+
+describe('ENG-1579 — a repeat repaint is told, last, the subjects it must not draw', () => {
+  it('lists the repeated subjects and what the other slides show, once each; nothing to avoid, no note', async () => {
+    const { repeatRepaintClosingNote } = await import('./carousel-ai-reference-prompt')
+    const note = repeatRepaintClosingNote({
+      avoid: [{ positions: [6], subject: 'documents' }],
+      otherPictures: [{ position: 2, shows: 'stacks of coins' }, { position: 6, shows: 'documents' }],
+    })
+    expect(note).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show documents; stacks of coins. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw one clearly different subject that fits this slide\'s own words.')
+    expect(repeatRepaintClosingNote({})).toBeUndefined()
+    expect(repeatRepaintClosingNote({ avoid: [{ positions: [1] }] })).toBeUndefined()
+  })
+})
