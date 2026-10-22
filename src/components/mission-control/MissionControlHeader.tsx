@@ -47,16 +47,16 @@ export function MissionControlHeader({
   const mark = initials(displayName)
 
   return (
-    <header className="bg-card border-b border-black/10 px-4 lg:px-8 h-16 flex items-center justify-between gap-3 flex-shrink-0">
+    <header className="bg-card border-b border-border px-4 lg:px-8 h-16 flex items-center justify-between gap-3 flex-shrink-0">
       {/* `min-w-0` so the title can actually truncate — a flex child defaults to min-content width,
           which makes `truncate` a no-op and pushes the usage bar and bell off a phone screen. */}
       <div className="min-w-0">
-        <h1 className="font-display text-xl font-bold text-foreground truncate">
+        <h1 className="type-heading-sm text-foreground truncate">
           {displayTitle}
         </h1>
         {/* The subtitle is context, not navigation. Below `sm` the row needs the height more. */}
         {subtitle && (
-          <p className="hidden sm:block text-xs text-muted-foreground font-sans truncate">
+          <p className="hidden sm:block type-caption text-muted-foreground truncate">
             {subtitle}
           </p>
         )}
@@ -70,19 +70,19 @@ export function MissionControlHeader({
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button className="focus:outline-none">
+            <button type="button" aria-label="Account menu" className="rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
               <Avatar
                 data-testid="account-avatar"
                 data-initials={mark}
-                className="h-9 w-9 border-2 border-gray-200"
+                className="h-9 w-9 border-2 border-border"
               >
-                <AvatarFallback className="bg-primary text-white text-xs font-bold">
+                <AvatarFallback className="bg-primary text-primary-foreground text-xs font-semibold">
                   {mark}
                 </AvatarFallback>
               </Avatar>
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuContent align="end" className="theme-creator theme-a47 w-48">
             <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
               <Settings className="h-4 w-4 mr-2" />
               Settings

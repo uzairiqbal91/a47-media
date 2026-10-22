@@ -18,7 +18,7 @@ export function ClientUsageBar({ usage, now }: { usage: ClientUsageDisplay; now?
 
   return (
     <div
-      className="flex-shrink-0 border-b border-black/10 bg-card px-4 py-2 lg:px-8"
+      className="flex-shrink-0 border-b border-border bg-card px-4 py-2 lg:px-8"
       data-testid="client-usage-bar"
       data-tone={tone}
     >
@@ -42,7 +42,7 @@ export function ClientUsageBar({ usage, now }: { usage: ClientUsageDisplay; now?
           </div>
         )}
       </div>
-      {warning && <p className="mt-0.5 font-sans text-[11px] text-muted-foreground">{warning}</p>}
+      {warning && <p className="mt-0.5 text-xs text-muted-foreground">{warning}</p>}
     </div>
   )
 }

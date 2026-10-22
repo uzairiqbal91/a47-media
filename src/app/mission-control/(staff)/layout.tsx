@@ -14,6 +14,8 @@ import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name
 import { workbenchTitle } from '@/lib/workspace/workbench-title'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { StudioReadyToaster } from '@/components/studio/StudioReadyToaster'
+import { cn } from '@/lib/utils'
+import { fraunces } from '@/app/fonts'
 
 export const metadata = { title: workbenchTitle('Mission Control') }
 
@@ -58,7 +60,11 @@ export default async function MissionControlLayout({
   }))
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background">
+    // ENG-1486: the A47 look on the staff shell. `theme-creator theme-a47` resolves every semantic
+    // token to the New Direction values (the same subtree form the client view uses), and
+    // `fraunces.variable` defines --font-fraunces here because the root layout only loads it behind
+    // CREATOR_NEW_DIRECTION_ENABLED. Layout is unchanged.
+    <div className={cn('theme-creator theme-a47 flex h-screen w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
       <WorkspaceSidebar
         workspaces={workspaces}
         studioNewCount={studioNewCount}

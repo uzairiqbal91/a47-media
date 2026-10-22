@@ -43,6 +43,8 @@ vi.mock('@/components/credits/CreditBalanceProvider', () => ({ CreditBalanceProv
 vi.mock('@/components/credits/CreditBalanceErrorBoundary', () => ({ CreditBalanceErrorBoundary: () => null }))
 vi.mock('@/components/shell/AppToaster', () => ({ AppToaster: () => null }))
 vi.mock('@/components/analytics/AnalyticsIdentity', () => ({ AnalyticsIdentity: () => null }))
+// ENG-1486: the layout imports the Fraunces font for the A47 wrapper; next/font has no test runtime.
+vi.mock('@/app/fonts', () => ({ fraunces: { variable: 'font-fraunces-var' } }))
 
 import WorkspaceLayout from '../layout'
 import { ClientWorkspaceShell } from '@/components/workspace/client-view/ClientWorkspaceShell'

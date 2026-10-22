@@ -25,6 +25,8 @@ import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceWorkbenchMetadata } from '@/lib/workspace/workbench-title'
+import { cn } from '@/lib/utils'
+import { fraunces } from '@/app/fonts'
 
 const WORKSPACE_DETAIL_SELECT = `
   *,
@@ -195,7 +197,8 @@ export default async function WorkspaceLayout({
       in globals.css DOES subtract it, for a different shape: a fixed-height studio box that cannot
       use padding to move its own bottom edge.)
     */
-    <div className="flex h-dvh w-full overflow-hidden bg-background">
+    // ENG-1486: same A47 wrapper as the staff shell and the client view (see `ClientWorkspaceShell`).
+    <div className={cn('theme-creator theme-a47 flex h-dvh w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
       <WorkspaceSidebar workspaces={sidebarWorkspaces} isExternalUser={isExternalUser} />
 
       <div className="flex-1 flex flex-col h-dvh overflow-hidden">

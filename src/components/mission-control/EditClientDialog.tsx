@@ -157,7 +157,7 @@ export function EditClientDialog({ workspaceId, currentName, open, onOpenChange 
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* Full-screen below `sm`, matching AddClientDialog — a centred card with a switch in it is
           the shape phones handle worst. */}
-      <DialogContent className="max-sm:inset-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:left-0 max-sm:top-0 max-sm:max-w-none max-sm:w-screen max-sm:h-screen max-sm:rounded-none sm:max-w-md">
+      <DialogContent className="theme-creator theme-a47 max-sm:inset-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:left-0 max-sm:top-0 max-sm:max-w-none max-sm:w-screen max-sm:h-screen max-sm:rounded-none sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Edit client</DialogTitle>
           <DialogDescription>
