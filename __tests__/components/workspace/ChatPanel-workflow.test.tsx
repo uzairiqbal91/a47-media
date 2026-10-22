@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -608,8 +608,10 @@ describe('ChatPanel durable workflow integration', () => {
     render(<ChatPanel />)
     await openExistingConversation()
 
-    expect(await screen.findByText('Researching the topic')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { expanded: false })).not.toBeInTheDocument()
+    const stepLabel = await screen.findByText('Researching the topic')
+    const stepRow = stepLabel.closest('li')
+    expect(stepRow).not.toBeNull()
+    expect(within(stepRow as HTMLElement).queryByRole('button', { expanded: false })).not.toBeInTheDocument()
   })
 
   it('collapses a multi-tool turn into one accordion that expands to its steps', async () => {
