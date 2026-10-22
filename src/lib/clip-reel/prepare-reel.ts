@@ -525,6 +525,8 @@ export async function prepareReel(
     let caption: string
     let headlineError: string | undefined
     let prewatched: Prewatched | null = null
+    /** ENG-1600 — why a chat clip too large to keep in the find step could not be downloaded again. */
+    let chatClipLost: string | null = null
     /** ENG-1173 — the source was cropped here, so the reel keeps its own copy (not the candidate's). */
     let keepOwnSource = false
     /**
@@ -564,7 +566,31 @@ export async function prepareReel(
       headline = null
       caption = ''
     } else if ((!swap || watchedCandidateId) && (prewatched = chat && !swap
-      ? await chatPrewatched(service, reel, join(workDir, 'source.mp4'))
+      ? await chatPrewatched(service, reel, join(workDir, 'source.mp4'), async () => {
+        // ENG-1600 — a clip too large to keep in the find step: downloaded again (its paid run counted,
+        // a plain vendor failure retried once), and used only at the length the find step watched.
+        const target = classifyReelSourceUrl(reel.source_post_url)
+        if (!target.ok || !isReelSourcePlatform(target.platform)) return null
+        const download = async () => {
+          const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
+            .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
+          if (target.platform !== 'x') costRefs.push(apifyRef(result))
+          await saveCosts()
+          return result
+        }
+        let again = await download()
+        if (!again.ok && again.code === 'vendor_error' && timeLeft() > DOWNLOAD_RETRY_NEEDS_MS) again = await download()
+        if (!again.ok) {
+          chatClipLost = downloadFailureSentence(again.code, again.reason)
+          return null
+        }
+        const length = (await probeMedia(again.path).catch(() => null))?.durationSeconds
+        if (length == null || reel.source_seconds == null || Math.abs(length - Number(reel.source_seconds)) > 1) {
+          chatClipLost = 'The video downloaded again is not the one that was checked, so it is not used. Ask for the reel again.'
+          return null
+        }
+        return { path: again.path, bytes: again.bytes }
+      })
       : watchedCandidateId ? await loadPrewatched(service, watchedCandidateId, join(workDir, 'source.mp4')) : null)) {
       // ENG-1171 — chosen after it was watched: its kept download, its caption and its creator.
       // The watch is reused below; nothing is downloaded or watched twice.
@@ -656,6 +682,8 @@ export async function prepareReel(
         keepOwnSource = true
       }
     } else {
+      // ENG-1600 — never watched afresh: that would drop the find step's checks (its crop, a pasted clip's rules).
+      if (chatClipLost) return finish('failed', chatClipLost)
       // 1 — the clip (a swap reads the reviewer's link). A plain vendor failure is retried once
       //     (Phase 0: an Instagram read that failed and then worked). An `indeterminate` run may
       //     still be running and charging, and an `unavailable` post is private or gone: neither
@@ -715,11 +743,11 @@ export async function prepareReel(
     /** The watched candidate's uncropped file (and a montage's other clips): no one's once the reel keeps its own copy. */
     const freeWatchedClips = async (watched: Prewatched) => {
       if (watchedCandidateId) await updateCandidate(service, watchedCandidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
-      await deleteVideoFromStorage(watched.kept.source_storage_path, watched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+      if (watched.kept) await deleteVideoFromStorage(watched.kept.source_storage_path, watched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
       // ENG-1176 — the montage's other clips live on only inside the joined file.
       for (const member of montage?.members ?? []) {
         await updateCandidate(service, member.candidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
-        await deleteVideoFromStorage(member.kept.source_storage_path, member.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+        if (member.kept) await deleteVideoFromStorage(member.kept.source_storage_path, member.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
       }
     }
     const recordKeep = async (seconds: number) => {
@@ -735,8 +763,11 @@ export async function prepareReel(
     if (!edit || edit.kind === 'swap') {
       // Kept so a later headline or trim change re-renders without paying for a second download.
       // A fresh name each time: a public URL is never reused for a different clip (CDN caches).
-      if (prewatched && !keepOwnSource) kept = prewatched.kept
-      else {
+      if (prewatched && !keepOwnSource) {
+        kept = prewatched.kept
+        // ENG-1600 — a chat clip too large to keep before the reel is kept, smaller, once it is made.
+        keptTooLarge = !kept
+      } else {
         // The candidate's cut (ENG-1230) does not describe the reel's own cropped or joined file.
         if (keepOwnSource && analysis && 'kept_cut' in analysis) {
           analysis = { ...analysis }
@@ -1346,8 +1377,8 @@ export async function prepareReel(
     // ENG-1468 — the reel is made and on its story; with the time left in its own slot (never the
     // shared sweep's), the clip too large to keep before the render is kept now, smaller. Never at the
     // reel's cost: a failure only logs. (A full-HD clip over ~86 s cannot be copied inside ffmpeg's limit even
-    // at 720 px; it is still not kept, and says so.)
-    if (!edit && !chat && !kept && keptTooLarge && options.deadlineMs === undefined) {
+    // at 720 px; it is still not kept, and says so.) ENG-1600 — a chat reel's clip too.
+    if (!edit && !kept && keptTooLarge && options.deadlineMs === undefined) {
       const shortSide = Math.min(probed.width, probed.height)
       const scale = shortSide > AFTER_REEL_KEEP_SHORT_SIDE ? AFTER_REEL_KEEP_SHORT_SIDE / shortSide : 1
       const after = await keepSource(service, context.ownerUserId, keepName(), source.path, {
@@ -1617,13 +1648,27 @@ async function styleRefByName(service: SupabaseClient, workspaceId: string, name
 /**
  * ENG-1182 — a chat reel's clip, found and watched in its find step and kept on the row: read back
  * like a morning candidate's, so the maker does not download or watch it twice.
+ *
+ * ENG-1600 — a clip too large to keep in the find step (`keep_after_reel`) is downloaded again
+ * instead (`downloadAgain`: null when it cannot be, or is not the clip the find step watched); it is
+ * kept, smaller, once the reel is made.
  */
-async function chatPrewatched(service: SupabaseClient, reel: EditorialReelRow, dest: string): Promise<Prewatched | null> {
-  if (!reel.analysis || !reel.source_storage_path || !reel.source_storage_provider || !reel.source_video_url) return null
+async function chatPrewatched(
+  service: SupabaseClient,
+  reel: EditorialReelRow,
+  dest: string,
+  downloadAgain: () => Promise<{ path: string; bytes: number } | null>,
+): Promise<Prewatched | null> {
+  if (!reel.analysis) return null
   if (reel.window_start == null || reel.window_end == null) return null
-  const file = await fetchKeptSource(service, reel, dest)
+  const { keep_after_reel: keepAfterReel, ...analysis } = reel.analysis as Record<string, unknown>
+  const stored = reel.source_storage_path && reel.source_storage_provider && reel.source_video_url
+    ? { source_storage_path: reel.source_storage_path, source_storage_provider: reel.source_storage_provider, source_video_url: reel.source_video_url }
+    : null
+  if (!stored && keepAfterReel !== true) return null
+  const file = stored ? await fetchKeptSource(service, reel, dest) : await downloadAgain()
   if (!file) return null
-  const plan = (reel.analysis as { clean_plan?: CleanPlan }).clean_plan
+  const plan = (analysis as { clean_plan?: CleanPlan }).clean_plan
   return {
     source: { path: file.path, bytes: file.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url },
     crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
@@ -1635,8 +1680,8 @@ async function chatPrewatched(service: SupabaseClient, reel: EditorialReelRow, d
       trimChecked: reel.trim_checked ?? false,
       adjustments: reel.trim_adjustments ?? [],
     },
-    analysis: reel.analysis as unknown as ReelWatchResult['analysis'],
-    kept: { source_storage_path: reel.source_storage_path, source_storage_provider: reel.source_storage_provider, source_video_url: reel.source_video_url },
+    analysis: analysis as unknown as ReelWatchResult['analysis'],
+    kept: stored,
   }
 }
 
@@ -1648,7 +1693,8 @@ interface Prewatched {
   patches: ClutterPatch[]
   window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
   analysis: ReelWatchResult['analysis']
-  kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
+  /** ENG-1600 — null for a chat clip too large to keep before the reel (downloaded again). */
+  kept: KeptSource | null
 }
 
 /**

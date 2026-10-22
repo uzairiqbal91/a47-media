@@ -281,17 +281,34 @@ describe('findChatReelClip', () => {
       const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never, dispatchMake: vi.fn(async () => undefined) })
       expect(out.status).toBe('found')
       // The keep is given the chosen window, so it can cut to it.
-      expect((m.keep.mock.calls[0] as unknown[])[4]).toMatchObject({ durationSeconds: 285, window: { startSeconds: 200, endSeconds: 230 } })
+      // ENG-1600 — and the frame's pixels, so a full-HD copy is costed at a server's pace (ENG-1463).
+      expect((m.keep.mock.calls[0] as unknown[])[4]).toMatchObject({ durationSeconds: 285, pixels: 960 * 720, window: { startSeconds: 200, endSeconds: 230 } })
       const row = m.updates.at(-1)!
       expect(row).toMatchObject({ status: 'queued', source_storage_path: 'u/cut.mp4', source_seconds: 90, window_start: 30, window_end: 60 })
       // The cover's moment and the sentence ends move with it; a sentence end the cut left out is dropped.
       expect(row.analysis).toMatchObject({ main_action_seconds: 45, sentence_end_seconds: [59.5], kept_cut: { from_seconds: 170, seconds: 90, original_seconds: 285 } })
     })
 
-    it('that cannot be kept even cut: the reason is plain and true, never "No clip fit the brand"', async () => {
+    it('ENG-1600 — that cannot be kept before the reel is still used: handed on unkept, on its own timeline, to be kept (720p) once the reel is made', async () => {
+      // Production, 22 Oct: @DXBMediaOffice's 85.7 s full-HD clip was dropped as "too large to store".
       m.keep.mockResolvedValueOnce({ kept: null, why: 'too_large' })
+      const dispatchMake = vi.fn(async () => undefined)
+      const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never, dispatchMake })
+      expect(out).toMatchObject({ status: 'found', postUrl: pasted })
+      const row = m.updates.at(-1)!
+      expect(row).toMatchObject({ status: 'queued', chat_stage: 'making', source_post_url: pasted, account: '@Nafees_22', source_seconds: 285, window_start: 200, window_end: 230 })
+      expect(row).not.toHaveProperty('source_storage_path')
+      // Nothing was cut: the times are the clip's own, and the make step knows to download it again.
+      expect(row.analysis).toMatchObject({ main_action_seconds: 215, sentence_end_seconds: [120, 229.5], keep_after_reel: true })
+      expect(row.analysis).not.toHaveProperty('kept_cut')
+      expect(dispatchMake).toHaveBeenCalledWith('reel-1')
+      expect(m.refund).not.toHaveBeenCalled()
+    })
+
+    it('that could not be kept for another reason: the reason is plain and true, never "No clip fit the brand"', async () => {
+      m.keep.mockResolvedValueOnce({ kept: null, why: 'failed' })
       const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn() as never })
-      expect(out).toMatchObject({ status: 'failed', reason: 'No clip could be used. @Nafees_22: the clip is too large to store, so it is not used.' })
+      expect(out).toMatchObject({ status: 'failed', reason: 'No clip could be used. @Nafees_22: the clip could not be kept.' })
       expect((out as { reason: string }).reason).not.toMatch(/fit the brand/)
       expect(m.refund).toHaveBeenCalledTimes(1)
     })
@@ -306,6 +323,8 @@ describe('findChatReelClip', () => {
       expect(out.status).toBe('found')
       const kept = m.updates.at(-1)!.chat_request as { left_out: Array<{ story: string; reason: string }> }
       expect(kept.left_out).toEqual([{ story: expect.any(String), reason: 'its video is too large to store' }])
+      // A roundup's clips are not kept after the reel: their copy is costed as before (ENG-1600 review).
+      for (const call of m.keep.mock.calls) expect((call as unknown[])[4]).not.toHaveProperty('pixels')
     })
   })
 

@@ -183,6 +183,14 @@ export function clipLengthReason(seconds: number): string {
 }
 
 export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> {
+  const watched = await watchClip(ctx, candidate, story, operatorChose, false)
+  return watched?.kept ? { ...watched, kept: watched.kept } : null
+}
+
+/** ENG-1600 — a one-clip chat reel's clip: `kept` is null when it was too large to keep before the reel is made. */
+type ChatWatched = Omit<Watched, 'kept'> & { kept: Watched['kept'] | null }
+
+async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: string | null, operatorChose: boolean, keepAfterReel: boolean): Promise<ChatWatched | null> {
   const { service, reelId, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft } = ctx
   const reel = { client_workspace_id: ctx.workspaceId, requested_by: ctx.requestedBy }
   const link = { taskId: sink.taskId ?? null }
@@ -286,20 +294,28 @@ export async function watchCandidate(ctx: WatchContext, candidate: ChatCandidate
   const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
   const keeping = await keepSource(service, reel.requested_by, keepName, acquired.path, {
     durationSeconds: probed.durationSeconds,
+    // ENG-1600 — a full-HD copy is costed at a server's pace (ENG-1463): one that cannot finish is not
+    // started, as the clip is kept after the reel instead. (Elsewhere a refusal drops the clip: unchanged.)
+    ...(keepAfterReel ? { pixels: probed.width * probed.height } : {}),
     window: ctx.keepWhole ? { ...window, startSeconds: 0, endSeconds: probed.durationSeconds } : window,
     budgetMs: () => timeLeft() - 15_000,
     onCompute: async (seconds) => {
       costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null, taskId: link.taskId }))
     },
   })
-  if (!keeping.kept) {
+  // ENG-1600 — a one-clip chat reel still uses a clip too large to keep now (prod, 22 Oct: an 86 s
+  // full-HD clip was dropped as "too large to store"): its make step downloads it again, makes the reel
+  // and keeps a 720p copy afterwards (ENG-1468), as a morning reel does. Nothing was cut, so its times
+  // stay on the clip's own timeline.
+  if (!keeping.kept && keeping.why === 'too_large' && keepAfterReel) analysis.keep_after_reel = true
+  else if (!keeping.kept) {
     if (keeping.why === 'too_large') tooLarge.add(candidate.postUrl)
     reasons.push(keeping.why === 'too_large' ? `${account}: the clip is too large to store, so it is not used.` : `${account}: the clip could not be kept.`)
     return null
   }
   const local = { path: acquired.path, window: { startSeconds: window.startSeconds, endSeconds: window.endSeconds } }
   let sourceSeconds = probed.durationSeconds
-  if (keeping.cut) {
+  if (keeping.kept && keeping.cut) {
     ({ window, analysis } = rebaseOntoCut(window, analysis, keeping.cut))
     sourceSeconds = keeping.cut.seconds
   }
@@ -473,10 +489,10 @@ export async function findChatReelClip(
     }
 
     const searchedStory = request.postUrl ? null : (request.story ?? null)
-    const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchOne(c, searchedStory, Boolean(request.postUrl)).catch((error: unknown) => {
+    const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchClip(watchCtx, c, searchedStory, Boolean(request.postUrl), true).catch((error: unknown) => {
       console.error('[chat-reel] a clip could not be watched', { reelId, error: (error as Error).message })
       return null
-    })))).filter((w): w is Watched => Boolean(w))
+    })))).filter((w): w is ChatWatched => Boolean(w))
     await saveCosts()
     if (watched.length === 0) {
       // "No clip fit the brand" only when a clip was judged not to fit; a clip that fit but could not
@@ -489,7 +505,7 @@ export async function findChatReelClip(
     // The ones not chosen: their kept files are deleted.
     const { deleteVideoFromStorage } = await import('@/lib/storage/upload-video')
     for (const other of watched.filter((w) => w !== best)) {
-      await deleteVideoFromStorage(other.kept.source_storage_path, other.kept.source_storage_provider as never, service).catch(() => undefined)
+      if (other.kept) await deleteVideoFromStorage(other.kept.source_storage_path, other.kept.source_storage_provider as never, service).catch(() => undefined)
     }
 
     // ── Kept on the row; the make step takes it from here ──
@@ -505,7 +521,7 @@ export async function findChatReelClip(
       source_seconds: best.probed.durationSeconds,
       source_width: best.probed.width,
       source_height: best.probed.height,
-      ...best.kept,
+      ...(best.kept ?? {}),
       window_start: best.window.startSeconds,
       window_end: best.window.endSeconds,
       window_reason: best.window.reason,
@@ -517,7 +533,7 @@ export async function findChatReelClip(
     }).eq('id', reelId).eq('status', 'making').select('id').maybeSingle()
     if (keepError || !handedOn) {
       const { deleteVideoFromStorage: drop } = await import('@/lib/storage/upload-video')
-      await drop(best.kept.source_storage_path, best.kept.source_storage_provider as never, service).catch(() => undefined)
+      if (best.kept) await drop(best.kept.source_storage_path, best.kept.source_storage_provider as never, service).catch(() => undefined)
       return keepError ? fail('The chosen clip could not be recorded. Try again in a minute.') : { status: 'not_claimed', reelId }
     }
     if (deps.dispatchMake) {

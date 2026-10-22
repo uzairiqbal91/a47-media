@@ -523,6 +523,97 @@ describe('prepareReel', () => {
     expect(mocks.keep).toHaveBeenCalledTimes(1)
   })
 
+  // ENG-1600 — production, 22 Oct: a chat reel of the same 86 s full-HD clip, too large to keep in its find step.
+  const chatClipNotKept = (extra: Record<string, unknown> = {}) => ({
+    ...REEL, plan_item_id: null, plan_id: null, plan_date: null, origin: 'chat', requested_by: 'user-9', conversation_id: 'conv-1',
+    chat_request: { story: null, postUrl: 'https://x.com/DXBMediaOffice/status/2112180740779806856' }, chat_charge: { status: 'ok' }, chat_stage: 'making',
+    source_post_url: 'https://x.com/DXBMediaOffice/status/2112180740779806856', platform: 'x', account: '@DXBMediaOffice',
+    source_storage_path: null, source_storage_provider: null, source_video_url: null, source_seconds: 85.73,
+    window_start: 12, window_end: 52, window_reason: 'w', trim_checked: true, trim_adjustments: [],
+    analysis: { ...okWatch.analysis, pasted: true, keep_after_reel: true },
+    ...extra,
+  })
+
+  it('ENG-1600 — a chat clip too large to keep before the reel is made from a fresh download (no second watch), then kept whole at 720 px after it', async () => {
+    chatMocks.claim.mockResolvedValueOnce(chatClipNotKept())
+    fileSizes.set('/tmp/x.mp4', 56_532_141)
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+    try {
+      const { svc, itemUpdates, downloads } = service()
+      expect((await prepareReel(svc, 'reel-1', new Date(), { chat: true })).status).toBe('ready')
+      // Downloaded once more, never watched again: the find step's window and look are used.
+      expect(mocks.acquire).toHaveBeenCalledTimes(1)
+      expect(mocks.watch).not.toHaveBeenCalled()
+      expect(downloads).toEqual([])
+      const ready = mocks.update.mock.calls.map((c) => (c as unknown[])[2] as Record<string, unknown>).find((p) => p.status === 'ready')!
+      expect(ready).toMatchObject({ window_start: 12, window_end: 52, analysis: expect.objectContaining({ pasted: true }) })
+      expect(ready.analysis).not.toHaveProperty('keep_after_reel')
+      // Its paid re-download is counted on the reel.
+      expect((ready.cost_refs as Array<{ provider: string }>).some((r) => r.provider === 'apify')).toBe(true)
+      // The copy comes only after the reel: the whole clip at 720 px, recorded on the row for later edits.
+      expect(shrinkMock).toHaveBeenCalledTimes(1)
+      expectNoCopyBeforeRender()
+      expect(shrinkMock).toHaveBeenCalledWith('/tmp/x.mp4', '/tmp/x.mp4.kept.mp4', expect.objectContaining({ fromSeconds: 0, seconds: 85.73, shortSide: 720 }), expect.any(Number))
+      const recorded = (itemUpdates as Array<{ table: string; patch: Record<string, unknown> }>).find((u) => u.table === 'editorial_reels' && u.patch.source_storage_path === 'o/src.mp4')
+      expect(recorded?.patch).toMatchObject({ source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' })
+      expect(chatMocks.refund).not.toHaveBeenCalled()
+    } finally {
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1600 — a failed copy after a chat reel only logs: the reel stays made, with no clip recorded on it', async () => {
+    chatMocks.claim.mockResolvedValueOnce(chatClipNotKept())
+    fileSizes.set('/tmp/x.mp4', 56_532_141)
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+    shrinkMock.mockRejectedValueOnce(new Error('ffmpeg killed'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const { svc, itemUpdates } = service()
+      expect((await prepareReel(svc, 'reel-1', new Date(), { chat: true })).status).toBe('ready')
+      expect(shrinkMock).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledWith('[prepare-reel] a smaller copy of a large clip could not be made', expect.objectContaining({ bytes: 56_532_141 }))
+      expect((itemUpdates as Array<{ table: string; patch: Record<string, unknown> }>).some((u) => u.table === 'editorial_reels' && typeof u.patch.source_storage_path === 'string')).toBe(false)
+      expect(mocks.update.mock.calls.some((c) => typeof ((c as unknown[])[2] as Record<string, unknown>).source_storage_path === 'string')).toBe(false)
+      expect(chatMocks.refund).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1600 — a fresh download of a different length is never cut at the old times, nor watched afresh without the find step\'s checks: failed, refunded', async () => {
+    chatMocks.claim.mockResolvedValueOnce(chatClipNotKept())
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+    const out = await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/not the one that was checked/) })
+    expect(mocks.acquire).toHaveBeenCalledTimes(1)
+    expect(mocks.watch).not.toHaveBeenCalled()
+    expect(mocks.render).not.toHaveBeenCalled()
+    expect(chatMocks.refund).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1600 review — a second download that fails once is retried; failing again, the reel fails with the reason (never watched afresh)', async () => {
+    chatMocks.claim.mockResolvedValueOnce(chatClipNotKept())
+    mocks.acquire.mockResolvedValue({ ok: false, code: 'vendor_error', reason: 'fetch failed', runId: 'run-0', costUsd: 0.001 })
+    const out = await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })
+    expect(out.status).toBe('failed')
+    expect(mocks.acquire).toHaveBeenCalledTimes(2)
+    expect(mocks.watch).not.toHaveBeenCalled()
+    expect(chatMocks.refund).toHaveBeenCalledTimes(1)
+
+    // A retry that works makes the reel.
+    vi.clearAllMocks()
+    chatMocks.claim.mockResolvedValueOnce(chatClipNotKept())
+    mocks.acquire.mockResolvedValueOnce({ ok: false, code: 'vendor_error', reason: 'fetch failed', runId: 'run-0', costUsd: 0.001 }).mockResolvedValueOnce(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+    expect((await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })).status).toBe('ready')
+    expect(mocks.watch).not.toHaveBeenCalled()
+  })
+
   it('ENG-1180 — no subtitles in the style, no transcription', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     subtitleMock.mockClear()
