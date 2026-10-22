@@ -77,6 +77,17 @@ describe('AI-reference carousel prompt', () => {
     expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v5')
   })
 
+  it('ENG-1581 — a highlighted phrase is words OF the headline, painted once, never a second line', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: { runId: 'run-raw', contentOutputId: 'output-raw', width: 1080, height: 1350, slides: [{ position: 1 }], theme: { brandName: 'T', background: '#000', foreground: '#fff', accent: '#e6bd32', headingFont: 'sans', bodyFont: 'sans' } } as never,
+      slide: { position: 1, kind: 'body', headline: 'Test headline here', highlightPhrase: 'headline here', body: 'Body.', asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } } as never,
+      manifest: { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] },
+    })
+    expect(prompt).toContain('Headline: Test headline here')
+    expect(prompt).toContain('Highlighted phrase (words of the headline above, not a separate line: paint the headline\'s words once, with these in the accent treatment): headline here')
+    expect(prompt).toContain('every headline word appears once, so never paint the phrase again as a second line')
+  })
+
   it('forbids invented people, products, and logos when no content reference exists', () => {
     const prompt = buildCarouselAiRawReferencePrompt({
       input: {

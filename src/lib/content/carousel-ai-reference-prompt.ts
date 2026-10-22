@@ -247,7 +247,11 @@ function visibleCopyBlock(slide: CarouselRenderSlide): string {
     const line = rows.length > 1
       ? `${field.label} (${rows.length} lines, each on its own line, in this order):\n${rows.join('\n')}`
       : `${field.label}: ${field.text}`
-    return field.field === 'headline' && highlight ? [line, `Highlighted phrase: ${highlight}`] : [line]
+    // ENG-1581 (staging, 22 Oct: "Test headline here" was painted, then "HEADLINE HERE" again as a second
+    // banner) — the phrase is words OF the headline, painted once, never a line of its own.
+    return field.field === 'headline' && highlight
+      ? [line, `Highlighted phrase (words of the headline above, not a separate line: paint the headline's words once, with these in the accent treatment): ${highlight}`]
+      : [line]
   }).join('\n')
 }
 
@@ -1506,7 +1510,7 @@ ${textOnly
 ${params.deckConstants
   ? '- Follow the DECK CONSTANTS, and maintain strong text/background contrast.'
   : '- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.'}
-- If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
+- If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline. The phrase is part of the headline: every headline word appears once, so never paint the phrase again as a second line.
 - If no highlighted phrase is supplied, the headline itself is one block: no second headline banner or accent block, and never words from the body or any other field in a headline banner. Small labels (eyebrow, date badge) still follow their own rules.
 - Return only the image.`
 }
