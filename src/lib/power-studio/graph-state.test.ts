@@ -8,6 +8,7 @@ import {
   parseStoredGraphStateInput,
   serializeGraphState,
   withForeignGraph,
+  type PowerGraphState,
 } from './graph-state'
 
 describe('power-studio graph_state helpers', () => {
@@ -53,22 +54,10 @@ describe('power-studio graph_state helpers', () => {
 
   it('rejects oversized graph_state', () => {
     const hugeText = 'x'.repeat(GRAPH_STATE_MAX_BYTES)
-    const oversized = {
-      version: 1 as const,
-      nodes: [
-        {
-          id: 'prompt-1',
-          type: 'prompt' as const,
-          position: { x: 0, y: 0 },
-          data: {
-            kind: 'prompt' as const,
-            label: 'Prompt',
-            text: hugeText,
-            status: 'idle' as const,
-            previewUrl: null,
-          },
-        },
-      ],
+    const prompt = DEFAULT_GRAPH_STATE.nodes[0]
+    const oversized: PowerGraphState = {
+      ...DEFAULT_GRAPH_STATE,
+      nodes: [{ ...prompt, data: { ...prompt.data, text: hugeText } }],
       edges: [],
     }
     expect(assertGraphStateSize(oversized).ok).toBe(false)

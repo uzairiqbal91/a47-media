@@ -24,7 +24,7 @@ import { reconcileReframe, type ReframeRow } from '@/lib/video-reframe/reframe-s
 
 type Row = Record<string, unknown>
 
-function fakeDb(initial: Row) {
+function fakeDb(initial: ReframeRow | Row) {
   const tables: Record<string, Row[]> = { video_reframes: [{ ...initial }], ai_video_generations: [] }
   const rpc = vi.fn(async () => ({ data: 1, error: null }))
   function builder(table: string) {
