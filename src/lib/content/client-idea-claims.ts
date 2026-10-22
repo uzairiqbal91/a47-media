@@ -10,7 +10,9 @@
  *   - the names, dates and scale words the own-copy check finds unbacked (`writtenClaims`, computed by
  *     the caller with `ownCopyUnsupportedClaims` against the same support);
  *   - (never an ordinary word written with a capital — "Power" in a title-case headline — that the piece
- *     or the idea also uses in lower case, nor a word only used as a section heading — "## Spot");
+ *     or the idea also uses in lower case, nor a word only used in section headings — "## Spot",
+ *     "## Spot: The Lounge Took Over the Ad"; two names side by side in the body read as one,
+ *     "Eiffel Tower");
  *   - the idea's own unbacked claims that the written piece carries (one it left out cannot mislead a
  *     reader; the idea's format words — "60-second" — would only be noise), except words of the brand's
  *     own name.
@@ -72,19 +74,59 @@ function isOrdinaryWord(claim: string, written: string, idea: string): boolean {
 /** A Markdown heading line: "## Spot". */
 const HEADING_LINE = /^[ \t]{0,3}#{1,6}[ \t]/
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** The words a title-case heading leaves in lower case: "Price the Product You Are Buying from Them". */
+const TITLE_CASE_SMALL_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for', 'so', 'yet', 'as', 'at', 'by', 'in', 'of', 'off', 'on',
+  'onto', 'per', 'to', 'up', 'via', 'vs', 'from', 'into', 'over', 'than', 'that', 'upon', 'with',
+])
+
 /**
- * ENG-1578 — is this "name" only ever a script's section label ("Spot" from "## Spot")? At least one use,
- * and every use on a heading line of at most two words that are not figures ("## Takeaway in 2027"). A
- * name the body also uses, one in a heading that reads as a sentence ("## Why Khazanah Backed the
- * Lounge"), or a date or figure, stays. PURE.
+ * ENG-1578 / ENG-1596 — is this "name" only ever in a script's section headings ("Spot" from "## Spot",
+ * "Took" from "## Spot: The Lounge Took Over the Ad")? At least one use, and every use on a heading line,
+ * whatever its length, where its capital says nothing: the heading is in title case (every word but the
+ * small ones — "the", "of", "with" — capitalised), or the word opens the heading or follows a colon
+ * ("## Spot: why it works"). A name the body also uses, one mid-way through a sentence-case heading
+ * ("## Why we backed Khazanah"), or a date or figure, stays. PURE.
  */
 function isHeadingOnly(claim: string, written: string): boolean {
   if (/\d/.test(claim)) return false
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${claim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u')
-  const lines = written.split('\n').filter((line) => pattern.test(line))
-  const isLabel = (line: string) => HEADING_LINE.test(line)
-    && line.replace(HEADING_LINE, '').split(/\s+/).filter((word) => word && !/\d/.test(word)).length <= 2
-  return lines.length > 0 && lines.every(isLabel)
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(claim)}(?![\\p{L}\\p{N}])`, 'gu')
+  const lines = written.split('\n').filter((line) => line.match(pattern))
+  const capitalSaysNothing = (line: string) => {
+    if (!HEADING_LINE.test(line)) return false
+    const heading = line.replace(HEADING_LINE, '')
+    const words = heading.split(/\s+/).filter((word) => /^\p{L}/u.test(word))
+    if (words.every((word) => /^\p{Lu}/u.test(word) || TITLE_CASE_SMALL_WORDS.has(word.toLocaleLowerCase().replace(/\P{L}+$/u, '')))) return true
+    return [...heading.matchAll(pattern)].every((match) => /^\s*$|[.!?:]\s+$/u.test(heading.slice(0, match.index ?? 0)))
+  }
+  return lines.length > 0 && lines.every(capitalSaysNothing)
+}
+
+/** A day of the week: "Tuesday" is a date, never half of a name. */
+const WEEKDAY = /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$/i
+
+/**
+ * ENG-1596 — the listed names with two written side by side in the body read as one ("Eiffel" + "Tower"
+ * → "Eiffel Tower"). Only neighbours on the list, only words (never a figure or a date), only where the
+ * whole joined name stands on a body line — never words that just meet in a title-case heading. PURE.
+ */
+function joinAdjacentNames(claims: readonly string[], written: string): string[] {
+  const body = written.split('\n').filter((line) => !HEADING_LINE.test(line)).join('\n')
+  const isWord = (claim: string) => /^\p{Lu}[\p{L}'’-]*$/u.test(claim) && !MONTH.test(claim) && !WEEKDAY.test(claim)
+  const joined: string[] = []
+  for (const claim of claims) {
+    const last = joined[joined.length - 1]
+    const lastWord = last?.split(' ').pop()
+    if (last && lastWord && isWord(lastWord) && isWord(claim)
+      && new RegExp(`(?<![\\p{L}\\p{N}])${[...last.split(' '), claim].map(escapeRegExp).join('[ \\t]+')}(?![\\p{L}\\p{N}])`, 'u').test(body)) {
+      joined[joined.length - 1] = `${last} ${claim}`
+    } else {
+      joined.push(claim)
+    }
+  }
+  return joined
 }
 
 /** Is this claim only words of a brand name ("10", "10’s", "Torchlight 10")? PURE. */
@@ -126,7 +168,7 @@ export function clientIdeaClaims(input: {
     .map((figure) => figure.surface)
   // Names only: a figure or a brand-claim word ("Best", "First") the figure check found always stays.
   const claims = [...new Set([
-    ...known.filter((claim) => !isOrdinaryWord(claim, input.written, input.idea ?? '') && !isHeadingOnly(claim, input.written)),
+    ...joinAdjacentNames([...new Set(known)].filter((claim) => !isOrdinaryWord(claim, input.written, input.idea ?? '') && !isHeadingOnly(claim, input.written)), input.written),
     ...figures,
   ])]
   return { version: 1, origin: 'knowledge_idea', status: claims.length > 0 ? 'flagged' : 'review', claims: claims.slice(0, CLIENT_IDEA_CLAIMS_SHOWN) }

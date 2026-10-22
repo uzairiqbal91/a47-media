@@ -42,10 +42,52 @@ describe('clientIdeaClaims', () => {
     expect(record.claims).toEqual(expect.arrayContaining(['Jamal Rahman', '2027']))
   })
 
-  it('ENG-1578 (review) — a name only in a heading that reads as a sentence is still a claim', () => {
-    const written = ['The Lounge Is the Product', '## Why Khazanah Backed the Lounge', 'The fund put money in.'].join('\n')
-    const record = clientIdeaClaims({ ...base, written, writtenClaims: ['Khazanah'] })
-    expect(record.claims).toContain('Khazanah')
+  it('ENG-1596 — words of a long title-case heading are not claims; the body\'s names, days and times still are (prod 91fe9118)', () => {
+    const written = [
+      'The airline lounge is the ad',
+      '## Spot: The Lounge Took Over the Ad',
+      'Picture the lounge at 7:12 on a Tuesday morning, with the Prosecco already poured.',
+      '## Explain: The Flight Became the Free Sample',
+      'The flight is the free sample and the lounge is the product. One traveller compared the queue to the Eiffel Tower.',
+      '## Joke: The Prosecco Industrial Complex',
+      'Somewhere between Mecca and the gate, someone is still refilling the Prosecco.',
+      '## Takeaway: Price the Product You Are Actually Buying',
+      'Price what you are actually buying.',
+    ].join('\n')
+    const writtenClaims = ['Spot', 'Explain', 'Joke', 'Takeaway', 'Flight', 'Became', 'Free', 'Sample', 'Lounge', 'Took', 'Ad', 'Eiffel', 'Tower', '7:12', 'Mecca', 'Tuesday', 'Prosecco', 'Industrial', 'Complex', 'Product', 'Actually', 'Buying']
+    const record = clientIdeaClaims({ ...base, written, writtenClaims })
+    expect(record.claims).toEqual(['Eiffel Tower', '7:12', 'Mecca', 'Tuesday', 'Prosecco'])
+    expect(record.status).toBe('flagged')
+  })
+
+  it('ENG-1596 — a name only ever in title-case headings is not listed (a capital there says nothing); one the body or a sentence-case heading uses stays, and a heading figure stays', () => {
+    const headingOnly = ['The Lounge Is the Product', '## Why Khazanah Backed the Lounge', 'The fund put money in.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: headingOnly, writtenClaims: ['Khazanah'] }).claims).toEqual([])
+    const inBody = ['The Lounge Is the Product', '## Why Khazanah Backed the Lounge', 'Khazanah put money in.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: inBody, writtenClaims: ['Khazanah'] }).claims).toEqual(['Khazanah'])
+    const sentenceCase = ['The Lounge Is the Product', '## Spot: why we backed Khazanah', 'The fund put money in.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: sentenceCase, writtenClaims: ['Spot', 'Khazanah'] }).claims).toEqual(['Khazanah'])
+    const figure = ['The Lounge Is the Product', '## The Lounge Opened at 7:12 With 300 Seats', 'Come by.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: figure, writtenClaims: ['7:12'] }).claims).toEqual(expect.arrayContaining(['7:12', '300']))
+  })
+
+  it('ENG-1596 — joins two names side by side in the body ("Eiffel Tower"), never words that only meet in a heading', () => {
+    const written = ['A trip', '## Eiffel Tower Lounge', 'We met Jamal near the Eiffel Tower. Rahman came later.'].join('\n')
+    const record = clientIdeaClaims({ ...base, written, writtenClaims: ['Eiffel', 'Tower', 'Lounge', 'Jamal', 'Rahman'] })
+    expect(record.claims).toEqual(['Eiffel Tower', 'Jamal', 'Rahman'])
+  })
+
+  it('ENG-1596 (review) — small words in a title-case heading, a short sentence-case heading, a chain, a date and a repeat', () => {
+    const smallWords = ['A trip', '## Takeaway: Price the Product You Are Buying from Them', 'Come by.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: smallWords, writtenClaims: ['Takeaway', 'Price', 'Product', 'You', 'Are', 'Buying', 'Them'] }).claims).toEqual([])
+    const shortSentenceCase = ['A trip', '## Why we met Khazanah at Dubai', 'Come by.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: shortSentenceCase, writtenClaims: ['Khazanah', 'Dubai'] }).claims).toEqual(['Khazanah', 'Dubai'])
+    const chain = ['A trip', 'We saw the Eiffel Tower. Later the Tower Lounge was full.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: chain, writtenClaims: ['Eiffel', 'Tower', 'Lounge'] }).claims).toEqual(['Eiffel Tower', 'Lounge'])
+    const date = ['A trip', 'The fund told Reuters Tuesday it would invest.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: date, writtenClaims: ['Reuters', 'Tuesday'] }).claims).toEqual(['Reuters', 'Tuesday'])
+    const repeat = ['A trip', 'We met Jamal Rahman.'].join('\n')
+    expect(clientIdeaClaims({ ...base, written: repeat, ideaClaims: ['Jamal'], writtenClaims: ['Jamal', 'Rahman'] }).claims).toEqual(['Jamal Rahman'])
   })
 
   it('flags a brand-claim word ("best") even with no figure', () => {
