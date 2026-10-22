@@ -189,9 +189,9 @@ export function pastedVideoLinks(text: string, options: { youtubeShorts?: boolea
 }
 
 /** ENG-1236 — what the model asks when only an EARLIER link is in play. PURE. */
-export function askWhichVideo(url: string): string {
+export function askWhichVideo(url: string, made: 'reel' | 'video carousel' = 'reel'): string {
   return 'Nothing was started or charged. The operator\'s latest message has no video link, but they pasted one earlier. '
-    + `Ask them with ask_operator: "Should I make the reel from the video you pasted earlier (${url}), or search for a clip of the story?" `
+    + `Ask them with ask_operator: "Should I make the ${made} from the video you pasted earlier (${url}), or search for a clip of the story?" `
     + 'Then call make_reel again: with that link in post_url if they choose it, or with only the story if they want a search.'
 }
 
@@ -283,9 +283,9 @@ export function choseEarlierVideo(content: unknown): boolean {
  */
 export async function chooseTurnLink(
   service: SupabaseClient,
-  input: { offeredUrl: string | null; turn: { createdAt: string | null } | null; turnLinks: readonly string[]; conversationId: string | null; taskId?: string | null },
+  input: { offeredUrl: string | null; turn: { createdAt: string | null } | null; turnLinks: readonly string[]; conversationId: string | null; taskId?: string | null; made?: 'reel' | 'video carousel' },
 ): Promise<{ postUrl: string | null } | { refusal: ToolResult }> {
-  const { offeredUrl, turn, turnLinks, conversationId, taskId } = input
+  const { offeredUrl, turn, turnLinks, conversationId, taskId, made } = input
   const offeredKey = offeredUrl ? postKey(offeredUrl) : null
   const named = turnLinks.find((link) => offeredKey !== null && postKey(link) === offeredKey) ?? null
   // Each link of this message makes one reel: a second call in the same turn ("a reel from this link,
@@ -305,7 +305,7 @@ export async function chooseTurnLink(
     // question about that very link (Andre, 11 Oct: ask which video). Nothing is made or charged before.
     // An unreadable turn (no task row) asks too: never fails open.
     const answered = !taskId || (turn !== null && await askedAboutLink(service, { conversationId, taskId, before: turn.createdAt, url: offeredUrl }))
-    if (!answered) return { refusal: { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl) } }
+    if (!answered) return { refusal: { success: false, data: { needsOperatorChoice: true }, error: askWhichVideo(offeredUrl, made) } }
     postUrl = offeredUrl
   } else {
     // A link nobody pasted (staging, 9 Oct: an Instagram link nobody gave) is ignored: the story is searched.

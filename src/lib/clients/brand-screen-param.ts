@@ -4,7 +4,7 @@
  * ─── One page, four screens, a `?screen=` param ───
  *
  * Brand Setup is one route. The overview is the page with no param; each focused screen is the
- * same page with `?screen=voice|rules|identity|styles`. Same shape as onboarding's `?step=`
+ * same page with `?screen=voice|rules|identity|styles|knowledge`. Same shape as onboarding's `?step=`
  * (`onboarding-step-param.ts`), and for the same reason: the editors call `router.refresh()`
  * after a save, and a screen held in component state would snap back to the overview on every
  * refresh. Held in the URL, it survives — and a link straight to one screen (ENG-477's
@@ -18,9 +18,10 @@ export const BRAND_SCREEN_PARAM = 'screen'
 
 /**
  * ENG-1332 — Look and Sound became Identity (the brand's ingredients: logo, colours, fonts, the
- * narrator) and Styles (the looks carousels and videos are made in).
+ * narrator) and Styles (the looks carousels and videos are made in). ENG-1525 — Knowledge: the
+ * client's own files, notes, ideas and past posts (the knowledge shelf).
  */
-export const BRAND_SCREENS = ['voice', 'rules', 'identity', 'styles'] as const
+export const BRAND_SCREENS = ['voice', 'rules', 'identity', 'styles', 'knowledge'] as const
 
 export type BrandScreen = (typeof BRAND_SCREENS)[number]
 

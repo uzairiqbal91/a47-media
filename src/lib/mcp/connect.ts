@@ -134,6 +134,20 @@ ${codexToml(serverUrl)}
 
 ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the same server URL. When it asks you to sign in, that is OAuth on A47. The desktop app also shares ~/.codex/config.toml with Codex for the key-based CLI path.
 
+ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add custom connector, and paste the same server URL. Sign in on A47 when asked. Developer mode draws the gallery. The Codex CLI does not.
+
+## Video
+
+A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`estimate_video_cost\` returns one line and \`confirmedUsageCents\`. Any other option needs that quote. \`list_video_models\` is there when they ask which models exist. References are library ids, never a public URL. A photo attached in ChatGPT is the \`photo\` argument on \`start_video\` and \`start_image\`. On any other host, including when the photo is the first message of a new chat, call \`save_chat_photo\` on that same turn. The card continues. Do not ask for an id. Do not show an id. The card shows the video. Pass the same \`idempotencyKey\` when retrying a start.
+
+## Voice
+
+\`start_speech\` reads text in a stock voice. A plain request uses Maia. The tool quotes the price in one line. Pass \`confirmedUsageCents\` to spend. \`list_voices\` is there when they ask which voices exist. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\`.
+
+## Gallery
+
+\`show_media_gallery\` draws the library inside the chat on claude.ai, Claude Desktop, ChatGPT, and Cursor. Those hosts send UI initialize and deliver the tool result to the view. Codex CLI and Claude Code do not draw UI. They read \`structuredContent\` for title, id, type, and status. That JSON has no file URLs, and it can include rows that are not ready yet. The tool text is the same ready-file list as \`list_library_links\`. Ask \`get_generation_link\` for one file.
+
 ## Skills
 
 - Claude: ${skills.claude}

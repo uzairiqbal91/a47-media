@@ -47,7 +47,6 @@ const WEBHOOK = {
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.APIFY_TOKEN = 'test-token'
-  delete process.env.APIFY_API_KEY
   startMock.mockResolvedValue({ id: 'run-1' })
 })
 
@@ -154,7 +153,6 @@ describe('startIngest', () => {
 
   it('refuses to run without a token rather than failing somewhere further in', async () => {
     delete process.env.APIFY_TOKEN
-    delete process.env.APIFY_API_KEY
 
     expect(isApifyConfigured()).toBe(false)
     await expect(startIngest({ sourceType: 'instagram', sourceRef: 'x', ...WEBHOOK })).rejects.toThrow(
@@ -162,14 +160,10 @@ describe('startIngest', () => {
     )
   })
 
-  it('falls back to APIFY_API_KEY when APIFY_TOKEN is blank', async () => {
+  it('treats a blank APIFY_TOKEN as unset', () => {
     process.env.APIFY_TOKEN = '  '
-    process.env.APIFY_API_KEY = 'legacy-token'
 
-    expect(isApifyConfigured()).toBe(true)
-    await startIngest({ sourceType: 'instagram', sourceRef: 'x', ...WEBHOOK })
-
-    expect(actorMock).toHaveBeenCalledWith(ACTORS.instagram)
+    expect(isApifyConfigured()).toBe(false)
   })
 })
 

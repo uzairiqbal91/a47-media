@@ -177,3 +177,57 @@ describe('ENG-1175 — a style change', () => {
   })
 })
 
+
+describe('ENG-1503 — the reviewer picks one of the clips the day\'s hunt watched', () => {
+  const candidate = (over: Record<string, unknown> = {}) => ({
+    id: 'cand-2', plan_id: 'plan-1', client_workspace_id: WS, status: 'not_chosen', platform: 'instagram',
+    post_url: 'https://www.instagram.com/p/DetZRFQEu67/', account: '@lovindubai', analysis: null, ...over,
+  })
+  const pick = (candidateId = 'cand-2') => requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'clip', candidateId }, now: NOW })
+  const withCandidates = (...rows: Array<Record<string, unknown>>) => {
+    seed({ reel: { candidate_id: 'cand-1' } })
+    db.tables.editorial_video_candidates = rows
+  }
+
+  it('queues a swap to the clip\'s own link and credit, naming the candidate', async () => {
+    withCandidates(candidate())
+    await pick()
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({
+      status: 'queued',
+      edit: { kind: 'swap', url: 'https://www.instagram.com/p/DetZRFQEu67/', account: '@lovindubai', candidate_id: 'cand-2', requested_by: USER },
+    })
+  })
+
+  it('a clean copy is credited to its ORIGINAL creator (ENG-1173)', async () => {
+    withCandidates(candidate({ analysis: { credit: { post_url: 'https://www.tiktok.com/@maker/video/1', account: '@maker' } } }))
+    await pick()
+    expect(db.row('editorial_reels', 'reel-1')?.edit).toMatchObject({ url: 'https://www.tiktok.com/@maker/video/1', account: '@maker' })
+  })
+
+  it.each([
+    ['another day\'s clip', { plan_id: 'plan-9' }],
+    ['another newsroom\'s clip', { client_workspace_id: 'ws-other' }],
+    ['a clip still being watched', { status: 'watching' }],
+    ['an X post', { platform: 'x', post_url: 'https://x.com/a/status/1' }],
+  ])('refuses %s, and changes nothing', async (_why, over) => {
+    withCandidates(candidate(over))
+    await expect(pick()).rejects.toMatchObject({ code: 'bad_change' })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'ready', edit: null })
+  })
+
+  it('a clip dropped for clutter is refused; one planned to be cropped needs its kept download', async () => {
+    withCandidates(candidate({ analysis: { clean_plan: { kind: 'drop', reason: 'logo' } } }))
+    await expect(pick()).rejects.toMatchObject({ code: 'bad_change' })
+    withCandidates(candidate({ analysis: { clean_plan: { kind: 'crop', top: 0.1, bottom: 0, note: 'n' } }, source_storage_path: null }))
+    await expect(pick()).rejects.toMatchObject({ code: 'bad_change', message: expect.stringContaining('Paste its link instead') })
+    withCandidates(candidate({ analysis: { clean_plan: { kind: 'crop', top: 0.1, bottom: 0, note: 'n' } }, source_storage_path: 'u/vet-src-2.mp4' }))
+    await pick()
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'queued', edit: { candidate_id: 'cand-2' } })
+  })
+
+  it('refuses a clip that does not exist, and the clip the video already uses', async () => {
+    withCandidates(candidate({ id: 'cand-1' }))
+    await expect(pick('cand-missing')).rejects.toMatchObject({ code: 'bad_change' })
+    await expect(pick('cand-1')).rejects.toMatchObject({ code: 'bad_change', message: 'The video already uses that clip.' })
+  })
+})

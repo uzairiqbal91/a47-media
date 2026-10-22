@@ -27,6 +27,11 @@ import { calculateSeedance25ReservationCredits, seedance25PolicyVersionForResolu
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
+import {
+  coordinateVideoIdempotency,
+  lookupVideoIdempotency,
+  releaseVideoIdempotencyClaim,
+} from '@/lib/ai/video-idempotency'
 import { autoVideoInputsSchema, autoVideoPlanSchema } from '@/lib/ai/ai-video-auto-contracts'
 import { getAutoVideoModelAvailability, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
 import { verifyAutoVideoUploads, verifyHappyHorseR2VImages } from '@/lib/ai/ai-video-auto-media'
@@ -941,38 +946,60 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     }
   }
 
-  // Upfront credit deduction
+  // Upfront credit deduction. An idempotency key is claimed on this row first, so a replay
+  // returns the existing generation and never reaches deduct_credits.
   const modelLabel = AI_VIDEO_MODELS[model].label
   const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} cents of usage`
-  const { data: mediaRequest, error: mediaRequestError } = await serviceClient
-    .from('media_generation_requests')
-    .insert({
-      publisher_id: publisherId,
-      kind: 'video',
-      prompt: prompt.trim(),
-      negative_prompt: negativePromptStr?.trim() || null,
-      settings: {
-        model,
-        modelLabel,
-        provider,
-        duration,
-        resolution,
-        quantity,
-        ...(autoEnvelope && {
-          routingMode: 'auto',
-          routerPolicyVersion: autoEnvelope.autoPlan.policyVersion,
-          routerSource: autoEnvelope.autoPlan.source,
-          routerOperation: autoEnvelope.autoPlan.operation,
-          routerReasonCode: autoEnvelope.autoPlan.reasonCode,
-        }),
-      },
-    })
-    .select('id')
-    .single()
-  if (mediaRequestError || !mediaRequest) {
-    console.error('[ai-videos] Request record creation failed:', mediaRequestError)
+  const idempotencyKey = typeof raw.idempotencyKey === 'string' && /^[A-Za-z0-9_.:-]{8,200}$/.test(raw.idempotencyKey.trim())
+    ? raw.idempotencyKey.trim()
+    : null
+  if (typeof raw.idempotencyKey === 'string' && raw.idempotencyKey.trim() && !idempotencyKey) {
+    return NextResponse.json({ error: 'Idempotency key must be 8 to 200 letters, numbers, or . _ : -' }, { status: 400 })
+  }
+  const claimed = await coordinateVideoIdempotency({
+    key: idempotencyKey,
+    lookup: () => lookupVideoIdempotency(serviceClient, publisherId, idempotencyKey ?? ''),
+    insert: async () => {
+      const { data, error } = await serviceClient
+        .from('media_generation_requests')
+        .insert({
+          publisher_id: publisherId,
+          kind: 'video',
+          prompt: prompt.trim(),
+          negative_prompt: negativePromptStr?.trim() || null,
+          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+          settings: {
+            model,
+            modelLabel,
+            provider,
+            duration,
+            resolution,
+            quantity,
+            ...(autoEnvelope && {
+              routingMode: 'auto',
+              routerPolicyVersion: autoEnvelope.autoPlan.policyVersion,
+              routerSource: autoEnvelope.autoPlan.source,
+              routerOperation: autoEnvelope.autoPlan.operation,
+              routerReasonCode: autoEnvelope.autoPlan.reasonCode,
+            }),
+          },
+        })
+        .select('id')
+        .single()
+      if (error || !data) console.error('[ai-videos] Request record creation failed:', error)
+      return { row: data, error }
+    },
+  })
+  if (claimed.kind === 'replay') {
+    return NextResponse.json({ ids: claimed.ids, status: claimed.status }, { status: 202 })
+  }
+  if (claimed.kind === 'busy') {
+    return NextResponse.json({ error: 'A video with this key is already starting. Try again.' }, { status: 409 })
+  }
+  if (claimed.kind !== 'inserted') {
     return NextResponse.json({ error: 'Failed to prepare video generation' }, { status: 500 })
   }
+  const mediaRequest = claimed.row
   // supabase-js .rpc() resolves with { error } on a Postgres RAISE EXCEPTION — it does NOT
   // throw — so a try/catch here would be dead code and let an insufficient-credits deduct
   // fall through to a free render. Inspect { error } explicitly.
@@ -983,6 +1010,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     p_media_request_id: mediaRequest.id,
   })
   if (deductErr) {
+    if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
     if (deductErr.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
       return NextResponse.json(
         { error: 'Insufficient credits', required: totalCost },
@@ -1150,11 +1178,26 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // Attach Kling execution metadata AFTER this assignment. The normalizer does not know Fal vs
   // direct; attaching earlier on the discarded builder left production rows as provider=fal
   // with no transport, then submitted them to the empty direct-Kling pack.
-  providerOpts = provider === 'kling'
-    ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
-    : provider === 'minimax'
-      ? attachMinimaxH3ExecutionMetadata(submission.providerOptions, model)
-      : submission.providerOptions
+  try {
+    providerOpts = provider === 'kling'
+      ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
+      : provider === 'minimax'
+        ? attachMinimaxH3ExecutionMetadata(submission.providerOptions, model)
+        : submission.providerOptions
+  } catch (err) {
+    // This runs after deduct_credits and before a generation row exists. A config
+    // rejection here used to return 500 and keep the charge plus the idempotency key.
+    const message = (err instanceof Error ? err.message : 'This video could not start.').slice(0, 200)
+    const { error: refundErrResult } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: publisherId,
+      p_amount: totalCost,
+      p_description: `AI Video refund — did not start — ${totalCost} cents of usage`,
+      p_media_request_id: mediaRequest.id,
+    })
+    if (refundErrResult) console.error('[ai-videos] pre-insert refund failed:', refundErrResult.message)
+    if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
+    return NextResponse.json({ error: message }, { status: 400 })
+  }
   if (higgsfieldJob) {
     providerOpts = {
       ...providerOpts,
@@ -1217,6 +1260,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
       })
     }
+    if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
     return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
   }
   const rowIds = insertedRows.map(r => r.id)

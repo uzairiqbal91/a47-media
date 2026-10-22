@@ -13,7 +13,7 @@
     "dev:webpack": "concurrently -k -n app,workflow -c blue,magenta \"npm run dev:app:webpack\" \"npm run dev:workflow\"",
     "dev:staging": "tsx scripts/run-dev-staging.ts",
     "dev:staging:check": "tsx scripts/run-dev-staging.ts --check",
-    "build": "node scripts/stage-showcase-ffmpeg.mjs && next build && npm run lint:server-traces",
+    "build": "node scripts/build-mcp-gallery.mjs && node scripts/stage-showcase-ffmpeg.mjs && next build && npm run lint:server-traces",
     "start": "next start",
     "export": "next export",
     "test": "vitest",
@@ -35,9 +35,11 @@
     "fonts:bundle:inventory": "node --import tsx scripts/inventory-bundled-carousel-fonts.ts",
     "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs",
     "docs:check": "node scripts/lint/check-docs-hygiene.mjs",
+    "build:mcp-gallery": "node scripts/build-mcp-gallery.mjs",
     "studio:camera-previews": "node scripts/studio/camera-previews.mjs",
     "lint:bloat": "node scripts/lint/check-repo-bloat.mjs",
-    "lint:server-traces": "node scripts/lint/check-repo-bloat.mjs --traces"
+    "lint:server-traces": "node scripts/lint/check-repo-bloat.mjs --traces",
+    "check:design": "tsx scripts/check-design-drift.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.18",
@@ -45,6 +47,7 @@
     "@ai-sdk/workflow": "1.0.44",
     "@calcom/embed-react": "^1.5.3",
     "@gsap/react": "^2.1.2",
+    "@modelcontextprotocol/ext-apps": "2.0.3",
     "@modelcontextprotocol/server": "2.2.0",
     "@radix-ui/react-accordion": "^1.2.12",
     "@radix-ui/react-avatar": "^1.1.11",

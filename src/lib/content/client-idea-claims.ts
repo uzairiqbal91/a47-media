@@ -1,0 +1,112 @@
+/**
+ * ENG-1528 — the check on a piece written from a client's idea (knowledge shelf). PURE.
+ *
+ * No news research stands behind such a piece, and a clean own-copy piece with no sources would publish
+ * freely (`publish-sources.ts`), with the claim judge skipping it (no excerpts). So an idea piece is
+ * ALWAYS for a person to approve: this check never makes it clean, it only tells that person what to look
+ * at. It lists, from the written title and body:
+ *   - every figure no confirmed fact or cited source carries (`inventedFigures`, with the brand-claim
+ *     words — "first", "best", "award-winning" — checked in every sentence, as for own copy);
+ *   - the names, dates and scale words the own-copy check finds unbacked (`writtenClaims`, computed by
+ *     the caller with `ownCopyUnsupportedClaims` against the same support);
+ *   - (never an ordinary word written with a capital — "Power" in a title-case headline — that the piece
+ *     or the idea also uses in lower case);
+ *   - the idea's own unbacked claims that the written piece carries (one it left out cannot mislead a
+ *     reader; the idea's format words — "60-second" — would only be noise), except words of the brand's
+ *     own name.
+ * The brand's own names are not claims: "Torchlight 10" is a name, not a figure, so the written piece is
+ * read with them blanked out ({@link withoutBrandNames}).
+ * Support is the supporting research (none: there is no news search), the cited sources and the
+ * confirmed facts — never the knowledge brief, the shelf or the instructions, which are background.
+ */
+import { MONTH } from './carousel-copy-meaning'
+import { allowedYearsAt, buildClaimWordPool, buildNumberPool, inventedFigures } from './source-numbers'
+
+export interface ClientIdeaClaimsRecord {
+  version: 1
+  origin: 'knowledge_idea'
+  /** flagged: something to check is listed. review: nothing found, still a person's call. unchecked: no text. */
+  status: 'flagged' | 'review' | 'unchecked'
+  claims: string[]
+}
+
+export const CLIENT_IDEA_CLAIMS_SHOWN = 40
+
+/**
+ * The text with each brand name (and its possessive: "Torchlight 10’s") blanked out, so a figure in the
+ * name is never read as a claim. Longest name first; a name is matched whole, ignoring case. PURE.
+ */
+export function withoutBrandNames(text: string, brandNames: readonly string[] | undefined): string {
+  const names = [...new Set((brandNames ?? []).map((name) => name.trim()).filter((name) => name.length >= 2))]
+    .sort((a, b) => b.length - a.length)
+  return names.reduce((out, name) => {
+    const words = name.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+    return out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${words}(?:['’]s)?(?![\\p{L}\\p{N}])`, 'giu'), ' ')
+  }, text)
+}
+
+/** A run of three or more capitalised words in a comma list: "Listen, Assess, Map, Power". */
+const CAPITALISED_LIST = /(?:\p{Lu}\p{Ll}+,\s+){2,}(?:and\s+)?\p{Lu}\p{Ll}+/gu
+
+/**
+ * Is this "name" an ordinary word written with a capital ("Power" in a title-case headline, "Assess" in
+ * "Listen, Assess, Map, Power")? One capitalised word, never a month ("May" is a date), that the piece or
+ * the idea also uses in lower case, and whose every capitalised use in the piece is in the headline (its
+ * first line), at the start of a sentence, or in such a list. A name used mid-sentence ("we asked Will")
+ * stays. PURE.
+ */
+function isOrdinaryWord(claim: string, written: string, idea: string): boolean {
+  if (!/^\p{Lu}\p{Ll}+$/u.test(claim) || MONTH.test(claim)) return false
+  const word = claim.toLocaleLowerCase()
+  if (![written, idea].some((text) => new RegExp(`(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`, 'u').test(text))) return false
+  const headlineEnd = written.indexOf('\n') < 0 ? written.length : written.indexOf('\n')
+  const lists = [...written.matchAll(CAPITALISED_LIST)].map((match) => [match.index ?? 0, (match.index ?? 0) + match[0].length])
+  return [...written.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${claim}(?![\\p{L}\\p{N}])`, 'gu'))].every((match) => {
+    const at = match.index ?? 0
+    if (at < headlineEnd) return true
+    if (/(?:^|[.!?:]["”’)]*\s+|\n\s*)$/u.test(written.slice(Math.max(0, at - 4), at)) || at === 0) return true
+    return lists.some(([from, to]) => at >= from && at < to)
+  })
+}
+
+/** Is this claim only words of a brand name ("10", "10’s", "Torchlight 10")? PURE. */
+function isPartOfBrandName(claim: string, brandNames: readonly string[] | undefined): boolean {
+  const words = claim.replace(/['’]s$/i, '').trim().toLocaleLowerCase()
+  if (!words) return false
+  return (brandNames ?? []).some((name) => ` ${name.trim().toLocaleLowerCase().replace(/\s+/g, ' ')} `.includes(` ${words} `))
+}
+
+export function clientIdeaClaims(input: {
+  /** The written piece: its title and body. */
+  written: string
+  /** The idea as the client wrote it: a word it uses in lower case is no name in the piece. */
+  idea?: string
+  /** The idea's own unbacked claims (`ownCopyUnsupportedClaims` on the idea). */
+  ideaClaims: readonly string[] | undefined
+  /** The written piece's unbacked names, dates and scale words (`ownCopyUnsupportedClaims` on it). */
+  writtenClaims: readonly string[] | undefined
+  supportingResearch: string | null | undefined
+  confirmedFacts: string | null | undefined
+  sources: ReadonlyArray<{ excerpt?: string | null; title?: string | null }>
+  brandNames?: readonly string[]
+  now: Date
+}): ClientIdeaClaimsRecord {
+  const written = withoutBrandNames(input.written, input.brandNames).trim()
+  if (!written) {
+    const known = [...(input.ideaClaims ?? []), ...(input.writtenClaims ?? [])]
+    return { version: 1, origin: 'knowledge_idea', status: 'unchecked', claims: [...new Set(known)].slice(0, CLIENT_IDEA_CLAIMS_SHOWN) }
+  }
+  // Read against the piece as written (a name that holds the brand's, "Torchlight 10 Foundation", is
+  // kept); only a claim that is part of the brand's name ("10", "10’s") goes.
+  const carried = input.written.toLocaleLowerCase()
+  const known = [
+    ...(input.ideaClaims ?? []).filter((claim) => carried.includes(claim.toLocaleLowerCase()) && !isPartOfBrandName(claim, input.brandNames)),
+    ...(input.writtenClaims ?? []),
+  ]
+  const support = { sources: input.sources, operatorTexts: [input.supportingResearch, input.confirmedFacts], brandNames: input.brandNames, ownCopy: true }
+  const figures = inventedFigures({ caption: written }, buildNumberPool(support), allowedYearsAt(input.now), buildClaimWordPool(support))
+    .map((figure) => figure.surface)
+  // Names only: a figure or a brand-claim word ("Best", "First") the figure check found always stays.
+  const claims = [...new Set([...known.filter((claim) => !isOrdinaryWord(claim, input.written, input.idea ?? '')), ...figures])]
+  return { version: 1, origin: 'knowledge_idea', status: claims.length > 0 ? 'flagged' : 'review', claims: claims.slice(0, CLIENT_IDEA_CLAIMS_SHOWN) }
+}

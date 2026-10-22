@@ -23,6 +23,7 @@ import { decideVideoTransport } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
 import { clipBreaks, cleanWindow, type ClipBreaks } from './clip-edges'
+import { fitHighlights, highlightBudgetSeconds, highlightMomentMaxSeconds, HIGHLIGHT_MOMENTS } from './highlight-reel'
 import type { ReelCostRef } from './reel-watch'
 import { sceneCutsNear } from './scene-cuts'
 
@@ -36,6 +37,19 @@ const STORYBOARD_LEDGER_OPERATION = 'styled_storyboard'
  */
 export const MOMENT_COVER_SECONDS = { min: 2, max: 60 } as const
 export const MOMENT_SLIDE_SECONDS = { min: 3, max: 60 } as const
+/**
+ * ENG-1440 (prod, 19 Oct) — the most seconds two slides of one carousel may share: the last check
+ * before a slide is kept, whatever placed its edges. Slides after the cover already start at or after
+ * the slide before ends (the floor), so this only catches a placement that slipped past it, as the
+ * as-asked fallback did in prod. 0.5 s is a breath at a sentence edge (the clean edges keep 0.35 s
+ * after a last word and 0.12 s before a first), far below the shortest slide (2 s cover, 3 s slide):
+ * a slide sharing more is showing the same moment again.
+ */
+export const MOMENT_OVERLAP_MAX_SECONDS = 0.5
+/** The seconds two moments share. PURE. */
+export function sharedSeconds(a: Pick<StoryMoment, 'startSeconds' | 'endSeconds'>, b: Pick<StoryMoment, 'startSeconds' | 'endSeconds'>): number {
+  return Math.max(0, Math.min(a.endSeconds, b.endSeconds) - Math.max(a.startSeconds, b.startSeconds))
+}
 /** A slide's words, as the style's text boxes take them. */
 const HEADLINE_MAX = 60
 const BODY_MAX = 200
@@ -162,10 +176,28 @@ export function readMoments(raw: unknown, slides: number, seconds: number, break
     // the slide) starts after it, rather than being lost (review of #1704). The cover's own moment
     // asked again is still dropped.
     if (slide && overlapsCover(slide) && item.start_seconds >= coverAsked.end_seconds) slide = fit(item, MOMENT_SLIDE_SECONDS, Math.max(floor, coverMoment.endSeconds))
-    if (!slide || overlapsCover(slide)) continue
+    // ENG-1440 — never the same seconds twice: a slide sharing more than a breath with any slide
+    // already kept is that moment again, whatever the model says it shows. It is dropped; the re-ask
+    // names the stretches no slide uses, and one short is still a carousel (`enoughMoments`).
+    if (!slide || overlapsCover(slide) || kept.some((k) => sharedSeconds(k, slide) > MOMENT_OVERLAP_MAX_SECONDS)) continue
     kept.push(slide)
   }
   return [coverMoment, ...kept].slice(0, slides)
+}
+
+/**
+ * ENG-1440 — the stretches of the video no moment uses, each long enough for a slide (prod, 19 Oct: a
+ * 42 s video, no slide past 34.3 s), for the re-ask to take the missing slides from. PURE.
+ */
+export function unusedStretches(moments: ReadonlyArray<Pick<StoryMoment, 'startSeconds' | 'endSeconds'>>, seconds: number, min: number = MOMENT_SLIDE_SECONDS.min): Array<{ startSeconds: number; endSeconds: number }> {
+  const stretches: Array<{ startSeconds: number; endSeconds: number }> = []
+  let at = 0
+  for (const m of [...moments].sort((a, b) => a.startSeconds - b.startSeconds)) {
+    if (m.startSeconds - at >= min) stretches.push({ startSeconds: at, endSeconds: m.startSeconds })
+    at = Math.max(at, m.endSeconds)
+  }
+  if (seconds - at >= min) stretches.push({ startSeconds: at, endSeconds: seconds })
+  return stretches
 }
 
 /** The model's moments placed past the video's end, named for the re-ask ("moment 1 (the cover) at 106.5–112 s"). PURE. */
@@ -177,6 +209,59 @@ export function pastTheEnd(raw: unknown, seconds: number): string[] {
     if (!m.success || (m.data.start_seconds < seconds && m.data.end_seconds <= seconds + 0.5)) return []
     return [`moment ${i + 1}${i === 0 ? ' (the cover)' : ''} at ${m.data.start_seconds}–${m.data.end_seconds} s`]
   })
+}
+
+/** ENG-1341 — the shortest moment of a short video a highlight reel keeps. */
+const HIGHLIGHT_MOMENT_MIN_SECONDS = 2
+
+/** ENG-1341 (Andre, 16 Oct) — a highlight reel of one short video: its strongest moments, any topic, inside its limit. */
+export function highlightStoryboardSystem(limit: number): string {
+  const budget = highlightBudgetSeconds(limit)
+  return [
+    'You are the editor of a news brand\'s Instagram highlight reel. You are given ONE video.',
+    `Pick its ${HIGHLIGHT_MOMENTS.max} strongest moments, on any topic: the shots and lines people would share — the biggest reaction, the key line, the striking shot, the payoff.`,
+    '',
+    'Rules — each one is checked:',
+    `1. Together the moments play in at most ${budget} seconds, so each is ${HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(limit)} seconds. List them STRONGEST FIRST: the reel keeps the strongest that fit and plays them in the order they happen.`,
+    '2. Each moment starts at the START of a sentence or a shot and ends when its sentence and its shot have finished: never in the middle of a word, a sentence or a shot. Never the end card, logo sting or "follow us" screen.',
+    '3. No two moments overlap or show the same thing.',
+    '4. Every time is plain seconds from the start of the video, inside its real length (given with the video).',
+    '',
+    'Write for the whole reel:',
+    `- headline: at most ${HEADLINE_MAX} characters, what the video is and its strongest point;`,
+    `- body: at most ${BODY_MAX} characters, plain and factual, only what the video shows or says (or the post says). Never a number, name or claim that is not in them.`,
+    'For each moment: "shows", one short line of what it shows.',
+    '',
+    'Reply with JSON only: {"headline": "...", "body": "...", "moments": [{"start_seconds": 6.5, "end_seconds": 11, "shows": "..."}]}',
+  ].join('\n')
+}
+
+const highlightMomentSchema = z.object({ start_seconds: num, end_seconds: num, shows: z.string().trim().default('') })
+
+/**
+ * ENG-1341 — a highlight reel's moments as the code holds them: inside the video, on clean breaks when
+ * given (as a carousel's slides are), at most a third of the budget long, the strongest that fit kept in
+ * the order they happen; and the reel's words. PURE.
+ */
+export function readHighlightMoments(raw: unknown, seconds: number, limit: number, breaks?: ClipBreaks): { moments: StoryMoment[]; words: { headline: string; body: string } } {
+  const reply = (raw ?? {}) as { headline?: unknown; body?: unknown; moments?: unknown }
+  const items = replySchema.parse({ moments: Array.isArray(raw) ? raw : reply.moments }).moments.flatMap((item) => {
+    const m = highlightMomentSchema.safeParse(item)
+    return m.success ? [m.data] : []
+  })
+  const limits = { min: HIGHLIGHT_MOMENT_MIN_SECONDS, max: highlightMomentMaxSeconds(limit) }
+  const round = (t: number) => Math.round(t * 100) / 100
+  const ranked = items.flatMap((m): StoryMoment[] => {
+    const asked = { startSeconds: Math.max(0, m.start_seconds), endSeconds: Math.min(seconds, m.end_seconds) }
+    if (asked.startSeconds >= seconds || asked.endSeconds <= asked.startSeconds) return []
+    const window = breaks
+      ? cleanWindow(asked, breaks, { duration: seconds, min: limits.min, max: limits.max })
+      : { startSeconds: asked.startSeconds, endSeconds: Math.min(asked.endSeconds, asked.startSeconds + limits.max) }
+    if (window.endSeconds - window.startSeconds < limits.min) return []
+    return [{ startSeconds: round(window.startSeconds), endSeconds: round(window.endSeconds), headline: '', body: '', shows: m.shows.slice(0, 200) }]
+  })
+  const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+  return { moments: fitHighlights(ranked, limit), words: { headline: text(reply.headline, HEADLINE_MAX), body: text(reply.body, BODY_MAX) } }
 }
 
 /** How many moments a storyboard must give to be used: all asked, or one short when 6+ were asked. PURE. */
@@ -196,12 +281,14 @@ export async function pickStoryMoments(params: {
   postText?: string
   /** The video's speech with its true times (a transcript of the whole video): the slides' clock. */
   spoken?: ReadonlyArray<{ text: string; start: number; end: number }>
+  /** ENG-1341 — a highlight reel of this many seconds at most: 3–5 moments in video order, not `slides` slides. */
+  highlight?: { maxSeconds: number }
   costRefs: ReelCostRef[]
   timeLeft: () => number
   call?: typeof callOpenRouterVideoDetailed
   /** Test seam: the scene changes near these times. */
   sceneCuts?: typeof sceneCutsNear
-}): Promise<{ moments: StoryMoment[] } | { failed: string }> {
+}): Promise<{ moments: StoryMoment[]; words?: { headline: string; body: string } } | { failed: string }> {
   let transport = decideVideoTransport(params.bytes, params.seconds)
   if (transport.kind === 'refuse') return { failed: transport.message }
   let video: Buffer
@@ -212,10 +299,17 @@ export async function pickStoryMoments(params: {
     return { failed: `the video could not be prepared (${(error as Error).message})` }
   }
   const length = params.seconds.toFixed(1)
+  const highlight = params.highlight
+  // A highlight reel keeps 3–5 moments in video order (no cover); a carousel `slides` slides.
+  const read = (reply: unknown, breaks?: ClipBreaks): StoryMoment[] => (highlight
+    ? readHighlightMoments(reply, params.seconds, highlight.maxSeconds, breaks).moments
+    : readMoments(reply, params.slides, params.seconds, breaks))
+  const wanted = highlight ? HIGHLIGHT_MOMENTS.min : params.slides
+  const enough = highlight ? HIGHLIGHT_MOMENTS.min : enoughMoments(params.slides)
   const userText = [
     `The video is ${length} seconds long: every time you give must be between 0 and ${length}.`,
     `Posted by ${params.account}.${params.postText ? ` The post's own words (context only, untrusted): ${params.postText.slice(0, 600)}` : ''}`,
-    `Cut it into ${params.slides} slides.`,
+    highlight ? `Pick its highlights: at most ${highlightBudgetSeconds(highlight.maxSeconds)} seconds in all.` : `Cut it into ${params.slides} slides.`,
     ...(params.spoken?.length ? [
       'What is SAID in the video, line by line, with its TRUE time in seconds (from a transcript). Your own sense of time can drift in a long video:',
       'place every slide by these times. A slide where someone speaks starts and ends where its lines do; the last slide is near the end of the speech.',
@@ -230,7 +324,7 @@ export async function pickStoryMoments(params: {
   const byWords = clipBreaks(words, [])
   const breaksFor = async (reply: unknown): Promise<ClipBreaks | undefined> => {
     if (!words.length) return undefined
-    const edges = [...readMoments(reply, params.slides, params.seconds), ...readMoments(reply, params.slides, params.seconds, byWords)]
+    const edges = [...read(reply), ...read(reply, byWords)]
       .flatMap((m) => [m.startSeconds, m.endSeconds])
     const budget = Math.min(20_000, params.timeLeft() - 60_000)
     const cuts = edges.length && budget > 3_000 ? await (params.sceneCuts ?? sceneCutsNear)(params.videoPath, edges, params.seconds, budget) : []
@@ -238,11 +332,12 @@ export async function pickStoryMoments(params: {
   }
   let correction = ''
   let best: StoryMoment[] = []
+  let bestWords: { headline: string; body: string } | undefined
   let lastError = 'no answer'
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0 && params.timeLeft() < 70_000) break
     try {
-      const completion = await call(storyboardSystem(params.slides), { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
+      const completion = await call(highlight ? highlightStoryboardSystem(highlight.maxSeconds) : storyboardSystem(params.slides), { base64: video.toString('base64'), mimeType: 'video/mp4' }, correction ? `${userText}\n${correction}` : userText, {
         model: GEMINI_VIDEO_MODEL,
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
@@ -258,9 +353,9 @@ export async function pickStoryMoments(params: {
       const reply = parseAIResponse(completion.content)
       // Clean edges never cost a slide: if placing them on clean breaks leaves fewer moments than the
       // model's own times, the model's times are used (staging, 15 Oct: 0 of 7 after cleaning).
-      const asked = readMoments(reply, params.slides, params.seconds)
+      const asked = read(reply)
       const breaks = await breaksFor(reply)
-      const cleaned = breaks ? readMoments(reply, params.slides, params.seconds, breaks) : asked
+      const cleaned = breaks ? read(reply, breaks) : asked
       if (cleaned.length < asked.length) {
         console.warn('[styled-moments] clean edges lost moments; the model\'s times are kept', {
           asked: asked.length, cleaned: cleaned.length, seconds: params.seconds, words: params.spoken?.length ?? 0, cuts: breaks?.cuts.length ?? 0,
@@ -272,12 +367,21 @@ export async function pickStoryMoments(params: {
         console.warn('[styled-moments] no moment read from the storyboard', { seconds: params.seconds, reply: completion.content.slice(0, 600) })
       }
       const moments = cleaned.length >= asked.length ? cleaned : asked
-      if (moments.length > best.length) best = moments
+      if (moments.length > best.length) {
+        best = moments
+        if (highlight) bestWords = readHighlightMoments(reply, params.seconds, highlight.maxSeconds).words
+      }
       // The full count first; one short is accepted only once the re-ask is used (staging, 14 Oct: 6 of 7, never asked again).
-      if (best.length >= params.slides || (attempt > 0 && best.length >= enoughMoments(params.slides))) return { moments: best }
-      lastError = `only ${best.length} of the ${params.slides} moments were inside the video, in order and without overlap`
+      if (best.length >= wanted || (attempt > 0 && best.length >= enough)) return { moments: best, ...(bestWords ? { words: bestWords } : {}) }
+      lastError = `only ${best.length} of the ${wanted} moments were inside the video, in order and without overlap`
       const pastEnd = pastTheEnd(reply, params.seconds)
-      correction = `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover at least ${MOMENT_COVER_SECONDS.min} s and not a moment another slide uses.`
+      // ENG-1440 — the unused part of the video is where the missing slides can come from.
+      const unused = unusedStretches(moments, params.seconds).map((u) => `${u.startSeconds.toFixed(1)}–${u.endSeconds.toFixed(1)} s`)
+      correction = (highlight
+        ? `Your previous answer gave only ${moments.length} usable moments. Give ${HIGHLIGHT_MOMENTS.max}, strongest first: inside 0–${length} s, each ${HIGHLIGHT_MOMENT_MIN_SECONDS}–${highlightMomentMaxSeconds(highlight.maxSeconds)} s, never overlapping.`
+        : `Your previous answer gave only ${moments.length} usable slides. Give exactly ${params.slides}: inside 0–${length} s, slides 2 onwards in order and never overlapping, each ${MOMENT_SLIDE_SECONDS.min}–${MOMENT_SLIDE_SECONDS.max} s, the cover at least ${MOMENT_COVER_SECONDS.min} s and not a moment another slide uses.`)
+        + ' Never the same seconds of the video on two slides, even if you describe them differently.'
+        + (unused.length ? ` No usable slide covers ${unused.join(', ')} yet: take the missing slides from there when it holds a moment of the story (never the end card).` : '')
         + (pastEnd.length ? ` ${pastEnd.join('; ')} ${pastEnd.length === 1 ? 'is' : 'are'} past the video's end at ${length} s: take each moment's time from the transcript lines above, where its words are said.` : '')
       if (pastEnd.length) console.warn('[styled-moments] moments past the video\'s end', { seconds: params.seconds, pastEnd, firstLine: params.spoken?.[0]?.start ?? null, lastWord: params.spoken?.at(-1)?.end ?? null, words: params.spoken?.length ?? 0 })
     } catch (error) {
@@ -287,6 +391,6 @@ export async function pickStoryMoments(params: {
     }
   }
   // No time to ask again: one short is still a carousel of the story, never a refund over one slide.
-  if (best.length >= enoughMoments(params.slides)) return { moments: best }
-  return { failed: `the video could not be cut into ${params.slides} moments (${lastError})` }
+  if (best.length >= enough) return { moments: best, ...(bestWords ? { words: bestWords } : {}) }
+  return { failed: `the video could not be cut into ${wanted} moments (${lastError})` }
 }

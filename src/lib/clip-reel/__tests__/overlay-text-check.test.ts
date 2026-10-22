@@ -9,6 +9,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: vi.fn(async () => ({ recorded: true, costUsd: 0.01 })) }))
 
 import { planAroundClutter } from '../clean-copy'
+import { subtitleSkipReason } from '../reel-subtitles'
 import { checkOverlayText, mergeClutter, overlayCheckPrompt, overlayFrameTimes, overlaysAsClutter } from '../overlay-text-check'
 
 const WINDOW = { startSeconds: 10, endSeconds: 30 }
@@ -35,7 +36,9 @@ describe('the frames and the reply', () => {
     const prompt = overlayCheckPrompt('@thedubailist')
     expect(prompt).toMatch(/text that is part of the filmed scene/)
     expect(prompt).toMatch(/posted by @thedubailist/)
-    expect(prompt).toMatch(/NOT @thedubailist's own/)
+    // ENG-1502 — the poster's own mark is clutter only when the poster is a news outlet, media page or aggregator.
+    expect(prompt).toContain("INCLUDING @thedubailist's own when @thedubailist is one")
+    expect(prompt).toContain('Love in Dubai')
     expect(prompt).toMatch(/tight to it/)
     // ENG-1322 (Andre, 15 Oct) — only what someone else put on top; the creator's own text is not listed.
     expect(prompt).toMatch(/ONLY marks someone OTHER than the video's creator/)
@@ -49,15 +52,22 @@ describe('the frames and the reply', () => {
 
 describe('merging with the watch', () => {
   it('adds what the watch missed, not what it already had', () => {
-    const watched = [{ kind: 'captions' as const, top: 0.8, bottom: 0.9, from_seconds: 10, to_seconds: 30 }]
-    const found = [{ kind: 'captions' as const, top: 0.82, bottom: 0.9, from_seconds: 10, to_seconds: 30 }, { kind: 'captions' as const, top: 0.2, bottom: 0.26, from_seconds: 10, to_seconds: 30 }]
+    const watched = [{ kind: 'captions' as const, top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: 10, to_seconds: 30 }]
+    const found = [{ kind: 'captions' as const, top: 0.82, bottom: 0.9, left: 0, right: 1, from_seconds: 10, to_seconds: 30 }, { kind: 'captions' as const, top: 0.2, bottom: 0.26, left: 0, right: 1, from_seconds: 10, to_seconds: 30 }]
     expect(mergeClutter(watched, found)).toEqual([watched[0], found[1]])
   })
 
-  it('the missed creator caption at the top is now cropped off (the 9 Oct Global Village clip)', () => {
-    const found = overlaysAsClutter({ overlays: [{ kind: 'captions', top: 0.2, bottom: 0.26, frames: [1, 2, 3] }] }, WINDOW)
+  it('what the check finds joins the plan: another outlet\'s logo bar it missed is cropped off', () => {
+    const found = overlaysAsClutter({ overlays: [{ kind: 'outlet_logo', top: 0.2, bottom: 0.26, frames: [1, 2, 3] }] }, WINDOW)
     expect(planAroundClutter([], [], WINDOW, 40)).toEqual({ kind: 'clean' })
     expect(planAroundClutter(mergeClutter([], found), [], WINDOW, 40)).toMatchObject({ kind: 'crop', top: 0.28 })
+  })
+
+  it('ENG-1442 — a creator caption it finds (the 9 Oct Global Village clip) no longer crops or drops the clip: kept, ours off', () => {
+    const found = overlaysAsClutter({ overlays: [{ kind: 'captions', top: 0.2, bottom: 0.26, frames: [1, 2, 3] }] }, WINDOW)
+    const clutter = mergeClutter([], found)
+    expect(planAroundClutter(clutter, [], WINDOW, 40)).toEqual({ kind: 'clean' })
+    expect(subtitleSkipReason({ language: 'English', spoken_words: 'hello there', clutter }, WINDOW)).toBe('already_captioned')
   })
 })
 

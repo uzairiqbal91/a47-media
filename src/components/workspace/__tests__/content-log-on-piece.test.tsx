@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi, afterEach } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
 
 import { ContentDetailPanel } from '../ContentDetailPanel'
 
@@ -50,6 +50,10 @@ const detail = {
 }
 
 describe('the staff piece view shows the same content log', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('renders the version timeline on the piece', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(detail), { status: 200 })))
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
@@ -63,5 +67,38 @@ describe('the staff piece view shows the same content log', () => {
     expect(items[1]).toHaveTextContent('Ada (staff)')
     expect(items[1]).toHaveTextContent('What changed: Cut the last line.')
     await waitFor(() => expect(screen.getByText('Slide 1')).toBeInTheDocument())
+  })
+
+  it('renders the client feedback chat after the version list', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (String(url).includes('/feedback')) {
+        return new Response(JSON.stringify({
+          conversationId: '11111111-1111-4111-8111-111111111111',
+          running: true,
+          messages: [
+            { id: 'u1', role: 'user', messageType: 'text', content: 'Cut the last line' },
+            {
+              id: 't1',
+              role: 'agent',
+              messageType: 'tool_call',
+              content: 'research_topic: Done',
+              metadata: { toolName: 'research_topic', toolCallId: 'c1', done: true },
+            },
+            { id: 'a1', role: 'agent', messageType: 'text', content: 'Updated the piece.' },
+          ],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify(detail), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    const log = await screen.findByRole('list', { name: 'Content log' })
+    const feedback = await screen.findByRole('region', { name: 'Feedback from the client' })
+    expect(log.compareDocumentPosition(feedback) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(feedback).getByRole('heading', { name: 'Feedback from the client' })).toBeInTheDocument()
+    expect(within(feedback).getByText('Researching the topic')).toBeInTheDocument()
+    expect(within(feedback).getByText('Updated the piece.')).toBeInTheDocument()
+    expect(within(feedback).getByText('Working on this…')).toBeInTheDocument()
+    expect(within(feedback).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(within(feedback).queryByRole('button', { name: /send/i })).not.toBeInTheDocument()
   })
 })

@@ -4,6 +4,7 @@ import {
   allowlistEmailDomain,
   canShareAllowlistByDomain,
   isPublicAllowlistDomain,
+  normalizeAllowlistAddress,
 } from '@/lib/workspace/allowlist-email'
 
 describe('allowlistEmailDomain', () => {
@@ -42,5 +43,18 @@ describe('allowlistEmail', () => {
     expect(
       allowlistEmail({ email: ' Jane@Nike.com ', email_confirmed_at: '2026-10-01T00:00:00Z' }),
     ).toBe('jane@nike.com')
+  })
+})
+
+describe('normalizeAllowlistAddress (ENG-1255)', () => {
+  it('lowercases and trims a valid address that has not signed up yet', () => {
+    expect(normalizeAllowlistAddress(' Jane.Doe@Nike.COM ')).toBe('jane.doe@nike.com')
+  })
+
+  it('rejects anything that is not local@host.tld', () => {
+    expect(normalizeAllowlistAddress('not-an-email')).toBeNull()
+    expect(normalizeAllowlistAddress('user@localhost')).toBeNull()
+    expect(normalizeAllowlistAddress('')).toBeNull()
+    expect(normalizeAllowlistAddress(null)).toBeNull()
   })
 })

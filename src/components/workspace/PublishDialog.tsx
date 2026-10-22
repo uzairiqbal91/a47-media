@@ -287,7 +287,7 @@ export function PublishDialog({
           ) : (
             <>
               <div className="space-y-2 mt-2">
-                <Label className="text-[13px] font-medium">Social destinations</Label>
+                <Label className="text-[13px] font-medium">Post now</Label>
                 {storySizeNote && (
                   <p role="note" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                     {storySizeNote}
@@ -363,19 +363,29 @@ export function PublishDialog({
             </>
           )}
 
-          <div className="flex justify-end gap-2 pt-3">
-            <Button variant="outline" onClick={() => handleOpenChange(false)} className="text-[13px]">
-              Cancel
-            </Button>
-            <Button
-              variant={isMarkedPublished ? 'outline' : 'default'}
-              onClick={() => setInternalAction(isMarkedPublished ? 'unpublish' : 'publish')}
-              disabled={submitting || loading || !detail}
-              className="text-[13px]"
-            >
-              {submitting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
-              {isMarkedPublished ? 'Undo Published Mark' : 'Mark as Published'}
-            </Button>
+          {/* ENG-1498 — this was the filled orange button, so it read as THE publish action and
+              Asad's 20 Oct post "published" without ever reaching Instagram. Posting is the
+              destination buttons above; this only records something posted outside the Workbench. */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
+            {!isMarkedPublished && (
+              <p className="text-[11.5px] text-muted-foreground">
+                To post, pick a destination above.
+              </p>
+            )}
+            <div className="ml-auto flex gap-2">
+              <Button variant="outline" onClick={() => handleOpenChange(false)} className="text-[13px]">
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => setInternalAction(isMarkedPublished ? 'unpublish' : 'publish')}
+                disabled={submitting || loading || !detail}
+                className="text-[13px]"
+              >
+                {submitting && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+                {isMarkedPublished ? 'Undo Published Mark' : 'Mark as posted elsewhere (doesn’t post)'}
+              </Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
@@ -387,7 +397,7 @@ export function PublishDialog({
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="font-display text-lg">
-              {internalAction === 'unpublish' ? 'Undo the Workbench mark?' : 'Mark as published in the Workbench?'}
+              {internalAction === 'unpublish' ? 'Undo the Workbench mark?' : 'Mark as posted elsewhere?'}
             </DialogTitle>
             <DialogDescription className="space-y-2 pt-1">
               {internalAction === 'unpublish' ? (

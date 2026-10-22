@@ -47,11 +47,12 @@ export interface WatchStory {
   story: UnreportedStory
   /** Set when the watch list agreed with a feed article: that article is the first outlet. */
   feedCandidate?: OriginatedCandidate
-  /** Platform labels of the trending scans that also carried it ("X", "Reddit"). */
+  /** Platform labels of the trending scans that also carried it ("X", "Reddit", "TikTok"). */
   alsoTrending: string[]
 }
 
-const SCAN_LABELS: Record<string, string> = { x: 'X', reddit: 'Reddit' }
+// ENG-1369 — the trending scans' platform keys (a watched account's lead is `instagram_watch`, never these).
+const SCAN_LABELS: Record<string, string> = { x: 'X', reddit: 'Reddit', instagram: 'Instagram', tiktok: 'TikTok' }
 
 /** Which trending scans also carried this story — the boost, and the card's "Also trending on". */
 export function alsoTrendingOn(title: string, leads: readonly MorningLead[]): string[] {

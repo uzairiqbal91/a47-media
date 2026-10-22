@@ -18,6 +18,37 @@ import {
 } from './carousel-style-profile'
 
 describe('buildAiImagePrompt', () => {
+  it('ENG-1358 — the photographic register: a photo-style picture of a thing, with no people, writing or places', () => {
+    const params = {
+      position: 2,
+      total: 5,
+      articleTitle: 'Anthony Loke opens Penang Sentral',
+      headline: 'Anthony Loke opens the terminal',
+      body: 'The minister cut the ribbon.',
+      brandContext: 'Use a restrained teal and black editorial look.',
+      protectedPersonNames: ['Anthony Loke'],
+      textBand: { top: 60, bottom: 90 },
+    }
+    const prompt = buildAiImagePrompt({ ...params, register: 'photographic' })
+    expect(prompt).toContain('PHOTOGRAPHIC-STYLE image for slide 2 of 5')
+    expect(prompt).toContain('realistic photographic look, of an object, material, nature detail or close-up')
+    expect(prompt).toContain('NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.')
+    expect(prompt).toContain('NO WRITING:')
+    expect(prompt).toContain('NO PLACES: no building, street, skyline, landmark, shop front or any recognisable real place.')
+    // No line may presuppose a face, and the illustrated register's lines are gone.
+    expect(prompt).not.toContain('faces and the main subject')
+    expect(prompt).toContain('with the main subject out of it')
+    expect(prompt).not.toContain('an ILLUSTRATION, not a photograph')
+    expect(prompt).not.toContain('no photorealistic rendering')
+    expect(prompt).not.toContain('architecture')
+    // The protected names are still redacted.
+    expect(prompt).not.toContain('Loke')
+    expect(prompt).toContain('Slide headline: the subject opens the terminal')
+    // Absent, or the illustration register: ENG-476's artwork, exactly as before.
+    expect(buildAiImagePrompt({ ...params, register: 'illustration' })).toBe(buildAiImagePrompt(params))
+    expect(buildAiImagePrompt(params)).toContain('an ILLUSTRATION, not a photograph')
+  })
+
   it('uses the unmatched slide copy and reserves the HTML/CSS text region', () => {
     const prompt = buildAiImagePrompt({
       position: 3,

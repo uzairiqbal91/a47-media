@@ -369,6 +369,31 @@ export async function GET(req: NextRequest) {
   const hasMore = (items?.length ?? 0) > limit
   const feedItems = (items ?? []).slice(0, limit)
 
+  // ENG-1498 — a piece someone only MARKED published must not read like one that went out: Asad's
+  // 20 Oct post said "Published" and never reached Instagram. Checked per page (≤ 50 ids) for the
+  // pieces whose column says published, so the windowed Published-filter set can't mislabel an
+  // old real post. A failed read leaves them `null` — "not checked", never "not posted".
+  const pageMarkedPublishedIds = feedItems
+    .filter((item) => item.review_status === 'published')
+    .map((item) => item.id)
+  let pagePostedIds: Set<string> | null = null
+  if (pageMarkedPublishedIds.length > 0) {
+    const { data: postedRows, error: postedError } = await actor.client
+      .from('content_output_posts')
+      .select('content_output_id')
+      .eq('status', 'completed')
+      .in('content_output_id', pageMarkedPublishedIds)
+    if (postedError) {
+      console.warn('[content-feed] could not check which marked pieces went out:', postedError.message)
+    } else {
+      pagePostedIds = new Set(
+        ((postedRows ?? []) as { content_output_id: string | null }[])
+          .map((row) => row.content_output_id)
+          .filter((id): id is string => !!id),
+      )
+    }
+  }
+
   // Mark each item as automation-produced. When source=automation we already have the set; otherwise
   // batch-look up only this page's conversation ids (bounded by `limit`) so the marker is accurate
   // without pulling every automation task for the workspace.
@@ -541,7 +566,10 @@ export async function GET(req: NextRequest) {
       // does not say and was never going to. Only resolved when the Published filter is on, so the
       // card falls back to `reviewStatus` on the ordinary feed rather than claiming "not published"
       // from a lookup that never ran. `null` is "we did not check", not "no".
-      sociallyPublished: status === 'published' ? sociallyPublishedIdSet.has(item.id) : null,
+      sociallyPublished:
+        item.review_status === 'published'
+          ? (pagePostedIds ? pagePostedIds.has(item.id) : null)
+          : status === 'published' ? sociallyPublishedIdSet.has(item.id) : null,
       // §15 R20 / KTD15 — a refusing verdict is visible IN THE FEED, not only in chat.
       //
       // An unattended automation run has no conversation to announce into, so chat alone leaves a

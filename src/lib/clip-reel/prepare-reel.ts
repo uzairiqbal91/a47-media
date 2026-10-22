@@ -17,6 +17,8 @@
  * it is never silently swapped for something else. The item stays pending: confirmation holds it
  * until a person approves the finished video (`decideConfirmation`, ENG-1030).
  */
+import { knowledgeBriefExcerpt, loadKnowledgeBrief } from '@/lib/knowledge/brief-delivery'
+import { reelBrandRules } from '@/lib/clip-reel/reel-brand-rules'
 import {
   backgroundWorkGate,
   chargeBackgroundWork,
@@ -44,10 +46,10 @@ import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './ch
 import { writeReelCopy } from './reel-copy'
 import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageClutter, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
 import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
-import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, cleanCheckedCover, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
+import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, PASTED_COVER_CLEANED_NOTE, cleanCheckedCover, coverCleanMask, keepsPastedCover, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, hasOwnSubtitles, ownSubtitleRows, ownTextShowing, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, burnedInWordRows, hasOwnSubtitles, ownTextShowing, showsBurnedInWords, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
@@ -57,6 +59,7 @@ import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { deleteVideoFromStorage, uploadVideoToStorage, type StorageProvider } from '@/lib/storage/upload-video'
+import { dispatchReelPrep } from './reel-dispatch'
 import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
@@ -83,11 +86,18 @@ const GUIDELINES_MAX_CHARS = 3_000
 const KEPT_SOURCE_BUCKET = 'ai_videos'
 
 /**
- * The slot is 300 s; this leaves room to record the outcome. A retry is only started while enough of
- * the slot is left for it AND the steps after it — a retry that the slot kills loses the costs it
- * caused and leaves the video stuck "making" (review of ENG-1032).
+ * A video made inside the per-minute sweep's slot, which does other work first; this leaves room to
+ * record the outcome. A retry is only started while enough of the slot is left for it AND the steps
+ * after it — a retry that the slot kills loses the costs it caused and leaves the video stuck
+ * "making" (review of ENG-1032).
  */
 export const PREPARE_BUDGET_MS = 280_000
+/**
+ * ENG-1463 — a video handed to a slot of its own (the hand-off POST, a chat make): the route runs up
+ * to 450 s since ENG-1323, so it gets 420 s like a long video's planning slot, under the 8-minute
+ * stale line. Staging, 20 Oct: a 50.8 s reel from a full-HD clip rendered in ~150 s and did not fit 280 s.
+ */
+export const OWN_SLOT_BUDGET_MS = 420_000
 /**
  * A download retry starts only when the first attempt failed fast (Phase 0's "fetch failed" came back
  * in seconds): 200 s left covers a second attempt that also fails fast plus watch, copy and compose.
@@ -113,13 +123,47 @@ const COPY_RETRY_NEEDS_MS = 150_000
 const AFTER_RENDER_MS = 40_000
 const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
 /**
- * A render's ffmpeg limit grows with the reel: production renders at ~2 s per second of reel (a
- * 60 s chat reel timed out at 120 s, 10 Oct), so a long reel gets 3 s a second, still inside the slot.
+ * A render's ffmpeg limit grows with the reel, still inside the slot: a 60 s chat reel timed out at
+ * 120 s (10 Oct). ENG-1463 — a full-HD clip renders at ~3 s per second of reel (staging, 20 Oct: 50.8 s
+ * in ~150 s, and 161 s timed out once), so a long reel gets 4 s a second.
  */
-const RENDER_MS_PER_REEL_SECOND = 3_000
+const RENDER_MS_PER_REEL_SECOND = 4_000
 export function renderLimitMs(reelSeconds: number, timeLeftMs: number): number {
   return Math.min(Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND)), timeLeftMs - AFTER_RENDER_MS)
 }
+/** ENG-1460 — the slot, not the reel, set this render's limit: it was cut below what the reel is given. PURE. */
+export function renderSqueezed(reelSeconds: number, timeLeftMs: number): boolean {
+  return renderLimitMs(reelSeconds, timeLeftMs) < Math.max(FFMPEG_TIMEOUT_MS, Math.ceil(reelSeconds * RENDER_MS_PER_REEL_SECOND))
+}
+/** ENG-1460 / ENG-1463 — the pace a full-HD clip renders at (~3 s a second of reel); `RENDER_MS_PER_REEL_SECOND` is the limit's. */
+const RENDER_PACE_MS_PER_REEL_SECOND = 3_000
+/** ENG-1463 — what a render of this reel needs: its pace, never less than `RENDER_NEEDS_MS`, and the cover and store after it. PURE. */
+export function renderNeedsMs(reelSeconds: number): number {
+  return Math.max(RENDER_NEEDS_MS, Math.ceil(reelSeconds * RENDER_PACE_MS_PER_REEL_SECOND) + AFTER_RENDER_MS)
+}
+/**
+ * ENG-1460 — what must be left after the watch for a reel of this length: the copy, the subtitles'
+ * transcript (ENG-1463), its render at the full-HD pace, the cover and the store. A long reel needs
+ * more than `AFTER_WATCH_MS` (prod, 20 Oct: the late keep of an 86 s full-HD clip took the slot down
+ * to 150 s, the copy took ~45 s, and the render was given 63 s). PURE.
+ */
+export function afterWatchNeedsMs(reelSeconds: number): number {
+  return Math.max(AFTER_WATCH_MS, COPY_NEEDS_MS + SUBTITLES_NEED_MS + renderNeedsMs(reelSeconds))
+}
+/**
+ * ENG-1468 — a clip too large to keep before the render (a long full-HD one, whose copy cannot finish
+ * in time) is kept once the reel is made, whole and with its shorter side at 720 px: a cheaper copy
+ * on the same timeline, so a later headline, trim or style change can re-render the reel.
+ */
+const AFTER_REEL_KEEP_SHORT_SIDE = 720
+/** ENG-1468 — what that copy leaves of the slot: its upload and the row's update. */
+const AFTER_REEL_KEEP_RESERVE_MS = 25_000
+/**
+ * ENG-1460 — a morning reel that runs out of time is queued again and handed to a fresh slot to be
+ * made from the start (the sweep takes it if that hand-off is lost) — once. A second run out of time
+ * fails it.
+ */
+const MORNING_REEL_MAX_ATTEMPTS = 2
 /** ENG-1180 — the transcription's own share: cut, upload, Whisper, delete. */
 const SUBTITLES_NEED_MS = 30_000
 /** What must be left once the join is done: keeping the joined file, the copy and the render. */
@@ -161,6 +205,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   ownSubtitles?: { rows: Array<{ top: number; bottom: number }> | null }
   /** ENG-1338 — the reel is one clip (not a montage): its keep-clear rows are that clip's own. */
   oneClip?: boolean
+  /** ENG-1442 — the drawn file shows its own subtitles at rows not known (a montage): kept whole in view. */
+  wordsUnplaced?: boolean
   /** ENG-1338 — that clip's own words showing in the window (`ownTextShowing`: fractions of the height, this file's seconds). */
   ownText?: TimedRows
 }) {
@@ -184,7 +230,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
       endSeconds: params.startSeconds + params.durationSeconds,
       hasAudio: true,
       ...(params.ownSubtitles ? { ownSubtitles: true, ...(params.ownSubtitles.rows ? { ownSubtitleRows: params.ownSubtitles.rows.map((r) => ({ top: r.top * params.sourceHeight, bottom: r.bottom * params.sourceHeight })) } : {}) } : {}),
-      ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? []),
+      // ENG-1442 — its captions and own subtitles are never framed out of the box.
+      ...cleanFromBands(params.sourceWidth, params.sourceHeight, bands, params.keepClear ?? [], params.wordsUnplaced ? null : params.ownSubtitles ? params.ownSubtitles.rows : undefined),
       // ENG-1338 — the clip's own words (a headline card, a name banner): our subtitles stay above them.
       // Not on a montage: its keep-clear is every clip's, and one clip's banner would move them all.
       ...(params.oneClip ? ownTextRows(params.sourceHeight, params.keepClear ?? [], params.ownText) : {}),
@@ -237,6 +284,8 @@ function readRenderClutter(analysis: unknown): ClutterItem[] {
 export type PrepareReelOutcome =
   | { status: 'ready'; reelId: string; contentOutputId: string }
   | { status: 'skipped' | 'failed'; reelId: string; reason: string }
+  /** ENG-1460 — out of time on its first attempt: queued again and handed to a fresh slot, nothing failed. */
+  | { status: 'requeued'; reelId: string; reason: string }
   | { status: 'not_claimed'; reelId: string }
 
 interface ItemContext {
@@ -317,7 +366,8 @@ export async function prepareReel(
   now = new Date(),
   options: { deadlineMs?: number; chat?: boolean } = {},
 ): Promise<PrepareReelOutcome> {
-  const deadline = options.deadlineMs ?? Date.now() + PREPARE_BUDGET_MS
+  // ENG-1463 — no deadline given: the video has this slot to itself.
+  const deadline = options.deadlineMs ?? Date.now() + OWN_SLOT_BUDGET_MS
   const timeLeft = () => deadline - Date.now()
   // ENG-1182 — a chat reel's make step: the same maker, its clip already found and watched (B1).
   const reel = options.chat ? await claimChatReelForMake(service, reelId, now) : await claimReel(service, reelId, now)
@@ -335,8 +385,15 @@ export async function prepareReel(
    */
   const rescue = !reel.content_output_id && reel.edit?.kind === 'swap' ? reel.edit : null
   const swap = edit?.kind === 'swap' ? edit : rescue
+  /**
+   * ENG-1503 — the watched candidate this make reuses: the reel's own on a first make, or the day's clip
+   * a reviewer picked (`swap.candidate_id`), whose kept file, window and clutter plan the hunt already
+   * made (no second download or watch, and its crop and blur kept).
+   */
+  const watchedCandidateId = swap ? swap.candidate_id ?? null : reel.candidate_id
   // A rescue keeps the failed attempt's recorded costs: they count toward the day's cap and the audit.
-  const costRefs: ReelCostRef[] = [...(edit || rescue ? readCostRefs(reel.cost_refs) : [])]
+  // ENG-1460 — so does a morning reel's second attempt after the first ran out of time.
+  const costRefs: ReelCostRef[] = [...(edit || rescue || (!chat && (reel.attempts ?? 1) > 1) ? readCostRefs(reel.cost_refs) : [])]
   let stored: StoredReel | null = null
   let ownerUserId: string | null = null
   /** ENG-1144 — this attempt's charge, given back (same ref) if no reel comes of it. */
@@ -371,6 +428,43 @@ export async function prepareReel(
     // ENG-1176 — the montage's other clips were kept only for this reel.
     await freeMontageClips(service, reel)
     return { status, reelId: reel.id, reason }
+  }
+  /** ENG-1460 — a clip this attempt kept itself (never a watched candidate's, which it only borrows). */
+  let ownKept: KeptSource | null = null
+  /** ENG-1460 — this attempt freed the watched candidate's (and its montage's) files: no other attempt can reuse them. */
+  let usedUpWatchedClips = false
+  /** ENG-1460 — the last render started with less time than the reel is given (the slot ran short). */
+  let renderWasSqueezed = false
+  /**
+   * ENG-1460 — a morning reel out of time on its first attempt is queued again, not failed (prod,
+   * 20 Oct: A47 News lost its morning reel to a 63 s render on a slow morning), and handed to a slot
+   * of its own to be made from the start. This attempt's charge is given back (the next is charged
+   * under its own key), its costs stay on the row, and only a clip it kept itself is deleted: a
+   * watched candidate's clip, cleaned and trimmed, stays for the next attempt. Once this attempt has
+   * freed those clips (its own cropped or joined copy replaced them), the next could only start from
+   * the raw post, so it fails as before.
+   */
+  const outOfTime = async (reason: string): Promise<PrepareReelOutcome> => {
+    if (chat || edit || rescue || usedUpWatchedClips || (reel.attempts ?? 1) >= MORNING_REEL_MAX_ATTEMPTS) return finish('failed', reason)
+    console.warn('[prepare-reel] out of time; queued to be made again', { reelId: reel.id, attempt: reel.attempts, reason })
+    if (stored) await removeStored(service, reel.id, stored)
+    if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
+      if (chargeOnRow) await refundChatReel(service, { id: reel.id, chat_charge: reelCharge }, 'requeued', 'Morning video reel')
+      else await refundWorkspaceCharge(service, reelCharge, 'Morning video reel refund — requeued')
+      reelCharge = null
+    }
+    if (ownKept) await deleteVideoFromStorage(ownKept.source_storage_path, ownKept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+    await updateReel(service, reel.id, {
+      status: 'queued',
+      claimed_at: null,
+      cost_refs: costRefRows(costRefs),
+      source_storage_path: null,
+      source_storage_provider: null,
+      source_video_url: null,
+    })
+    // A fresh slot now; if the hand-off is lost, the sweep takes the row once its grace has passed.
+    await dispatchReelPrep([reel.id]).catch(() => undefined)
+    return { status: 'requeued', reelId: reel.id, reason }
   }
   // Written after every paid step, so a slot that dies part-way leaves the costs it caused on the row
   // for the cap and the audit — never an empty list that reads as $0.
@@ -469,9 +563,9 @@ export async function prepareReel(
       analysis = null
       headline = null
       caption = ''
-    } else if (!swap && (prewatched = chat
+    } else if ((!swap || watchedCandidateId) && (prewatched = chat && !swap
       ? await chatPrewatched(service, reel, join(workDir, 'source.mp4'))
-      : reel.candidate_id ? await loadPrewatched(service, reel.candidate_id, join(workDir, 'source.mp4')) : null)) {
+      : watchedCandidateId ? await loadPrewatched(service, watchedCandidateId, join(workDir, 'source.mp4')) : null)) {
       // ENG-1171 — chosen after it was watched: its kept download, its caption and its creator.
       // The watch is reused below; nothing is downloaded or watched twice.
       source = prewatched.source
@@ -489,7 +583,8 @@ export async function prepareReel(
       // Clips that cannot be read back are left out; with none left it is a one-clip reel.
       // A lead with clutter to crop keeps room for that crop if the join falls back to it.
       const afterJoin = MONTAGE_AFTER_JOIN_MS + (prewatched.crop || prewatched.patches.length ? CROP_AND_COPY_NEEDS_MS - COPY_NEEDS_MS : 0)
-      if ((reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
+      // A swapped-in clip is one clip: the old video's montage is not joined to it.
+      if (!swap && (reel.montage_candidate_ids ?? []).length > 0 && timeLeft() > afterJoin + MONTAGE_JOIN_NEEDS_MS) {
         montage = await buildMontage(service, reel, prewatched, context, workDir, timeLeft, afterJoin, async (seconds) => {
           costRefs.push(await recordComposeCost(service, {
             workspaceId: reel.client_workspace_id,
@@ -612,9 +707,21 @@ export async function prepareReel(
     let kept: KeptSource | null = null
     /** ENG-1230 — a download too large to keep whole is kept once the watch has chosen its window. */
     let keepAfterWatch = false
+    /** ENG-1468 — the clip was not kept because it was too large: it is kept, smaller, once the reel is made. */
+    let keptTooLarge = false
     /** The kept copy's length when it was cut: the reel's source is then that copy. */
     let cutSeconds: number | null = null
     const keepName = () => `reel-src-${reel.id}-${randomUUID()}`
+    /** The watched candidate's uncropped file (and a montage's other clips): no one's once the reel keeps its own copy. */
+    const freeWatchedClips = async (watched: Prewatched) => {
+      if (watchedCandidateId) await updateCandidate(service, watchedCandidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+      await deleteVideoFromStorage(watched.kept.source_storage_path, watched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+      // ENG-1176 — the montage's other clips live on only inside the joined file.
+      for (const member of montage?.members ?? []) {
+        await updateCandidate(service, member.candidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+        await deleteVideoFromStorage(member.kept.source_storage_path, member.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+      }
+    }
     const recordKeep = async (seconds: number) => {
       costRefs.push(await recordComposeCost(service, {
         workspaceId: reel.client_workspace_id,
@@ -636,21 +743,20 @@ export async function prepareReel(
           delete (analysis as Record<string, unknown>).kept_cut
         }
         // A cropped or joined file is already short: a large one is re-encoded whole (its times stay).
+        // ENG-1463 — the copy is optional; it stops in time for THIS reel's copy step and render.
+        const afterOwnKeep = keepOwnSource ? afterWatchNeedsMs(Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds) : 0
         const keeping = await keepSource(service, context.ownerUserId, keepName(), source.path, keepOwnSource
-          ? { durationSeconds: probed.durationSeconds, window: null, budgetMs: () => timeLeft() - RENDER_NEEDS_MS - COPY_NEEDS_MS, onCompute: recordKeep }
+          ? { durationSeconds: probed.durationSeconds, pixels: (probed.width ?? 0) * (probed.height ?? 0) || null, window: null, budgetMs: () => timeLeft() - afterOwnKeep, onCompute: recordKeep }
           : undefined)
         kept = keeping.kept
+        ownKept = keeping.kept
         keepAfterWatch = !keeping.kept && keeping.why === 'too_large' && !prewatched
+        keptTooLarge = !keeping.kept && keeping.why === 'too_large'
       }
       // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
-      if (prewatched && keepOwnSource && kept && (reel.candidate_id || chat)) {
-        if (reel.candidate_id) await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
-        await deleteVideoFromStorage(prewatched.kept.source_storage_path, prewatched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
-        // ENG-1176 — the montage's other clips live on only inside the joined file.
-        for (const member of montage?.members ?? []) {
-          await updateCandidate(service, member.candidateId, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
-          await deleteVideoFromStorage(member.kept.source_storage_path, member.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
-        }
+      if (prewatched && keepOwnSource && kept && (watchedCandidateId || chat)) {
+        usedUpWatchedClips = true
+        await freeWatchedClips(prewatched)
       }
       if (!edit) {
         await updateReel(service, reel.id, {
@@ -666,7 +772,7 @@ export async function prepareReel(
       //     from what is left of the slot, so the steps after it still fit; with no room for even one
       //     honest attempt, the video is stopped here rather than killed mid-step by the platform.
       if (!prewatched) {
-        if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+        if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return outOfTime('Making this video took too long, so it was stopped.')
         const watched = await watchReel({
           service,
           workspaceId: reel.client_workspace_id,
@@ -694,14 +800,19 @@ export async function prepareReel(
         if (keepAfterWatch) {
           // ENG-1230 — kept cut to the chosen window (plus a margin), and the reel is made from that
           // copy, so the row's times and its kept file share one timeline for every later change.
+          // ENG-1460 — the copy is optional; it stops in time for THIS reel's render, a long one's too.
+          const afterKeep = afterWatchNeedsMs(Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds)
           const late = await keepSource(service, context.ownerUserId, keepName(), source.path, {
             durationSeconds: probed.durationSeconds,
+            pixels: (probed.width ?? 0) * (probed.height ?? 0) || null,
             window,
-            budgetMs: () => timeLeft() - AFTER_WATCH_MS,
+            budgetMs: () => timeLeft() - afterKeep,
             onCompute: recordKeep,
           })
+          keptTooLarge = !late.kept && late.why === 'too_large'
           if (late.kept) {
             kept = late.kept
+            ownKept = late.kept
             if (late.cut) {
               ({ window, analysis } = rebaseOntoCut(window, analysis, late.cut))
               source = { ...source, path: late.path, bytes: (await stat(late.path)).size }
@@ -714,6 +825,7 @@ export async function prepareReel(
 
       // 4 — headline and caption, in the brand's voice, credited in the caption.
       const identity = await loadBrandIdentity(reel.client_workspace_id, service).catch(() => null)
+      const brief = await loadKnowledgeBrief(service, reel.client_workspace_id)
       const copy = await writeReelCopy({
         service,
         workspaceId: reel.client_workspace_id,
@@ -722,7 +834,9 @@ export async function prepareReel(
         brand: {
           brandName: context.brandName,
           voiceBrief: identity?.lensVoiceBrief ?? null,
-          guidelines: identity?.guidelines ? identity.guidelines.slice(0, GUIDELINES_MAX_CHARS) : null,
+          // ENG-1527 — the Rules' strict lines; the legacy free-text field only when there are no Rules.
+          guidelines: (reelBrandRules(identity?.editorialGuideline) ?? identity?.guidelines ?? null)?.slice(0, GUIDELINES_MAX_CHARS) ?? null,
+          knowledge: brief.ok && brief.body ? knowledgeBriefExcerpt(brief.body, 1_000) : null,
         },
         facts: {
           account: source.account.replace(/^@+/, ''),
@@ -736,6 +850,8 @@ export async function prepareReel(
           storyPoint: analysis?.story_point ?? '',
           language: analysis?.language ?? 'unknown',
           hasOwnHeadline: analysis?.has_own_headline ?? false,
+          // ENG-1504 — only a clip's own TITLE keeps a second headline off it.
+          showsTitle: analysis?.shows_title === true,
         },
         mayRetry: () => timeLeft() > COPY_RETRY_NEEDS_MS,
       })
@@ -773,8 +889,10 @@ export async function prepareReel(
     // burned in. ENG-1199 — a montage is one joined file: its speech is transcribed from that file,
     // and every clip is checked for captions it still shows.
     let spokenWords: SpokenWord[] | null = null
+    /** ENG-1468 — the words a kept file's cache would hold (a montage's "none" too), for a copy kept after the reel. */
+    let wordsToCache: SpokenWord[] | null = null
     const showSubtitles = context.kit ? context.kit.kit.subtitles.show : context.style.recipe?.subtitles?.show
-    if (showSubtitles && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
+    if (showSubtitles) {
       // A change to a finished montage re-renders the kept joined file with only the lead's watch on the
       // row: it never decides afresh — it uses what the first make kept (words, or none), else none.
       const montageEdit = !montage && (reel.montage_clips ?? []).length > 1
@@ -791,9 +909,14 @@ export async function prepareReel(
       } else if (skip) {
         console.info('[prepare-reel] no subtitles', { reelId: reel.id, why: skip })
         // A montage's "none" is kept too, so a later change of it never subtitles over a clip's captions.
+        if (montage) wordsToCache = []
         if (montage && keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, []) }).catch(() => undefined)
       } else if (cached) {
         spokenWords = cached
+      } else if (timeLeft() <= renderNeedsMs(renderSeconds) + SUBTITLES_NEED_MS) {
+        // ENG-1463 — the transcript leaves THIS reel its render (staging, 20 Oct: it left a 60 s reel
+        // 91 s); kept words above cost no time and are always used.
+        console.warn('[prepare-reel] no subtitles: no time left for the transcript', { reelId: reel.id, timeLeftMs: timeLeft(), renderSeconds })
       } else {
         try {
           const heard = await transcribeReelWindow(service, {
@@ -808,7 +931,7 @@ export async function prepareReel(
             language: analysis?.language ?? null,
             forSubtitles: true,
             // The render must still fit: whatever the transcription does not use is the render's.
-            budgetMs: timeLeft() - RENDER_NEEDS_MS - 5_000,
+            budgetMs: timeLeft() - renderNeedsMs(renderSeconds) - 5_000,
           })
           if (heard.costs.length) {
             costRefs.push(...heard.costs)
@@ -821,10 +944,12 @@ export async function prepareReel(
             spokenWords = montage && prewatched
               ? wordsOutside(heard.words, ownSubtitleSpans([prewatched, ...montage.members].map((clip, i) => {
                 const span = { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds }
-                return { seconds: span.endSeconds - span.startSeconds, ownSubtitles: hasOwnSubtitles(clip.analysis, span) }
+                // ENG-1504 — a clip whose words are sung (a song's lyrics) is left without ours too.
+                return { seconds: span.endSeconds - span.startSeconds, ownSubtitles: hasOwnSubtitles(clip.analysis, span) || clip.analysis?.sung === true }
               })))
               : heard.words
             // Kept for later changes to this clip (a failed write only means paying again then).
+            wordsToCache = spokenWords
             if (keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, spokenWords) }).catch(() => undefined)
           } else console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, reason: heard.reason })
         } catch (error) {
@@ -856,21 +981,38 @@ export async function prepareReel(
     const renderClutter: ClutterItem[] = montage
       ? montage.clutter
       : captionsLeft ?? (!edit || edit.kind === 'swap' ? analysis?.clutter ?? [] : readRenderClutter(analysis))
-    if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+    // ENG-1442 — the clip's words burned in as they stand in the file drawn from (a crop's frame and clock).
+    // (`renderClutter`: on a change to a kept cropped file, its saved bands are that file's, not the watch's.)
+    // A reel saved without them (made before ENG-1288, or first drawn without a style) reads the watch's.
+    const savedBands = (analysis as { render_clutter?: unknown } | null)?.render_clutter !== undefined
+    const drawnWords = analysis ? { ...analysis, clutter: captionsLeft ?? (!edit || edit.kind === 'swap' || savedBands ? renderClutter : analysis.clutter) } : analysis
+    // ENG-1442 — a montage clip showing its own subtitles: the joined file's rows for them are not
+    // known, so the whole canvas is what matters (never framed out of the box).
+    // Kept on the row (`words_unplaced`), so a later change of the joined file keeps them in view too.
+    const montageSubtitled = montage && prewatched
+      ? [prewatched, ...montage.members].some((clip, i) =>
+        hasOwnSubtitles(clip.analysis, { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds }))
+      : !montage && (reel.montage_clips ?? []).length > 1 && (analysis as { words_unplaced?: unknown } | null)?.words_unplaced === true
+    if (timeLeft() < RENDER_NEEDS_MS) return outOfTime('Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
     const composeKey = `${costKey}:reel-compose:${reel.version}:${reel.attempts}`
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
+      // ENG-1463 review — judged on the FIRST render: one that had its full limit and still timed out
+      // is broken or too slow, and its shorter retry is no reason to make the reel again.
+      if (keySuffix === '') renderWasSqueezed = renderSqueezed(renderSeconds, timeLeft())
       try {
         return context.kit
           ? await renderKitReel(context.kit, {
             ...renderParams, timeoutMs: () => renderLimitMs(renderSeconds, timeLeft()), brandName: context.brandName, clutter: renderClutter,
             oneClip: !montage && (reel.montage_clips ?? []).length <= 1,
+            ...(montageSubtitled ? { wordsUnplaced: true } : {}),
             ownText: ownTextShowing(analysis, { startSeconds: window.startSeconds, endSeconds: window.startSeconds + renderSeconds }),
             // ENG-1337 — one clip's own subtitles (a joined montage's times are not its watch's) stay clear of the page's fade.
-            ...(!montage && (reel.montage_clips ?? []).length <= 1 && hasOwnSubtitles(analysis, window)
-              ? { ownSubtitles: { rows: ownSubtitleRows(analysis, window) } } : {}),
+            // ENG-1442 — its captions burned in too (no longer cropped off), in the drawn file's frame and time.
+            ...(!montage && (reel.montage_clips ?? []).length <= 1 && showsBurnedInWords(drawnWords, window)
+              ? { ownSubtitles: { rows: burnedInWordRows(drawnWords, window) } } : {}),
           })
           : await renderBrandReel({ ...renderParams, timeoutMs: renderLimitMs(renderSeconds, timeLeft()) })
       } finally {
@@ -963,6 +1105,8 @@ export async function prepareReel(
     let coverAt: number | null = cover?.seconds ?? null
     let coverNote: string | null = null
     let cleanedFrame: { png: Buffer; cleared: CoverMask; sourceSeconds: number } | null = null
+    // ENG-1442 — a pasted chat clip keeps its own captions and graphics on the cover too.
+    const keepOwnWords = keepsPastedCover(reel, analysis as { pasted?: unknown } | null)
     if (keptCover) {
       const png = await readCoverSource(service, keptCover.path)
       if (png) cleanedFrame = { png, cleared: keptCover.cleared, sourceSeconds: keptCover.seconds }
@@ -982,7 +1126,7 @@ export async function prepareReel(
         : analysis && timeline.crop
           ? { ...analysis, clutter: shiftBands(analysis.clutter ?? [], timeline.crop) }
           : analysis
-      const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds) : null
+      const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds, { keepOwnWords }) : null
       // ENG-1177 — the frame is looked at even when the watch saw nothing on it: the watch missed the
       // creator's "to be continued……" and the LED boards on 4cca57f0 (10 Oct).
       const affordable = coverSpend !== null && !overVideoBudget({ totalUsd: coverSpend.totalUsd + COVER_PICK_ESTIMATE_USD + COVER_CLEAN_ESTIMATE_USD })
@@ -999,6 +1143,7 @@ export async function prepareReel(
           watchMask: mask,
           // ENG-1322 (Andre, 15 Oct) — the poster's own logo stays on the cover.
           ownCorners: cropAware?.ownLogoCorners ?? [],
+          keepOwnWords,
           faces: analysis?.keepClear ?? [],
           look: async (png, timeoutMs) => {
             const looked = await lookAtCover(png, { timeoutMs })
@@ -1057,7 +1202,7 @@ export async function prepareReel(
       if (branded) {
         coverPng = branded
         coverCleaned = true
-        coverNote = 'Cover cleaned of text and logos.'
+        coverNote = keepOwnWords ? PASTED_COVER_CLEANED_NOTE : 'Cover cleaned of text and logos.'
         coverAt = cleanedFrame.sourceSeconds - window.startSeconds
       } else {
         coverNote = 'The cleaned cover could not be finished, so the plain frame is used.'
@@ -1145,12 +1290,15 @@ export async function prepareReel(
       // ENG-1176 — what the montage used (the card lists every creator); a swapped-in clip is one clip.
       ...(montage ? { montage_clips: montage.clips } : {}),
       ...(swap ? { montage_clips: null, montage_candidate_ids: [] } : {}),
+      // ENG-1503 — a swap to one of the day's watched clips points the reel at it; any other swap leaves
+      // the reel pointing at no candidate (the old one is not the video any more).
+      ...(swap ? { candidate_id: swap.candidate_id ?? null } : {}),
       window_start: window.startSeconds,
       window_end: Math.min(window.endSeconds, probed.durationSeconds),
       window_reason: window.reason,
       trim_checked: window.trimChecked,
       trim_adjustments: window.adjustments,
-      analysis: (context.kit && analysis ? { ...analysis, render_clutter: renderClutter } : analysis) as unknown as Record<string, unknown> | null,
+      analysis: (context.kit && analysis ? { ...analysis, render_clutter: renderClutter, ...(montageSubtitled ? { words_unplaced: true } : {}) } : analysis) as unknown as Record<string, unknown> | null,
       headline,
       caption,
       headline_note: headline
@@ -1174,6 +1322,9 @@ export async function prepareReel(
       cost_refs: costRefRows(costRefs),
       made_at: new Date().toISOString(),
     })
+    // ENG-1503 — the picked clip is this day's video now: chosen, so the spare sweep never deletes the
+    // file the reel may still point at, and the day's repeat check sees it as used.
+    if (swap?.candidate_id) await updateCandidate(service, swap.candidate_id, { status: 'chosen' }).catch(() => false)
     if (!edit && !chat) {
       const { error: itemError } = await service
         .from('daily_plan_items')
@@ -1192,12 +1343,64 @@ export async function prepareReel(
     if (chargeOnRow && reelCharge) {
       await service.from('editorial_reels').update({ chat_charge: { ...reelCharge, status: 'settled' } }).eq('id', reel.id).eq('chat_charge->>status', 'ok')
     }
+    // ENG-1468 — the reel is made and on its story; with the time left in its own slot (never the
+    // shared sweep's), the clip too large to keep before the render is kept now, smaller. Never at the
+    // reel's cost: a failure only logs. (A full-HD clip over ~86 s cannot be copied inside ffmpeg's limit even
+    // at 720 px; it is still not kept, and says so.)
+    if (!edit && !chat && !kept && keptTooLarge && options.deadlineMs === undefined) {
+      const shortSide = Math.min(probed.width, probed.height)
+      const scale = shortSide > AFTER_REEL_KEEP_SHORT_SIDE ? AFTER_REEL_KEEP_SHORT_SIDE / shortSide : 1
+      const after = await keepSource(service, context.ownerUserId, keepName(), source.path, {
+        durationSeconds: probed.durationSeconds,
+        // The frames are still decoded at full size: a quarter more than the scaled frame's pace.
+        pixels: Math.round(probed.width * scale * probed.height * scale * 1.25),
+        window: null,
+        ...(scale < 1 ? { shortSide: AFTER_REEL_KEEP_SHORT_SIDE } : {}),
+        budgetMs: () => timeLeft() - AFTER_REEL_KEEP_RESERVE_MS,
+        onCompute: async (seconds) => {
+          costRefs.push(await recordComposeCost(service, {
+            workspaceId: reel.client_workspace_id,
+            ownerUserId: context.ownerUserId,
+            externalId: `${costKey}:reel-keep-after:${reel.version}:${reel.attempts}`,
+            seconds,
+            planItemId: reel.plan_item_id,
+          }))
+          await saveCosts()
+        },
+      })
+      if (after.kept) {
+        const savedKept = after.kept
+        // Only onto this version of the reel, and only while it still keeps nothing: a clip swapped in
+        // meanwhile keeps its own, never this one.
+        const { data: recorded, error: recordError } = await service
+          .from('editorial_reels')
+          .update({
+            ...savedKept,
+            ...(wordsToCache ? { subtitle_words: subtitleWordsCache(savedKept.source_storage_path, window.startSeconds, renderSeconds, wordsToCache) } : {}),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', reel.id)
+          .eq('version', reel.version)
+          .is('source_storage_path', null)
+          .select('id')
+          .maybeSingle()
+        if (recorded && !recordError) {
+          if (prewatched && keepOwnSource && watchedCandidateId) await freeWatchedClips(prewatched)
+        } else {
+          console.warn('[prepare-reel] the clip kept after the reel was not recorded', { reelId: reel.id, error: recordError?.message ?? 'the reel changed meanwhile' })
+          await deleteVideoFromStorage(savedKept.source_storage_path, savedKept.source_storage_provider as StorageProvider, service).catch(() => undefined)
+        }
+      }
+    }
     // ENG-1176 — a montage that fell back to its lead clip: the other clips' files are no one's now
     // (a no-op for a montage, whose clips were freed once the joined file was kept).
     if (!edit) await freeMontageClips(service, reel)
     return { status: 'ready', reelId: reel.id, contentOutputId }
   } catch (error) {
     console.error('[prepare-reel] failed', { reelId: reel.id, owner: ownerUserId, error: error instanceof Error ? error.message : String(error) })
+    // ENG-1460 — a render stopped by its limit when the slot had cut that limit short is out of time,
+    // not broken. One that timed out with all the time a reel is given would only fail again.
+    if (!edit && renderWasSqueezed && isRenderTimeout(error)) return outOfTime('The video could not be made.')
     return finish('failed', edit ? 'The change could not be made. The previous video is kept.' : 'The video could not be made.')
   } finally {
     if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
@@ -1519,6 +1722,10 @@ export async function keepSource(
   path: string,
   fit?: {
     durationSeconds: number
+    /** ENG-1463 — the frame's pixels: a full-HD copy is costed at a server's pace. Unknown: the old estimate. */
+    pixels?: number | null
+    /** ENG-1468 — scale the copy so its shorter side is this (the copy kept after the reel is made). */
+    shortSide?: number
     window: { startSeconds: number; endSeconds: number } | null
     /** How long the copy may take, its wait for the render slot included. */
     budgetMs: () => number
@@ -1531,10 +1738,17 @@ export async function keepSource(
     let cut: KeptCut | null = null
     const bytes = (await stat(path)).size
     if (bytes > KEPT_SOURCE_SAFE_BYTES) {
-      const plan = fit ? planKeptCopy({ bytes, durationSeconds: fit.durationSeconds }, fit.window) : null
+      const planned = fit ? planKeptCopy({ bytes, durationSeconds: fit.durationSeconds }, fit.window) : null
+      const plan = planned && fit?.shortSide ? { ...planned, shortSide: fit.shortSide } : planned
       if (!fit || !plan) return { kept: null, why: 'too_large' }
       const copyPath = `${path}.kept.mp4`
-      const needs = shrinkNeedsMs(plan)
+      const needs = shrinkNeedsMs(plan, fit.pixels)
+      // ENG-1463 review — a copy that cannot finish inside ffmpeg's own limit is never started
+      // (staging, 20 Oct: an 85.7 s full-HD copy ran 168 s and 120 s, and both failed).
+      if (needs > FFMPEG_TIMEOUT_MS) {
+        console.warn('[prepare-reel] a smaller copy of this clip could not finish in time; not kept', { bytes, seconds: plan.seconds, needsMs: needs })
+        return { kept: null, why: 'too_large' }
+      }
       let startedAt: number | null = null
       try {
         const made = await withRenderSlot(fit.budgetMs() - needs, async () => {

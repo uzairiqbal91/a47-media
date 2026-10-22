@@ -5,6 +5,7 @@ import { handleCreatorVideoSocialWebhook } from '@/lib/social/creator-video-soci
 import {
   markPostCompleted,
   markPostFailed,
+  matchesAuthPattern,
   notifyPublisher,
   type SocialPlatform,
 } from '@/lib/social/post-helpers'
@@ -344,13 +345,11 @@ async function handlePostUpdate(
     dataKeys: Object.keys(data),
   })
 
-  if (
-    success === true ||
-    status === 'completed' ||
-    status === 'processed' ||
-    platformResult?.status === 'completed' ||
-    resolvedUrl
-  ) {
+  // ENG-1498 — the parent post's `processed` status means every account FINISHED, failures
+  // included (the creator-video settlement reads it the same way). On 20 Oct an Instagram post
+  // failed with OAuth 190 and this `processed` event two seconds later turned the failed row into
+  // "Posted to Instagram!". Only an account result's own success, or a permalink, is a success.
+  if (success === true || platformResult?.status === 'completed' || resolvedUrl) {
     await markPostCompleted(serviceClient, {
       contentOutputId,
       platform: platform as SocialPlatform,
@@ -367,8 +366,18 @@ async function handlePostUpdate(
       previewData: resolvedUrl ? { url: resolvedUrl } : null,
     })
   } else if (success === false || status === 'failed' || platformResult?.status === 'failed') {
-    const errorMsg = platformResult?.error || (data.error as string) || 'Post failed on the platform'
+    const errorMsg = platformResult?.error || errorText(data.error) || 'Post failed on the platform'
     await markPostFailed(serviceClient, contentOutputId, platform as SocialPlatform, errorMsg)
+
+    // A dead login fails every post until someone reconnects, while Post for Me keeps listing the
+    // account as connected. Take this one account offline so Connectors and Today say so. Scoped
+    // to the exact Post for Me account, because the auth patterns are loose substrings.
+    if (socialAccountId && matchesAuthPattern(platform as SocialPlatform, errorMsg)) {
+      await serviceClient
+        .from('social_connections')
+        .update({ connected: false, connected_at: null })
+        .eq('postforme_account_id', socialAccountId)
+    }
 
     const platformName = PLATFORM_NAMES[platform] || platform
     await notifyPublisher(serviceClient, {
@@ -377,6 +386,16 @@ async function handlePostUpdate(
       message: `Failed to post to ${platformName}. ${errorMsg}`,
     })
   }
+}
+
+/** Post for Me sends `error` as a string on some events and as `{ message }` on others. */
+function errorText(error: unknown): string | null {
+  if (typeof error === 'string') return error || null
+  if (error && typeof error === 'object') {
+    const message = (error as Record<string, unknown>).message
+    if (typeof message === 'string' && message) return message
+  }
+  return null
 }
 
 async function handleAccountUpdate(

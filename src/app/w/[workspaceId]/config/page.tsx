@@ -15,6 +15,7 @@ import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
 import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
 import { BillingAccountPanel } from '@/components/workspace/BillingAccountPanel'
+import { AllowlistPanel } from '@/components/workspace/AllowlistPanel'
 
 const FORMAT_OPTIONS = [
   { value: 'carousel', label: 'Carousel' },
@@ -112,6 +113,9 @@ export default function WorkspaceConfigPage() {
 
       {/* ENG-1144 — staff pick the client account that pays. Its route is staff-only. */}
       {isStaffViewer && <BillingAccountPanel workspaceId={workspace.id} />}
+
+      {/* ENG-1255 — staff pick who may log in to this client's Mission Control. Not Who pays. */}
+      {isStaffViewer && <AllowlistPanel workspaceId={workspace.id} />}
 
       <section className="bg-card border rounded-lg p-5 mb-6">
         <div className="mb-4">
@@ -230,15 +234,9 @@ export default function WorkspaceConfigPage() {
         </p>
       </section>
 
-      {/* ENG-387 — staff-only. Every route this panel calls (`/api/clients/[workspaceId]/chat-
-          preferences` and its `[id]` / `nap` siblings) answers `staffSessionErrorResponse` to a
-          non-staff session, while this page renders for the workspace OWNER via the layout's
-          owner-bound RLS fast path. An owner therefore saw a panel describing their own desk whose
-          every read and every edit 403s.
-          Decision 2026-08-23: hide it rather than widen the API. Letting an owner read and delete
-          the preferences the passive distiller writes about them is the honest end state, but that
-          is a real authorization change and stays its own decision. */}
-      {isStaffViewer && <ChatPreferencesPanel workspaceId={workspace.id} />}
+      {/* ENG-1496: every desk user. Reads and removes go through resolveWorkspaceActor
+          and stay filtered to this workspace. "Check all chats" stays staff-only inside the panel. */}
+      <ChatPreferencesPanel workspaceId={workspace.id} />
 
       <div className="flex justify-end">
         <Button onClick={handleSave} disabled={saving} className="min-w-[120px]">

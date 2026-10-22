@@ -13,6 +13,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel } from '@/lib/clip-reel/chat-reel-store'
+import { highlightLimitSeconds, HIGHLIGHT_MOMENTS } from '@/lib/clip-reel/highlight-reel'
 import { dispatchStyledVideo } from '@/lib/clip-reel/reel-dispatch'
 import { STYLED_MAX_STORIES, STYLED_MOMENT_SLIDES, heldVideoPages, type StyledRequest } from '@/lib/clip-reel/styled-request'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -107,6 +108,8 @@ export function isLongTalk(text: string): boolean {
   return /\b(full|whole|entire)\s+(talk|episode|interview|keynote|podcast|lecture|speech|video)\b/.test(t)
 }
 
+const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i
+
 /** Words that only say "make a video of this": with nothing else, the pasted link IS the subject. */
 const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news',
   // ENG-1317 — editing words name no topic either (staging, 15 Oct: "make a reel from this video, cut to the part that
@@ -121,7 +124,7 @@ const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce
 export function linkIsTheSubject(message: string, links: readonly string[]): boolean {
   // One X post only: several links are one story each (the model names them), and an Instagram or
   // TikTok post cannot be read for its words (it stays the clip of the story the model named).
-  if (links.length !== 1 || !/^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i.test(links[0])) return false
+  if (links.length !== 1 || !X_POST.test(links[0])) return false
   // Only that link is set aside: any other link (an article) is a topic of its own. Any word in any
   // script that is not an ask or editing word ("make", "about this", "cut to the part") is a topic too.
   const rest = message.split(links[0]).join(' ').toLowerCase()
@@ -136,7 +139,7 @@ export function asksForHighlightReel(message: string): boolean {
 }
 
 /** Words that point at the operator's own video, never at a topic ("the operator's linked X video"). */
-const THEIR_VIDEO_WORDS = new Set(['operator', 'operators', "operator's", 'user', "user's", 'linked', 'pasted', 'provided', 'supplied', 'shared', 'given', 'sent', 'earlier'])
+const THEIR_VIDEO_WORDS = new Set(['operator', 'operators', "operator's", 'user', "user's", 'linked', 'pasted', 'provided', 'supplied', 'shared', 'given', 'sent', 'earlier', 'saved'])
 const VIDEO_ONLY_WORDS = new Set([...ASK_WORDS, ...THEIR_VIDEO_WORDS, 'highlight', 'highlights', 'with', 'by', 'in', 'link', 'url', 'x', 'twitter', 'instagram', 'tiktok', 'youtube', 'their'])
 
 /**
@@ -231,13 +234,24 @@ export async function executeMakeStyledVideo(
   const turnLinks = messageLinks.filter((l) => postKey(l) !== referenceKey)
   const offeredClip = text(args.post_url) && postKey(text(args.post_url)) !== referenceKey ? text(args.post_url) : null
   let pastedUrls: string[]
+  let fromEarlierMessage = false
   if (format === 'reel') {
     const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId })
     if ('refusal' in choice) return choice.refusal
     pastedUrls = choice.postUrl ? [choice.postUrl] : []
-  } else {
+  } else if (turnLinks.length || !offeredClip || askedSlides) {
     pastedUrls = turn && turnLinks.length ? await unusedTurnLinks(service, conversationId, turn.createdAt, turnLinks) : []
+  } else {
+    // ENG-1348 — "make a video carousel about that": no link in this message, the one the operator
+    // pasted EARLIER. The reel's rule (ENG-1236): used once they answered our question about that very
+    // link, nothing started or charged before; a link nobody pasted is ignored.
+    const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, made: 'video carousel' })
+    if ('refusal' in choice) return choice.refusal
+    pastedUrls = choice.postUrl ? [choice.postUrl] : []
+    fromEarlierMessage = pastedUrls.length > 0
   }
+  // The links the operator's words are read against: this message's, else the earlier one chosen above.
+  const subjectLinks = messageLinks.length || format === 'reel' ? messageLinks : pastedUrls
   // ENG-1297 — slides cut from ONE video: the link is this message's, or (a follow-up such as "make
   // it longer") the one an earlier video of this conversation was made from — never one nobody pasted.
   // A count of slides sent with a REEL is ignored, never refused (staging, 15 Oct: carried over from the
@@ -249,7 +263,15 @@ export async function executeMakeStyledVideo(
   if (slides !== null) {
     if (slides < STYLED_MOMENT_SLIDES.min || slides > STYLED_MOMENT_SLIDES.max) return { success: false, error: `A carousel from one video has ${STYLED_MOMENT_SLIDES.min} to ${STYLED_MOMENT_SLIDES.max} slides.` }
     const fromMessage = offeredClip ? turnLinks.find((l) => postKey(l) === postKey(offeredClip)) : turnLinks[0]
-    const url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
+    let url = fromMessage ?? (offeredClip ? await earlierVideoLink(service, conversationId, offeredClip) : null)
+    // ENG-1348 (staging, 20 Oct: "make a video carousel about that" was sent as 7 slides of the post the
+    // operator pasted a message before, and refused) — a link they pasted EARLIER, no video made from it
+    // yet: the reel's rule (ENG-1236), used once they answered our question about it, nothing before.
+    if (!url && offeredClip && !turnLinks.length) {
+      const choice = await chooseTurnLink(service, { offeredUrl: offeredClip, turn, turnLinks, conversationId, taskId, made: 'video carousel' })
+      if ('refusal' in choice) return choice.refusal
+      url = choice.postUrl
+    }
     // ENG-1326 (Andre, 15 Oct) — "find Garry Tan's YC talk and make a carousel of it": no link, the video
     // is searched for (YouTube and X) and shown in the plan to confirm.
     slidesFind = url ? '' : text(args.find_video).slice(0, 300)
@@ -294,13 +316,25 @@ export async function executeMakeStyledVideo(
     stories = []
     brief = ''
   }
+  // ENG-1341 (Andre, 16 Oct) — "a 60 secs max highlight reel of this video": its 3–5 strongest moments, on
+  // any topic, joined in the order they happen inside the limit their words give (60 s at most), cut as a
+  // one-video carousel's slides are, for the price of any chat reel (one video page). The video is the
+  // operator's own link, or the one they asked to find.
+  const highlightFind = askedToFind && !pastedUrls.length ? findVideo : ''
+  const highlight = format === 'reel' && slides === null && asksForHighlightReel(message) && (pastedTalk || pastedClipIsTheStory || Boolean(highlightFind))
+  const highlightFocus = highlight ? message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) : ''
   // "A video about this <link>": the link is the story. The model's paraphrase of it ("the operator's
   // linked X post") is never researched (production, 14 Oct: it was searched for and nothing was found).
-  const storyLink = slides === null && !pastedTalk && pastedUrls.length && turn && linkIsTheSubject(turn.message, messageLinks) ? pastedUrls[0] : null
+  // ENG-1348 — answered in a NEW message ("yes, that one"), this turn's words are the answer, not the
+  // ask: a brief that only describes their post ("the operator's linked X post") says it is the story.
+  const asked = [...stories, brief].filter(Boolean)
+  const earlierPostIsTheStory = fromEarlierMessage && X_POST.test(pastedUrls[0]) && asked.length > 0 && asked.every(storyOnlyDescribesTheirVideo)
+  const storyLink = slides === null && !pastedTalk && pastedUrls.length && turn && (linkIsTheSubject(turn.message, subjectLinks) || earlierPostIsTheStory) ? pastedUrls[0] : null
   // ENG-1326 — what the operator wants the slides to be about ("his best advice for founders"): the
   // storyboard's focus, never a story to research.
   // A follow-up ("make it longer") is not what the slides are about (review of #1750).
-  const momentsFocus = slides !== null ? (stories[0] || brief || (slidesLinkInMessage ? turn?.message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '') || '').slice(0, 300) : ''
+  // A brief that only describes their video ("the saved X post") names no focus (ENG-1348).
+  const momentsFocus = slides !== null ? ([stories[0], brief].find((s) => s && !storyOnlyDescribesTheirVideo(s)) || (slidesLinkInMessage ? turn?.message.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim() : '') || '').slice(0, 300) : ''
   if (storyLink || slides !== null) {
     stories = []
     brief = ''
@@ -339,6 +373,8 @@ export async function executeMakeStyledVideo(
     ...(storyLink ? { storyLink } : {}),
     ...(findVideo ? { findVideo } : {}),
     ...(slides !== null ? { moments: { url: pastedUrls[0] ?? '', slides, subtitles: [], ...(momentsFocus ? { focus: momentsFocus } : {}), ...(slidesFind ? { find: slidesFind } : {}) } } : {}),
+    // Their own words guide the pick ("the best bits about the budget"); none, the strongest of the whole video.
+    ...(highlight ? { moments: { url: pastedUrls[0] ?? '', slides: HIGHLIGHT_MOMENTS.max, subtitles: [], highlight: { maxSeconds: highlightLimitSeconds(message) }, ...(highlightFocus ? { focus: highlightFocus } : {}), ...(highlightFind ? { find: highlightFind } : {}) } } : {}),
     subtitles: args.subtitles !== false,
     styleName: text(args.style) || null,
     ...(referenceUrl ? { referenceUrl } : {}),
@@ -382,6 +418,8 @@ export async function executeMakeStyledVideo(
   const handed = await (deps.dispatch ?? dispatchStyledVideo)(reelId, 'plan').catch(() => ({ started: [], failed: [reelId] }))
   const from = (pastedUrls.length ? ` It uses the ${pastedUrls.length === 1 ? 'video link' : `${pastedUrls.length} video links`} in the operator's message as footage.` : '')
     + (referenceUrl ? ` It copies the LOOK of ${referenceUrl} (a style only, not footage or a source); once the video is made, its card offers "Save this look" to keep it in the brand's video styles.` : '')
+    // ENG-1341 (staging, 20 Oct) — said, so the chat never tells the operator their limit is unconfirmed.
+    + (request.moments?.highlight ? ` It is a highlight reel: ${HIGHLIGHT_MOMENTS.min}–${HIGHLIGHT_MOMENTS.max} of the video's strongest moments, joined in the order they happen, ${request.moments.highlight.maxSeconds} seconds at most.` : '')
   return {
     success: true,
     data: {

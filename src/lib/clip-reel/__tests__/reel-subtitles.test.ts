@@ -322,3 +322,21 @@ describe('ENG-1294 — a clip\'s own subtitles switch ours off (Andre, 14 Oct)',
     expect(wordsOutside(words, spans).map((w) => w.text)).toEqual(['b', 'c'])
   })
 })
+
+describe('ENG-1504 (V6) — a song\'s lyrics are not subtitled', () => {
+  it('a clip whose words are sung gets no subtitles; spoken words still do', async () => {
+    const { subtitleSkipReason } = await import('../reel-subtitles')
+    const window = { startSeconds: 0, endSeconds: 20 }
+    expect(subtitleSkipReason({ language: 'Arabic', spoken_words: 'ya habibi ya nour el ein', sung: true }, window)).toBe('no_speech')
+    expect(subtitleSkipReason({ language: 'Arabic', spoken_words: 'the food here is great', sung: false }, window)).toBeNull()
+    expect(subtitleSkipReason({ language: 'Arabic', spoken_words: 'the food here is great' }, window)).toBeNull()
+  })
+
+  it('the watch is asked whether the words are sung, and never to translate lyrics', async () => {
+    const { REEL_WATCH_SYSTEM, reelWatchReplySchema, REEL_WATCH_EXAMPLE } = await import('../reel-watch')
+    expect(REEL_WATCH_SYSTEM).toContain('- sung: true when the words heard in your window are mostly SUNG')
+    expect(REEL_WATCH_SYSTEM).toContain('(never a song\'s lyrics)')
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, sung: true }).sung).toBe(true)
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, sung: 'maybe' }).sung).toBe(false)
+  })
+})

@@ -38,7 +38,9 @@ describe('AccountSecurityTab', () => {
     expect(screen.getByText('Google will remain connected as a sign-in method.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Add password' }))
     const dialog = screen.getByRole('dialog', { name: 'Add password' })
-    expect(dialog).toHaveClass('rounded-2xl')
+    // ENG-1444: no fixed 16px corner; the dialog follows --radius through DialogContent's sm:rounded-lg.
+    expect(dialog).toHaveClass('theme-creator')
+    expect(dialog).not.toHaveClass('rounded-2xl')
     expect(screen.getByRole('heading', { name: 'Add password' })).toHaveClass('font-sans')
     expect(screen.getByLabelText('New password')).toHaveClass('rounded-lg')
     expect(screen.getByLabelText('Confirm password')).toHaveClass('rounded-lg')
@@ -102,7 +104,7 @@ describe('AccountSecurityTab', () => {
     render(<AccountSecurityTab user={emailUser} hasPassword />)
 
     expect(screen.getByRole('heading', { name: 'Sign-in methods' }).closest('section')).toHaveClass(
-      'rounded-xl',
+      'rounded-lg',
       'border',
       'bg-card',
     )
@@ -140,7 +142,7 @@ describe('AccountSecurityTab', () => {
   })
 
   it('does not change a password when the current password is rejected', async () => {
-    signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: new Error('Invalid login credentials') })
+    signInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: { code: 'invalid_credentials', message: 'Invalid login credentials' } })
     const emailUser = { email: 'creator@example.com', identities: [{ provider: 'email' }] } as unknown as User
     const user = userEvent.setup()
     render(<AccountSecurityTab user={emailUser} hasPassword />)

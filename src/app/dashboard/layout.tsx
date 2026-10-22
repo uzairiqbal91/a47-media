@@ -1,5 +1,7 @@
 import { createClient, createServiceClient, getRequestUser } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
+import { headers } from 'next/headers'
+import { after } from 'next/server'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
@@ -14,6 +16,7 @@ import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name
 import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
 import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { CreatorNewDirectionFrame } from '@/components/dashboard/CreatorNewDirectionFrame'
+import { recordSignupEvent, signupEventRow } from '@/lib/auth/signup-event'
 
 export default async function DashboardLayout({
   children,
@@ -30,6 +33,10 @@ export default async function DashboardLayout({
   if (!user) {
     redirect('/auth/login')
   }
+
+  // ENG-1422 — observe only: where a new account signed up from, written after the response.
+  const signupRow = signupEventRow(user, await headers())
+  if (signupRow) after(async () => recordSignupEvent(await createServiceClient(), signupRow))
 
   // ENG-1142: usage_summary creates the credits row (0 extra usage) and the weekly allowance on
   // first sight — 'free' for a confirmed email, else 'none' — and never downgrades a paid plan.
@@ -132,7 +139,13 @@ export default async function DashboardLayout({
   if (!isCreatorNewDirectionEnabled()) return shell
 
   return (
-    <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
+    <>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: "try{if(localStorage.getItem('a47-dashboard-sidebar-collapsed')==='true')document.documentElement.setAttribute('data-sidebar-collapsed','true')}catch(e){}",
+        }}
+      />
+      <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
       <CreditBalanceErrorBoundary>
         <CreditBalanceProvider userId={user.id} initialUsage={creditUsage}>
           <CreatorNewDirectionFrame
@@ -151,5 +164,6 @@ export default async function DashboardLayout({
       <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <AppToaster />
     </div>
+    </>
   )
 }

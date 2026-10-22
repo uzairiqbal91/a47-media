@@ -1,8 +1,8 @@
 # Personal media links over MCP
 
-*Last updated: 2026-10-01.*
+*Last updated: 2026-10-19.*
 
-This connection lets Cursor (or any MCP client) look up one person's files, and start an image, a video, or a sound scene on that same account. Starting a file spends credits. It does not publish.
+This connection lets Cursor (or any MCP client) look up one person's files, and start an image, a video, or a sound scene on that same account. Starting a file spends usage, counted in dollars. It does not publish.
 
 The server is `POST` and `GET` `/api/mcp` on the app already running at `http://localhost:3000`. Server name: `a47`.
 
@@ -75,30 +75,56 @@ The person is whoever owns the key. A header or a publisher id inside the questi
 
 ## What it can do
 
-All three tools are read-only. They use the same library reads as `/api/v1`.
+Read tools do not spend usage. Start tools do. They use the same library reads as `/api/v1`.
+
+Hosts should show a tool to the model when `_meta.ui.visibility` is missing or includes `model`. Tools with `visibility: ["app"]` are for the gallery and item views only.
 
 | Tool | You give it | You get back |
 |---|---|---|
-| `list_library_links` | Optional `type`: `image`, `video`, or `voice`. Optional `limit` from 1 to 10. Default 10. | `Ready files: N`, then each file as a type, a link, and `id:`. Items with no file are skipped. No items: `No ready files.` |
+| `list_library_links` | Optional `type`: `image`, `video`, or `voice`. Optional `limit` from 1 to 10. Default 10. The gallery uses the same `type` filter and shows up to 12. | `Ready files: N`, then each file as a type, a link, and `id:`. Items with no file are skipped. No items: `No ready files.` |
 | `get_generation_link` | `kind` (`image`, `video`, or `voice`) and the generation `id`. | `Image ready` (or Video, or Voice), the link, and `id:`. `Not ready` when that row has no file. `Not found` when this account has no such item. |
 | `get_video_job_link` | A video generation `id` (`ai_video_generations.id`). | `Video ready`, the link, and `id:`. Otherwise `Not ready` or `Not found`. |
 
+`show_media_gallery` uses the same library read. Optional `type` (`image`, `video`, or `voice`), `limit` from 1 to 12, and `cursor`. The text is the same ready-file list as `list_library_links`. `structuredContent` has ids, types, titles, status, and dates, and no file URLs. It can include rows that are not ready yet. claude.ai, Claude Desktop, ChatGPT, and Cursor draw the gallery when the host sends UI initialize and the tool result. Codex CLI and Claude Code list title, id, type, and status from `structuredContent`.
+
+`start_image`, `start_video`, `start_speech`, `start_sound_scene`, `get_generation_link`, `get_video_job_link`, and `get_sound_scene_link` also open one file in the chat on hosts that draw MCP Apps. The view shows Processing while the job runs, then the image, video, or audio. Codex CLI and Claude Code do not draw that view. They still get the text, the link, and, for a finished image, the picture in the tool result. Those six tools do not send `structuredContent`.
+
 Each tool description also tells the calling agent how to show that text: one plain sentence, a clickable link with the type as the label, and the id on the next line. Studio files are returned as a signed link that opens.
 
-In a new chat, type `/a47` and then the ask, for example `/a47 list my newest images`. That loads [`.claude/skills/a47/SKILL.md`](../../.claude/skills/a47/SKILL.md), which routes media asks to the same reply rules. The tools still work if the skill is not loaded.
+In a new chat, type `/a47-generate` and then the ask, for example `/a47-generate list my newest images`. That loads the downloadable `a47-generate` skill, which routes media asks to the same reply rules. The tools still work if the skill is not loaded.
 
 `Not found` also covers a bad id and a row that belongs to someone else. Voice files live in storage. A voice lookup signs that path when `audio_url` is empty.
 
 ## Starting a file
 
-These tools spend credits on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` key can still look files up.
+These tools spend usage on the key's account. The key needs scope `media:write` as well as `media:read`. A `media:read` token can still look files up, including `list_video_models`, `estimate_video_cost`, and `list_voices`. Calling a spend tool without `media:write` returns HTTP 403 and `WWW-Authenticate: Bearer error="insufficient_scope", scope="media:read media:write"` so the client can ask for create access again. The consent screen offers "View and create media (uses usage)", on when the client asked for write.
+
+Prices below are the current usage-dollar lines from `src/lib/usage/prices.ts`. A prompt-only video stays on the historical default.
 
 | Tool | You give it | You get back |
 |---|---|---|
-| `start_image` | A prompt. | Waits, spends 1 credit, then `Image ready` and the link. |
-| `start_video` | A prompt. | Spends 3 credits and starts a 3-second video. Poll `get_video_job_link`. |
-| `start_sound_scene` | A prompt. | Spends 1 credit and starts a 5-second sound scene. Poll `get_sound_scene_link`. |
+| `list_video_models` | Nothing. | The v1 models (Seedance 2.5, Kling 3.0, Kling 3.0 Turbo, Kling 3.0 Omni, Gemini Omni Flash, Wan 3.0 T2V, HappyHorse 1.1 T2V, MiniMax H3 Max) with durations, shapes, resolutions, audio, and reference roles. Free. A plain video request does not need this list. |
+| `estimate_video_cost` | The same arguments as `start_video`. | One line with the dollar amount and `confirmedUsageCents`. A bad combination is an error. Free. |
+| `start_image` | A prompt. Optional shape, model, quality, count, `references: [{ id }]`, and `photo`. | A prompt alone uses the usual picture. References are library image ids, never a URL. On ChatGPT, `photo` is the attached file and becomes one more reference. Other hosts call `save_chat_photo`. Waits. The default holds about $0.14 of usage (High quality holds up to about $1.02; unused usage comes back), then the link. |
+| `start_video` | A prompt. Optional model, duration, ratio, resolution, generateAudio, negativePrompt, references `[{ id, role }]`, `photo`, confirmedUsageCents, idempotencyKey. | A prompt alone uses $0.62 of usage and starts Kling 3.0, 3 seconds, 720p, 16:9, silent. Any other option needs `confirmedUsageCents` from `estimate_video_cost` or nothing is charged. On ChatGPT, `photo` is the first frame. Other hosts use `save_chat_photo`, then `latest_chat_photo`. The same `idempotencyKey` returns the same generation and does not charge again. Poll `get_video_job_link`. |
+| `save_chat_photo` | Nothing. | Opens the upload card (`ui://a47/chat-photo/v1.html`). The reply also has a short-lived fallback link for hosts that cannot draw the card. Free. No charge until a generation starts. |
+| `latest_chat_photo` | Nothing. | The photo saved in the last 15 minutes. The id is for the next `start_video` or `start_image`. The reply tells the model not to show it. Free. |
+| `list_voices` | Nothing. | Stock voices for `ilmu-tts-v2` and `qwen3-tts-flash`. Free. A plain reading does not need this list. |
+| `start_speech` | `text`. Optional model, voiceId, confirmedUsageCents, idempotencyKey. | A plain request uses Maia. One line quotes the price. Pass `confirmedUsageCents` to spend. The same `idempotencyKey` returns the same reading and does not charge again. A long script returns an id. Poll `get_generation_link`. |
+| `start_sound_scene` | A prompt. | Uses $0.05 of usage and starts a 5-second sound scene. Poll `get_sound_scene_link`. |
 | `get_sound_scene_link` | The sound scene id. | `Sound scene ready` and the link, or `Not ready`. |
+
+Staging already has `media_generation_requests.idempotency_key` (partial unique index on publisher + key). The SQL is `supabase/migrations/staging/20261020_mcp_video_idempotency.sql`. It is outside the production migration set. Do not apply it on production until this work is promoted and Andre has approved that billing-adjacent change.
+
+## Chat photos
+
+Claude does not pass a file attached in chat into MCP tool arguments. The connector supports tool calls, and an attachment stays with the host vision path. ChatGPT does pass a file, but only as a top-level argument listed in `_meta["openai/fileParams"]`. Nested fields are dropped. The file object is `download_url`, `file_id`, `mime_type`, and `file_name`.
+
+So ChatGPT uses `photo` on `start_video` (first frame) and `start_image` (one more reference). `estimate_video_cost` accepts `photo` for the quote and does not download it. Every other host, including Claude, gets `save_chat_photo` on the same turn, including when the photo is the first message. That call mints a per-drop token and opens an MCP App card. The person drops the photo once. The card uploads through a signed URL that expires in 10 minutes, images only (JPEG, PNG, WebP), 10 MB max, scoped to that token and the signed-in publisher. `latest_chat_photo` and `photoToken` on `start_video` or `start_image` resolve only the photo saved for that token. They never use the newest library image. After the upload, the card starts the generation with `callServerTool`, then calls `updateModelContext` and `sendMessage`. Claude may ignore `sendMessage` (the spec allows the host to ask for consent, and a context update does not start a turn). The generation does not wait for that message. The video card shows progress and then the clip. Replies do not include an id. Hosts that cannot draw the card get the same token on a plain link. Nothing is charged until `start_video` or `start_image` runs. The saved row is an image library item (`source` `mcp-chat-photo`) and shows in the gallery.
+
+A host file is fetched only from `download_url`, over HTTPS, with private addresses blocked, and only after the type and size checks.
+
+Sources: [Claude MCP connector](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector), [MCP Apps on Claude](https://claude.com/docs/connectors/building/mcp-apps/getting-started), [ChatGPT Apps SDK file params](https://developers.openai.com/apps-sdk/llms-full.txt), [plugin reference](https://developers.openai.com/plugins/reference), [SEP-1865](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp), [MCP Apps spec](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx).
 
 ## What it does not do
 
@@ -106,4 +132,4 @@ These tools spend credits on the key's account. The key needs scope `media:write
 
 Still only on `/api/v1`, not on this MCP server:
 
-- Voiceover, music, credits balance, publishing, review, workspaces, and the feed
+- Music, credits balance, publishing, review, workspaces, and the feed. Voice readings are `list_voices` and `start_speech` (stock voices only).

@@ -28,6 +28,11 @@ vi.mock('@/lib/learning/lessons', async (original) => ({
   loadWorkspaceLessons: mocks.loadWorkspaceLessons,
 }))
 
+// ENG-1358 — the photo-style picture's check reads every picture clean here: no model call.
+vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
+  ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
+  probeCarouselSlideMedia: async () => ({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }),
+}))
 vi.mock('@/lib/ai/generate-graphic-image', async (original) => ({
   ...(await original<typeof import('@/lib/ai/generate-graphic-image')>()),
   generateGraphicImage: mocks.generateGraphicImage,
@@ -231,19 +236,57 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
     expect(mocks.matchCarouselImages).toHaveBeenCalledTimes(1)
   })
 
-  it('without "no illustrations" the same deck is unchanged: the uncovered slides take a generated illustration', async () => {
+  it('without "no illustrations" the uncovered slides take a generated picture: ENG-1358 — a photo-style one', async () => {
     const context = await assetsFor({ photoPolicy: 'real_photos' })
     const byPosition = new Map(context.input.slides.map((slide) => [slide.position, slide]))
 
     expect(byPosition.get(1)!.asset.assetType).toBe('real_photo')
-    expect(byPosition.get(2)!.asset).toMatchObject({ assetType: 'ai_fallback', reasonCode: 'exact_event_photo_unavailable', imageRegister: 'illustration' })
-    expect(byPosition.get(3)!.asset).toMatchObject({ assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration' })
+    expect(byPosition.get(2)!.asset).toMatchObject({ assetType: 'ai_fallback', reasonCode: 'exact_event_photo_unavailable', imageRegister: 'photographic' })
+    expect(byPosition.get(3)!.asset).toMatchObject({ assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic' })
     expect(byPosition.get(4)!.asset.assetType).toBe('ai_fallback')
     expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(3)
+    // Asked for as a photo-style picture of a thing: no people, writing or places, never an illustration.
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      const prompt = (call[0] as { prompt: string }).prompt
+      expect(prompt).toContain('PHOTOGRAPHIC-STYLE')
+      expect(prompt).toContain('NO PEOPLE AT ALL')
+      expect(prompt).toContain('NO WRITING')
+      expect(prompt).toContain('NO PLACES')
+      expect(prompt).not.toContain('an ILLUSTRATION, not a photograph')
+    }
     for (const slide of context.input.slides) {
       expect(slide.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
     }
     expect(context.noIllustrations).toBeUndefined()
+  })
+
+  it('ENG-1358 — "illustrations only" keeps the generated pictures illustrated, exactly as before', async () => {
+    const context = await assetsFor({ photoPolicy: 'illustrations_only' })
+    const drawn = context.input.slides.filter((slide) => slide.asset.assetType === 'ai_fallback')
+    expect(drawn.length).toBeGreaterThan(0)
+    for (const slide of drawn) {
+      expect(slide.asset).toMatchObject({ imageRegister: 'illustration' })
+      expect(slide.asset.reasonCodes).toContain('illustrations_by_request')
+    }
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      expect((call[0] as { prompt: string }).prompt).toContain('an ILLUSTRATION, not a photograph')
+    }
+  })
+
+  it('ENG-1358 — a "no illustrations" slide painted as artwork (ENG-917, unattended) stays an illustration', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      noPhotoArtwork: { by: 'unattended' },
+    })
+    const drawn = context!.input.slides.filter((slide) => slide.asset.assetType === 'ai_fallback')
+    expect(drawn.length).toBeGreaterThan(0)
+    for (const slide of drawn) {
+      expect(slide.asset).toMatchObject({ imageRegister: 'illustration' })
+      expect(slide.asset.reasonCodes).toContain('no_real_photo_artwork_unattended')
+    }
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      expect((call[0] as { prompt: string }).prompt).not.toContain('PHOTOGRAPHIC-STYLE')
+    }
   })
 
   it('a tampered intent cannot turn it on without a photo-placing policy', async () => {

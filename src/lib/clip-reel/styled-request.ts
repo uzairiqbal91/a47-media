@@ -70,6 +70,8 @@ export const styledClipSchema = z.object({
   sensitive: z.boolean().default(false),
   /** ENG-1294 — the clip shows its own subtitles in its window: ours are switched off for it. */
   ownSubtitles: z.boolean().optional(),
+  /** ENG-1504 — its words are a song's lyrics: no subtitles on it. */
+  sung: z.boolean().optional(),
   /** ENG-1337 — where those subtitles sit (fractions of the height), when the watch said: kept clear of a page's dark fade. */
   ownSubtitleRows: z.array(z.object({ top: fraction, bottom: fraction })).max(4).optional(),
   /** A company's own promo the operator pasted: used, but a person checks it (Andre, 14 Oct). */
@@ -136,8 +138,8 @@ export const styledPageSchema = z.object({
   clipMoment: z.string().default(''),
   kind: z.enum(['video', 'photo', 'text']).default('video'),
   clip: styledClipSchema.optional(),
-  /** A reel may join several clips: the first is `clip`, these follow it. */
-  moreClips: z.array(styledClipSchema).max(3).default([]),
+  /** A reel may join several clips: the first is `clip`, these follow it (a highlight reel's 5 moments: 4 more, ENG-1341). */
+  moreClips: z.array(styledClipSchema).max(4).default([]),
   /** The cover shows this page's clip (1-based) rather than a clip of its own. */
   useClipOfPage: z.number().int().min(1).optional(),
   alternates: z.array(styledAlternateSchema).max(4).default([]),
@@ -220,6 +222,11 @@ export const styledRequestSchema = z.object({
    */
   findVideo: z.string().max(300).optional(),
   /**
+   * ENG-1341 — `pastedUrls` holds a video found by search, not one the operator pasted (a highlight reel
+   * of a found long X video goes on as ENG-1382's one moment): never classed as their own footage.
+   */
+  foundUrl: z.string().optional(),
+  /**
    * ENG-1297 (Andre, 14 Oct) — a carousel of `slides` slides from ONE video: every slide a different
    * moment of it, in story order (the cover is the hook), no end card. The video is watched and kept
    * once (`base`, the whole file); one storyboard call then picks the moments and writes the slides.
@@ -242,6 +249,12 @@ export const styledRequestSchema = z.object({
     /** ENG-1326 — what the operator asked the slides to be about, in their words (the storyboard's focus). */
     focus: z.string().max(300).optional(),
     /**
+     * ENG-1341 (Andre, 16 Oct) — not a carousel: a REEL of the video's 3–5 strongest moments, any topic,
+     * joined in the order they happen, inside `maxSeconds` (the operator's limit, 60 s at most). The
+     * moments are picked as a carousel's slides are (`slides` is the most kept); the plan has one page.
+     */
+    highlight: z.object({ maxSeconds: z.number().int().min(10).max(60) }).optional(),
+    /**
      * ENG-1326 (Andre, 15 Oct) — a LONG YouTube video (up to 3 hours): its transcript picked the
      * moments; each slide is its own downloaded part of the video. Spares stand in for any that fail.
      */
@@ -251,6 +264,8 @@ export const styledRequestSchema = z.object({
       seconds: z.number(),
       slides: z.array(z.object({ moment: talkMomentSchema, clip: styledClipSchema.optional(), failed: z.string().optional(), attempts: z.number().int().optional(), at: z.object({ startSeconds: z.number(), endSeconds: z.number() }).optional() })),
       spares: z.array(talkMomentSchema).default([]),
+      /** ENG-1341 — a highlight reel's words, written with its moments (a carousel's are each slide's). */
+      words: z.object({ headline: z.string(), body: z.string() }).optional(),
       /** ENG-1333 R4 — the Sandbox could not start for this carousel: its later slots cut two at a time. */
       noSandbox: z.boolean().optional(),
     }).optional(),

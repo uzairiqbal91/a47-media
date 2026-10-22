@@ -23,6 +23,8 @@ import { workspaceLanguageDirective } from '@/lib/i18n/resolve-generation-langua
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import { deliverWorkspaceLessons, LESSONS_HEADING } from '@/lib/learning/lessons'
+import { APPROVAL_NOTES_HEADING, deliverApprovalNotes } from '@/lib/learning/approval-notes'
+import { deliverKnowledgeBrief, KNOWLEDGE_BRIEF_HEADING, shelfIdeasBlock } from '@/lib/knowledge/brief-delivery'
 import {
   formatChatPreferencesForPrompt,
   loadChatPreferences,
@@ -218,8 +220,8 @@ export async function buildAgentSystemPromptWithManifest(
   if (canScanTrending) {
     capabilityLines.push(
       '- Read what a social platform is DISCUSSING right now (scan_trending) — ANSWER EVERY '
-      + '"what\'s trending" QUESTION WITH THIS, NOT with research. X and Reddit ONLY; '
-      + 'LinkedIn, TikTok and Instagram will each tell you they are not scanned and why. '
+      + '"what\'s trending" QUESTION WITH THIS, NOT with research. X, Reddit, Instagram and TikTok; '
+      + 'LinkedIn will tell you it is not scanned and why. '
       + 'Its results are LEADS, never sources: they carry no article id and '
       + 'nothing in them may be cited. To pursue one, pass its topic string to research_topic. '
       + 'Never claim a platform is unreadable from your own knowledge — call the tool and repeat '
@@ -321,7 +323,7 @@ ${beatDirective(workspaceBeat, canScanTrending)}
 - Illustrate ARTICLES AND CAROUSELS with REAL photos from the cited sources — AUTOMATICALLY, unless the operator said no photos. Articles: the system pulls each source article's own photo (its og:image) and places it as the hero and as in-body images (about one per 200 words, up to 8 per story), matched to the paragraph it sits with; a section with no usable source photo falls back to an AI-generated image. When they say "no photos", "no pictures", "no images" or "without visual content" on an article, pass no_pictures: true on generate_full_pipeline so there is no cover and no in-body pictures. Carousels: for every slide the system gathers the sources' photos (plus a web photo search when they fall short), a vision model matches each photo to the slide it fits and checks it shows the right person or event, and the slide is painted around that photo; a slide with no photo that passes gets an AI picture. This happens during generation — you never fetch or "scrape" images yourself.
 - Edit a specific point or rectangular region of an existing carousel slide or finished Graphic (edit_carousel_image)
 - Act on the operator's choice for a "no illustrations" carousel's text-only slides: artwork for those slides, or keep them text-only (resolve_no_photo_slides)
-- Add slides to an existing carousel, or redo some of its slides, as a new version of the same piece: only those slides are painted, in the deck's style (change_carousel_slides) — a redo can also put the operator's own photo on a slide, or search again for a real photo for it
+- Add slides to an existing carousel, or redo some of its slides, as a new version of the same piece: only those slides are painted, in the deck's style (change_carousel_slides) — a redo can also put the operator's own photo on a slide, or search again for a real photo for it, or give one slide new words (new_copy) while every other slide stays as it was
 - Split one completed carousel slide into a private base image and editable transparent layers (decompose_carousel_image)
 - Check current and previous layer-split attempts for one carousel slide (get_carousel_layer_decompositions)
 - List content feed items with filters (status, format)
@@ -595,6 +597,35 @@ ${facts.block}`)
       lessons.ok ? "Lessons from this client's rejections" : "Lessons from this client's rejections (could not be read)",
     )
   }
+
+  // ENG-1504 — what reviewers said worked when approving: the same block the writers read.
+  const approvalNotes = await deliverApprovalNotes(client, workspaceId)
+  if (approvalNotes.block) {
+    const hash = hashPromptBlock(approvalNotes.block)
+    inputs.record({ section: 'approval_notes', label: `What reviewers liked (${approvalNotes.count})`, sourceTable: 'content_outputs', sourceId: null, contentHash: hash })
+    sections.push(approvalNotes.block.replace(APPROVAL_NOTES_HEADING, `${APPROVAL_NOTES_HEADING}${stamp({ hash })}`))
+  } else {
+    inputs.absent('approval_notes', approvalNotes.ok ? 'What reviewers liked' : 'What reviewers liked (could not be read)')
+  }
+
+  // ENG-1527 — what the client knows (the knowledge brief): the same background block the writers read.
+  const knowledgeBrief = await deliverKnowledgeBrief(client, workspaceId)
+  if (knowledgeBrief.block) {
+    const hash = hashPromptBlock(knowledgeBrief.block)
+    inputs.record({
+      section: 'knowledge_brief',
+      label: knowledgeBrief.versionNumber ? `What this client knows (brief version ${knowledgeBrief.versionNumber})` : 'What this client knows',
+      sourceTable: 'workspace_knowledge_briefs',
+      sourceId: null,
+      contentHash: hash,
+    })
+    sections.push(knowledgeBrief.block.replace(KNOWLEDGE_BRIEF_HEADING, `${KNOWLEDGE_BRIEF_HEADING}${stamp({ hash })}`))
+  } else {
+    inputs.absent('knowledge_brief', knowledgeBrief.ok ? 'What this client knows (no knowledge brief yet)' : 'What this client knows (could not be read)')
+  }
+  // ENG-1528 — the shelf's ideas, with the ids `generate_full_pipeline` takes as `idea_id`.
+  const ideas = await shelfIdeasBlock(client, workspaceId)
+  if (ideas) sections.push(ideas)
 
   const { data: recentContent } = await client
     .from('content_outputs')

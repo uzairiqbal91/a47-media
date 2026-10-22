@@ -6,7 +6,7 @@
  * `semantic_image_assignments`, spelled exactly as the renderer wrote them.
  */
 import { describe, expect, it } from 'vitest'
-import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
+import { AI_PHOTO_STYLE_PICTURE_NOTE, reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
 import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 
 const STORED_SOURCES = [
@@ -387,5 +387,43 @@ describe('why each photo — the other slide kinds', () => {
   it('a javascript: link is never handed to the screen', () => {
     const slide = { position: 1, content_asset: { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', credit: 'Photo: x.com', source_url: 'javascript:alert(1)' } }
     expect(slidePhotoReasons(painted([slide]))[0].from).toEqual({ outlet: 'x.com' })
+  })
+})
+
+describe('ENG-1358 — a slide whose picture is a photo-style AI picture is labelled so', () => {
+  it('a painted desk slide: "AI-generated picture (photo style)", in place of the artwork note', () => {
+    const slide = {
+      position: 4,
+      photo_desk: { outcome: 'no_photo_passed', considered: 1, rejected: [{ candidate_id: 'a', failed: ['size'] }] },
+      picture_register: 'photographic',
+      content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['photo_desk_no_photo_artwork'] },
+    }
+    expect(AI_PHOTO_STYLE_PICTURE_NOTE).toBe('AI-generated picture (photo style)')
+    expect(slidePhotoReasons(painted([slide]))).toEqual([{
+      position: 4,
+      outcome: 'ai_photo_style',
+      why: 'No photo passed: the photos found were too small for the slide. '
+        + 'AI-generated picture (photo style): made by AI with no people, writing or real places, and the caption says some images are AI-generated.',
+    }])
+  })
+
+  it('a layered slide with a photo-style story picture too; an illustration or a text-only slide is not', () => {
+    const layered = {
+      render_metadata: {
+        qa_snapshot: {
+          slides: [
+            { position: 1, reasonCodes: ['ai_fallback_used'], asset: { type: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic', assigned: false, rendered: true } },
+            { position: 2, reasonCodes: ['ai_fallback_used'], asset: { type: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration', assigned: false, rendered: true } },
+          ],
+        },
+      },
+    }
+    const reasons = slidePhotoReasons(layered)
+    expect(reasons.map((reason) => reason.outcome)).toEqual(['ai_photo_style', 'no_photo'])
+    expect(reasons[0].why).toContain(AI_PHOTO_STYLE_PICTURE_NOTE)
+    expect(reasons[1].why).not.toContain(AI_PHOTO_STYLE_PICTURE_NOTE)
+    // A text-only template slide (ENG-985) never carries the register, so never the label.
+    const textOnly = { position: 3, reason_codes: ['html_fallback', 'painted_photoreal_text_only'], content_asset: { asset_type: 'ai_fallback', reason_code: 'no_semantic_image_match' } }
+    expect(slidePhotoReasons(painted([textOnly]))[0].outcome).toBe('no_photo')
   })
 })

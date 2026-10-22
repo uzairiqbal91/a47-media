@@ -11,7 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
-import { deleteVideoFromStorage, downloadAndUploadVideo } from '@/lib/storage/upload-video'
+import { deleteVideoFromStorage, downloadAndUploadVideo, type DownloadAndUploadResult } from '@/lib/storage/upload-video'
 
 const REUPLOAD_UPLOADING = 'uploading' as const
 
@@ -44,6 +44,88 @@ export function providerVideoStillSaveable(completedAt: string | null, now = Dat
   const completedMs = new Date(completedAt).getTime()
   if (Number.isNaN(completedMs)) return true
   return now - completedMs < PROVIDER_VIDEO_SAVE_WINDOW_MS
+}
+
+/**
+ * Another request stored this clip while we held the claim (the MCP gallery copies without
+ * one), so our own upload hit "already exists". When the row already plays our file, the save
+ * is done: finish our claim as completed instead of putting the clip back in the queue, where
+ * every later try would hit the same file (ENG-1497). Returns the stored link, or null.
+ */
+export async function adoptStoredCopy(
+  serviceClient: SupabaseClient,
+  rowId: string,
+  publisherId: string,
+): Promise<string | null> {
+  const { data } = await serviceClient
+    .from('ai_video_generations')
+    .select('storage_path, video_url, provider_video_url, reupload_status, reupload_completed_at')
+    .eq('id', rowId)
+    .maybeSingle()
+  if (!data) return null
+  if (data.storage_path !== `${publisherId}/${rowId}.mp4`) return null
+  if (!data.video_url || data.video_url === data.provider_video_url) return null
+  if (data.reupload_status === 'completed') return data.video_url
+  const { data: adopted } = await serviceClient
+    .from('ai_video_generations')
+    .update({
+      reupload_status: 'completed',
+      reupload_completed_at: data.reupload_completed_at ?? new Date().toISOString(),
+    })
+    .eq('id', rowId)
+    .eq('reupload_status', REUPLOAD_UPLOADING)
+    .select('id')
+    .maybeSingle()
+  return adopted ? data.video_url : null
+}
+
+export type HeldClipUpload =
+  | { kind: 'adopted'; videoUrl: string }
+  | { kind: 'uploaded'; result: DownloadAndUploadResult }
+
+/**
+ * Copy a clip while holding its 'uploading' claim. A file already at the clip's own path is
+ * either another request's finished copy, which is adopted, or a leftover from a copy that died
+ * before its row update, which is replaced with the clip just downloaded. Every copy of a clip
+ * is the same render, so replacing a file another request is still writing is harmless.
+ */
+export async function uploadHeldClip(
+  serviceClient: SupabaseClient,
+  params: { videoUrl: string; publisherId: string; rowId: string },
+): Promise<HeldClipUpload> {
+  let adopted: string | null = null
+  try {
+    const result = await downloadAndUploadVideo({
+      ...params,
+      serviceClient,
+      replaceExisting: async () => {
+        adopted = await adoptStoredCopy(serviceClient, params.rowId, params.publisherId)
+        return adopted === null
+      },
+    })
+    return { kind: 'uploaded', result }
+  } catch (error) {
+    if (adopted) return { kind: 'adopted', videoUrl: adopted }
+    throw error
+  }
+}
+
+/** The feed card and any held virtual portraits follow a clip once its file is ours. */
+async function finishSave(serviceClient: SupabaseClient, row: PersistRow): Promise<void> {
+  if (row.client_workspace_id) {
+    await syncGenerationFeedRow(serviceClient, {
+      table: 'ai_video_generations',
+      id: row.id,
+      workspaceId: row.client_workspace_id,
+      actorUserId: row.publisher_id,
+    }).catch((error) => {
+      console.warn('[persist-video] feed sync miss', row.id, error instanceof Error ? error.message : error)
+    })
+  }
+  await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options)
+    .catch((error) => {
+      console.error('[persist-video] virtual portrait release failed', row.id, error instanceof Error ? error.message : error)
+    })
 }
 
 async function loadRow(serviceClient: SupabaseClient, rowId: string): Promise<PersistRow | null> {
@@ -109,12 +191,16 @@ export async function persistProviderVideo(
   if (!claimed) return { ok: false, reason: 'in progress' }
 
   try {
-    const result = await downloadAndUploadVideo({
+    const upload = await uploadHeldClip(serviceClient, {
       videoUrl: row.provider_video_url,
       publisherId: row.publisher_id,
       rowId: row.id,
-      serviceClient,
     })
+    if (upload.kind === 'adopted') {
+      await finishSave(serviceClient, row)
+      return { ok: true, videoUrl: upload.videoUrl, alreadyStored: true }
+    }
+    const result = upload.result
     if (!result.ok) {
       await serviceClient
         .from('ai_video_generations')
@@ -139,24 +225,19 @@ export async function persistProviderVideo(
       .maybeSingle()
 
     if (!saved) {
-      await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
+      // Every copy of this clip writes the same path, so the row may already play this file.
+      const { data: current } = await serviceClient
+        .from('ai_video_generations')
+        .select('storage_path')
+        .eq('id', rowId)
+        .maybeSingle()
+      if (current?.storage_path !== result.storagePath) {
+        await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
+      }
       return { ok: false, reason: 'lost claim' }
     }
 
-    if (row.client_workspace_id) {
-      await syncGenerationFeedRow(serviceClient, {
-        table: 'ai_video_generations',
-        id: row.id,
-        workspaceId: row.client_workspace_id,
-        actorUserId: row.publisher_id,
-      }).catch((error) => {
-        console.warn('[persist-video] feed sync miss', row.id, error instanceof Error ? error.message : error)
-      })
-    }
-    await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options)
-      .catch((error) => {
-        console.error('[persist-video] virtual portrait release failed', row.id, error instanceof Error ? error.message : error)
-      })
+    await finishSave(serviceClient, row)
 
     console.log(`[persist-video] saved ${row.id}`)
     return { ok: true, videoUrl: result.videoUrl, alreadyStored: false }

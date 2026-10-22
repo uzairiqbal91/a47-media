@@ -16,7 +16,12 @@
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ generateGraphicImage: vi.fn(), checkGeneratedFigure: vi.fn(), isSeedreamConfigured: vi.fn() }))
+const mocks = vi.hoisted(() => ({ generateGraphicImage: vi.fn(), checkGeneratedFigure: vi.fn(), isSeedreamConfigured: vi.fn(), probe: vi.fn() }))
+// ENG-1358 — the photo-style picture's check (the ENG-985 probe), mocked: no model call in this file.
+vi.mock('@/lib/content/extract-carousel-media-layer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/content/extract-carousel-media-layer')>()),
+  probeCarouselSlideMedia: (...args: unknown[]) => mocks.probe(...args),
+}))
 vi.mock('@/lib/ai/generate-graphic-image', () => ({ generateGraphicImage: mocks.generateGraphicImage }))
 // The check is mocked; its floor is NOT — the boundaries below are literal so a moved floor fails here.
 vi.mock('@/lib/content/generated-figure-check', async (importOriginal) => ({
@@ -44,6 +49,9 @@ const BASE = {
   model: 'seedream' as const,
 }
 
+/** ENG-1358 — the probe's clean read of a photo-style picture: no people, signs or buildings. */
+const CLEAN_READ = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }
+
 async function painted(): Promise<Buffer> {
   return sharp({ create: { width: 400, height: 500, channels: 3, background: '#e88220' } }).png().toBuffer()
 }
@@ -58,6 +66,7 @@ beforeEach(async () => {
   mocks.isSeedreamConfigured.mockReset().mockReturnValue(false)
   mocks.generateGraphicImage.mockReset()
   mocks.checkGeneratedFigure.mockReset()
+  mocks.probe.mockReset().mockResolvedValue(CLEAN_READ)
   mocks.generateGraphicImage.mockResolvedValue({
     bytes: await painted(), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [],
   })
@@ -500,5 +509,125 @@ describe('resolveAiAsset — the picture reports how long its references took (E
     const seen: Array<number | null> = []
     await resolveAiAsset({ ...GENERIC, onReferencesMs: (ms) => seen.push(ms) })
     expect(seen).toEqual([])
+  })
+})
+
+describe('resolveAiAsset — ENG-1358 the photographic register, and its check', () => {
+  const promptOfCall = (index: number) => (mocks.generateGraphicImage.mock.calls[index][0] as { prompt: string }).prompt
+  const PHOTO = { ...BASE, fallbackReason: 'no_semantic_image_match' as const, pictureRegister: 'photographic' as const }
+
+  it('a clean read ships the photo-style picture, its check on the record; an illustration is never probed', async () => {
+    const photographic = await resolveAiAsset(PHOTO)
+    expect(photographic.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
+    expect(photographic.asset).toMatchObject({ assetType: 'ai_fallback', imageRegister: 'photographic', photoStyleCheck: { status: 'clear' } })
+    expect(photographic.asset.reasonCodes ?? []).not.toContain('photo_style_picture_illustrated')
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
+    // The probe read the slide-sized picture, inside its own floor and cap.
+    const [picture, options] = mocks.probe.mock.calls[0] as [Buffer, { timeoutMs: number }]
+    expect([(await sharp(picture).metadata()).width]).toEqual([1080])
+    expect(options.timeoutMs).toBeGreaterThanOrEqual(5_000)
+    expect(options.timeoutMs).toBeLessThanOrEqual(15_000)
+    expect(promptOfCall(0)).toContain('PHOTOGRAPHIC-STYLE')
+    expect(promptOfCall(0)).toContain('NO PEOPLE AT ALL')
+
+    const illustrated = await resolveAiAsset({ ...BASE, fallbackReason: 'no_semantic_image_match' })
+    expect(illustrated.asset).toMatchObject({ assetType: 'ai_fallback', imageRegister: 'illustration' })
+    expect(illustrated.asset).not.toHaveProperty('photoStyleCheck')
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
+    expect(promptOfCall(1)).toContain('an ILLUSTRATION, not a photograph')
+  })
+
+  for (const [what, read, check] of [
+    ['people', { ...CLEAN_READ, people: true }, { status: 'flagged', flags: ['people'] }],
+    ['signs or written text', { ...CLEAN_READ, signage: true }, { status: 'flagged', flags: ['signage'] }],
+    ['a building or place', { ...CLEAN_READ, buildings: true }, { status: 'flagged', flags: ['buildings'] }],
+    ['an unreadable check', { status: 'unavailable', reason: 'media detector reply could not be read' }, { status: 'unread', reason: 'media detector reply could not be read' }],
+    ['a read that says nothing about people', { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true }, { status: 'unread' }],
+    // Review, 20 Oct — a whole generated picture the probe found no picture in was never read.
+    ['a read that finds no picture at all', { status: 'none' }, { status: 'unread', reason: 'the check found no picture to read' }],
+  ] as const) {
+    it(`${what}: drawn again ONCE as an illustration, and the record says why`, async () => {
+      mocks.probe.mockResolvedValue(read)
+      const result = await resolveAiAsset(PHOTO)
+      expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(2)
+      expect(promptOfCall(0)).toContain('PHOTOGRAPHIC-STYLE')
+      expect(promptOfCall(1)).toContain('an ILLUSTRATION, not a photograph')
+      expect(mocks.probe).toHaveBeenCalledTimes(1)
+      expect(result.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
+      expect(result.asset).toMatchObject({
+        assetType: 'ai_fallback',
+        imageRegister: 'illustration',
+        reasonCodes: expect.arrayContaining(['photo_style_picture_illustrated']),
+        photoStyleCheck: check,
+        generationPrompt: expect.stringContaining('an ILLUSTRATION, not a photograph'),
+      })
+      expect(result.asset.rationale).toContain('so it was drawn as an illustration instead')
+    })
+  }
+
+  it('the illustration in its place fails too: no picture on the slide, never the unchecked photo', async () => {
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    mocks.generateGraphicImage
+      .mockResolvedValueOnce({ bytes: await painted(), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [] })
+      .mockRejectedValueOnce(new Error('provider down'))
+    const result = await resolveAiAsset(PHOTO)
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: ['photo_style_picture_refused'], photoStyleCheck: { status: 'unread' } })
+    expect(result.asset.rationale).toContain('the illustration failed (provider down)')
+  })
+
+  it('no time left for the illustration: no picture, never the unchecked photo', async () => {
+    mocks.probe.mockImplementation(async () => {
+      vi.setSystemTime(Date.now() + 10 * 60_000)
+      return { ...CLEAN_READ, people: true }
+    })
+    const result = await resolveAiAsset({ ...PHOTO, budgetMs: 80_000 })
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: ['photo_style_picture_refused'], photoStyleCheck: { status: 'flagged', flags: ['people'] } })
+  })
+
+  it('review, 20 Oct — the illustration in its place refused for a figure: "refused", never "illustrated"', async () => {
+    mocks.probe.mockResolvedValue({ ...CLEAN_READ, people: true })
+    mocks.checkGeneratedFigure
+      .mockResolvedValueOnce({ status: 'clear', confidence: 0.9 })
+      .mockResolvedValueOnce({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
+    const result = await resolveAiAsset({ ...PHOTO, protectedPersonNames: ['Rosmah Mansor'] })
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset.assetType).toBe('typographic_fallback')
+    expect(result.asset.reasonCodes).toEqual(expect.arrayContaining(['generated_figure_refused', 'photo_style_picture_refused']))
+    expect(result.asset.reasonCodes).not.toContain('photo_style_picture_illustrated')
+  })
+
+  it('review, 20 Oct — a photo-style redraw after a refused figure keeps the check\'s 5 s floor in reserve', async () => {
+    mocks.checkGeneratedFigure
+      .mockResolvedValueOnce({ status: 'figure', what: 'a man at a podium', confidence: 0.9 })
+      .mockResolvedValue({ status: 'clear', confidence: 0.9 })
+    await resolveAiAsset({ ...PHOTO, protectedPersonNames: ['Rosmah Mansor'] })
+    const photoRedraw = (mocks.generateGraphicImage.mock.calls[1][0] as { budgetMs: number }).budgetMs
+    mocks.generateGraphicImage.mockClear()
+    mocks.checkGeneratedFigure.mockReset()
+      .mockResolvedValueOnce({ status: 'figure', what: 'a man at a podium', confidence: 0.9 })
+      .mockResolvedValue({ status: 'clear', confidence: 0.9 })
+    await resolveAiAsset({ ...BASE, fallbackReason: 'no_semantic_image_match', protectedPersonNames: ['Rosmah Mansor'] })
+    const illustrationRedraw = (mocks.generateGraphicImage.mock.calls[1][0] as { budgetMs: number }).budgetMs
+    // The redraw's budget leaves the photo-style check its 5 s floor (none for an illustration).
+    expect(illustrationRedraw - photoRedraw).toBeGreaterThanOrEqual(4_000)
+    expect(illustrationRedraw - photoRedraw).toBeLessThanOrEqual(6_000)
+  })
+
+  it('the probe\'s usage row names the run and workspace the picture is charged to', async () => {
+    const attribution = { runId: 'run-1', workspaceId: 'ws-1' }
+    await resolveAiAsset({ ...PHOTO, attribution } as Parameters<typeof resolveAiAsset>[0])
+    expect(mocks.probe.mock.calls[0][1]).toMatchObject({ attribution })
+  })
+
+  it('a refused figure on a photographic picture is named as one, and redrawn as one object', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'a man at a podium', confidence: 0.9 })
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'], pictureRegister: 'photographic' })
+    expect(result.asset.rationale).toContain('The generated photo-style picture showed a figure')
+    const retry = promptOfCall(1)
+    expect(retry).toContain('RETRY — ONE OBJECT ONLY')
+    expect(retry).toContain('PHOTOGRAPHIC-STYLE')
   })
 })

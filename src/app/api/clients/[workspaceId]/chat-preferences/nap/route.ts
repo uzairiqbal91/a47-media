@@ -33,7 +33,7 @@ export const maxDuration = 300
  * POST /api/clients/[workspaceId]/chat-preferences/nap
  *
  * Staff-only force-run of the preference nap so we can check Memory without
- * waiting for the 4th chat message. Chat still does not wait; this is Config-only.
+ * waiting for the 10th chat message. Chat still does not wait; this is Config-only.
  * Passive with no conversationId scans every open thread (newest first).
  */
 export async function POST(req: NextRequest, { params }: Params) {

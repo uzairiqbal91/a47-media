@@ -20,10 +20,15 @@ import {
   REEL_WATCH_SYSTEM,
   copiesTheExample,
   fallbackReelWindow,
+  COUNTED_CLUTTER,
+  burnedInWordRows,
   hasOwnSubtitles,
   ownTextShowing,
+  showsBurnedInWords,
   reelWatchReplySchema,
   repairReelWindow,
+  outletLogoRule,
+  usableEndSeconds,
   timesPastTheEnd,
   watchReel,
 } from '../reel-watch'
@@ -332,7 +337,7 @@ describe('ENG-1229 — a watch whose times run past the clip is re-asked, then h
       expect(timesPastTheEnd({ ...base, ...noSide, start_seconds: D + 1, end_seconds: D + 5 }, D)).toEqual([D + 1])
     })
     it('clutter times past the end count too', () => {
-      expect(timesPastTheEnd({ ...IN_RANGE, clutter: [{ kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: 10, to_seconds: 420 }] }, D)).toEqual([420])
+      expect(timesPastTheEnd({ ...IN_RANGE, clutter: [{ kind: 'captions', top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: 10, to_seconds: 420 }] }, D)).toEqual([420])
     })
   })
 
@@ -557,6 +562,38 @@ describe('ENG-1294 — subtitles are reported apart from clutter (Andre, 14 Oct)
   })
 })
 
+describe('ENG-1442 — captions burned in are used as they are, with ours off (Andre, 19 Oct)', () => {
+  it('are no longer clutter that crops or drops a clip; another outlet\'s logo and a watermark still are', () => {
+    expect(COUNTED_CLUTTER.has('captions')).toBe(false)
+    expect(COUNTED_CLUTTER.has('outlet_logo')).toBe(true)
+    expect(COUNTED_CLUTTER.has('watermark')).toBe(true)
+  })
+
+  it('showsBurnedInWords — PURE: its own subtitles, or captions, showing inside the window', () => {
+    const window = { startSeconds: 10, endSeconds: 30 }
+    const captions = (from: number | null, to: number | null) => ({ kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: from, to_seconds: to })
+    expect(showsBurnedInWords({ clutter: [captions(null, null)] }, window)).toBe(true)
+    expect(showsBurnedInWords({ clutter: [captions(25, 40)] }, window)).toBe(true)
+    expect(showsBurnedInWords({ clutter: [captions(30, 40)] }, window)).toBe(false)
+    expect(showsBurnedInWords({ subtitles: [{ from_seconds: null, to_seconds: null }] }, window)).toBe(true)
+    // Another outlet's logo or a watermark is not words: ours stay on.
+    expect(showsBurnedInWords({ clutter: [{ ...captions(null, null), kind: 'outlet_logo' }, { ...captions(null, null), kind: 'watermark' }] }, window)).toBe(false)
+    expect(showsBurnedInWords({}, window)).toBe(false)
+    expect(showsBurnedInWords(null, window)).toBe(false)
+  })
+
+  it('burnedInWordRows — PURE: the rows of its subtitles and captions in the window, kept clear of a page\'s fade', () => {
+    const window = { startSeconds: 10, endSeconds: 30 }
+    const captions = { kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }
+    expect(burnedInWordRows({ clutter: [captions] }, window)).toEqual([{ top: 0.8, bottom: 0.9 }])
+    expect(burnedInWordRows({ clutter: [{ ...captions, from_seconds: 31, to_seconds: 40 }] }, window)).toEqual([])
+    expect(burnedInWordRows({ clutter: [{ ...captions, kind: 'outlet_logo' }] }, window)).toEqual([])
+    expect(burnedInWordRows({ subtitles: [{ top: 0.6, bottom: 0.7, from_seconds: null, to_seconds: null }], clutter: [captions] }, window)).toEqual([{ top: 0.6, bottom: 0.7 }, { top: 0.8, bottom: 0.9 }])
+    // A subtitle with no rows: they may be anywhere.
+    expect(burnedInWordRows({ subtitles: [{ from_seconds: null, to_seconds: null }], clutter: [captions] }, window)).toBeNull()
+  })
+})
+
 describe("ENG-1338 — the clip's own words (headline cards, banners) are reported with where and when", () => {
   it('the prompt asks for every block, a one-second card included, apart from the spoken subtitles', () => {
     expect(REEL_WATCH_SYSTEM).toMatch(/- own_text: EVERY other block of words burned into the picture/)
@@ -579,5 +616,31 @@ describe("ENG-1338 — the clip's own words (headline cards, banners) are report
       { top: 0.1, bottom: 0.2, from_seconds: 31.5, to_seconds: 40 },
     ] }, window)).toEqual([{ top: 0.33, bottom: 0.6, from: 7, to: 12 }, { top: 0.7, bottom: 1, from: null, to: null }, { top: 0.2, bottom: 0.3, from: 4, to: 10.5 }])
     expect(ownTextShowing(null, window)).toEqual([])
+  })
+})
+
+describe('ENG-1502 (Andre, 21 Oct) — an outro is always cut, and an outlet\'s logo is clutter on its own post', () => {
+  it('an outro that starts before 15 s is cut: the reel is the video before it, under 15 s', () => {
+    const w = repairReelWindow({ ...base, start_seconds: 0, end_seconds: 18, outro_starts_seconds: 12 }, 20)
+    expect(w).toMatchObject({ startSeconds: 0, endSeconds: 12, adjustments: ['outro cut, under 15 s'] })
+  })
+
+  it('a short clip loses its outro too; one in the first 8 s is no outro (too little before it to be a story)', () => {
+    expect(repairReelWindow({ ...base, start_seconds: 0, end_seconds: 13, outro_starts_seconds: 10.5 }, 13)).toMatchObject({ endSeconds: 10.5, adjustments: ['outro cut, under 15 s'] })
+    expect(repairReelWindow({ ...base, start_seconds: 0, end_seconds: 13, outro_starts_seconds: 6 }, 13)).toMatchObject({ endSeconds: 13, adjustments: ['whole short clip'] })
+    expect(usableEndSeconds(6, 40)).toBe(40)
+    expect(usableEndSeconds(9, 40)).toBe(9)
+    expect(usableEndSeconds(null, 40)).toBe(40)
+  })
+
+  it('an outro after 15 s is cut as before', () => {
+    expect(repairReelWindow({ ...base, start_seconds: 0, end_seconds: 40, outro_starts_seconds: 30 }, 40).endSeconds).toBeLessThanOrEqual(30)
+  })
+
+  it('the watch prompt names outlets and aggregators as clutter even on their own posts, and keeps a creator\'s or company\'s own', () => {
+    expect(REEL_WATCH_SYSTEM).toContain(outletLogoRule())
+    expect(outletLogoRule('@khaleejtimes')).toContain("INCLUDING @khaleejtimes's own when @khaleejtimes is one")
+    expect(REEL_WATCH_SYSTEM).toContain('Never a news outlet\'s, media page\'s or aggregator\'s logo: that is clutter, even when they posted the video.')
+    expect(REEL_WATCH_SYSTEM).not.toContain('not the creator\'s own), "watermark"')
   })
 })

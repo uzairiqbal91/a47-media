@@ -323,6 +323,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     })).max(20),
     note: z.string().max(1_000),
   })),
+  // ENG-1527 — declared in BOTH layers, or the passages are stripped before the model reads them.
+  search_knowledge: outputSchema(z.object({
+    status: z.enum(['ok', 'nothing_found', 'unavailable']),
+    passages: z.array(z.object({ item_title: z.string(), item_kind: z.string(), location: z.string(), text: z.string() })),
+    count: z.number().int().nonnegative(),
+    note: z.string(),
+  })),
   get_workspace_status: outputSchema(z.object({
     stats: looseStatusObject,
     recentContent: z.array(z.looseObject({
@@ -1065,6 +1072,12 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       creditsCharged: safeNullable(safeValue(z.number().int().min(0).max(5))),
     }), 20),
     note: safeShortText,
+  })),
+  search_knowledge: safeOutputContract(safeObject({
+    status: safeStatus,
+    passages: safeArray(safeObject({ item_title: safeShortText, item_kind: safeStatus, location: safeShortText, text: safeText }), 6),
+    count: safeCount,
+    note: safeText,
   })),
   get_workspace_status: safeOutputContract(safeObject({
     stats: safeObject({

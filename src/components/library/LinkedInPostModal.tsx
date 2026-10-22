@@ -225,7 +225,7 @@ export function LinkedInPostModal({
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator">
                   <SelectItem value="PUBLIC">Public</SelectItem>
                   <SelectItem value="CONNECTIONS">Connections only</SelectItem>
                 </SelectContent>

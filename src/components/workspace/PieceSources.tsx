@@ -16,6 +16,8 @@ const OUTCOME_LABEL: Record<SlidePhotoOutcome, string> = {
   photo: 'Photo',
   photo_redrawn: 'Drawn from a photo',
   no_photo: 'No photo',
+  // ENG-1358 — the slide's picture is a photo-style AI picture, not a real photo.
+  ai_photo_style: 'AI-generated picture (photo style)',
   no_picture_by_design: 'No picture',
 }
 

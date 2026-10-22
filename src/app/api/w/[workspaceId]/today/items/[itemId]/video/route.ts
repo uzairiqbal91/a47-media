@@ -19,7 +19,7 @@ import { assertCanGenerate, assertCanReview } from '@/lib/workspace/mc-capabilit
 /**
  * POST /api/w/[workspaceId]/today/items/[itemId]/video — ENG-1039. A person reviews the FINISHED
  * morning video: approve it (the only way it can post), take the approval back, or ask for a new
- * headline, a new trim or a different clip.
+ * headline, a new trim or a different clip (a link, an uploaded file, or ENG-1503 one of the day's watched clips).
  *
  * Approving is a review, so a review-only (external) person may do it. A change re-renders the video
  * and spends money, so it is refused to them, like every other generation.
@@ -46,6 +46,8 @@ const bodySchema = z.discriminatedUnion('action', [
     /** Whose video it is, when the link does not name them (an Instagram /reel/ link does not). */
     account: z.string().trim().regex(/^@?[A-Za-z0-9._]{1,60}$/, 'Write the handle like @lovindubai.').optional(),
   }),
+  // ENG-1503 — one of the clips this day's hunt watched: only its id; its link and credit are read off its row.
+  z.object({ action: z.literal('use_clip'), candidateId: z.string().uuid() }),
 ])
 
 const REFUSAL_STATUS: Record<string, number> = { not_found: 404, bad_change: 422, not_a_video: 422 }
@@ -96,7 +98,9 @@ export async function POST(request: NextRequest, { params }: Params) {
       ? { kind: 'headline' as const, headline: body.headline }
       : body.action === 'trim'
         ? { kind: 'trim' as const, start: body.start, end: body.end }
-        : { kind: 'swap' as const, url: body.url, storagePath: undefined as string | undefined, account: body.account }
+        : body.action === 'use_clip'
+          ? { kind: 'clip' as const, candidateId: body.candidateId }
+          : { kind: 'swap' as const, url: body.url, storagePath: undefined as string | undefined, account: body.account }
     if (body.action === 'swap' && body.storagePath) {
       // The path is caller-supplied: only this workspace's own object, existing, and sniffing as a video.
       const uploaded = await verifyUploadedClip(actor.client, workspaceId, body.storagePath)

@@ -28,7 +28,7 @@ import {
 import { TodaySources } from './TodaySources'
 import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
 import { readAcceptedSlideshow, readAcceptedVideoCarousel, readSlideshowPiece, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
-import type { TodayReel, TodayReelCarousel } from '@/lib/editorial/today-view'
+import type { TodayClip, TodayReel, TodayReelCarousel } from '@/lib/editorial/today-view'
 import { STYLED_VIDEO_PAGE_CENTS } from '@/lib/usage/prices'
 
 /** A video can be watched, changed and approved only while its story is still to come. */
@@ -133,6 +133,7 @@ export function TodayPickCard({
   willBeHeldOnSilence,
   deadlineHoldsUnapproved,
   swappedInHeadline,
+  swappedInSources,
   busy,
   onDecide,
   onOpenSwap,
@@ -144,6 +145,7 @@ export function TodayPickCard({
   refreshApproval = null,
   reel = null,
   onVideoAction,
+  clips,
   slideshowOffered = false,
   onAcceptSlideshow,
   videoCarouselOffer = null,
@@ -167,6 +169,8 @@ export function TodayPickCard({
   deadlineHoldsUnapproved: boolean
   /** Set on a pick whose decision is `swap`: the backup now standing in for it. */
   swappedInHeadline: string | null
+  /** ENG-1504 (Amna, 20 Oct, D6) — the swapped-in story's own sources, shown with its headline. */
+  swappedInSources?: unknown
   busy: boolean
   onDecide: (decision: PickDecision) => void
   onOpenSwap: () => void
@@ -193,6 +197,8 @@ export function TodayPickCard({
   reel?: TodayReel | null
   /** ENG-1039 — approve / take back / change the finished video. Absent on a past day's card. */
   onVideoAction?: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
+  /** ENG-1503 — the clips today's hunt watched, for "Use a different video". */
+  clips?: TodayClip[]
   /** ENG-1197 — no video fit today: a photo slideshow of this carousel story is offered. */
   slideshowOffered?: boolean
   /** ENG-1197 — accept the offer. Absent on a past day's card. */
@@ -329,7 +335,8 @@ export function TodayPickCard({
         <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">{origin.alsoTrending}</p>
       )}
 
-      <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
+      {/* ENG-1504 — a story swapped out is not being made: its links are to read, not its sources. */}
+      <TodaySources sources={item.sources} label={swappedInHeadline ? SOURCE_LABELS.notMaking : SOURCE_LABELS.making} />
 
       {refreshApproval && (
         <div
@@ -453,6 +460,7 @@ export function TodayPickCard({
           approvedAt={item.video_approved_at ?? null}
           slot={slot}
           editable={VIDEO_EDITABLE_STATUSES.has(item.execution_status)}
+          clips={clips}
           onAction={onVideoAction}
         />
       )}
@@ -595,8 +603,9 @@ export function TodayPickCard({
       )}
 
       {swappedInHeadline && (
-        <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[12px] leading-relaxed">
+        <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[12px] leading-relaxed" data-testid="swapped-for">
           Swapped for: <span className="font-semibold">{swappedInHeadline}</span>{' '}
+          <TodaySources sources={swappedInSources} label={SOURCE_LABELS.making} className="mt-1" />
           <button
             type="button"
             disabled={busy}
@@ -605,7 +614,7 @@ export function TodayPickCard({
           >
             Undo
           </button>
-        </p>
+        </div>
       )}
 
       {answerable ? (

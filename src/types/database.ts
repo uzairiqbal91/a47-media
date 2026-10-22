@@ -2369,6 +2369,7 @@ export type Database = {
         Row: {
           created_at: string
           id: string
+          idempotency_key: string | null
           kind: 'image' | 'video' | 'audio_scene' | 'music'
           negative_prompt: string | null
           prompt: string
@@ -2378,6 +2379,7 @@ export type Database = {
         Insert: {
           created_at?: string
           id?: string
+          idempotency_key?: string | null
           kind: 'image' | 'video' | 'audio_scene' | 'music'
           negative_prompt?: string | null
           prompt: string
@@ -2387,6 +2389,7 @@ export type Database = {
         Update: {
           created_at?: string
           id?: string
+          idempotency_key?: string | null
           kind?: 'image' | 'video' | 'audio_scene' | 'music'
           negative_prompt?: string | null
           prompt?: string

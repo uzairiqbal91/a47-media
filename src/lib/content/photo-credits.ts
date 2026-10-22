@@ -138,3 +138,34 @@ export function webPhotoCreditLines(carouselCopy: unknown): string[] {
 export function formatPhotoCreditBlock(lines: string[]): string {
   return lines.join('\n')
 }
+
+/**
+ * ENG-1358 (Andre, 20 Oct) — the caption's line when at least one shipped slide carries a photo-style
+ * AI picture. Exactly once per caption: `applyCaptionSources` appends it only when the caption does
+ * not already hold it, and reads it from the shipping render every time, so a re-render or a second
+ * publish never adds a second one (and a re-render with no such slide adds none).
+ */
+export const AI_PICTURE_CAPTION_LINE = 'Some images are AI-generated.'
+
+/**
+ * ENG-1358 — does this shipped slide carry a photo-style AI picture? Both snapshot shapes:
+ *  - layered: the generated story picture's `asset.imageRegister: 'photographic'`, when it reached the slide;
+ *  - painted: the slide's `picture_register: 'photographic'`, which the painter writes only on a paint
+ *    that shipped in that register with a picture on it (never a text-only template or the flat icon).
+ */
+export function slideShipsAiPhotoStylePicture(value: unknown): boolean {
+  const slide = record(value)
+  if (slide.rendered === false || slide.status === 'failed') return false
+  const asset = record(slide.asset)
+  if (Object.keys(asset).length > 0) {
+    return asset.type === 'ai_fallback' && asset.imageRegister === 'photographic' && asset.rendered !== false
+  }
+  return slide.picture_register === 'photographic'
+}
+
+/** ENG-1358 — `[AI_PICTURE_CAPTION_LINE]` when the carousel that ships has a photo-style AI picture; else `[]`. */
+export function aiPictureCaptionLines(carouselCopy: unknown): string[] {
+  const snapshot = record(record(record(carouselCopy).render_metadata).qa_snapshot)
+  const slides = Array.isArray(snapshot.slides) ? snapshot.slides : []
+  return slides.some(slideShipsAiPhotoStylePicture) ? [AI_PICTURE_CAPTION_LINE] : []
+}

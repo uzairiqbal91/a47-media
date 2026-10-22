@@ -220,7 +220,7 @@ export function ImagePreviewDialog({
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="end"
-                className="min-w-44 rounded-[14px]"
+                className="theme-creator min-w-44 rounded-[14px]"
               >
                 {moreActions.map((action) => {
                   const Icon = action.icon;

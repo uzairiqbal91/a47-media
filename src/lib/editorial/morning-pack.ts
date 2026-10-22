@@ -265,6 +265,11 @@ export interface MorningGuardrails {
   offLimits: string[]
   /** ⚠ A regulated workspace cannot publish ANY video — see {@link MorningPack.videoAllowed}. */
   regulated: boolean
+  /**
+   * ENG-1527 — an excerpt of the client's knowledge brief (what they know and care about), so the
+   * morning picks angles that suit them. Background, never a source. Absent when there is no brief.
+   */
+  knowledge?: string | null
 }
 
 /**

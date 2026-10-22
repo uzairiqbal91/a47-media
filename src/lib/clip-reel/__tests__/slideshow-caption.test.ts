@@ -113,3 +113,30 @@ describe('a slideshow saved before the fix reads its carousel\'s caption', () =>
     expect(await withSlideshowCarouselCaption(service({ content: 'CAROUSEL_FORMAT', carousel_copy: null }).client, old)).toBe(old)
   })
 })
+
+describe('ENG-1358 — a slideshow of a carousel with photo-style AI pictures says so, once', () => {
+  const photoStyle = (slides: unknown[]) => ({
+    content: 'CAROUSEL_FORMAT',
+    carousel_copy: { caption: CAROUSEL_CAPTION, slides: [{ content: { headline: HEADLINE } }], render_metadata: { qa_snapshot: { slides } } },
+  })
+  const AI_SLIDE = { position: 2, content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match' }, picture_register: 'photographic' }
+
+  it('the line follows the photo credit in its paragraph, and is never added twice', () => {
+    const carousel = photoStyle([CAROUSEL.carousel_copy.render_metadata.qa_snapshot.slides[0], AI_SLIDE, { ...AI_SLIDE, position: 3 }])
+    const caption = slideshowCaption(carousel, HEADLINE)
+    expect(caption).toBe(`${CAROUSEL_CAPTION}\n\nPhoto: Gulf News\nSome images are AI-generated.`)
+    // The carousel's caption already carrying it (a re-made slideshow): not a second one.
+    const again = slideshowCaption({ ...carousel, carousel_copy: { ...carousel.carousel_copy, caption } }, HEADLINE)
+    expect(again).toBe(caption)
+    expect(again.match(/Some images are AI-generated\./g)).toHaveLength(1)
+  })
+
+  it('without a photo credit it is its own paragraph; a carousel with none adds nothing', () => {
+    expect(slideshowCaption(photoStyle([AI_SLIDE]), HEADLINE)).toBe(`${CAROUSEL_CAPTION}\n\nSome images are AI-generated.`)
+    expect(slideshowCaption(photoStyle([{ position: 1, content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match' } }]), HEADLINE)).toBe(CAROUSEL_CAPTION)
+  })
+
+  it('an old slideshow whose caption is its headline plus the line is still read as headline-only', () => {
+    expect(hasHeadlineOnlySlideshowCaption(slideshowContent(`${HEADLINE}\n\nSome images are AI-generated.`))).toBe(true)
+  })
+})

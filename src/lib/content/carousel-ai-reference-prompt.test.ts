@@ -12,6 +12,8 @@ import {
   NAMED_PERSON_FIGURE_BAN,
   NO_CONTENT_PICTURE_RULE,
   NO_ILLUSTRATIONS_TEXT_ONLY_RULE,
+  NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE,
+  pictureSubjectRule,
   buildCarouselDeckConstants,
   noContentPictureRule,
   hasCopyCorrections,
@@ -1360,5 +1362,56 @@ describe('ENG-891 (staging run 51373c39) — every slide is told its STYLE refer
       headlineSlot: slot({ x: 0.3, y: 0.63, width: 0.4, height: 0.048 }, 52, 1),
     })
     expect(referenceTypeSizes(unlisted, 2)?.headline?.overPicture).toBeUndefined()
+  })
+})
+
+describe('ENG-1358 — the no-content picture in the photographic register', () => {
+  const input = { runId: 'r', contentOutputId: 'o', width: 1080, height: 1350, slides: [{ position: 1 }, { position: 2 }], theme: { brandName: 'A47', background: '#111111', foreground: '#ffffff', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Inter' } } as never
+  const slide = { position: 2, kind: 'content', headline: 'Fares rise in March', body: 'The new fares apply to every route.', asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match' } } as never
+  const manifest = { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] } as CarouselReferenceManifest
+
+  it('asks for a photo-style picture of a thing: no people of any kind, no writing, no places', () => {
+    const rule = noContentPictureRule({ register: 'photographic' })
+    expect(rule).toContain(NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE)
+    expect(rule).toContain('realistic photographic look, in STYLE\'s light and colour')
+    expect(rule).toContain('NO PEOPLE AT ALL: no person, face, hand, body, silhouette, crowd or figure, not even anonymous, at a distance or seen from behind.')
+    expect(rule).toContain('NO WRITING: no words, letters, numbers, signs, labels, logos, trademarks, packaging text or screens.')
+    expect(rule).toContain('NO PLACES: no building, street, skyline, landmark or any recognisable real place.')
+    expect(rule).toContain('an object, material, texture, nature detail or close-up')
+    // Never the illustrated register's lines, and never anonymous people.
+    expect(rule).not.toContain('NEVER A FAKE PHOTO')
+    expect(rule).not.toContain('Any people in that picture are anonymous')
+    expect(rule).not.toContain('the setting, place, objects or activity')
+    // A figure ban changes nothing: the register already has no people at all.
+    expect(noContentPictureRule({ register: 'photographic', figureBan: true })).toBe(rule)
+  })
+
+  it('the raw prompt takes the register it is given; absent, the illustration rule as before', () => {
+    const photographic = buildCarouselAiRawReferencePrompt({ input, slide, manifest, pictureRegister: 'photographic' })
+    expect(photographic).toContain(noContentPictureRule({ register: 'photographic' }))
+    expect(photographic).not.toContain(NO_CONTENT_PICTURE_RULE)
+    const illustrated = buildCarouselAiRawReferencePrompt({ input, slide, manifest, pictureRegister: 'illustration' })
+    expect(illustrated).toContain(NO_CONTENT_PICTURE_RULE)
+    expect(buildCarouselAiRawReferencePrompt({ input, slide, manifest })).toBe(illustrated)
+  })
+
+  it('a photographic slide\'s own picture subject is a thing, never a setting or a place', () => {
+    const subject = { own: 'Fares rise in March', cover: { headline: 'Transit fares', subjects: [] }, stylePicture: true }
+    expect(pictureSubjectRule({ ...subject, register: 'photographic' })).toContain('Choose an object, material, nature detail or close-up from that: no people, writing or places.')
+    expect(pictureSubjectRule(subject)).toContain('Choose its setting, place, objects or activity from that.')
+  })
+
+  it('ENG-1501 — a repeat repaint is told what the slides it repeated show; a slide with no picture is told nothing of it', () => {
+    const subject = { own: 'Fares rise in March', cover: { headline: 'Transit fares', subjects: [] }, stylePicture: true }
+    const avoid = [{ positions: [1, 4], subject: 'a batter raising his bat' }, { positions: [3] }]
+    const rule = pictureSubjectRule({ ...subject, avoid })
+    expect(rule).toContain('- REPEATED PICTURE: slides 1, 4 already show a batter raising his bat. This slide\'s picture shows something clearly different: never that subject, redrawn, recoloured or reframed.')
+    expect(rule).toContain('- REPEATED PICTURE: slide 3 already shows the picture this slide first got.')
+    expect(pictureSubjectRule({ ...subject, stylePicture: undefined, avoid })).toContain('REPEATED PICTURE: slides 1, 4')
+    expect(pictureSubjectRule({ ...subject, stylePicture: false, avoid })).not.toContain('REPEATED PICTURE')
+    expect(pictureSubjectRule(subject)).not.toContain('REPEATED PICTURE')
+    expect(pictureSubjectRule({ ...subject, offCopy: { picture: 'a mountain path' } })).toContain('- UNRELATED PICTURE: this slide\'s first picture showed a mountain path, which has nothing to do with its words. Never that again')
+    expect(pictureSubjectRule(subject)).not.toContain('UNRELATED PICTURE')
+    expect(pictureSubjectRule({ ...subject, otherPictures: [{ position: 1, shows: 'a coin jar on a desk' }, { position: 4, shows: 'a phone app' }] })).toContain('- THE OTHER SLIDES ALREADY SHOW: slide 1, a coin jar on a desk; slide 4, a phone app. This slide\'s picture is none of those.')
   })
 })

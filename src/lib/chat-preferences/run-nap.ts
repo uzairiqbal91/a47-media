@@ -10,7 +10,7 @@ import {
   DREAM_CONVERSATION_HARD_CAP,
   insertDreamedPreference,
   loadChatPreferences,
-  loadRecentUserMessages,
+  loadRecentUserMessageWindow,
   loadWorkspaceConversationsForNap,
   upsertExplicitPreference,
   WORKSPACE_PASSIVE_SCAN_CAP,
@@ -30,7 +30,7 @@ export type PreferenceNapResult =
       status: 'recorded' | 'duplicate'
       rule_text: string
       signature: string
-      source: 'explicit' | 'dreamed'
+      source: 'explicit' | 'dreamed' | 'passive'
     }
   | {
       status: 'preview'
@@ -38,7 +38,7 @@ export type PreferenceNapResult =
       rule_text: string
       signature: string
       drop_reason: string
-      source: 'explicit' | 'dreamed'
+      source: 'explicit' | 'dreamed' | 'passive'
       window: string[]
     }
 
@@ -74,10 +74,11 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
   }
 
   const client = await createServiceClient()
-  const [window, existing] = await Promise.all([
-    loadRecentUserMessages(client, input.conversationId),
+  const [messageWindow, existing] = await Promise.all([
+    loadRecentUserMessageWindow(client, input.conversationId),
     loadChatPreferences(client, input.workspaceId),
   ])
+  const window = messageWindow.map((row) => row.content)
   if (window.length === 0) {
     return { status: 'skipped', reason: 'empty_window' }
   }
@@ -94,7 +95,7 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
       rule_text: distilled.rule_text,
       signature: distilled.signature,
       drop_reason: distilled.drop_reason,
-      source: 'dreamed',
+      source: 'passive',
       window,
     }
   }
@@ -108,12 +109,14 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
     conversationId: input.conversationId,
     ruleText: distilled.rule_text,
     signature: distilled.signature,
+    source: 'passive',
+    evidenceAt: messageWindow[messageWindow.length - 1]?.createdAt ?? null,
   })
   return {
     status: outcome,
     rule_text: distilled.rule_text,
     signature: distilled.signature,
-    source: 'dreamed',
+    source: 'passive',
   }
 }
 
@@ -157,7 +160,8 @@ export async function scanWorkspacePassiveNap(input: {
   let empty = 0
 
   for (const conversation of conversations) {
-    const window = await loadRecentUserMessages(client, conversation.id)
+    const messageWindow = await loadRecentUserMessageWindow(client, conversation.id)
+    const window = messageWindow.map((row) => row.content)
     if (window.length === 0) {
       empty += 1
       threads.push({
@@ -200,6 +204,8 @@ export async function scanWorkspacePassiveNap(input: {
       conversationId: conversation.id,
       ruleText: distilled.rule_text,
       signature: distilled.signature,
+      source: input.quality === 'dream' ? 'dreamed' : 'passive',
+      evidenceAt: messageWindow[messageWindow.length - 1]?.createdAt ?? null,
     })
   }
 

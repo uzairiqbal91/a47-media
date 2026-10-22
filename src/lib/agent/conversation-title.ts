@@ -9,6 +9,10 @@
 const LEADING_GREETING =
   /^(?:hi|hello|hey|yo|sup|thanks|thank you|thx|please|ok|okay)(?:\s+there)?[\s,;.!?\-:]*/i
 
+/** A whole greeting or thanks, not a prefix of a longer word. */
+const STANDALONE_GREETING_TOKEN =
+  /^(?:hi|hello|hey|yo|sup|thanks|thank you|thx)(?=$|[\s,;.!?\-:])(?:\s+there)?[\s,;.!?\-:]*/i
+
 const CAPABILITIES_ONLY = new Set([
   'what can you do',
   'what do you do',
@@ -47,6 +51,22 @@ export function isGreetingOrCapabilitiesText(text: string | null | undefined): b
   }
   if (!rest) return true
   return CAPABILITIES_ONLY.has(normalizeTitleText(rest))
+}
+
+/**
+ * ENG-1260 — the chat fast path. Only a message that is nothing but a greeting or thanks.
+ * Confirmations ("ok", "please"), capability questions, and any leftover brief stay off it.
+ */
+export function isStandaloneGreeting(text: string | null | undefined): boolean {
+  let rest = (text ?? '').trim()
+  if (!rest) return false
+  for (let i = 0; i < 8; i += 1) {
+    const next = rest.replace(STANDALONE_GREETING_TOKEN, '').trim()
+    if (next === rest) return false
+    rest = next
+    if (!rest) return true
+  }
+  return false
 }
 
 export function shouldReplaceConversationTitle(

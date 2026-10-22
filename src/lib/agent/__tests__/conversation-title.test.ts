@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   isGreetingOrCapabilitiesText,
+  isStandaloneGreeting,
   shouldReplaceConversationTitle,
   usableGeneratedTitle,
 } from '../conversation-title'
@@ -9,8 +10,11 @@ describe('isGreetingOrCapabilitiesText', () => {
   it.each([
     ['hi'],
     ['hello'],
+    ['hey'],
     ['hey there'],
     ['thanks'],
+    ['thank you'],
+    ['Thank you!'],
     ['hi, what can you do?'],
     ['what can you do?'],
     ['What Can You Do? Capabilities Overview'],
@@ -24,6 +28,10 @@ describe('isGreetingOrCapabilitiesText', () => {
 
   it.each([
     ['make a carousel about tariffs / AI in newsrooms'],
+    ['Make a 3-slide carousel'],
+    ['Make a carousel'],
+    ['hi, make a carousel'],
+    ['Make a 3-slide Instagram carousel about tea. Do not ask questions.'],
     ['what can you do about tariffs'],
     ['make me something about AI in newsrooms'],
     ['Daily News Breakdown Carousel with Strong Visuals'],
@@ -32,6 +40,45 @@ describe('isGreetingOrCapabilitiesText', () => {
     ['Getting Started'],
   ])('treats %j as substantive', (text) => {
     expect(isGreetingOrCapabilitiesText(text)).toBe(false)
+  })
+})
+
+describe('isStandaloneGreeting', () => {
+  it.each([
+    ['hi'],
+    ['hello'],
+    ['hey'],
+    ['hey there'],
+    ['thanks'],
+    ['thank you'],
+    ['Thank you!'],
+    ['thx'],
+    ['yo'],
+    ['sup'],
+    ['hi hi hi'],
+  ])('treats %j as a greeting fast path', (text) => {
+    expect(isStandaloneGreeting(text)).toBe(true)
+  })
+
+  it.each([
+    [''],
+    ['   '],
+    ['ok'],
+    ['okay'],
+    ['please'],
+    ['help'],
+    ['what can you do?'],
+    ['hi, what can you do?'],
+    ['hi, make me a reel'],
+    ['hi, write me a short headline about tea'],
+    ['hi, make a carousel'],
+    ['please make a reel'],
+    ['ok, make the reel'],
+    ['history of tea'],
+    ['good morning'],
+    ['Make a 3-slide Instagram carousel about tea. Do not ask questions.'],
+  ])('keeps %j on the full tool path', (text) => {
+    expect(isStandaloneGreeting(text)).toBe(false)
   })
 })
 

@@ -2,7 +2,7 @@
  * ENG-1269 (V5) — how a clip is framed in a style-matched video page (ENG-1264). ENG-1322 (Andre,
  * 15 Oct) — one vision call over three frames of the window says what MATTERS in the picture (people,
  * the product, on-screen text and boxes, subtitles, the creator's own banners) and what is CLUTTER
- * (only another outlet's logo, a platform watermark, or captions another creator added). Clutter
+ * (only another outlet's logo or a platform watermark; ENG-1442: captions burned in are content). Clutter
  * outside what matters is cropped off; clutter inside it is blurred where it is. The compositor
  * (`cropForBox`) fills the page's box when that keeps everything that matters, and otherwise shows
  * the whole clean area on a blurred copy of itself. A failed or unusable answer keeps the whole frame.
@@ -17,7 +17,7 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 
 import { extractClipFrame } from './compose-seventy-thirty'
 import { overlayFrameTimes } from './overlay-text-check'
-import type { ReelCostRef } from './reel-watch'
+import { outletLogoRule, type ReelCostRef } from './reel-watch'
 
 export const STYLED_CLEAN_AREA_OPERATION = 'styled_video_clean_area'
 const TAG = 'styled_video.clean_area'
@@ -62,6 +62,11 @@ export interface CleanArea {
   content: Rect
   /** ENG-1322 — clutter inside what matters: blurred where it is, never cropped (source pixels). */
   patches: Rect[]
+  /**
+   * ENG-1442 — captions burned in that the check saw (source pixels): never cropped or blurred, and our
+   * subtitles are switched off for the clip. Empty when none were seen or the check did not run.
+   */
+  captions?: Rect[]
 }
 
 /**
@@ -69,6 +74,8 @@ export interface CleanArea {
  * platform watermark, or captions another creator added; the poster's own logo, banners, titles,
  * subtitles and on-screen boxes are content (staging, 15 Oct: the Videoclaw prompt box was called
  * clutter and the top third of every slide was cut; a16z's own logo was cut off a16z's reel).
+ * ENG-1502 (Andre, 21 Oct) — except a news outlet's or aggregator's logo, which is clutter on its own
+ * posts too (`outletLogoRule`); a company's own (a16z's) stays.
  */
 export function cleanAreaPrompt(options: { account?: string | null } = {}): string {
   const handle = options.account ? options.account.replace(/^@+/, '') : ''
@@ -76,13 +83,11 @@ export function cleanAreaPrompt(options: { account?: string | null } = {}): stri
     `You see three frames of one video clip, in order${handle ? `. It was posted by @${handle}` : ''}. It will be shown in a box on a news page.`,
     '1. "content": the SMALLEST rectangle that holds EVERYTHING that matters in all three frames: people and faces, the product,',
     'the action, and every piece of text or graphics that is part of the video: on-screen text, app screens, chat or prompt boxes,',
-    'subtitles, the creator\'s own titles, name banners, graphics and animations. When unsure whether something matters, include it.',
-    '2. "clutter": ONLY marks someone OTHER than the creator put on top. Exactly three kinds:',
-    '"outlet_logo": another outlet\'s, channel\'s or account\'s logo or handle' + (handle ? ` (NOT @${handle}'s own logo or handle)` : '') + ';',
-    '"watermark": a platform\'s watermark (TikTok, CapCut, Instagram, a reposting app);',
-    '"captions": a caption, headline or reaction line written ON TOP of the footage in a social-post style (a text block above or below',
-    'the picture, a headline bar, big text over it), WHOEVER posted it. NOT the produced video\'s own titles, name banners or lower thirds,',
-    'on-screen text, app screens or chat boxes, and NOT subtitles of the speech.',
+    'subtitles, captions or headlines written over the footage, the creator\'s own titles, name banners, graphics and animations.',
+    'When unsure whether something matters, include it.',
+    '2. "clutter": ONLY marks someone OTHER than the creator put on top (a news outlet\'s or aggregator\'s own mark counts, even on a video it posted). Exactly two kinds:',
+    `${outletLogoRule(handle)};`,
+    '"watermark": a platform\'s watermark (TikTok, CapCut, Instagram, a reposting app).',
     'Anything else is NOT clutter. When unsure, it is not clutter. Give each piece\'s rectangle and a few words saying what it is.',
     '3. "subject": the point the eye should follow (a face, the product).',
     'All positions are fractions of the frame (0 = left/top edge, 1 = right/bottom edge).',
@@ -121,7 +126,11 @@ export function frameAroundClutter(content: Rect, clutter: readonly Rect[], widt
 export function cleanAreaFromReply(reply: unknown, width: number, height: number): CleanArea | null {
   const parsed = replySchema.safeParse(reply)
   if (!parsed.success) return null
-  const { content: c, subject, clutter } = parsed.data
+  const { content: c, subject } = parsed.data
+  // ENG-1442 (Andre, 19 Oct) — captions burned in are used as they are: never cropped or blurred, even
+  // when the model still lists them.
+  const clutter = parsed.data.clutter.filter((item) => item.kind !== 'captions')
+  const captions = parsed.data.clutter.filter((item) => item.kind === 'captions')
   if (c.right <= c.left || c.bottom <= c.top) return null
   const px = (e: { left: number; top: number; right: number; bottom: number }, margin = 0): Rect => {
     const x = Math.max(0, Math.round((e.left - margin) * width))
@@ -145,7 +154,7 @@ export function cleanAreaFromReply(reply: unknown, width: number, height: number
   const cx = Math.max(content.x, clean.x)
   const cy = Math.max(content.y, clean.y)
   const shown = { x: cx, y: cy, width: Math.min(content.x + content.width, clean.x + clean.width) - cx, height: Math.min(content.y + content.height, clean.y + clean.height) - cy }
-  return { clean, focus: { x: Math.round(fx), y: Math.round(fy) }, clutter: labels, checked: true, content: shown, patches }
+  return { clean, focus: { x: Math.round(fx), y: Math.round(fy) }, clutter: labels, checked: true, content: shown, patches, captions: captions.map((item) => px(item)) }
 }
 
 /** The whole frame, centred, all of it content: what is used when the check cannot answer (when unsure, keep it). PURE. */

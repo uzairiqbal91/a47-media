@@ -33,6 +33,17 @@ export function allowlistEmailDomain(email: string): string | null {
 }
 
 /**
+ * Lowercase, trimmed address stored on `external_workspace_allowlist`. Null when it is not
+ * `local@host.tld` — including emails that have not signed up yet (ENG-1255).
+ */
+export function normalizeAllowlistAddress(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const email = raw.trim().toLowerCase()
+  if (!email || allowlistEmailDomain(email) === null) return null
+  return email
+}
+
+/**
  * Inboxes where one mapped address must not open Mission Control for every other account
  * on that domain (ENG-954). Includes IANA documentation domains so tests and sample.com-style
  * fixtures stay exact-email-only.

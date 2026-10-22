@@ -84,6 +84,17 @@ function pendingRow(overrides: Partial<Row> = {}): Row {
   }
 }
 
+type UploadParams = { replaceExisting?: () => Promise<boolean> }
+
+/** What the real upload does when a file is already at the row's path (ENG-1497). */
+function alreadyStored(meanwhile?: () => void) {
+  return async (params: UploadParams) => {
+    meanwhile?.()
+    if (params.replaceExisting && (await params.replaceExisting())) return stored
+    throw new Error('The resource already exists')
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   downloadAndUploadVideo.mockResolvedValue(stored)
@@ -170,4 +181,92 @@ describe('persistProviderVideo', () => {
     expect(result).toEqual({ ok: true, videoUrl: stored.videoUrl, alreadyStored: true })
     expect(downloadAndUploadVideo).not.toHaveBeenCalled()
   })
+
+  it('ENG-1497: a clip another request stored during our copy is finished, not put back in the queue', async () => {
+    // The row already plays our stored file but was left pending; our upload then hits it.
+    const client = memoryClient(pendingRow({
+      storage_path: 'user-1/vid-1.mp4',
+      video_url: stored.videoUrl,
+    }))
+    downloadAndUploadVideo.mockImplementationOnce(alreadyStored())
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: true, videoUrl: stored.videoUrl, alreadyStored: true })
+    expect(client.row().reupload_status).toBe('completed')
+    expect(client.row().reupload_completed_at).toEqual(expect.any(String))
+  })
+
+  it('ENG-1497: a save another request finished mid-copy stays saved', async () => {
+    const client = memoryClient(pendingRow())
+    // The MCP gallery copies the same clip and marks it saved while we hold the claim.
+    downloadAndUploadVideo.mockImplementationOnce(alreadyStored(() => {
+      Object.assign(client.row(), {
+        reupload_status: 'completed',
+        storage_path: 'user-1/vid-1.mp4',
+        video_url: stored.videoUrl,
+      })
+    }))
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: true, videoUrl: stored.videoUrl, alreadyStored: true })
+    expect(client.row().reupload_status).toBe('completed')
+  })
+
+  it('ENG-1497: a leftover file the row does not play is replaced from the one download', async () => {
+    // A copy that died before its row update left the file behind.
+    const client = memoryClient(pendingRow())
+    downloadAndUploadVideo.mockImplementationOnce(alreadyStored())
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(downloadAndUploadVideo).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({ ok: true, videoUrl: stored.videoUrl, alreadyStored: false })
+    expect(client.row()).toMatchObject({ reupload_status: 'completed', storage_path: 'user-1/vid-1.mp4' })
+  })
+
+  it('ENG-1497: a replacement that fails goes back in the queue', async () => {
+    const client = memoryClient(pendingRow())
+    downloadAndUploadVideo.mockImplementationOnce(async (params: UploadParams) => {
+      await params.replaceExisting?.()
+      throw new Error('storage down')
+    })
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: false, reason: 'storage down' })
+    expect(client.row().reupload_status).toBe('pending')
+  })
+
+  it('ENG-1497: losing the claim keeps the file when the row already plays it', async () => {
+    const client = memoryClient(pendingRow())
+    downloadAndUploadVideo.mockImplementationOnce(async () => {
+      Object.assign(client.row(), {
+        reupload_status: 'completed',
+        storage_path: 'user-1/vid-1.mp4',
+        video_url: stored.videoUrl,
+      })
+      return stored
+    })
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: false, reason: 'lost claim' })
+    expect(deleteVideoFromStorage).not.toHaveBeenCalled()
+  })
+
+  it('losing the claim to a row that no longer points at the file removes the orphan', async () => {
+    const client = memoryClient(pendingRow())
+    downloadAndUploadVideo.mockImplementationOnce(async () => {
+      Object.assign(client.row(), { reupload_status: 'pending' })
+      return stored
+    })
+
+    const result = await persistProviderVideo(client as never, 'vid-1')
+
+    expect(result).toEqual({ ok: false, reason: 'lost claim' })
+    expect(deleteVideoFromStorage).toHaveBeenCalledWith('user-1/vid-1.mp4', 'supabase', client)
+  })
 })
+

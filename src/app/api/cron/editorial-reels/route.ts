@@ -11,7 +11,7 @@ import { refundChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
 import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
 import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
-import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource } from '@/lib/editorial/video-hunt'
+import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource, sweepSpareClipFiles } from '@/lib/editorial/video-hunt'
 import { createServiceClient } from '@/lib/supabase/service'
 import { reelRouteBodySchema } from '@/lib/clip-reel/reel-route-body'
 import { noteMorningExtraFailed, postApprovedMorningSlideshows } from '@/lib/editorial/morning-slideshow'
@@ -261,6 +261,10 @@ export async function GET(request: Request) {
       await deleteKeptSource(service, row)
     }
   }
+  // ENG-1503 — the spares kept for a day's clip picker, once that day is over.
+  await sweepSpareClipFiles(service, now).catch((error: unknown) => {
+    console.error('[editorial-reels] spare sweep failed', { error: (error as Error).message })
+  })
   const { data: lostVets } = await service
     .from('editorial_video_candidates')
     .select('id')
@@ -295,6 +299,9 @@ export async function GET(request: Request) {
     .eq('origin', 'morning')
     .eq('status', 'queued')
     .lt('created_at', new Date(now.getTime() - QUEUED_GRACE_MS).toISOString())
+    // ENG-1460 — a reel queued again after running out of time was handed to a slot of its own; the
+    // sweep (whose slot may be half spent) takes it only if that hand-off never started it.
+    .lt('updated_at', new Date(now.getTime() - QUEUED_GRACE_MS).toISOString())
     .order('created_at', { ascending: true })
     .limit(5)
   let made = 0

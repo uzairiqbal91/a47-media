@@ -189,7 +189,7 @@ export function clipsOfPage(pages: readonly StyledPage[], index: number): Styled
 function videoPageSeconds(ctx: MakeContext, index: number): number {
   const pages = ctx.request.plan.pages
   const page = pages[index]
-  return clipWindows(clipsOfPage(pages, index), page.role, ctx.kit, Boolean(page.useClipOfPage))
+  return clipWindows(clipsOfPage(pages, index), page.role, ctx.kit, Boolean(page.useClipOfPage), ctx.request.moments?.highlight?.maxSeconds)
     .reduce((sum, w) => sum + Math.max(0, w.endSeconds - w.startSeconds), 0)
 }
 
@@ -198,9 +198,10 @@ function videoPageSeconds(ctx: MakeContext, index: number): number {
  * is as long as its clip's moment, up to Instagram's 60 s; the style's length no longer cuts it, nor a
  * reel's (60 s). A cover showing another page's clip (`borrowed`) plays a few seconds of it, to a clean
  * break. A reel's clips share its 60 s: a clip that does not fit ends at its last clean break inside the
- * time left (a sentence end or a scene change), or is left out; only a reel's first clip is ever cut blind. PURE.
+ * time left (a sentence end or a scene change), or is left out; only a reel's first clip is ever cut blind.
+ * ENG-1341 — a highlight reel's clips share the operator's own limit (`reelSeconds`, 60 s at most). PURE.
  */
-export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role'], kit: VideoKit, borrowed = false): Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> {
+export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role'], kit: VideoKit, borrowed = false, reelSeconds?: number): Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> {
   if (role === 'cover' && borrowed && clips[0]) {
     const clip = clips[0]
     const { startSeconds, endSeconds } = clip.window
@@ -208,7 +209,7 @@ export function clipWindows(clips: readonly StyledClip[], role: StyledPage['role
     const end = ends.filter((t) => t <= startSeconds + BORROWED_COVER_SECONDS.aim).at(-1) ?? ends[0] ?? Math.min(endSeconds, startSeconds + BORROWED_COVER_SECONDS.aim)
     return [{ clip, startSeconds, endSeconds: end }]
   }
-  const most = role === 'reel' ? REEL_MAX_SECONDS : CAROUSEL_PAGE_MAX_SECONDS
+  const most = role === 'reel' ? Math.min(REEL_MAX_SECONDS, reelSeconds ?? REEL_MAX_SECONDS) : CAROUSEL_PAGE_MAX_SECONDS
   let left = most
   const windows: Array<{ clip: StyledClip; startSeconds: number; endSeconds: number }> = []
   for (const clip of clips) {
@@ -515,14 +516,22 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     return { index, kind: photo ? 'photo' : 'text', url, storagePath, storageProvider: 'supabase', warnings: drawn.warnings }
   }
 
-  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage))
+  const windows = clipWindows(clipsOfPage(pages, index), page.role, kit, Boolean(page.useClipOfPage), request.moments?.highlight?.maxSeconds)
   if (!windows.length) throw new Error(`page ${index + 1} has no clip to show`)
   const clips: KitVideoClip[] = []
+  // ENG-1341 — a highlight reel of a short video is that one kept file, five times: read back once.
+  const readBack = new Map<string, string>()
   for (const [i, { clip, ...window }] of windows.entries()) {
-    const local = await fetchKeptSource(service, { source_storage_path: clip.storagePath, source_storage_provider: clip.storageProvider as never, source_video_url: clip.storageUrl ?? null }, join(ctx.workDir, `${name}-c${i}.mp4`))
-    if (!local) throw new Error(`the clip for page ${index + 1} could not be read back`)
+    const kept = `${clip.storageProvider}:${clip.storagePath}`
+    let path = readBack.get(kept)
+    if (!path) {
+      const local = await fetchKeptSource(service, { source_storage_path: clip.storagePath, source_storage_provider: clip.storageProvider as never, source_video_url: clip.storageUrl ?? null }, join(ctx.workDir, `${name}-c${i}.mp4`))
+      if (!local) throw new Error(`the clip for page ${index + 1} could not be read back`)
+      path = local.path
+      readBack.set(kept, path)
+    }
     clips.push({
-      path: local.path,
+      path,
       ...window,
       clean: { x: clip.clean.x * clip.width, y: clip.clean.y * clip.height, width: clip.clean.width * clip.width, height: clip.clean.height * clip.height },
       focus: { x: clip.focus.x * clip.width, y: clip.focus.y * clip.height },
@@ -531,6 +540,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
       ...(clip.patches?.length ? { patches: clip.patches.map((r) => pixels(r, clip.width, clip.height)) } : {}),
       hasAudio: clip.hasAudio,
       ...(clip.ownSubtitles ? { ownSubtitles: true } : {}),
+      ...(clip.sung ? { sung: true } : {}),
       ...(clip.ownSubtitles && clip.ownSubtitleRows ? { ownSubtitleRows: clip.ownSubtitleRows.map((b) => ({ top: b.top * clip.height, bottom: b.bottom * clip.height })) } : {}),
     })
   }

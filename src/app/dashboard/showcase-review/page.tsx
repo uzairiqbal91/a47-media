@@ -93,6 +93,8 @@ export default async function ShowcaseReviewPage() {
                   const sheetReady = row.owned_poster_path.startsWith('https://')
                   const isHeld = row.status === 'held'
                   const isFinalizing = row.status === 'finalizing'
+                  // ENG-1454: an active post only carries an error once ops was alerted that it is stuck.
+                  const isStuck = (row.status === 'generating' || isFinalizing) && Boolean(row.generation_error)
 
                   return (
                     <li key={row.id} className="grid gap-4 rounded-2xl border border-border bg-card p-4 md:grid-cols-[280px_1fr]">
@@ -208,11 +210,11 @@ export default async function ShowcaseReviewPage() {
                           />
                         </div>
 
-                        {(row.status === 'failed' || row.status === 'held') && row.generation_error ? (
+                        {(row.status === 'failed' || row.status === 'held' || isStuck) && row.generation_error ? (
                           <p className="mt-3 text-sm text-destructive">{row.generation_error}</p>
                         ) : null}
 
-                        {row.status === 'generating' ? (
+                        {row.status === 'generating' && !isStuck ? (
                           <p className="mt-3 text-sm text-muted-foreground">
                             Making our still, then the preview draft. This card is not on Home yet.
                           </p>
@@ -224,7 +226,7 @@ export default async function ShowcaseReviewPage() {
                           </p>
                         ) : null}
 
-                        {row.status === 'finalizing' ? (
+                        {row.status === 'finalizing' && !isStuck ? (
                           <p className="mt-3 text-sm text-muted-foreground flex items-center gap-1.5">
                             <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                             Rendering 1080p HD video. Once complete, you will review the unburned video here before publishing.

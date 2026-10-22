@@ -65,6 +65,12 @@ export async function uploadVideoToStorage(
   }
 }
 
+/** Supabase storage refuses a second upload to the same path with this message. */
+export function isAlreadyStoredError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return /already exists/i.test(message)
+}
+
 export async function deleteVideoFromStorage(
   storagePath: string,
   storageProvider: StorageProvider,
@@ -87,6 +93,11 @@ export interface DownloadAndUploadParams {
   serviceClient: SupabaseClient
   /** Replace the object for this same row. Off so a second caller cannot overwrite someone else's file. */
   upsert?: boolean
+  /**
+   * Asked when a file is already at this row's path. True replaces it with the clip just
+   * downloaded, so the provider is never fetched twice (ENG-1497).
+   */
+  replaceExisting?: () => Promise<boolean>
 }
 
 export type DownloadAndUploadResult =
@@ -129,6 +140,12 @@ export async function downloadAndUploadVideo(
     return { ok: false, reason: 'Video file too large (>100MB)' }
   }
 
-  const result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient, params.upsert === true)
+  let result: UploadResult
+  try {
+    result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient, params.upsert === true)
+  } catch (error) {
+    if (!params.replaceExisting || !isAlreadyStoredError(error) || !(await params.replaceExisting())) throw error
+    result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient, true)
+  }
   return { ok: true, ...result, fileSizeBytes: videoBuffer.byteLength }
 }

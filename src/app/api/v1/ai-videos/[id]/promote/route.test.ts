@@ -12,7 +12,14 @@ const { state } = vi.hoisted(() => ({
   state: {
     parent: {} as Record<string, unknown>,
     inserts: [] as Array<{ table: string; payload: Record<string, unknown> }>,
+    // ENG-1351: work handed to `after()`, collected so a test can wait for it.
+    afterWork: [] as Promise<unknown>[],
   },
+}))
+
+vi.mock('next/server', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/server')>()),
+  after: (work: () => Promise<unknown>) => { state.afterWork.push(Promise.resolve().then(work)) },
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -48,6 +55,7 @@ vi.mock('@/lib/workspace/mc-capability-gates', () => ({ forbidIfExternal: async 
 vi.mock('@/lib/ai/drain-pending-jobs', () => ({ drainPendingJobs: vi.fn(async () => undefined) }))
 
 import { POST } from './route'
+import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 function preview(over: Record<string, unknown> = {}) {
   return {
@@ -80,6 +88,19 @@ async function promote() {
 describe('POST /api/v1/ai-videos/[id]/promote', () => {
   beforeEach(() => {
     state.inserts = []
+    state.afterWork = []
+    vi.mocked(drainPendingJobs).mockClear()
+  })
+
+  // ENG-1351: a fire-and-forget drain was cut off once the response went out, so a 1080p started
+  // from a page that does not watch the new row (the Library) sat in `pending` on staging.
+  it('sends the queued 1080p after the response, not as a dropped promise', async () => {
+    state.parent = preview()
+    const { res } = await promote()
+    expect(res.status).toBe(202)
+    expect(state.afterWork).toHaveLength(1)
+    await Promise.all(state.afterWork)
+    expect(drainPendingJobs).toHaveBeenCalledTimes(1)
   })
 
   it('puts the 1080p on the BytePlus account that made the preview', async () => {

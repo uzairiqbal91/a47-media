@@ -164,8 +164,6 @@ provider-client change was needed beyond the wire-model read above.
 
 **Deliberately withheld in v1** — capability exists, product decision pending:
 
-- **30s durations.** Verified working; capped at 2.7's 15s/10s because 30s @1080p is 60 credits —
-  an entire Starter pack on one mis-click. Withheld on blast radius, not capability.
 - **480P.** Verified working; omitted because our credit rate is resolution-only and integer, so
   480P would bill identically to 720P at 1 cr/s — pricing a draft tier as a delivery tier.
 - `last_frame`, `reference_audio`, `file` (document-to-video), `link` (webpage-to-video).
@@ -188,7 +186,8 @@ it never reduces the wallet hold.
 - Reference **images** are not billed. Reference **video** uses Alibaba's documented combined
   input/output duration. Credits apply the repository's 30% provider-cost margin floor against
   list price, not the temporary discount; unused held credits are refunded after success.
-- Model supports 2–30s output and a `-1` "smart duration" mode; we cap at Wan 2.7's ceilings.
+- Model supports 2–30s output and a `-1` "smart duration" mode. ENG-1531 opened the full 2–30s
+  range on T2V, I2V and R2V; with a reference video, input + output must stay within 30s.
 
 Output-only margin at the flat product rate (Starter, $0.25/credit): **720P ≈ 60%**
 (1 cr/s vs $0.10/s cost), **1080P ≈ 60%** (2 cr/s vs $0.20/s). Reference-video jobs use the

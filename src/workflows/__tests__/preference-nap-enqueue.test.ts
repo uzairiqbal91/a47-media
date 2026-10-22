@@ -4,6 +4,9 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(async () => ({ runId: 'nap-run-1' })),
   createServiceClient: vi.fn(),
   countConversationUserMessages: vi.fn(),
+  passiveNapRanRecently: vi.fn(async () => false),
+  stampPassiveNap: vi.fn(async () => undefined),
+  clearPassiveNapStamp: vi.fn(async () => undefined),
 }))
 
 vi.mock('workflow', () => ({
@@ -21,6 +24,11 @@ vi.mock('@/lib/supabase/service', () => ({
 }))
 vi.mock('@/lib/chat-preferences/store', () => ({
   countConversationUserMessages: mocks.countConversationUserMessages,
+}))
+vi.mock('@/lib/chat-preferences/dream-state', () => ({
+  passiveNapRanRecently: mocks.passiveNapRanRecently,
+  stampPassiveNap: mocks.stampPassiveNap,
+  clearPassiveNapStamp: mocks.clearPassiveNapStamp,
 }))
 
 import { createProductionAgentRuntime } from '../agent-turn'
@@ -52,8 +60,8 @@ describe('enqueuePreferenceNap cadence', () => {
     ])
   })
 
-  it('starts a passive nap on the 4th user message', async () => {
-    mocks.countConversationUserMessages.mockResolvedValue(4)
+  it('starts a passive nap on the 10th user message', async () => {
+    mocks.countConversationUserMessages.mockResolvedValue(10)
     await expect(
       createProductionAgentRuntime().enqueuePreferenceNap({
         workspaceId,
@@ -64,9 +72,28 @@ describe('enqueuePreferenceNap cadence', () => {
     ).resolves.toEqual({ started: true })
 
     expect(mocks.countConversationUserMessages).toHaveBeenCalled()
+    expect(mocks.stampPassiveNap).toHaveBeenCalled()
+    expect(mocks.stampPassiveNap.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.start.mock.invocationCallOrder[0],
+    )
     expect(mocks.start).toHaveBeenCalledWith(preferenceNapWorkflow, [
       expect.objectContaining({ kind: 'passive' }),
     ])
+  })
+
+  it('does not start a passive nap when this chat napped within 6 hours', async () => {
+    mocks.countConversationUserMessages.mockResolvedValue(20)
+    mocks.passiveNapRanRecently.mockResolvedValue(true)
+    await expect(
+      createProductionAgentRuntime().enqueuePreferenceNap({
+        workspaceId,
+        actorUserId,
+        conversationId,
+        userMessage: 'Write a post about the budget.',
+      }),
+    ).resolves.toEqual({ started: false })
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(mocks.stampPassiveNap).not.toHaveBeenCalled()
   })
 
   it('does not start a nap on ordinary turns between cadences', async () => {

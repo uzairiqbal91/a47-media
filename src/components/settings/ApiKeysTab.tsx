@@ -632,7 +632,7 @@ export function ApiKeysTab() {
         <div>
           <h3 id="mcp-tools-heading" className="type-title-lg text-foreground">What it can do</h3>
           <p className="type-body-sm mt-1 text-muted-foreground">
-            Looking files up is free. Making an image, video, or sound scene spends the same credits as the app. After the skill is installed, try: “/a47-generate Make an image of a blue ball.”
+            Looking files up is free. Making an image, video, or sound scene spends the same usage as the app. After the skill is installed, try: “/a47-generate Make an image of a blue ball.”
           </p>
         </div>
         <ul role="list" aria-label="MCP tools" className="divide-y divide-border rounded-card border border-border bg-card">

@@ -164,7 +164,9 @@ describe('ENG-1322 — the framing check: only real clutter, never the poster\'s
     const { cleanAreaPrompt } = await import('../styled-clean-area')
     const prompt = cleanAreaPrompt({ account: '@a16z' })
     expect(prompt).toMatch(/posted by @a16z/)
-    expect(prompt).toMatch(/NOT @a16z's own logo or handle/)
+    // ENG-1502 — a company's own logo stays; a news outlet's or aggregator's is clutter even on its own post.
+    expect(prompt).toContain("INCLUDING @a16z's own when @a16z is one")
+    expect(prompt).toContain("A creator's, person's or company's own logo or handle is not clutter")
     expect(prompt).toMatch(/chat or prompt boxes/)
     expect(prompt).toMatch(/When unsure, it is not clutter/)
     expect(prompt).not.toMatch(/name banner \(lower third\), a news ticker/)
@@ -191,6 +193,27 @@ describe('ENG-1322 — the framing check: only real clutter, never the poster\'s
     expect(area.clean.width).toBeLessThan(1920) // the watermark was cut off, not lost
     expect(area.clutter).toEqual(['TikTok watermark'])
     expect(area.patches).toEqual([])
+  })
+
+  it('ENG-1442 — captions burned in are never cropped or blurred, even when listed; the prompt calls them content', async () => {
+    const { cleanAreaFromReply, cleanAreaPrompt } = await import('../styled-clean-area')
+    const area = cleanAreaFromReply({ content: { left: 0, top: 0.2, right: 1, bottom: 0.8 }, subject: { x: 0.5, y: 0.5 }, clutter: [{ kind: 'captions', what: 'caption bar', left: 0, top: 0.85, right: 1, bottom: 0.95 }, { kind: 'captions', what: 'small caption', left: 0.4, top: 0.4, right: 0.5, bottom: 0.45 }] }, 1080, 1920)!
+    expect(area.clean).toEqual({ x: 0, y: 0, width: 1080, height: 1920 })
+    expect(area.patches).toEqual([])
+    expect(area.clutter).toEqual([])
+    // Kept for the slide, so our subtitles stay off it (long-YouTube talk slides have no watch).
+    expect(area.captions).toEqual([{ x: 0, y: 1632, width: 1080, height: 192 }, { x: 432, y: 768, width: 108, height: 96 }])
+    const prompt = cleanAreaPrompt({ account: '@lovindubai' })
+    expect(prompt).toMatch(/captions or headlines written over the footage/)
+    expect(prompt).toMatch(/Exactly two kinds/)
+  })
+
+  it('ENG-1442 — a styled clip showing captions has ours off, their rows kept clear of the fade', async () => {
+    const { withOwnSubtitles } = await import('../styled-video-planner')
+    const window = { startSeconds: 0, endSeconds: 20 }
+    expect(withOwnSubtitles({ clutter: [{ kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }] }, window)).toEqual({ ownSubtitles: true, ownSubtitleRows: [{ top: 0.8, bottom: 0.9 }] })
+    expect(withOwnSubtitles({ clutter: [{ kind: 'watermark', top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }] }, window)).toEqual({})
+    expect(withOwnSubtitles({}, window)).toEqual({})
   })
 })
 

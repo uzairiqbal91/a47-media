@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { isUnattendedAgentTrigger } from '@/lib/agent/durable/contracts'
 import { operatorVisibleMessages } from '@/lib/agent/operator-visible-messages'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
 
@@ -54,6 +55,11 @@ export async function GET(
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor
+
+  // Limited clients read the change-request chat through the piece feedback route.
+  // This desk transcript is staff and regular creators only.
+  const externalDenial = await forbidIfExternal(client, user.id)
+  if (externalDenial) return externalDenial
 
   // Verify conversation belongs to workspace
   const { data: conv } = await client

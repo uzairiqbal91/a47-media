@@ -573,3 +573,114 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     expect(target.photo).toBeUndefined()
   })
 })
+
+// ENG-1500 — Amna (20 Oct): "a minor slide change isn't adhered to". A redo only ever painted the slide
+// again with the SAME words, so "change slide 3's headline" came back with the old one.
+describe('ENG-1500 — new words for one slide: only that slide changes', () => {
+  const rewrite = (overrides: Record<string, unknown> = {}) => carouselSlideChangeRequest({
+    content_output_id: PIECE,
+    action: 'redo',
+    slides: [3],
+    new_copy: { headline: 'Costs jumped 6%' },
+    operator_words: 'change only slide 3: make its headline say "Costs jumped 6%". Keep everything else.',
+    ...overrides,
+  }, WORKSPACE, OWNER)
+
+  it('paints slide 3 with its new headline, keeps its body, picture and every other slide, then saves the words', async () => {
+    const { client, tables } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite())
+    expect(target).toMatchObject({ action: 'redo', positions: [3], differentPicture: false })
+
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(mocks.render).toHaveBeenCalledWith(expect.objectContaining({
+      repaint: expect.objectContaining({ positions: [3], added: expect.objectContaining({ keptFrom: [1, 2, null] }) }),
+    }))
+    const repaint = (mocks.render.mock.calls[0][0] as { repaint: { added: { carouselCopy: { slides: Array<{ content: Row }> } }; avoidRedonePhotos?: boolean } }).repaint
+    expect(repaint.added.carouselCopy.slides[2].content).toMatchObject({ headline: 'Costs jumped 6%', body: 'Body 3.' })
+    // "Keep everything else": the slide's photo is not thrown away.
+    expect(repaint.avoidRedonePhotos).toBeUndefined()
+    const saved = tables.content_outputs[0].carousel_copy as { slides: Array<{ content: Row }> }
+    expect(saved.slides[2].content).toMatchObject({ headline: 'Costs jumped 6%', body: 'Body 3.' })
+    expect(saved.slides.slice(0, 2)).toEqual(storedCopy().slides.slice(0, 2))
+    expect(outcome).toMatchObject({ status: 'rendered', variantId: NEW_VARIANT })
+    expect(outcome.note).toContain('Changed the words on slide 3')
+  })
+
+  it('staging 21 Oct — a photo argument sent beside the new words does not refuse the change; it is set aside and named', async () => {
+    const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite({ own_photo_path: 'https://img/3.png', photo_subject: 'the same photo' }))
+    expect(target).toMatchObject({ action: 'redo', positions: [3], differentPicture: false, rewritten: { photoSetAside: true } })
+    expect(target.photo).toBeUndefined()
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('rendered')
+    expect(outcome.note).toMatch(/photo arguments sent with the new words were not used/)
+  })
+
+  it('staging 21 Oct — an empty body sent beside the new headline keeps the body', async () => {
+    const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'Costs jumped 6%', body: '' } }))
+    const slide = (target.rewritten!.carouselCopy.slides as Array<{ content: Row }>)[2]
+    expect(slide.content).toMatchObject({ headline: 'Costs jumped 6%', body: 'Body 3.' })
+  })
+
+  it('staging 21 Oct — the old headline\'s highlighted phrase follows the new headline', async () => {
+    const copy = storedCopy({ number_check: undefined })
+    ;(copy.slides as Array<{ content: Row }>)[2].content.highlight_phrase = 'Headline 3'
+    const { client } = world({ copy })
+    const target = await prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'Spurs took control' } }))
+    const slide = (target.rewritten!.carouselCopy.slides as Array<{ content: Row }>)[2]
+    expect(slide.content).toMatchObject({ headline: 'Spurs took control', highlight_phrase: 'took control' })
+  })
+
+  it('staging 21 Oct — the slide\'s own real photo is placed again for its new words, and never saved with them', async () => {
+    const { client, tables } = world({
+      copy: storedCopy({ number_check: undefined }),
+      variant: {
+        render_metadata: {
+          copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })),
+          slides: [{
+            position: 3,
+            photo_desk: { outcome: 'placed', image_url: 'https://upload.example/maddison.jpg', source_url: 'https://commons.example/File:Maddison.jpg' },
+            content_asset: { asset_type: 'real_photo', source_url: 'https://commons.example/File:Maddison.jpg', credit: 'Photo: Wikimedia Commons' },
+          }],
+        },
+      },
+    })
+    const target = await prepareCarouselSlideChange(client, rewrite())
+    expect(target.rewritten?.renderCopy).toBeDefined()
+    await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    const painted = (mocks.render.mock.calls[0][0] as { repaint: { added: { carouselCopy: { slides: Array<Row> } } } }).repaint.added.carouselCopy.slides[2]
+    expect(painted.photo_request).toEqual({ kind: 'keep_photo', imageUrl: 'https://upload.example/maddison.jpg', sourceUrl: 'https://commons.example/File:Maddison.jpg', credit: 'Photo: Wikimedia Commons' })
+    const saved = (tables.content_outputs[0].carousel_copy as { slides: Array<Row> }).slides[2]
+    expect(saved.photo_request).toBeUndefined()
+    expect((saved.content as Row).headline).toBe('Costs jumped 6%')
+  })
+
+  it('no photo is pinned when they asked for a different picture', async () => {
+    const { client } = world({
+      copy: storedCopy({ number_check: undefined }),
+      variant: { render_metadata: { copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })), slides: [{ position: 3, photo_desk: { outcome: 'placed', image_url: 'https://upload.example/a.jpg' }, content_asset: { asset_type: 'real_photo' } }] } },
+    })
+    const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))
+    expect(target.rewritten?.renderCopy).toBeUndefined()
+  })
+
+  it('a different picture too, only when they asked for one', async () => {
+    const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+    const target = await prepareCarouselSlideChange(client, rewrite({ different_picture: true }))
+    expect(target.differentPicture).toBe(true)
+  })
+
+  it('refuses new words for two slides in one call, and words longer than the slide holds', async () => {
+    const { client } = world()
+    expect(await refusal(prepareCarouselSlideChange(client, rewrite({ slides: [2, 3] })))).toMatch(/one slide per call/)
+    expect(await refusal(prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'one two three four five six seven eight' } })))).toMatch(/holds at most 6/)
+  })
+
+  it('refuses a figure that is in neither the sources nor the operator\'s words, before anything is painted', async () => {
+    const { client } = world()
+    const message = await refusal(prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'Costs jumped 9%' } })))
+    expect(message).toMatch(/figure/)
+    expect(mocks.render).not.toHaveBeenCalled()
+  })
+})

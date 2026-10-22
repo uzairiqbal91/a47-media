@@ -8,6 +8,7 @@ import { ACTIVE_RUNS_POLL_MS } from './useActiveRunsPoller'
 import { OPEN_PIECE_PARAM } from './open-piece-param'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
+import { expandChatVersions } from './feed-versions'
 import {
   IMAGE_STATUS_MAX_IDS,
   type FeedImageStatus,
@@ -120,26 +121,6 @@ export function resolveHasConnectedDestination(input: {
   if (wordpressConnected || socialConnected) return true
   if (input.wordpressOk && input.socialOk) return false
   return null
-}
-
-/** One normal feed card per version, newest first. A piece with a single version stays one card. */
-export function expandChatVersions(items: FeedItem[]): FeedItem[] {
-  return items.flatMap((item) => {
-    const versions = [...(item.contentLog ?? [])].sort((a, b) => b.version - a.version)
-    if (versions.length < 2) return [item]
-    const newest = versions[0].version
-    return versions.map((entry) => {
-      const slide = entry.imageUrls?.find((url) => url.trim().length > 0) ?? null
-      return {
-        ...item,
-        contentLog: undefined,
-        versionChip: entry.version,
-        openVariantId: entry.version === newest ? undefined : entry.variantId,
-        thumbnailUrl: slide ?? item.thumbnailUrl,
-        currentVersion: entry.version === newest,
-      }
-    })
-  })
 }
 
 function partitionPinnedFeedItems(

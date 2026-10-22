@@ -507,9 +507,9 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['wan2.7-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }], // ← intended tightening (was 15 via fall-through)
-    ['wan3.0-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
-    ['wan3.0-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
-    ['wan3.0-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }],
+    ['wan3.0-t2v',         { min: 2, max: 30, resDefault: '720P', audio: undefined }],
+    ['wan3.0-i2v',         { min: 2, max: 30, resDefault: '720P', audio: undefined }],
+    ['wan3.0-r2v',         { min: 2, max: 30, resDefault: '720P', audio: undefined }],
     ['kling-3-0',          { min: 3, max: 15, resDefault: '720p', audio: false }],
     ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],

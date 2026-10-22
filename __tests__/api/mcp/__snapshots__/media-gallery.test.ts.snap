@@ -1,0 +1,380 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`POST /api/mcp gallery > links generation tools to the item view and leaves the library list plain 1`] = `
+[
+  {
+    "annotations": {
+      "readOnlyHint": true,
+    },
+    "description": "Return one image, video, or voice file for this account. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+        "kind": {
+          "enum": [
+            "image",
+            "video",
+            "voice",
+          ],
+          "type": "string",
+        },
+      },
+      "required": [
+        "kind",
+        "id",
+      ],
+      "type": "object",
+    },
+    "name": "get_generation_link",
+    "title": "Get generation link",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true,
+    },
+    "description": "Return one sound scene file for this account. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "id",
+      ],
+      "type": "object",
+    },
+    "name": "get_sound_scene_link",
+    "title": "Get sound scene link",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true,
+    },
+    "description": "Return one video job file for this account. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "id",
+      ],
+      "type": "object",
+    },
+    "name": "get_video_job_link",
+    "title": "Get video job link",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": true,
+    },
+    "description": "List this person's newest image, video, and voice files. Filter name is type (image, video, or voice). Limit is 1 to 10. The gallery uses the same type filter and shows up to 12. Items without a file are skipped. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "limit": {
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "type": {
+          "enum": [
+            "image",
+            "video",
+            "voice",
+          ],
+          "type": "string",
+        },
+      },
+      "type": "object",
+    },
+    "name": "list_library_links",
+    "title": "List library links",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": false,
+    },
+    "description": "Uses about $0.14 of usage (High quality holds up to $1.02; what it did not use comes back). A prompt alone makes the usual image. Optional references are library image ids, never a URL. When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. Do not search the library. Do not ask for an id. Do not show an id. Do not ask the person to type a follow-up. Offer 2 or 3 choices only when the ask is ambiguous or a named option costs notably more. The call waits until the file is ready. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "count": {
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "model": {
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string",
+        },
+        "photo": {
+          "additionalProperties": false,
+          "properties": {
+            "download_url": {
+              "format": "uri",
+              "maxLength": 2000,
+              "type": "string",
+            },
+            "file_id": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string",
+            },
+            "file_name": {
+              "maxLength": 300,
+              "type": "string",
+            },
+            "mime_type": {
+              "maxLength": 100,
+              "type": "string",
+            },
+          },
+          "required": [
+            "download_url",
+            "file_id",
+          ],
+          "type": "object",
+        },
+        "photoToken": {
+          "maxLength": 4000,
+          "minLength": 20,
+          "type": "string",
+        },
+        "prompt": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string",
+        },
+        "quality": {
+          "maxLength": 20,
+          "minLength": 1,
+          "type": "string",
+        },
+        "references": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string",
+              },
+            },
+            "required": [
+              "id",
+            ],
+            "type": "object",
+          },
+          "maxItems": 14,
+          "type": "array",
+        },
+        "shape": {
+          "maxLength": 20,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "prompt",
+      ],
+      "type": "object",
+    },
+    "name": "start_image",
+    "title": "Start an image",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": false,
+    },
+    "description": "Uses $0.05 of usage. Starts a 5-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "prompt": {
+          "maxLength": 3000,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "prompt",
+      ],
+      "type": "object",
+    },
+    "name": "start_sound_scene",
+    "title": "Start a sound scene",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": false,
+    },
+    "description": "Reads text in a stock voice. A plain request uses Maia. One yes: pass confirmedUsageCents. Pass the same idempotencyKey on retry. A long script returns an id. Poll get_generation_link. App hosts show this file in the chat. How to answer the person: Lead with one plain sentence. Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label. Put the id on the next line. If a picture appears in the tool result, leave it visible; still show the link and id. If audio appears in the tool result, leave it playable; still show the link and id. For a video, the picture is a poster (first frame or thumbnail), not a playable clip. Still show the video link. If the text says "Not ready", say the file is still being made and do not invent a link. If the text says "Not found", say this account does not have that item. If the text says "No ready files", say that in one sentence. If the text has a Check link, show that link so the person can open the job in the app. Do not paste the tool text as a code block.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "confirmedUsageCents": {
+          "type": "number",
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "type": "string",
+        },
+        "model": {
+          "type": "string",
+        },
+        "text": {
+          "type": "string",
+        },
+        "voiceId": {
+          "type": "string",
+        },
+      },
+      "required": [
+        "text",
+      ],
+      "type": "object",
+    },
+    "name": "start_speech",
+    "title": "Start a voice reading",
+  },
+  {
+    "annotations": {
+      "readOnlyHint": false,
+    },
+    "description": "A prompt alone is Kling 3.0, 3s, 720p, 16:9, silent. Uses $0.62 of usage. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. Do not search the library. Do not ask for an id. Do not show an id. Do not ask the person to type a follow-up. The card shows progress and then the video. Do not poll. Do not show an id. Do not say the file is missing. App hosts show this file in the chat.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "confirmedUsageCents": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer",
+        },
+        "duration": {
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "generateAudio": {
+          "type": "boolean",
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 8,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "type": "string",
+        },
+        "model": {
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string",
+        },
+        "negativePrompt": {
+          "maxLength": 500,
+          "type": "string",
+        },
+        "photo": {
+          "additionalProperties": false,
+          "properties": {
+            "download_url": {
+              "format": "uri",
+              "maxLength": 2000,
+              "type": "string",
+            },
+            "file_id": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string",
+            },
+            "file_name": {
+              "maxLength": 300,
+              "type": "string",
+            },
+            "mime_type": {
+              "maxLength": 100,
+              "type": "string",
+            },
+          },
+          "required": [
+            "download_url",
+            "file_id",
+          ],
+          "type": "object",
+        },
+        "photoToken": {
+          "maxLength": 4000,
+          "minLength": 20,
+          "type": "string",
+        },
+        "prompt": {
+          "maxLength": 5000,
+          "minLength": 1,
+          "type": "string",
+        },
+        "ratio": {
+          "maxLength": 20,
+          "minLength": 1,
+          "type": "string",
+        },
+        "references": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string",
+              },
+              "role": {
+                "enum": [
+                  "first_frame",
+                  "last_frame",
+                  "reference_image",
+                  "reference_video",
+                  "reference_audio",
+                ],
+                "type": "string",
+              },
+            },
+            "required": [
+              "id",
+              "role",
+            ],
+            "type": "object",
+          },
+          "maxItems": 50,
+          "type": "array",
+        },
+        "resolution": {
+          "maxLength": 10,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "prompt",
+      ],
+      "type": "object",
+    },
+    "name": "start_video",
+    "title": "Start a video",
+  },
+]
+`;

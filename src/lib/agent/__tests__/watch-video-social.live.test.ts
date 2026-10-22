@@ -18,7 +18,7 @@ import { prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 const LIVE =
   process.env.LIVE_SMOKE === '1' &&
   Boolean(process.env.OPENROUTER_API_KEY) &&
-  Boolean(process.env.APIFY_TOKEN || process.env.APIFY_API_KEY)
+  Boolean(process.env.APIFY_TOKEN)
 
 // Public posts on platform-owned accounts, chosen so the smoke does not depend on a client's content.
 const TIKTOK = process.env.SMOKE_TIKTOK_URL || 'https://www.tiktok.com/@tiktok/video/7680721699171601694'

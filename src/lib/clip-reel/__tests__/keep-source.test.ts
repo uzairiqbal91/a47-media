@@ -12,7 +12,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from '../compose-seventy-thirty'
-import { KEPT_CUT_MARGIN_SECONDS, planKeptCopy, rebaseOntoCut, shrinkForKeeping } from '../keep-source'
+import { KEPT_CUT_MARGIN_SECONDS, SHRINK_MIN_MS, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs } from '../keep-source'
 
 const MB = 1024 * 1024
 
@@ -39,6 +39,20 @@ describe('planKeptCopy', () => {
 
   it('a span so long that no watchable picture would fit is not planned', () => {
     expect(planKeptCopy({ bytes: 500 * MB, durationSeconds: 3_000 }, null)).toBeNull()
+  })
+})
+
+describe('shrinkNeedsMs', () => {
+  it('ENG-1463 — a full-HD copy is costed at a server\'s pace (staging, 20 Oct: 85.7 s at 1920×1080 still running after 168 s), scaled by the frame', () => {
+    expect(shrinkNeedsMs({ seconds: 85.73 }, 1920 * 1080)).toBe(214_325)
+    expect(shrinkNeedsMs({ seconds: 90 }, 960 * 720)).toBe(75_000)
+    expect(shrinkNeedsMs({ seconds: 2 }, 1920 * 1080)).toBe(SHRINK_MIN_MS)
+  })
+
+  it('a caller that does not know the frame keeps the old estimate (0.3 s a second, at least 20 s)', () => {
+    expect(shrinkNeedsMs({ seconds: 90 })).toBe(27_000)
+    expect(shrinkNeedsMs({ seconds: 90 }, null)).toBe(27_000)
+    expect(shrinkNeedsMs({ seconds: 10 })).toBe(SHRINK_MIN_MS)
   })
 })
 
@@ -138,6 +152,23 @@ describeIfFfmpeg('shrinkForKeeping — real ffmpeg', () => {
     expect(data[2]).toBeGreaterThan(150)
     expect(data[0]).toBeLessThan(80)
   }, 60_000)
+
+  it('ENG-1468 — a copy with a shorter side of 720 px keeps the frame\'s shape and the whole timeline', async () => {
+    const wide = join(dir, 'wide.mp4')
+    const tall = join(dir, 'tall.mp4')
+    for (const [path, size] of [[wide, '1920x1080'], [tall, '1080x1920']] as const) {
+      await execFileAsync(binary!, ['-hide_banner', '-nostdin', '-y', '-f', 'lavfi', '-i', `color=c=green:s=${size}:r=25:d=3`, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', path], { timeout: 60_000 })
+    }
+    await shrinkForKeeping(wide, join(dir, 'wide-720.mp4'), { fromSeconds: 0, seconds: 3, videoKbps: 800, shortSide: 720 }, 60_000)
+    await shrinkForKeeping(tall, join(dir, 'tall-720.mp4'), { fromSeconds: 0, seconds: 3, videoKbps: 800, shortSide: 720 }, 60_000)
+    const w = await probeMedia(join(dir, 'wide-720.mp4'))
+    const t = await probeMedia(join(dir, 'tall-720.mp4'))
+    expect([w.width, w.height]).toEqual([1280, 720])
+    expect([t.width, t.height]).toEqual([720, 1280])
+    expect(w.durationSeconds).toBeGreaterThan(2.8)
+    expect(w.hasAudio).toBe(true)
+  }, 90_000)
 })
 
 describe('ENG-1294 — a clip\'s own subtitles move onto the cut copy too', () => {

@@ -14,7 +14,7 @@ import { NewDirectionAudioPreview, NewDirectionImagePreview } from './NewDirecti
 import { canRecreateLibraryItem } from '@/lib/dashboard/saved-recreation'
 
 type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
-type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCancelVideo?: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void; onRecreate?: (item: MediaLibraryItem) => void; appearance?: 'live' | 'new-direction' }
+type Props = { open: boolean; item: MediaLibraryItem | null; items: MediaLibraryItem[]; onOpenChange: (open: boolean) => void; onOpenItem?: (item: MediaLibraryItem) => void; onUpdate: (item: MediaLibraryItem, update: Partial<Metadata>) => Promise<void>; onDelete: (item: MediaLibraryItem) => Promise<void>; onCancelVideo?: (item: MediaLibraryItem) => Promise<void>; onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void; onRecreate?: (item: MediaLibraryItem) => void; onPromoted?: (videoId: string) => void | Promise<void>; appearance?: 'live' | 'new-direction' }
 function filename(item: MediaLibraryItem) { return `${item.audioSourceKind === 'music' ? 'music' : item.type}-${item.id.slice(0, 8)}.${item.type === 'video' ? 'mp4' : 'mp3'}` }
 
 export function MediaDetailDialog(props: Props) {
@@ -48,6 +48,7 @@ export function MediaDetailDialog(props: Props) {
       onCancel={props.onCancelVideo ?? props.onDelete}
       onPrefill={(item) => props.onCreate(item, 'video')}
       onRecreate={props.onRecreate && canRecreateLibraryItem(item) ? props.onRecreate : undefined}
+      onPromoted={props.onPromoted}
       onCloseAutoFocus={(event) => {
         const origin = document.querySelector<HTMLButtonElement>(`[data-media-key="${focusReturnKeyRef.current}"]`)
         if (origin) { event.preventDefault(); origin.focus() }

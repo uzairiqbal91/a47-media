@@ -79,6 +79,14 @@ describe('pure parts', () => {
     expect(videoCarouselCaption('Garden reopens.', '', credits)).toBe('Garden reopens.\n\n🎥 @dxbgarden on Instagram')
     expect(videoCarouselCaption('Garden reopens.\n\n🎥 @dxbgarden on Instagram', '', credits)).toBe('Garden reopens.\n\n🎥 @dxbgarden on Instagram')
   })
+  it('ENG-1358 — "Some images are AI-generated." once, after the photo credit and before the creators', () => {
+    const credits = reelCreditLines(REEL.content)
+    const line = 'Some images are AI-generated.'
+    expect(videoCarouselCaption('Garden reopens.', 'Photo: a.com', credits, [line])).toBe('Garden reopens.\n\nPhoto: a.com\nSome images are AI-generated.\n\n🎥 @dxbgarden on Instagram')
+    expect(videoCarouselCaption('Garden reopens.', '', credits, [line])).toBe('Garden reopens.\n\nSome images are AI-generated.\n\n🎥 @dxbgarden on Instagram')
+    const once = videoCarouselCaption('Garden reopens.', '', [], [line])
+    expect(videoCarouselCaption(once, '', [], [line])).toBe(once)
+  })
   it('an edited reel caption that lost the credit: the footage record credits the creator', () => {
     expect(reelCreditLines({ text: 'No credit here', footage: { owner_handle: 'dxbgarden', platform: 'tiktok' } })).toEqual(['🎥 @dxbgarden on TikTok'])
   })
@@ -166,12 +174,42 @@ describe('ENG-1198 — from the morning\'s paired clip', () => {
     expect(m.cost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ planItemId: 'item-1', operation: 'morning_video_carousel_compose' }))
   })
 
+  it('ENG-1442 — slide 1 from a clip showing captions burned in: used whole (not cropped for them), ours off, their rows kept clear of the fade', async () => {
+    m.rows['car-1'] = { ...CAROUSEL, carousel_copy: { caption: 'Garden reopens this weekend.', slides: [{ content: { headline: 'Miracle Garden is back' } }] } }
+    cand.value = {
+      id: 'cand-9', client_workspace_id: 'ws-1', account: '@lovindubai', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/',
+      window_start: 4, window_end: 24, source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4',
+      analysis: { keepClear: [], ownLogoCorners: [], spoken_words: 'The garden is open again', language: 'English', clutter: [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }] },
+    }
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      m.probe.mockResolvedValueOnce({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true }).mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1350, hasAudio: true })
+      expect(await makeVideoCarouselFromCandidate(service(), params, { render: vi.fn(async () => ({})) as never, run: vi.fn(async () => undefined) })).toEqual({ ok: true, contentOutputId: 'vc-1' })
+      const page = (kitPage.mock.calls[0] as unknown[])[0] as Record<string, any>
+      expect(page.clips[0]).toMatchObject({ clean: { x: 0, y: 0, width: 1080, height: 1920 }, ownSubtitles: true, ownSubtitleRows: [{ top: expect.closeTo(1632, 3), bottom: expect.closeTo(1824, 3) }] })
+      // ...and never framed out of the page's box: they are what matters (staging, 19 Oct).
+      expect(page.clips[0].content).toEqual({ x: 0, y: 1632, width: 1080, height: 192 })
+      // No words of ours are heard or drawn over them.
+      expect(page.subtitles).toBeNull()
+
+      // A logo bar the hunt planned to crop off the top: their rows move into the cropped file's frame.
+      kitPage.mockClear()
+      cand.value = { ...cand.value, analysis: { ...(cand.value!.analysis as object), clean_plan: { kind: 'crop', top: 0.1, bottom: 0 }, clutter: [{ kind: 'outlet_logo', top: 0, bottom: 0.08, from_seconds: null, to_seconds: null }, { kind: 'captions', top: 0.8, bottom: 0.9, from_seconds: null, to_seconds: null }] } }
+      m.probe.mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1728, hasAudio: true }).mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1350, hasAudio: true })
+      expect((await makeVideoCarouselFromCandidate(service(), params, { render: vi.fn(async () => ({})) as never, run: vi.fn(async () => undefined) })).ok).toBe(true)
+      const cropped = (kitPage.mock.calls[0] as unknown[])[0] as Record<string, any>
+      expect(cropped.clips[0]).toMatchObject({ ownSubtitles: true, ownSubtitleRows: [{ top: expect.closeTo(1344, 1), bottom: expect.closeTo(1536, 1) }] })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
   it('ENG-1290 — with the video styles on: slide 1 drawn as a 4:5 page of the carousel style (no feed cut), charged 55¢ once saved; free when its reel already paid', async () => {
     m.rows['car-1'] = { ...CAROUSEL, carousel_copy: { caption: 'Garden reopens this weekend.', slides: [{ content: { headline: 'Miracle Garden is back' } }] } }
     cand.value = {
       id: 'cand-9', client_workspace_id: 'ws-1', account: '@lovindubai', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/',
       window_start: 4, window_end: 24, source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4',
-      analysis: { keepClear: [{ top: 0.2, bottom: 0.5, kind: 'face' }, { top: 0.6, bottom: 0.7, kind: 'text' }], ownLogoCorners: [], clutter: [{ kind: 'captions', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }], ownText: [{ top: 0.3, bottom: 0.4, from_seconds: 5, to_seconds: 6 }, { top: 0.1, bottom: 0.2, from_seconds: 30, to_seconds: 35 }] },
+      analysis: { keepClear: [{ top: 0.2, bottom: 0.5, kind: 'face' }, { top: 0.6, bottom: 0.7, kind: 'text' }], ownLogoCorners: [], clutter: [{ kind: 'outlet_logo', top: 0.85, bottom: 0.95, from_seconds: null, to_seconds: null }], ownText: [{ top: 0.3, bottom: 0.4, from_seconds: 5, to_seconds: 6 }, { top: 0.1, bottom: 0.2, from_seconds: 30, to_seconds: 35 }] },
     }
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
     try {

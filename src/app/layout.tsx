@@ -4,24 +4,29 @@ import { GoogleAnalytics } from '@/components/analytics/GoogleAnalytics'
 import { fraunces, inter, newsreader } from './fonts'
 import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { THEME_COLOR } from '@/lib/constants/theme-color'
+import { SITE_DESCRIPTION, SITE_OG_IMAGE, SITE_TITLE, SITE_URL } from '@/lib/seo/site'
 import './globals.css'
 
+// Fallback for every route without its own metadata (the app, auth, onboarding). The homepage and the
+// site pages set their own; all of them share src/lib/seo/site.ts.
 export const metadata: Metadata = {
-  title: 'A47 Media — The agentic newsroom for digital publishers',
-  description: 'A47 runs your newsroom on six AI agents — source to verified, on-brand, multi-format story at $0.20 each, with no editors in the loop.',
-  keywords: 'agentic newsroom, AI newsroom, AI publishing, AI for media, vertical AI, news verification, AI fact-checking, multi-format publishing',
+  metadataBase: new URL(SITE_URL),
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
   authors: [{ name: 'A47 Media' }],
   openGraph: {
-    title: 'A47 Media — The agentic newsroom for digital publishers',
-    description: 'A47 runs your newsroom on six AI agents — source to verified, on-brand, multi-format story at $0.20 each, with no editors in the loop.',
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
     type: 'website',
     locale: 'en_US',
     siteName: 'A47 Media',
+    images: [SITE_OG_IMAGE],
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'A47 Media — The agentic newsroom for digital publishers',
-    description: 'Six AI agents run your newsroom — source to verified, on-brand, multi-format story at $0.20 each.',
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    images: [SITE_OG_IMAGE.url],
   },
   robots: {
     index: true,
@@ -56,8 +61,15 @@ export default function RootLayout({
 }: {
   children: React.ReactNode
 }) {
+  // The dashboard boot script sets data-sidebar-collapsed on <html> before hydrate
+  // when the nav is stored closed. Without this, React reports a mismatch and
+  // the dev overlay covers the bottom of the rail.
   return (
-    <html lang="en" className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable}` : ''}`}>
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable} theme-a47` : ''}`}
+    >
       <body className={`${inter.className} antialiased`}>
         {children}
         <Analytics />

@@ -29,7 +29,7 @@ import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { recipeColour, type ReelBrandColors } from './render-brand-reel-overlay'
 import type { ReelStyleRecipe } from './reel-style-recipe'
 import { REEL_FRAME, REEL_SAFE_RECT, boxBottom, boxesOverlap, verticalOverlap, type ReelBox } from './reel-safe-zone'
-import { hasOwnSubtitles, type ReelCostRef, type TimedBand } from './reel-watch'
+import { hasOwnSubtitles, showsBurnedInWords, type ReelCostRef, type TimedBand } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -101,17 +101,19 @@ const OPENROUTER_TIMEOUT_MS = 60_000
 const SCRIBE_USD_PER_AUDIO_SECOND = 0.22 / 3600
 const SCRIBE_TIMEOUT_MS = 120_000
 
-/** Does this clip have speech to subtitle, with nothing burned in already? PURE. */
+/**
+ * Does this clip have speech to subtitle, with nothing burned in already? ENG-1504 — a song's lyrics
+ * are not speech: a clip whose words are sung gets none. PURE.
+ */
 export function subtitleSkipReason(analysis: {
   language?: string | null
   spoken_words?: string | null
+  sung?: boolean
   clutter?: Array<{ kind: string } & TimedBand>
   subtitles?: TimedBand[] | null
 } | null | undefined, window: { startSeconds: number; endSeconds: number }): 'no_speech' | 'already_captioned' | null {
-  if (!analysis || !analysis.language || analysis.language.trim().toLowerCase() === 'none' || !(analysis.spoken_words ?? '').trim()) return 'no_speech'
-  const captioned = hasOwnSubtitles(analysis, window) || (analysis.clutter ?? []).some((item) => item.kind === 'captions'
-    && (item.from_seconds ?? 0) < window.endSeconds && (item.to_seconds ?? Number.POSITIVE_INFINITY) > window.startSeconds)
-  return captioned ? 'already_captioned' : null
+  if (!analysis || !analysis.language || analysis.language.trim().toLowerCase() === 'none' || !(analysis.spoken_words ?? '').trim() || analysis.sung) return 'no_speech'
+  return showsBurnedInWords(analysis, window) ? 'already_captioned' : null
 }
 
 /**
@@ -121,7 +123,7 @@ export function subtitleSkipReason(analysis: {
  * off altogether only when no clip with speech is left for them. PURE.
  */
 export function joinedSubtitleSkipReason(clips: ReadonlyArray<{
-  analysis: { language?: string | null; spoken_words?: string | null; clutter?: Array<{ kind: string; top: number; bottom: number; from_seconds?: number | null; to_seconds?: number | null }>; subtitles?: TimedBand[] | null } | null | undefined
+  analysis: { language?: string | null; spoken_words?: string | null; sung?: boolean; clutter?: Array<{ kind: string; top: number; bottom: number; from_seconds?: number | null; to_seconds?: number | null }>; subtitles?: TimedBand[] | null } | null | undefined
   crop: { top: number; bottom: number } | null
   window: { startSeconds: number; endSeconds: number }
 }>): 'no_speech' | 'already_captioned' | null {

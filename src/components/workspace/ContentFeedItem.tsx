@@ -92,12 +92,14 @@ export interface FeedItem {
   hasImages: boolean
   heroImage: Record<string, unknown> | null
   versionNumber: number
-  /** ENG-1256 — versions of this piece. The chat list turns each one into its own card. */
+  /** Versions of this piece. The chat list turns each one into its own card. */
   contentLog?: Array<{
     version: number
+    generatedAt?: string | null
     changed?: string | null
     variantId?: string
     imageUrls?: string[]
+    rejection?: { issue?: string | null; feedback?: string | null } | null
   }>
   /** Set when this row is one version in the "From this chat" list. */
   versionChip?: number
@@ -241,6 +243,8 @@ const STATUS_LABELS: Record<string, { text: string; className: string }> = {
   approved: { text: 'Approved', className: 'text-teal-600' },
   rejected: { text: 'Rejected', className: 'text-destructive' },
   published: { text: 'Published', className: 'text-teal-600' },
+  // ENG-1498 — marked published by hand, and no social post of it went out.
+  marked_published: { text: 'Marked published (not posted)', className: 'text-muted-foreground' },
 }
 
 const BORDER_STYLES: Record<string, string> = {
@@ -562,7 +566,12 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   // `published` when the post completes (Andre, 2026-09-17), so a routine-posted piece reads like
   // a hand-published one on the ordinary feed. The social-record read stays for pieces posted
   // before that shipped and for the Published filter, which is the only place it is resolved.
-  const displayStatus = item.sociallyPublished === true ? 'published' : item.reviewStatus
+  const displayStatus =
+    item.sociallyPublished === true
+      ? 'published'
+      : item.reviewStatus === 'published' && item.sociallyPublished === false && item.compliancePieceStatus !== 'retracted'
+        ? 'marked_published'
+        : item.reviewStatus
   const statusLabel = STATUS_LABELS[displayStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[displayStatus] ?? ''
 

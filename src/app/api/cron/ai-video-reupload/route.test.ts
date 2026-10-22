@@ -48,6 +48,9 @@ function makeClient(opts: {
     external_task_id: string
     credit_cost: number
   }>
+  /** ENG-1497: the pending claim succeeds, and the adopt re-read sees this row. */
+  claim?: boolean
+  stored?: Record<string, unknown> | null
 }) {
   const ops: Op[] = []
 
@@ -142,6 +145,13 @@ function makeClient(opts: {
       }
       b.maybeSingle = async () => {
         record()
+        const next = (state.payload as { reupload_status?: string } | undefined)?.reupload_status
+        if (opts.claim && state.mode === 'update' && (next === 'uploading' || next === 'completed')) {
+          return { data: { id: state.filters.id }, error: null }
+        }
+        if (opts.claim && state.mode === 'select' && state.columns?.includes('provider_video_url')) {
+          return { data: opts.stored ?? null, error: null }
+        }
         return { data: null, error: null }
       }
       b.then = (resolve: (v: unknown) => unknown) => {
@@ -239,4 +249,127 @@ describe('GET ai-video-reupload (ENG-622)', () => {
     )
     expect(claims).toEqual([])
   })
+
+  describe('ENG-1497: a clip another request already stored', () => {
+    const pending = [
+      {
+        id: 'vid-1',
+        publisher_id: 'u1',
+        provider_video_url: 'https://cdn.example/v.mp4',
+        credit_cost: 1,
+        completed_at: new Date().toISOString(),
+        client_workspace_id: null,
+      },
+    ]
+    const storedUrl = 'https://x.supabase.co/storage/v1/object/public/ai_videos/u1/vid-1.mp4'
+    const uploaded = {
+      ok: true,
+      videoUrl: storedUrl,
+      storagePath: 'u1/vid-1.mp4',
+      storageProvider: 'supabase',
+      fileSizeBytes: 10,
+    }
+    // What the real upload does when a file is already at the row's path.
+    const alreadyStored = async (params: { replaceExisting?: () => Promise<boolean> }) => {
+      if (params.replaceExisting && (await params.replaceExisting())) return uploaded
+      throw new Error('The resource already exists')
+    }
+    const updatesOf = (ops: Op[]) =>
+      ops.filter((o) => o.op === 'update' && o.filters.id === 'vid-1')
+    const statusOf = (o: Op) => (o.payload as { reupload_status?: string }).reupload_status
+
+    it('finishes the claim as completed instead of retrying it every minute', async () => {
+      const { client, ops } = makeClient({
+        pending,
+        claim: true,
+        stored: {
+          storage_path: 'u1/vid-1.mp4',
+          video_url: storedUrl,
+          provider_video_url: 'https://cdn.example/v.mp4',
+          reupload_status: 'uploading',
+          reupload_completed_at: null,
+        },
+      })
+      createServiceClient.mockResolvedValue(client)
+      downloadAndUploadVideo.mockImplementation(alreadyStored)
+
+      const res = await GET(req(`Bearer ${SECRET}`))
+      expect(res.status).toBe(200)
+      await expect(res.json()).resolves.toMatchObject({ processed: 1, failed: 0 })
+
+      const updates = updatesOf(ops)
+      expect(updates.map(statusOf)).toEqual(['uploading', 'completed'])
+      expect(updates[1].filters.reupload_status).toBe('uploading')
+    })
+
+    it('adopts a save another request already finished without touching the row', async () => {
+      const { client, ops } = makeClient({
+        pending,
+        claim: true,
+        stored: {
+          storage_path: 'u1/vid-1.mp4',
+          video_url: storedUrl,
+          provider_video_url: 'https://cdn.example/v.mp4',
+          reupload_status: 'completed',
+          reupload_completed_at: '2026-10-20T10:29:14.626Z',
+        },
+      })
+      createServiceClient.mockResolvedValue(client)
+      downloadAndUploadVideo.mockImplementation(alreadyStored)
+
+      const res = await GET(req(`Bearer ${SECRET}`))
+      await expect(res.json()).resolves.toMatchObject({ processed: 1, failed: 0 })
+
+      expect(updatesOf(ops).map(statusOf)).toEqual(['uploading'])
+    })
+
+    it('replaces a leftover file the row does not play', async () => {
+      const { client, ops } = makeClient({ pending, claim: true, stored: { storage_path: null } })
+      createServiceClient.mockResolvedValue(client)
+      downloadAndUploadVideo.mockImplementation(alreadyStored)
+
+      const res = await GET(req(`Bearer ${SECRET}`))
+      await expect(res.json()).resolves.toMatchObject({ failed: 0 })
+
+      expect(downloadAndUploadVideo).toHaveBeenCalledTimes(1)
+      expect(updatesOf(ops).map(statusOf)).toEqual(['uploading', 'completed'])
+    })
+
+    it('puts the clip back only while it still holds the claim', async () => {
+      const { client, ops } = makeClient({ pending, claim: true, stored: null })
+      createServiceClient.mockResolvedValue(client)
+      downloadAndUploadVideo.mockRejectedValue(new Error('storage down'))
+
+      const res = await GET(req(`Bearer ${SECRET}`))
+      await expect(res.json()).resolves.toMatchObject({ processed: 0, failed: 1 })
+
+      const reset = updatesOf(ops).filter((o) => statusOf(o) === 'pending')
+      expect(reset).toHaveLength(1)
+      expect(reset[0].filters.reupload_status).toBe('uploading')
+    })
+
+    it('does not adopt a row whose file is not this clip\'s own path', async () => {
+      const { client, ops } = makeClient({
+        pending,
+        claim: true,
+        stored: {
+          storage_path: 'someone-else/vid-1.mp4',
+          video_url: 'https://x.supabase.co/storage/v1/object/public/ai_videos/someone-else/vid-1.mp4',
+          provider_video_url: 'https://cdn.example/v.mp4',
+          reupload_status: 'uploading',
+        },
+      })
+      createServiceClient.mockResolvedValue(client)
+      downloadAndUploadVideo.mockImplementation(async (params: { replaceExisting?: () => Promise<boolean> }) => {
+        // Not adopted, so the leftover would be replaced; the replacement fails here.
+        expect(await params.replaceExisting?.()).toBe(true)
+        throw new Error('storage down')
+      })
+
+      await GET(req(`Bearer ${SECRET}`))
+
+      expect(updatesOf(ops).map(statusOf)).toEqual(['uploading', 'pending'])
+    })
+  })
 })
+

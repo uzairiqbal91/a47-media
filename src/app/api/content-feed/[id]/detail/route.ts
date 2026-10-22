@@ -28,7 +28,7 @@ import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
-import { webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { aiPictureCaptionLines, webPhotoCreditLines } from '@/lib/content/photo-credits'
 import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
 import { pieceReaderText, reviewBrandClaims, withKitClaims } from '@/lib/content/brand-claims-review'
 import { labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
@@ -92,6 +92,7 @@ interface DetailRow {
   /** Absent where ENG-371's migration has not been applied. Absent renders no length line (R3). */
   writing_rule_status?: string | null
   writing_rule_check?: WritingRuleCheck | null
+  own_copy_claims?: { status?: string | null; claims?: unknown } | null
   /** ENG-892 — absent where its migration has not been applied; absent renders no lesson line. */
   lesson_check?: unknown
   reviewed_at?: string | null
@@ -111,6 +112,8 @@ const detailSelect = (columns: { requirements: boolean; writingRule: boolean; le
     // NULL-class grandfather branch reads both, and a missing `created_at` fails CLOSED — which on
     // a DISPLAY surface would print a fabricated "cannot be published" line against a legacy row.
     'content_class, sources, research_derived',
+    // ENG-1528 — the figures a piece written from a client idea could not back.
+    'own_copy_claims',
     'guideline_verdict, guideline_check',
     ...(columns.requirements ? ['article_requirements_status, article_requirements_check'] : []),
     ...(columns.writingRule ? ['writing_rule_status, writing_rule_check'] : []),
@@ -492,7 +495,8 @@ export async function GET(
     // ENG-845 — the "Photo: outlet" lines the publish gate appends to the caption for the web-found
     // photos on the carousel that ships. Same helper, same server-owned record, so the review panel
     // and the publish composer show exactly what `applyCaptionSources` will add.
-    photoCredits: webPhotoCreditLines(row.carousel_copy),
+    // ENG-1358 — and "Some images are AI-generated." when a slide that ships has a photo-style AI picture.
+    photoCredits: [...webPhotoCreditLines(row.carousel_copy), ...aiPictureCaptionLines(row.carousel_copy)],
     // ENG-1000 — the cited articles (the stored list the claim check reads, ENG-1003's normaliser)
     // and, slide by slide, where each photo came from and why — from the shipping variant's records.
     // Plain sentences, outlets and links only: external reviewers read this (ENG-925).
@@ -571,6 +575,12 @@ export async function GET(
       reviewStatus: row.review_status,
       reviewedAt: row.reviewed_at ?? null,
     }).catch(() => false),
+    ownCopyClaims: row.own_copy_claims
+      ? {
+          status: row.own_copy_claims.status ?? null,
+          claims: Array.isArray(row.own_copy_claims.claims) ? row.own_copy_claims.claims.filter((c): c is string => typeof c === 'string').slice(0, 40) : [],
+        }
+      : null,
     writingRuleStatus: row.writing_rule_status ?? null,
     writingRuleCheck: writingRuleCheck
       ? {

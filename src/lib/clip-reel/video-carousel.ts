@@ -17,7 +17,7 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { CLIP_REEL_KIND, VIDEO_CAROUSEL_KIND, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
-import { formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
 import type { Source } from '@/lib/content/sources'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
@@ -42,7 +42,7 @@ import { PIECE_CENTS } from '@/lib/usage/prices'
 import { renderKitVideoPage } from './kit-video-page'
 import { cleanFromBands, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
-import { hasOwnSubtitles, ownSubtitleRows, ownTextShowing, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
+import { burnedInWordRows, ownTextShowing, showsBurnedInWords, type ClutterItem, type SubtitleBand, type TimedBand } from './reel-watch'
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 
@@ -92,10 +92,16 @@ export function reelCreditLines(reelContent: unknown): string[] {
   return [creditLine(handle, known.includes(platform as ReelPlatform) ? platform as ReelPlatform : 'instagram')]
 }
 
-/** The caption a video carousel posts with: the carousel's, its web photos' credits, then the video's creators. */
-export function videoCarouselCaption(carouselCaption: string, photoCredits: string, reelCredits: string[]): string {
+/**
+ * The caption a video carousel posts with: the carousel's, its web photos' credits, then the video's
+ * creators. ENG-1358 — and "Some images are AI-generated." once (`aiPictureLines`), after the photo
+ * credits, when the carousel's slides carry a photo-style AI picture.
+ */
+export function videoCarouselCaption(carouselCaption: string, photoCredits: string, reelCredits: string[], aiPictureLines: string[] = []): string {
   let caption = carouselCaption.trimEnd()
   if (photoCredits && !caption.includes(photoCredits)) caption = `${caption}\n\n${photoCredits}`
+  const aiMissing = aiPictureLines.filter((line) => !caption.includes(line))
+  if (aiMissing.length) caption = `${caption}${photoCredits && caption.endsWith(photoCredits) ? '\n' : '\n\n'}${aiMissing.join('\n')}`
   const missing = reelCredits.filter((line) => !caption.includes(line))
   return missing.length ? `${caption}\n\n${missing.join('\n')}` : caption
 }
@@ -241,7 +247,7 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
       workspaceId: params.workspaceId,
       ownerUserId: params.ownerUserId,
       headline: carouselHeadline(carousel) ?? params.headlineFallback,
-      caption: videoCarouselCaption(carouselCaption, formatPhotoCreditBlock(webPhotoCreditLines(carousel.carousel_copy)), params.credits),
+      caption: videoCarouselCaption(carouselCaption, formatPhotoCreditBlock(webPhotoCreditLines(carousel.carousel_copy)), params.credits, aiPictureCaptionLines(carousel.carousel_copy)),
       videoCarouselOf: { carouselId: params.carouselId, reelPieceId: params.reelPieceId },
       imageUrls: carousel.generated_image_urls ?? [],
       // The carousel's copy too: its slide checks (painted words, invented numbers, QA holds) gate this post as they gate the carousel's.
@@ -371,8 +377,11 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
     // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel; and
     // (ENG-1322) clutter it planned to blur is blurred where it sits.
     const patches = planPatches(analysis.clean_plan)
+    /** The crop applied to the file drawn from (none: the watch's own frame). */
+    let applied: { top: number; bottom: number } | null = null
     if (analysis.clean_plan?.kind === 'crop' || patches.length) {
       const crop = analysis.clean_plan?.kind === 'crop' ? { top: analysis.clean_plan.top ?? 0, bottom: analysis.clean_plan.bottom ?? 0 } : { top: 0, bottom: 0 }
+      applied = crop
       const cropped = join(workDir, 'cropped.mp4')
       const cropMs = Math.min(90_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)
       if (cropMs < 10_000) return { ok: false, reason: 'There was no time left to make the video carousel.' }
@@ -413,15 +422,19 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
       // ENG-1317 (Andre, 14 Oct) — the story sets a slide's length, not the style: the watched window
       // (its edges on clean breaks), up to Instagram's 60 s per slide.
       const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, CAROUSEL_SLIDE_MAX_SECONDS)
-      const watched = analysis as { spoken_words?: string | null; language?: string | null; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>> }
+      const watched = analysis as { spoken_words?: string | null; language?: string | null; sung?: boolean; subtitles?: Array<TimedBand & Partial<Pick<SubtitleBand, 'top' | 'bottom'>>>; clutter?: ClutterItem[] }
       let words: SpokenWord[] | null = null
       // ENG-1294 — a clip with its own subtitles keeps them; ours only come on for clips with none.
       // On the watch's timeline: a cropped copy starts at 0, the watch's times do not.
       const watchedWindow = { startSeconds: Number(candidate.window_start), endSeconds: Number(candidate.window_start) + seconds }
-      const ownSubtitles = hasOwnSubtitles(watched, watchedWindow)
+      // ENG-1442 — captions burned in count too (they are no longer cropped off): ours stay off for them.
+      const ownSubtitles = showsBurnedInWords(watched, watchedWindow)
       // ENG-1337 — where they sit (fractions of the frame; null: not known), kept clear of the cover's fade.
-      const ownRows = ownSubtitles ? ownSubtitleRows(watched, watchedWindow) : null
-      if (kit.kit.subtitles.show && !ownSubtitles && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
+      // In the watch's frame; moved into the cropped file's when a crop was applied.
+      const watchedRows = ownSubtitles ? burnedInWordRows(watched, watchedWindow) : null
+      const ownRows = watchedRows && applied ? shiftBands(watchedRows, applied) : watchedRows
+      // ENG-1504 — a song's lyrics are not subtitled.
+      if (kit.kit.subtitles.show && !ownSubtitles && !watched.sung && watched.spoken_words && watched.spoken_words !== 'none' && timeLeft() > RENDER_NEEDS_MS + CUT_AND_STORE_NEEDS_MS + 30_000) {
         const heard = await transcribeReelWindow(service, {
           clipPath,
           startSeconds: start,
@@ -458,7 +471,8 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
             // ENG-1337 — its own subtitles are kept clear of the cover's dark fade.
             ...(ownSubtitles ? { ownSubtitles: true, ...(ownRows ? { ownSubtitleRows: ownRows.map((r) => ({ top: r.top * probed.height!, bottom: r.bottom * probed.height! })) } : {}) } : {}),
             // The watch's bands showing inside the window are cropped around.
-            ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear),
+            // ENG-1442 — its captions and own subtitles are never framed out of the box.
+            ...cleanFromBands(probed.width!, probed.height!, clutter.filter((c) => (c.from_seconds == null || c.from_seconds < start + seconds) && (c.to_seconds == null || c.to_seconds > start)), keepClear, ownSubtitles ? ownRows : undefined),
             // ENG-1338 — its own words (a headline card, a name banner): our subtitles stay above them.
             ...ownTextRows(probed.height!, keepClear, ownText),
           }],

@@ -17,6 +17,8 @@ const URGENT_KINDS: ReadonlySet<string> = new Set([
   'billing_duplicate_subscriptions',
   'workspace_unlock_failure',
   'editorial_source_watchdog',
+  'free_tier_spend',
+  'farm_watch',
 ])
 
 /** `vendor_wallet` arms that are urgent. `warn` is panel-only. */
@@ -39,6 +41,7 @@ export const PING_USERS = [
 export const URGENT_ALERT_RECIPIENTS = [
   { email: 'ken@a47.ae', label: 'ken' },
   { email: 'andreteow01@gmail.com', label: 'andreteow01' },
+  { email: 'andre@a47.ae', label: 'andre' },
   { email: 'haris@a47.ae', label: 'haris' },
 ] as const
 

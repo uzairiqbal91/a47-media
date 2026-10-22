@@ -2,6 +2,7 @@ import { headers } from 'next/headers'
 import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
 import {
@@ -18,27 +19,76 @@ import {
 } from '@/lib/mcp/video-preview'
 import { getRequestHost } from '@/lib/net/request-host'
 import { createServiceClient } from '@/lib/supabase/server'
+import { ITEM_META_KEY, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
+import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
 export const LINK_NONE = 'No ready files.'
+export const LINK_SERVER_ERROR = 'Something went wrong. Try again.'
 
 /**
  * MCP tool payload. Text is always present.
  * `image` is a ready owned image, or a video poster.
  * `audio` is a ready owned voice or sound scene.
  */
+export type GenerationViewItem = {
+  id: string
+  type: MediaType
+  status: string
+  title: string
+  src?: string
+  poster?: string
+}
+
 export type MediaLinkResult = {
   text: string
   image?: McpImageBlock
   audio?: McpAudioBlock
+  /** App hosts read this from `_meta`. It is not structuredContent. */
+  item?: GenerationViewItem
+  /** Tool failures. A missing row stays a normal result whose text is LINK_NOT_FOUND. */
+  error?: boolean
 }
 
 type McpContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; data: string; mimeType: string }
   | { type: 'audio'; data: string; mimeType: string }
+
+export function generationViewItem(input: GenerationViewItem): GenerationViewItem {
+  const title = input.title.trim().slice(0, 120) || typeLabel(input.type)
+  const src = input.src?.trim()
+  const poster = input.poster?.trim()
+  return {
+    id: input.id,
+    type: input.type,
+    status: input.status,
+    title,
+    ...(src ? { src } : {}),
+    ...(poster ? { poster } : {}),
+  }
+}
+
+/** URLs the iframe may load, plus the library page. No structuredContent. */
+export function generationResultMeta(item: GenerationViewItem, headerStore: Headers | null) {
+  const src = item.src && isAllowedMediaPreviewUrl(item.src) ? item.src : undefined
+  const poster = item.poster && isAllowedMediaPreviewUrl(item.poster) ? item.poster : undefined
+  const openUrl = headerStore ? libraryCheckUrl(headerStore, item.id) ?? undefined : undefined
+  return {
+    ui: { resourceUri: MEDIA_ITEM_URI },
+    [ITEM_META_KEY]: {
+      id: item.id,
+      type: item.type,
+      status: item.status,
+      title: item.title,
+      ...(src ? { src } : {}),
+      ...(poster ? { poster } : {}),
+      ...(openUrl ? { openUrl } : {}),
+    },
+  }
+}
 
 /** Text plus any image and audio blocks. No structuredContent. */
 export function mcpMediaContent(result: MediaLinkResult): McpContentBlock[] {
@@ -60,7 +110,7 @@ function textOnly(text: string): MediaLinkResult {
 export const MCP_REPLY_GUIDE = [
   'How to answer the person:',
   'Lead with one plain sentence.',
-  'Show each file as a clickable link, with its type (Image, Video, or Voice) as the label.',
+  'Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label.',
   'Put the id on the next line.',
   'If a picture appears in the tool result, leave it visible; still show the link and id.',
   'If audio appears in the tool result, leave it playable; still show the link and id.',
@@ -125,12 +175,38 @@ function formatFile(type: string, id: string, url: string, readyWord: boolean): 
   return `${title}\n${url}\nid: ${id}`
 }
 
+/** Same text `list_library_links` returns for a page of ready files. */
+export function formatReadyFilesText(files: { type: string; id: string; url: string }[]): string {
+  if (files.length === 0) return LINK_NONE
+  const blocks = files.map((file) => formatFile(file.type, file.id, file.url, false))
+  return `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
+}
+
 async function openable(url: string): Promise<string> {
   try {
     return await studioUrlForVendorFetch(url)
   } catch {
     return url
   }
+}
+
+async function imageStorageUrl(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('ai_image_generations')
+    .select('publisher_id, storage_path, status')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data || data.publisher_id !== publisherId || data.status !== 'completed') return null
+  const path = typeof data.storage_path === 'string' ? data.storage_path.trim() : ''
+  if (!path.startsWith(`${publisherId}/`) || path.includes('..')) return null
+  const { data: signed } = await supabase.storage.from(AI_IMAGE_BUCKET).createSignedUrls([path], 3600)
+  const item = signed?.[0]
+  if (!item?.signedUrl || item.error) return null
+  return item.signedUrl
 }
 
 async function voiceStorageUrl(
@@ -219,8 +295,11 @@ export async function listLibraryLinks(
     item,
     url: await openable(item.mediaUrl as string),
   })))
-  const blocks = urls.map(({ item, url }) => formatFile(item.type, item.id, url, false))
-  const text = `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
+  const text = formatReadyFilesText(urls.map(({ item, url }) => ({
+    type: item.type,
+    id: item.id,
+    url,
+  })))
 
   // One owned file only. Never fan out base64 for a multi-item list.
   if (limit === 1 && urls.length === 1 && urls[0].item.type === 'image' && input.type === 'image') {
@@ -247,21 +326,51 @@ export async function getGenerationLink(
     return textOnly(LINK_NOT_FOUND)
   }
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
+  const kind = input.kind === 'image' || input.kind === 'video' || input.kind === 'voice' ? input.kind : null
   let url = result.data.output_url?.trim() ?? ''
   if (!url && input.kind === 'voice') {
     url = (await voiceStorageUrl(supabase, publisherId, input.id)) ?? ''
   }
-  if (!url) return textOnly(await withCheckLink(LINK_NOT_READY, input.id))
+  if (!url && input.kind === 'image') {
+    url = (await imageStorageUrl(supabase, publisherId, input.id)) ?? ''
+  }
+  if (!kind) return textOnly(LINK_NOT_FOUND)
+  if (!url) {
+    return {
+      text: await withCheckLink(LINK_NOT_READY, input.id),
+      item: generationViewItem({
+        id: input.id,
+        type: kind,
+        status: result.data.status,
+        title: typeLabel(kind),
+      }),
+    }
+  }
   const openUrl = await openable(url)
   const text = await withCheckLink(formatFile(input.kind, input.id, openUrl, true), input.id)
-  if (input.kind === 'image') return withOwnedImagePreview(text, openUrl)
-  if (input.kind === 'voice') return withOwnedAudioPreview(text, openUrl)
-  if (input.kind === 'video') {
-    const source = await ownedVideoPosterSource(supabase, publisherId, input.id)
-    if (!source) return textOnly(text)
-    return withOwnedVideoPoster(text, source.options, source.posterUrl)
+  const item = generationViewItem({
+    id: input.id,
+    type: kind,
+    status: result.data.status,
+    title: typeLabel(kind),
+    src: openUrl,
+  })
+  if (input.kind === 'image') {
+    const preview = await withOwnedImagePreview(text, openUrl)
+    return { ...preview, item }
   }
-  return textOnly(text)
+  if (input.kind === 'voice') {
+    const preview = await withOwnedAudioPreview(text, openUrl)
+    return { ...preview, item }
+  }
+  const source = await ownedVideoPosterSource(supabase, publisherId, input.id)
+  if (!source) return { text, item }
+  const poster = resolveVideoPosterUrl(source.options, source.posterUrl)
+  const preview = await withOwnedVideoPoster(text, source.options, source.posterUrl)
+  return {
+    ...preview,
+    item: poster ? generationViewItem({ ...item, poster: await openable(poster) }) : item,
+  }
 }
 
 export async function getVideoJobLink(publisherId: string, id: string): Promise<MediaLinkResult> {
@@ -273,9 +382,23 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
   }
   if (result.data.publisher_id !== publisherId) return textOnly(LINK_NOT_FOUND)
   const url = result.data.video_url?.trim() ?? ''
-  if (!url) return textOnly(await withCheckLink(LINK_NOT_READY, id))
-  const text = await withCheckLink(formatFile('video', id, await openable(url), true), id)
+  const pending = generationViewItem({
+    id,
+    type: 'video',
+    status: result.data.status,
+    title: 'Video',
+  })
+  if (!url) return { text: await withCheckLink(LINK_NOT_READY, id), item: pending }
+  const openUrl = await openable(url)
+  const text = await withCheckLink(formatFile('video', id, openUrl, true), id)
   const source = await ownedVideoPosterSource(supabase, publisherId, id)
-  if (!source) return textOnly(text)
-  return withOwnedVideoPoster(text, source.options, source.posterUrl)
+  const poster = source ? resolveVideoPosterUrl(source.options, source.posterUrl) : null
+  const item = generationViewItem({
+    ...pending,
+    src: openUrl,
+    ...(poster ? { poster: await openable(poster) } : {}),
+  })
+  if (!source) return { text, item }
+  const preview = await withOwnedVideoPoster(text, source.options, source.posterUrl)
+  return { ...preview, item }
 }

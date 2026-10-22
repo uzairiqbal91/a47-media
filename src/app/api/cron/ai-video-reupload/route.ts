@@ -14,6 +14,7 @@ import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
+import { uploadHeldClip } from '@/lib/storage/persist-provider-video'
 
 export const maxDuration = 120
 
@@ -167,13 +168,31 @@ export async function GET(request: NextRequest) {
     // Download from CDN + upload to Supabase storage
     try {
       const t0 = Date.now()
-      const result = await downloadAndUploadVideo({
+      const upload = await uploadHeldClip(serviceClient, {
         videoUrl: row.provider_video_url,
         publisherId: row.publisher_id,
         rowId: row.id,
-        serviceClient,
       })
       const elapsed = Date.now() - t0
+
+      // ENG-1497: another request (the MCP gallery) stored this clip while we held the claim.
+      // The row already plays that file, so the save is done; retrying would hit it every minute.
+      if (upload.kind === 'adopted') {
+        console.log(`[reupload] ${row.id}: already stored by another request`)
+        if (row.client_workspace_id) {
+          await syncGenerationFeedRow(serviceClient, {
+            table: 'ai_video_generations',
+            id: row.id as string,
+            workspaceId: row.client_workspace_id as string,
+            actorUserId: row.publisher_id as string,
+          }).catch((e) => console.warn('[reupload] feed sync miss', row.id, e instanceof Error ? e.message : e))
+        }
+        await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
+          .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
+        processed++
+        continue
+      }
+      const result = upload.result
 
       if (!result.ok) {
         throw new Error(result.reason || 'download+upload failed')
@@ -224,11 +243,13 @@ export async function GET(request: NextRequest) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       console.error(`[reupload] failed ${row.id}:`, message)
 
-      // Reset to pending for retry (the 12h cutoff above prevents infinite loops)
+      // Reset to pending for retry (the 12h cutoff above prevents infinite loops). Only while
+      // we still hold the claim: a save another request finished must not be undone.
       await serviceClient
         .from('ai_video_generations')
         .update({ reupload_status: 'pending' })
         .eq('id', row.id)
+        .eq('reupload_status', REUPLOAD_UPLOADING)
 
       failed++
     }

@@ -11,6 +11,7 @@ import {
   withoutCreditLines,
   REEL_HEADLINE_NOTES,
   onlyCutWords,
+  openingFraming,
   REEL_COPY_EXAMPLE,
   checkReelCopy,
   creditLine,
@@ -30,7 +31,7 @@ const FACTS: ReelClipFacts = {
   englishTranslation: '',
   storyPoint: 'A delivery rider helps a driver whose car broke down.',
   language: 'English',
-  hasOwnHeadline: true,
+  hasOwnHeadline: false,
 }
 const BRAND = { brandName: 'Torchlight 10', voiceBrief: 'Warm, plain, local.', guidelines: null }
 
@@ -119,7 +120,13 @@ describe('the prompt', () => {
     expect(system).toContain('Warm, plain, local.')
     const user = reelCopyUser(FACTS)
     expect(user).toContain('Already ON SCREEN (do not repeat): DELIVERY HERO')
-    expect(user).toMatch(/already shows its own headline/)
+    expect(reelCopyUser({ ...FACTS, hasOwnHeadline: true })).toMatch(/already shows its own headline, so yours must add context/)
+    expect(reelCopyUser({ ...FACTS, showsTitle: true })).toMatch(/already shows its own title/)
+    // ENG-1504 — say what happened, never "Video shows…"; a claim stays its speaker's.
+    expect(system).toContain('SAY WHAT HAPPENED')
+    expect(system).toContain('NEVER start with "Video shows"')
+    expect(system).toContain('a claim someone')
+    expect(REEL_COPY_EXAMPLE.headline).not.toMatch(/^Video shows/)
   })
 })
 
@@ -129,9 +136,9 @@ describe('writeReelCopy', () => {
 
   it('returns the headline and the caption with the credit, charged to the client', async () => {
     recordMock.mockClear()
-    const call = vi.fn(async () => reply({ headline: 'Video shows a delivery rider stopping to help a stranded driver in Dubai.', summary: 'A rider pulls over on Sheikh Zayed Road to push a broken-down car.' }))
+    const call = vi.fn(async () => reply({ headline: 'A delivery rider stopping to help a stranded driver in Dubai.', summary: 'A rider pulls over on Sheikh Zayed Road to push a broken-down car.' }))
     const out = await writeReelCopy(params(call))
-    expect(out.headline).toBe('Video shows a delivery rider stopping to help a stranded driver in Dubai.')
+    expect(out.headline).toBe('A delivery rider stopping to help a stranded driver in Dubai.')
     expect(out.caption).toBe('A rider pulls over on Sheikh Zayed Road to push a broken-down car.\n\n🎥 @lovindubai on Instagram')
     expect((call.mock.calls[0] as unknown[])[2]).toMatchObject({ workspaceId: 'ws-1', tag: 'reel.copy' })
     expect(recordMock).toHaveBeenCalledWith({}, expect.objectContaining({ operation: 'reel_copy' }))
@@ -142,34 +149,34 @@ describe('writeReelCopy', () => {
     const call = vi.fn()
       .mockResolvedValueOnce(reply({ headline: 'Video going viral on Instagram shows a rider helping in Dubai.', summary: 'A rider helps.' }))
     expect((await writeReelCopy(params(call))).headline).toMatch(/Instagram/)
-    const invented = vi.fn().mockResolvedValue(reply({ headline: 'Video shows Talabat rider helping in Dubai.', summary: 'A rider helps.' }))
+    const invented = vi.fn().mockResolvedValue(reply({ headline: 'Talabat rider helping in Dubai.', summary: 'A rider helps.' }))
     const withStoryName = { ...params(invented), facts: { ...FACTS, storyPoint: 'A Talabat rider helps a driver.' } }
     expect((await writeReelCopy(withStoryName)).headline).toBeNull()
   })
 
   it('ENG-1153 — a credit line the writer adds to its summary is dropped, not judged as a name', async () => {
-    const call = vi.fn(async () => reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider pushes a broken-down car.\n\nCredit: @lovindubai' }))
+    const call = vi.fn(async () => reply({ headline: 'A delivery rider helping a driver in Dubai.', summary: 'A rider pushes a broken-down car.\n\nCredit: @lovindubai' }))
     const out = await writeReelCopy(params(call))
     expect(call).toHaveBeenCalledTimes(1)
-    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect(out.headline).toBe('A delivery rider helping a driver in Dubai.')
     expect(out.caption).toBe('A rider pushes a broken-down car.\n\n🎥 @lovindubai on Instagram')
   })
 
   it('ENG-1153 — a good headline survives a summary that invented a name; the caption takes a summary that passed', async () => {
     const call = vi.fn()
-      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'Talabat rider helps.' }))
-      .mockResolvedValueOnce(reply({ headline: 'Video shows a Talabat rider helping.', summary: 'A rider pushes a broken-down car.' }))
+      .mockResolvedValueOnce(reply({ headline: 'A delivery rider helping a driver in Dubai.', summary: 'Talabat rider helps.' }))
+      .mockResolvedValueOnce(reply({ headline: 'A Talabat rider helping.', summary: 'A rider pushes a broken-down car.' }))
     const out = await writeReelCopy(params(call))
     expect(call).toHaveBeenCalledTimes(2)
-    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect(out.headline).toBe('A delivery rider helping a driver in Dubai.')
     expect(out.caption).toBe('A rider pushes a broken-down car.\n\n🎥 @lovindubai on Instagram')
     expect(out.error).toBeUndefined()
   })
 
   it('ENG-1153 — when no summary passes, the good headline still goes on with the neutral caption line', async () => {
-    const call = vi.fn().mockResolvedValue(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'Talabat rider helps.' }))
+    const call = vi.fn().mockResolvedValue(reply({ headline: 'A delivery rider helping a driver in Dubai.', summary: 'Talabat rider helps.' }))
     const out = await writeReelCopy(params(call))
-    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect(out.headline).toBe('A delivery rider helping a driver in Dubai.')
     expect(out.caption).toBe('A video from our watch list.\n\n🎥 @lovindubai on Instagram')
   })
 
@@ -188,23 +195,23 @@ describe('writeReelCopy', () => {
   })
 
   it('calls the writer with reasoning off', async () => {
-    const call = vi.fn(async () => reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
+    const call = vi.fn(async () => reply({ headline: 'A delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
     await writeReelCopy(params(call))
     expect((call.mock.calls[0] as unknown[])[2]).toMatchObject({ reasoning: { effort: 'none' } })
   })
 
   it('an invented name gets one rewrite, with the offending words named', async () => {
     const call = vi.fn()
-      .mockResolvedValueOnce(reply({ headline: 'Video shows Talabat rider helping a driver in Dubai.', summary: 'A rider helps.' }))
-      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
+      .mockResolvedValueOnce(reply({ headline: 'Talabat rider helping a driver in Dubai.', summary: 'A rider helps.' }))
+      .mockResolvedValueOnce(reply({ headline: 'A delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
     const out = await writeReelCopy(params(call))
     expect(call).toHaveBeenCalledTimes(2)
     expect((call.mock.calls[1] as string[])[1]).toMatch(/REFUSED: it named things the clip does not: Talabat/)
-    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect(out.headline).toBe('A delivery rider helping a driver in Dubai.')
   })
 
   it('two invented answers give NO headline rather than an invented one, and say why', async () => {
-    const call = vi.fn().mockResolvedValue(reply({ headline: 'Video shows Talabat rider Ahmed in Dubai.', summary: 'Ahmed helps.' }))
+    const call = vi.fn().mockResolvedValue(reply({ headline: 'Talabat rider Ahmed in Dubai.', summary: 'Ahmed helps.' }))
     const out = await writeReelCopy(params(call))
     expect(out.headline).toBeNull()
     expect(out.caption).toMatch(/🎥 @lovindubai on Instagram$/)
@@ -212,13 +219,13 @@ describe('writeReelCopy', () => {
   })
 
   it('a headline over 90 characters is sent back once with the count named', async () => {
-    const long = 'Video shows a delivery rider stopping to help a stranded driver in Dubai on a very busy day.'
+    const long = 'A delivery rider stopping to help a stranded driver in Dubai on a very busy and very hot day.'
     const call = vi.fn()
       .mockResolvedValueOnce(reply({ headline: long, summary: 'A rider helps.' }))
-      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
+      .mockResolvedValueOnce(reply({ headline: 'A delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
     const out = await writeReelCopy(params(call))
-    expect((call.mock.calls[1] as string[])[1]).toMatch(/has 92 characters and 18 words; cut it to under 70 characters by removing words/)
-    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect((call.mock.calls[1] as string[])[1]).toMatch(/has 93 characters and 19 words; cut it to under 70 characters by removing words/)
+    expect(out.headline).toBe('A delivery rider helping a driver in Dubai.')
   })
 
   it('emoji in the answer are stripped from the headline', async () => {
@@ -239,7 +246,7 @@ describe('writeReelCopy', () => {
 describe('writeReelCopy — headlines that are too long (7 Oct)', () => {
   const reply = (content: unknown, finishReason = 'stop') => ({ content: JSON.stringify(content), finishReason, model: 'm', usage: null, costUsd: 0.001, requestId: 'gen-s' })
   const params = (callModel: ReturnType<typeof vi.fn>) => ({ service: {} as never, workspaceId: 'ws-1', actorUserId: null, brand: BRAND, facts: FACTS, callModel: callModel as never })
-  const LONG = 'Video shows a delivery rider stopping on Sheikh Zayed Road to push a stranded driver for ten minutes.'
+  const LONG = 'A delivery rider stopping on Sheikh Zayed Road to push a stranded driver for ten minutes.'
   const SUMMARY = 'A rider pulls over on Sheikh Zayed Road to push a broken-down car.'
 
   it('asks the writer to aim for about 70 characters', () => {
@@ -251,10 +258,10 @@ describe('writeReelCopy — headlines that are too long (7 Oct)', () => {
     const call = vi.fn()
       .mockResolvedValueOnce(reply({ headline: LONG, summary: SUMMARY }))
       .mockResolvedValueOnce(reply({ headline: LONG, summary: SUMMARY }))
-      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider stopping to push a stranded driver.' }))
+      .mockResolvedValueOnce(reply({ headline: 'A delivery rider stopping to push a stranded driver.' }))
     const out = await writeReelCopy(params(call))
     expect(call).toHaveBeenCalledTimes(3)
-    expect(out.headline).toBe('Video shows a delivery rider stopping to push a stranded driver.')
+    expect(out.headline).toBe('A delivery rider stopping to push a stranded driver.')
     expect(out.caption).toBe(`${SUMMARY}\n\n🎥 @lovindubai on Instagram`)
     expect(recordMock).toHaveBeenLastCalledWith({}, expect.objectContaining({ operation: 'reel_copy_shorten' }))
     expect(out.costRefs).toHaveLength(3)
@@ -285,9 +292,9 @@ describe('writeReelCopy — headlines that are too long (7 Oct)', () => {
     expect(out.error).toBe(REEL_HEADLINE_NOTES.unusable)
   })
 
-  it('onlyCutWords: cutting is fine, the neutral framing is fine, a new word is not', () => {
+  it('onlyCutWords: cutting is fine; a new word is not, the old "Video shows" framing included (ENG-1504)', () => {
     expect(onlyCutWords('Video shows a rider pushing a car.', 'Video shows a rider on Sheikh Zayed Road pushing a car for ten minutes.')).toBe(true)
-    expect(onlyCutWords('Footage appears to show a rider pushing a car.', 'A rider pushing a car on Sheikh Zayed Road.')).toBe(true)
+    expect(onlyCutWords('Footage appears to show a rider pushing a car.', 'A rider pushing a car on Sheikh Zayed Road.')).toBe(false)
     expect(onlyCutWords('Video shows a hero rider pushing a car.', 'Video shows a rider pushing a car.')).toBe(false)
   })
 
@@ -304,5 +311,55 @@ describe('writeReelCopy — headlines that are too long (7 Oct)', () => {
     expect(onlyCutWords('Video shows the car pushing a rider.', 'Video shows a rider pushing the car.')).toBe(false)
     // Connective words are no longer free to add.
     expect(onlyCutWords('Video shows a rider with a car.', 'Video shows a rider pushing a car.')).toBe(false)
+  })
+})
+
+
+describe('ENG-1504 (Andre, 21 Oct) — reel headlines say what happened', () => {
+  const reply = (content: unknown) => ({ content: JSON.stringify(content), finishReason: 'stop', model: 'm', usage: null, costUsd: 0.002, requestId: 'gen-c' })
+  const params = (callModel: ReturnType<typeof vi.fn>, facts = FACTS) => ({ service: {} as never, workspaceId: 'ws-1', actorUserId: null, brand: BRAND, facts, callModel: callModel as never })
+
+  it('openingFraming: how it was filmed, not what happened', () => {
+    for (const framed of ['Video shows a rider helping.', 'Footage appears to show a crash.', 'This video captures a rescue.', 'Watch as a rider helps.', 'Clip of a rider helping.', 'Viral video shows a rescue.']) {
+      expect(openingFraming(framed)).toBe(true)
+    }
+    for (const plain of ['A delivery rider pushes a stranded car on Sheikh Zayed Road.', 'Videos of the parade went viral overnight.', 'Watchmakers gather in Dubai.']) {
+      expect(openingFraming(plain)).toBe(false)
+    }
+  })
+
+  it('a headline that opens on "Video shows…" is sent back once, told to start with what happened', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
+      .mockResolvedValueOnce(reply({ headline: 'A delivery rider helps a stranded driver in Dubai.', summary: 'A rider helps.' }))
+    const out = await writeReelCopy(params(call))
+    expect((call.mock.calls[1] as string[])[1]).toContain('start with what happened')
+    expect(out.headline).toBe('A delivery rider helps a stranded driver in Dubai.')
+  })
+
+  it('two framed answers: the first is kept rather than no headline at all', async () => {
+    const call = vi.fn().mockResolvedValue(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
+    const out = await writeReelCopy(params(call))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+  })
+
+  it('a clip that shows its own TITLE gets no headline on top; the caption is still written, in one call', async () => {
+    const call = vi.fn(async () => reply({ headline: 'Video shows a delivery rider helping a stranded driver in Dubai on a very busy road.', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call, { ...FACTS, showsTitle: true }))
+    expect(out.headline).toBeNull()
+    expect(out.error).toBe(REEL_HEADLINE_NOTES.ownHeadline)
+    expect(out.caption).toContain('A rider pushes a broken-down car.')
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('ENG-1504 review — only a clip\'s own TITLE drops the headline', () => {
+  const reply = (content: unknown) => ({ content: JSON.stringify(content), finishReason: 'stop', model: 'm', usage: null, costUsd: 0.002, requestId: 'gen-c' })
+  it('a clip with other on-screen text (a lower third, a score bar) still gets a headline', async () => {
+    const call = vi.fn(async () => reply({ headline: 'A delivery rider helps a stranded driver in Dubai.', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy({ service: {} as never, workspaceId: 'ws-1', actorUserId: null, brand: BRAND, facts: { ...FACTS, hasOwnHeadline: true }, callModel: call as never })
+    expect(out.headline).toBe('A delivery rider helps a stranded driver in Dubai.')
   })
 })

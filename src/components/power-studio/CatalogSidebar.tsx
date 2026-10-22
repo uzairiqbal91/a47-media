@@ -9,26 +9,13 @@ import {
   CATALOG_CATEGORY_LABEL,
   CATALOG_CATEGORY_SUBTITLE,
   catalogByCategory,
-  createDataFromCatalogEntry,
   type CatalogCategory,
   type CatalogEntry,
 } from './power-studio-catalog'
 import { cardChipSets, catalogGroups } from './power-studio-catalog-card'
-import { estimateRunCredits } from './power-studio-run-credits'
 
 const fieldClass =
   'nodrag nopan w-full rounded-control border border-input bg-background px-2.5 py-2 text-sm text-foreground placeholder:text-placeholder'
-
-/** What one Run costs at the block's starting settings: the same number its Run button shows when added. */
-function entryCost(entry: CatalogEntry): string | null {
-  if (entry.boxKind !== 'imageGen' && entry.boxKind !== 'videoGen') return null
-  try {
-    const estimate = estimateRunCredits({ ...createDataFromCatalogEntry(entry), kind: entry.boxKind })
-    return estimate ? estimate.label : null
-  } catch {
-    return null
-  }
-}
 
 function entryMatches(entry: CatalogEntry, q: string, familyName?: string): boolean {
   if (!q) return true
@@ -40,10 +27,9 @@ function entryMatches(entry: CatalogEntry, q: string, familyName?: string): bool
  * The hover / focus card (ENG-1147). Fish's pick (10 Oct): one sentence, then the settings a person can
  * change as chips (filled = what the block starts on, dashed = a fixed range), then fixed limits.
  */
-function CatalogCard({ entry, cost }: { entry: CatalogEntry; cost: string | null }) {
+function CatalogCard({ entry }: { entry: CatalogEntry }) {
   const sets = cardChipSets(entry)
   const hasChoice = sets.some(set => set.chips.length > 1)
-  const perRun = cost?.startsWith('$') ?? false
   return (
     <div className="grid gap-3.5" data-testid="catalog-card">
       <div className="flex items-center gap-2.5">
@@ -52,14 +38,6 @@ function CatalogCard({ entry, cost }: { entry: CatalogEntry; cost: string | null
           <p className="text-[15px] font-semibold leading-snug text-foreground">{entry.title}</p>
           <p className="text-xs text-muted-foreground">{entry.provider ?? 'Tool'}</p>
         </div>
-        {cost ? (
-          <div className="shrink-0 text-right">
-            <p className={cn('tabular-nums', perRun ? 'text-sm font-semibold text-foreground' : 'text-xs text-muted-foreground')}>
-              {cost}
-            </p>
-            {perRun ? <p className="text-[11px] text-muted-foreground">per Run</p> : null}
-          </div>
-        ) : null}
       </div>
       {entry.card ? <p className="text-sm leading-relaxed text-foreground">{entry.card.sentence}</p> : null}
       {sets.length > 0 ? (
@@ -108,7 +86,6 @@ function ModelButton({
   nested?: boolean
   onAdd: (entry: CatalogEntry) => void
 }) {
-  const cost = entryCost(entry)
   return (
     <TooltipPrimitive.Root>
       <TooltipPrimitive.Trigger asChild>
@@ -133,7 +110,6 @@ function ModelButton({
               <span className="mt-0.5 block truncate text-xs text-muted-foreground">{entry.provider ?? entry.subtitle}</span>
             ) : null}
           </span>
-          {cost ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{cost}</span> : null}
         </button>
       </TooltipPrimitive.Trigger>
       {/* No portal: the card stays inside the panel's theme (A47 or Live), so its colours match the list. */}
@@ -144,7 +120,7 @@ function ModelButton({
         collisionPadding={12}
         className="z-50 w-[340px] max-w-[calc(100vw-32px)] rounded-card border border-border bg-background p-4 text-foreground shadow-lg animate-in fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 motion-reduce:animate-none"
       >
-        <CatalogCard entry={entry} cost={cost} />
+        <CatalogCard entry={entry} />
       </TooltipPrimitive.Content>
     </TooltipPrimitive.Root>
   )

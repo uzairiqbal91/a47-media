@@ -30,6 +30,8 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',
   'generated_figure_check_unavailable',
+  // ENG-1358 — a photo-style story picture failed its check and no illustration replaced it.
+  'photo_style_picture_refused',
   // ENG-889 — the first picture drew a figure that could read as a named person and its redraw with
   // objects and setting only passed; the reviewer checks the redraw suits the slide. Or the redraw
   // was tried and produced nothing usable (it threw, or its check could not run).
@@ -132,8 +134,8 @@ export const carouselQaSlideSnapshotSchema = z.object({
   asset: z.object({
     type: optionalText,
     reasonCode: optionalText,
-    /** ENG-476 — medium asked of a generated image (`illustration`). Absent on real photos. */
-    imageRegister: z.enum(['illustration']).optional(),
+    /** ENG-476 — medium asked of a generated image (`illustration`; ENG-1358 `photographic`). Absent on real photos. */
+    imageRegister: z.enum(['illustration', 'photographic']).optional(),
     /** ENG-476 — researched photo pool size when this slide fell back. */
     candidateCount: z.number().int().min(0).nullable().optional(),
     sourceUrl: optionalText,
@@ -368,6 +370,52 @@ export function noRealPhotoArtworkNote(positions: readonly number[], by: NoPhoto
     : `No real photo passed for ${list.label}; painted as artwork in the set's style, as the operator chose.`
 }
 
+/**
+ * ENG-761 — the operator asked for illustrations only, so the slide's picture was generated with no
+ * photo tried. Defined here (no renderer imports) and re-exported by `render-html-carousel.ts` as
+ * `ILLUSTRATIONS_BY_REQUEST`.
+ */
+export const ILLUSTRATIONS_BY_REQUEST_CODE = 'illustrations_by_request'
+
+/**
+ * ENG-1358 — what a slide's AI picture is made AS when no real photo is behind it: `photographic` (a
+ * realistic photo look in STYLE's light and colour, with no people, writing or real places) or
+ * `illustration` (ENG-476 / ENG-889 artwork).
+ */
+export type NoPhotoPictureRegister = 'photographic' | 'illustration'
+
+/**
+ * ENG-1358 — a photo-style story picture failed its check (or went unread) and was drawn as an
+ * illustration instead (`resolveAiAsset`). Re-exported by `render-html-carousel.ts`.
+ */
+export const PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE = 'photo_style_picture_illustrated'
+
+/**
+ * ENG-1358 (Andre, 20 Oct) — a slide with no real photo gets a PHOTOGRAPHIC-style AI picture, for every
+ * client. Two asks keep illustrations exactly as before: "illustrations only" (the policy, or its
+ * slide code — ENG-1162's later photo ask has already turned that policy into `real_photos`, so such a
+ * deck reads photographic here), and a "no illustrations" deck (ENG-856 / ENG-917), whose no-photo
+ * slides stay text-only or the illustrated artwork the operator or the unattended run allowed.
+ */
+export function noPhotoPictureRegister(params: {
+  photoPolicy?: string | null
+  noIllustrations?: boolean
+  reasonCodes?: readonly string[]
+}): NoPhotoPictureRegister {
+  if (params.photoPolicy === 'illustrations_only' || params.noIllustrations === true) return 'illustration'
+  const codes = params.reasonCodes ?? []
+  // The current policy wins over a stale slide code: a slide kept from an "illustrations only" render
+  // still carries it after ENG-1162's later photo ask made the policy a photo-placing one.
+  const placesPhotos = params.photoPolicy === 'real_photos' || params.photoPolicy === 'real_photos_with_people'
+  if ((codes.includes(ILLUSTRATIONS_BY_REQUEST_CODE) && !placesPhotos)
+    || codes.includes(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE)
+    || codes.includes(NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE)
+    // The layered check swapped this slide's story picture for an illustration: it stays one.
+    || codes.includes(PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE)
+    || paintsNoPictureByRequest(codes)) return 'illustration'
+  return 'photographic'
+}
+
 /** "slide 2", "slides 2 and 3", "slides 1, 3 and 4" — undefined for none. */
 export function slideListLabel(positions: readonly number[]): { label: string; count: number } | undefined {
   const sorted = Array.from(new Set(positions)).sort((a, b) => a - b)
@@ -392,6 +440,10 @@ export function paintedSlideReviewNote(params: {
   artworkReadsAsPhoto?: readonly number[]
   /** Staging, 29 Sep (item 16) — painted with the cover's picture subject again. */
   repeatsCoverSubject?: readonly number[]
+  /** ENG-1501 — its picture shows the same subject as another slide's (not the cover's). */
+  repeatsOtherSlide?: readonly number[]
+  /** ENG-1501 (C6) — its picture has nothing to do with its words. */
+  offCopy?: readonly number[]
   /** ENG-891 (staging run 51373c39) — the photo window stops well short of where the style set's photo reaches. */
   windowShort?: readonly number[]
   /** ENG-985 — painted as a photo of people or signs, still so after its illustrated repaint: drawn text-only. */
@@ -406,6 +458,8 @@ export function paintedSlideReviewNote(params: {
   const person = slideListLabel(params.personWithoutSource ?? [])
   const artwork = slideListLabel(params.artworkReadsAsPhoto ?? [])
   const repeat = slideListLabel(params.repeatsCoverSubject ?? [])
+  const repeatOther = slideListLabel(params.repeatsOtherSlide ?? [])
+  const offCopy = slideListLabel(params.offCopy ?? [])
   const short = slideListLabel(params.windowShort ?? [])
   const photorealTextOnly = slideListLabel(params.photorealTextOnly ?? [])
   const photorealShipped = slideListLabel(params.photorealPeopleOrSigns ?? [])
@@ -418,6 +472,8 @@ export function paintedSlideReviewNote(params: {
     person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
     artwork ? `${capitalised(artwork)} ${artwork.count === 1 ? 'was' : 'were'} meant to be painted artwork, not a photo, but ${artwork.count === 1 ? 'it looks like a real photograph' : 'they look like real photographs'}; replace or approve knowingly.` : '',
     repeat ? `${capitalised(repeat)} ${repeat.count === 1 ? 'repeats' : 'repeat'} the cover's picture subject; retry ${repeat.count === 1 ? 'it' : 'them'} for a picture of ${repeat.count === 1 ? 'its' : 'their'} own.` : '',
+    repeatOther ? `${capitalised(repeatOther)} ${repeatOther.count === 1 ? 'repeats' : 'repeat'} another slide's picture subject; retry ${repeatOther.count === 1 ? 'it' : 'them'} for a picture of ${repeatOther.count === 1 ? 'its' : 'their'} own.` : '',
+    offCopy ? `${capitalised(offCopy)} ${offCopy.count === 1 ? 'has a picture' : 'have pictures'} with nothing to do with ${offCopy.count === 1 ? 'its' : 'their'} words; retry ${offCopy.count === 1 ? 'it' : 'them'} or approve knowingly.` : '',
     textOnly ? `${capitalised(textOnly)} came out text-only where the style set shows a picture.` : '',
     mismatch ? `The painted words on ${mismatch.label} do not match the copy; check the spelling before approving.` : '',
     // ENG-891 review, round 1 — the lowest-stakes note last: the 1,000-character bound drops it first.
@@ -602,7 +658,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       asset: {
         type: text(decision.asset_type),
         reasonCode: text(decision.reason_code),
-        imageRegister: decision.image_register === 'illustration' ? 'illustration' : undefined,
+        imageRegister: decision.image_register === 'illustration' || decision.image_register === 'photographic' ? decision.image_register : undefined,
         candidateCount: number(decision.candidate_count) ?? null,
         sourceUrl: text(decision.source_url),
         // Bounded: an over-long credit must never fail the whole snapshot parse.

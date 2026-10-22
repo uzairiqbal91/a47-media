@@ -106,6 +106,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'one slide was repainted as an illustration, but its picture could not be checked for a real-photo look — have a look before it goes out',
     phrase: 'one repainted slide\'s picture could not be checked for a real-photo look',
   },
+  [HELD_REASONS.paintedPictureRepeated]: {
+    card: 'Made, but held for you: two slides show the same picture. Have a look before it goes out.',
+    note: 'two slides show the same picture — have a look before it goes out',
+    phrase: 'two slides showed the same picture',
+  },
   [HELD_REASONS.paintedWordsMismatch]: {
     card: 'Made, but held for you: the words painted on one slide do not match its copy. Have a look before it goes out.',
     note: 'the words painted on one slide do not match its copy — have a look before it goes out',

@@ -765,6 +765,45 @@ describe('GET /api/content-feed — the Published filter (ENG-552)', () => {
   })
 })
 
+// ENG-1498 — a piece only MARKED published must not read like one that went out.
+describe('GET /api/content-feed — marked-published pieces say whether they were posted', () => {
+  it('checks this page’s published pieces and reports one with no social post as not posted', async () => {
+    const { client, queries } = makeActorClient({
+      contentOutputs: [coItem({ review_status: 'published' })],
+      contentOutputPosts: [],
+    })
+    authorize(client)
+
+    const res = await GET(req())
+    const postsQuery = queries.find((q) => q.table === 'content_output_posts')
+    expect(postsQuery).toBeTruthy()
+    expect((await res.json()).items[0].sociallyPublished).toBe(false)
+  })
+
+  it('reports a published piece with a completed social post as posted', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({ review_status: 'published' })],
+      contentOutputPosts: [{ content_output_id: 'co-1' }],
+    })
+    authorize(client)
+
+    const res = await GET(req())
+    expect((await res.json()).items[0].sociallyPublished).toBe(true)
+  })
+
+  it('leaves it unchecked (null) when the lookup fails, never "not posted"', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({ review_status: 'published' })],
+      contentOutputPostsError: { message: 'connection reset' },
+    })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    expect((await res.json()).items[0].sociallyPublished).toBeNull()
+  })
+})
+
 describe('GET /api/content-feed — keyset pagination (ENG-651)', () => {
   const CURSOR_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const CURSOR_TS = '2026-07-22T00:00:00Z'

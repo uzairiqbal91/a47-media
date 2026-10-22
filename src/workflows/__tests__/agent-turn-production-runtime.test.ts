@@ -29,7 +29,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: mocks.resolveWorkspaceActor,
 }))
 
-import { createProductionAgentRuntime } from '../agent-turn'
+import { createProductionAgentRuntime, GREETING_FAST_PATH_INSTRUCTION } from '../agent-turn'
 import { createPreviewSessionState } from '@/lib/mission-control/preview/state'
 import { PREVIEW_SEED_VERSION } from '@/lib/mission-control/preview/types'
 import { createWorkflowToolAdapters } from '../agent-tool-adapters'
@@ -165,6 +165,33 @@ describe('persisted preview runtime boundary', () => {
     expect(await run('chat', 'Something short on voice and originality when editing AI drafts.')).toEqual(formatHold)
     expect(await run('chat', 'Write an article, start now, no photos.')).not.toEqual(formatHold)
     expect(await run('automation', "Need something on Kenya's coffee harvest this week for the desk.")).not.toEqual(formatHold)
+  })
+  it('ENG-1260 — a greeting fast path passes no tool adapters; a real brief keeps its tool list', async () => {
+    const enabledTools = ['generate_full_pipeline', 'ask_operator', 'complete_task'] as never
+    await createProductionAgentRuntime().runAgentStream({
+      task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' },
+      systemPrompt: GREETING_FAST_PATH_INSTRUCTION,
+      enabledTools,
+      messages: [{ role: 'user', content: 'hi' }],
+      inputMessageCount: 1,
+      userInstruction: 'hi',
+      greetingFastPath: true,
+    })
+    const greeting = mocks.agent.mock.calls[0][0]
+    expect(greeting.instructions).toBe(GREETING_FAST_PATH_INSTRUCTION)
+    expect(greeting.tools).toEqual({})
+
+    mocks.agent.mockClear()
+    await createProductionAgentRuntime().runAgentStream({
+      task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' },
+      systemPrompt: 'Production',
+      enabledTools,
+      messages: [],
+      inputMessageCount: 0,
+      userInstruction: 'Make a 3-slide carousel',
+    })
+    const brief = mocks.agent.mock.calls[0][0]
+    expect(Object.keys(brief.tools)).toEqual(['generate_full_pipeline', 'ask_operator', 'complete_task'])
   })
   it('ENG-1001 — a slot timeout mid-turn ends the model loop at the next step boundary', async () => {
     let stop = false

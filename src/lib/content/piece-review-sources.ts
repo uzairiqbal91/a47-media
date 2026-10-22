@@ -25,6 +25,7 @@ import type { CarouselSlideAssetDecision } from '@/lib/content/carousel-render-c
 import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
 import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 import { normalizeSources } from '@/lib/content/sources'
+import { slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
 
 export interface ReviewSource {
   /** The outlet, e.g. "aljazeera.com" or the stored source name. */
@@ -52,6 +53,11 @@ export type SlidePhotoOutcome =
   | 'photo_redrawn'
   /** No real photo: the slide carries artwork or text only. */
   | 'no_photo'
+  /**
+   * ENG-1358 — no real photo: the slide carries a photo-style AI picture (no people, writing or real
+   * places). Labelled "AI-generated picture (photo style)" for the reviewer.
+   */
+  | 'ai_photo_style'
   /** The slide's design has no picture, so none was looked for. */
   | 'no_picture_by_design'
 
@@ -172,8 +178,14 @@ const PLACED_DESPITE_GATE = 'Placed although the checks could not confirm it sho
 const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = [
   // ENG-985 — the painting looked like a real photo of people, signs or buildings, even after one repaint.
   { code: 'painted_photoreal_text_only', painted: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.', layered: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.' },
+  // ENG-1358 — the photo-style picture could not be checked, and no repaint read clean.
+  { code: 'photo_style_unread_text_only', painted: 'Its AI photo-style picture could not be checked for people, signs or places, so the slide was set text only in the brand template.', layered: 'Its AI photo-style picture could not be checked for people, signs or places, so the slide was set text only in the brand template.' },
   { code: 'no_real_photo_text_only', painted: 'The request asked for no illustrations, so the slide is text only.', layered: 'The request asked for no illustrations, so the slide is text only.' },
   { code: 'no_illustrations_text_card', painted: 'The request asked for no illustrations, so the slide is text only.', layered: 'The request asked for no illustrations, so the slide is text only.' },
+  // ENG-1358 — a photo-style picture failed its check and no illustration could replace it.
+  { code: 'photo_style_picture_refused', painted: 'An AI photo-style picture failed its check for people, signs or places and could not be redrawn as an illustration, so it was dropped.', layered: 'An AI photo-style picture failed its check for people, signs or places and could not be redrawn as an illustration, so the slide is text only.' },
+  // ENG-1358 — it failed its check (or could not be read) and an illustration was drawn in its place.
+  { code: 'photo_style_picture_illustrated', painted: 'An AI photo-style picture failed its check for people, signs or places, so an illustration was drawn instead.', layered: 'An AI photo-style picture failed its check for people, signs or places, so an illustration was drawn instead.' },
   { code: 'generated_figure_refused', painted: 'A drawn picture showed a person, so it was dropped.', layered: 'A drawn picture showed a person, so it was dropped and the slide is text only.' },
   { code: 'generated_figure_redraw_failed', painted: 'A drawn picture showed a person and could not be redrawn without one, so it was dropped.', layered: 'A drawn picture showed a person and could not be redrawn without one, so the slide is text only.' },
   { code: 'content_picture_out_of_time', painted: 'There was not enough time left to draw a picture for it.', layered: 'There was not enough time left to draw a picture for it, so the slide is text only.' },
@@ -190,6 +202,11 @@ const INSTEAD_DEFAULT = {
 
 /** "Illustrations only": no photo was looked for, whatever the main code says. */
 const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
+
+/** ENG-1358 — the reviewer's note on a slide whose shipped picture is a photo-style AI picture. */
+export const AI_PHOTO_STYLE_PICTURE_NOTE = 'AI-generated picture (photo style)'
+/** ENG-1358 — what such a slide got instead of a real photo. */
+const AI_PHOTO_STYLE_INSTEAD = `${AI_PHOTO_STYLE_PICTURE_NOTE}: made by AI with no people, writing or real places, and the caption says some images are AI-generated.`
 
 const MAX_REFUSALS = 3
 
@@ -258,6 +275,8 @@ interface SlideRecord {
   redrawFrom?: { url?: string; credit: string }
   /** The photo desk's record — painted snapshots only; the layered snapshot does not keep it. */
   desk: Record<string, unknown>
+  /** ENG-1358 — the slide ships a photo-style AI picture (`slideShipsAiPhotoStylePicture`). */
+  aiPhotoStyle: boolean
 }
 
 function readSlide(value: unknown, index: number): SlideRecord | null {
@@ -277,6 +296,7 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       // `rendered: false` on a photo: the layout had no picture box, so it never reached the slide.
       rendered: asset.rendered !== false,
       desk: {},
+      aiPhotoStyle: slideShipsAiPhotoStylePicture(value),
     }
   }
   // Painted snapshot (`render-ai-reference-carousel`).
@@ -296,6 +316,7 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       ? { url: httpUrl(redraw.source_url), credit: text(redraw.credit) }
       : undefined,
     desk: record(slide.photo_desk),
+    aiPhotoStyle: slideShipsAiPhotoStylePicture(value),
   }
 }
 
@@ -367,7 +388,10 @@ function noPhotoWhy(slide: SlideRecord, gateCodes: string[]): string {
       ? MAIN_REASON_TEXT[slide.reasonCode]
       : 'No photo passed the checks for this slide.'
   const note = INSTEAD_TEXT.find(({ code }) => slide.codes.includes(code))
-  const instead = note
+  // ENG-1358 — a photo-style AI picture shipped: that is what the slide got, whatever the desk's note says.
+  const instead = slide.aiPhotoStyle
+    ? AI_PHOTO_STYLE_INSTEAD
+    : note
     ? (slide.painted ? note.painted : note.layered)
     : slide.painted
       ? INSTEAD_DEFAULT.painted
@@ -396,6 +420,11 @@ export function slidePhotoReasons(
     if (!slide) return
     const gate = gates.get(slide.position)
 
+    // ENG-1358 — the picture that ships is a photo-style AI picture: labelled so, whatever else the record says.
+    if (slide.aiPhotoStyle) {
+      out.push({ position: slide.position, outcome: 'ai_photo_style', why: noPhotoWhy(slide, gate && !gate.passed ? gate.codes : []) })
+      return
+    }
     if (slide.reasonCode === 'layout_has_no_picture') {
       out.push({ position: slide.position, outcome: 'no_picture_by_design', why: MAIN_REASON_TEXT.layout_has_no_picture })
       return

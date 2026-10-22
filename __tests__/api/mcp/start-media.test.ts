@@ -4,7 +4,7 @@
 import { NextResponse } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
-import { CANNOT_SPEND, getSoundSceneLink, startImage, startSoundScene, startVideo } from '@/lib/mcp/start-media'
+import { CANNOT_SPEND, getSoundSceneLink, RECONNECT_FOR_WRITE, startImage, startSoundScene, startVideo } from '@/lib/mcp/start-media'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
 import { formatUsageDollars, imageUsageCents, soundSceneCents, videoUsageCents } from '@/lib/usage/prices'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
@@ -90,6 +90,13 @@ describe('start media', () => {
       image: {
         data: TINY_PNG.toString('base64'),
         mimeType: 'image/png',
+      },
+      item: {
+        id: IMAGE_ID,
+        type: 'image',
+        status: 'ready',
+        title: 'Image',
+        src: 'https://proj.supabase.co/owned/image.png',
       },
     })
     expect(runPublisherImagePost).toHaveBeenCalledWith(
@@ -197,10 +204,17 @@ describe('start media', () => {
       { ids: [VIDEO_ID], status: 'pending' },
       { status: 202 },
     ))
-    const text = await startVideo(PUBLISHER_ID, 'a red paper boat')
-    expect(text).toContain(`Video started. This used ${formatUsageDollars(videoUsageCents({ model: 'kling-3-0', durationSec: 3, resolution: '720p', generateAudio: false }))} of usage.`)
-    expect(text).toContain(`id: ${VIDEO_ID}`)
-    expect(text).not.toContain('http')
+    const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
+    expect(result.text).toContain(`Video started. This used ${formatUsageDollars(videoUsageCents({ model: 'kling-3-0', durationSec: 3, resolution: '720p', generateAudio: false }))} of usage.`)
+    expect(result.text).not.toContain(VIDEO_ID)
+    expect(result.text).toContain('The card shows it when it is ready.')
+    expect(result.text).not.toContain('http')
+    expect(result.item).toEqual({
+      id: VIDEO_ID,
+      type: 'video',
+      status: 'processing',
+      title: 'a red paper boat',
+    })
   })
 
   it('starts a sound scene and returns its id', async () => {
@@ -208,10 +222,16 @@ describe('start media', () => {
       { generation: { id: SCENE_ID } },
       { status: 202 },
     ))
-    const text = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof')
-    expect(text).toContain(`Sound scene started. This used ${formatUsageDollars(soundSceneCents(5))} of usage.`)
-    expect(text).toContain('id: ')
-    expect(text).not.toContain('http')
+    const result = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof')
+    expect(result.text).toContain(`Sound scene started. This used ${formatUsageDollars(soundSceneCents(5))} of usage.`)
+    expect(result.text).toContain('id: ')
+    expect(result.text).not.toContain('http')
+    expect(result.item).toEqual({
+      id: SCENE_ID,
+      type: 'voice',
+      status: 'processing',
+      title: 'rain on a tin roof',
+    })
   })
 
   it('returns a ready sound scene link with an MCP audio block for the owner', async () => {
@@ -231,6 +251,13 @@ describe('start media', () => {
       audio: {
         data: mp3.toString('base64'),
         mimeType: 'audio/mpeg',
+      },
+      item: {
+        id: SCENE_ID,
+        type: 'voice',
+        status: 'completed',
+        title: 'Sound scene',
+        src: 'https://proj.supabase.co/owned/scene.mp3',
       },
     })
   })
@@ -267,6 +294,13 @@ describe('start media', () => {
     } as never)
     await expect(getSoundSceneLink(PUBLISHER_ID, SCENE_ID)).resolves.toEqual({
       text: `Sound scene ready\nhttps://proj.supabase.co/owned/scene.mp3\nid: ${SCENE_ID}\n${MCP_AUDIO_PREVIEW_TOO_LARGE}`,
+      item: {
+        id: SCENE_ID,
+        type: 'voice',
+        status: 'completed',
+        title: 'Sound scene',
+        src: 'https://proj.supabase.co/owned/scene.mp3',
+      },
     })
   })
 })
@@ -274,5 +308,6 @@ describe('start media', () => {
 describe('spend scope', () => {
   it('keeps the cannot-spend sentence stable', () => {
     expect(CANNOT_SPEND).toMatch(/cannot spend usage/)
+    expect(RECONNECT_FOR_WRITE).toMatch(/Reconnect and allow creating media/)
   })
 })

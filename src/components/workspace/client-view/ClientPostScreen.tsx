@@ -14,6 +14,7 @@ import { reviewAffordances } from '@/components/workspace/review-affordances'
 import { cn } from '@/lib/utils'
 import { ClientPageTitle } from './ClientPageTitle'
 import { ContentLog } from './ContentLog'
+import { FeedbackTranscript } from './FeedbackTranscript'
 import type { ContentLogEntry } from '@/lib/content/content-log'
 import { useClientView } from './ClientViewProvider'
 import { InstagramPreview } from './InstagramPreview'
@@ -101,6 +102,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
   const [formError, setFormError] = useState<string | null>(null)
   /** Set when the server refuses Approve as review-only (a paid render): hide the button from then on. */
   const [approveRefused, setApproveRefused] = useState(false)
+  const [feedbackTick, setFeedbackTick] = useState(0)
 
   const load = useCallback(async () => {
     setState({ status: 'loading' })
@@ -114,6 +116,17 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
       setState({ status: 'ready', detail })
     } catch {
       setState({ status: 'error', notFound: false })
+    }
+  }, [pieceId])
+
+  const refreshSettled = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/content-feed/${pieceId}/detail`)
+      if (!res.ok) return
+      const detail = (await res.json()) as PostDetail
+      setState({ status: 'ready', detail })
+    } catch {
+      // The run finished. The page they already have stays until the next visit.
     }
   }, [pieceId])
 
@@ -150,6 +163,24 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
       status = 0
     }
     const outcome = reviewOutcome(action, status, body, slotLabel || null)
+    if (outcome.ok && action === 'reject') {
+      toast.success(outcome.message)
+      refreshCounts()
+      setBusy(null)
+      setRequesting(false)
+      setFeedbackTick((tick) => tick + 1)
+      setState((prev) => prev.status === 'ready'
+        ? {
+            status: 'ready',
+            detail: {
+              ...prev.detail,
+              reviewStatus: 'rejected',
+              rejectionReason: rejectionReason ?? prev.detail.rejectionReason,
+            },
+          }
+        : prev)
+      return
+    }
     if (outcome.ok) {
       toast.success(outcome.message)
       refreshCounts()
@@ -245,6 +276,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
   const showApprove = decidable && affordances.canApprove && !paidRender && !approveRefused && !isStyledVideoContent(detail.content)
   const showReject = decidable
 
+  const latestVersion = detail.contentLog?.[detail.contentLog.length - 1]
   const whereLine = instagram
     ? `Instagram feed${username ? ` · @${username}` : ''}`
     : otherConnection
@@ -253,6 +285,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
 
   const preview = (
     <InstagramPreview
+      key={variantParam ?? 'current'}
       username={username}
       displayName={workspaceName}
       images={images}
@@ -268,6 +301,11 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
     <div>
       {backLink}
       <ClientPageTitle>{detail.title}</ClientPageTitle>
+      {!changesRequested && latestVersion && latestVersion.version > 1 ? (
+        <p className="mb-4 text-foreground">
+          This is version {latestVersion.version}.{latestVersion.changed ? ` ${latestVersion.changed}` : ''}
+        </p>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] lg:gap-x-8">
         <div className="flex flex-col items-center gap-3.5 self-start rounded-card md:bg-muted md:px-5 md:pb-7 md:pt-5">
@@ -296,12 +334,16 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
                 <p className="mt-3 text-muted-foreground">
                   You&apos;ll see the new version here.{slotLabel ? ` It keeps its slot: ${slotLabel}.` : ''}
                 </p>
+                <FeedbackTranscript
+                  pieceId={pieceId}
+                  refreshToken={feedbackTick}
+                  asked={detail.rejectionReason}
+                  forceVisible
+                  forClient
+                  onSettled={() => void refreshSettled()}
+                  className="mt-4"
+                />
               </section>
-              {detail.rejectionReason ? (
-                <blockquote className="rounded-r-control border-l-[3px] border-primary bg-muted px-3.5 py-3 text-foreground">
-                  You asked: &ldquo;{detail.rejectionReason}&rdquo;
-                </blockquote>
-              ) : null}
             </>
           ) : (
             <section className="rounded-card border border-border bg-card p-5" aria-labelledby="client-caption-h">
