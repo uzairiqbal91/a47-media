@@ -13,7 +13,6 @@ import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { TemplatePreviewDialog } from '@/components/creation/template-preview-dialog'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
-import { a47Button } from '@/components/creation/button-types'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { imageModelDisplay, type AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { inspirationCatalog, type ImageInspirationItem } from '@/lib/dashboard/inspiration-catalog'
@@ -104,7 +103,7 @@ export function NewDirectionImageStage({
             title="Image Studio"
             subtitle="Start with an idea, or make one your own."
             action={
-              <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setTab('templates')}>
+              <Button type="button" kind="outline-pill" onClick={() => setTab('templates')}>
                 Browse all templates
               </Button>
             }

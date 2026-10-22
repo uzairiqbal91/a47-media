@@ -19,7 +19,6 @@ import { PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
 const FREE_WEEKLY = `$${PLAN_WEEKLY_LIMIT_CENTS.free / 100}`
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { ChoiceCard } from '@/components/account/choice-card'
-import { a47Button } from '@/components/creation/button-types'
 
 const MODES: Array<{
   mode: CreatorMode
@@ -156,7 +155,7 @@ export function CreatorOnboarding({ soundSceneEnabled = false, newDirection = fa
                   )
                 })}
               </div>
-              <Button type="button" className={cn(a47Button({ type: 'primary' }), 'w-full max-w-sm')} disabled={!mode} onClick={() => setStep(2)}>
+              <Button type="button" kind="primary" className={cn('w-full max-w-sm')} disabled={!mode} onClick={() => setStep(2)}>
                 Continue
               </Button>
             </>
@@ -177,10 +176,10 @@ export function CreatorOnboarding({ soundSceneEnabled = false, newDirection = fa
                 />
               </div>
               <div className="flex w-full max-w-2xl gap-3">
-                <Button type="button" className={cn(a47Button({ type: 'secondary' }), 'flex-1')} onClick={() => setStep(1)} disabled={isSubmitting}>
+                <Button type="button" kind="secondary" className={cn('flex-1')} onClick={() => setStep(1)} disabled={isSubmitting}>
                   Back
                 </Button>
-                <Button type="button" className={cn(a47Button({ type: 'primary' }), 'flex-1')} onClick={startCreating} disabled={isSubmitting}>
+                <Button type="button" kind="primary" className={cn('flex-1')} onClick={startCreating} disabled={isSubmitting}>
                   {mode ? `Continue to ${STUDIO_NAMES[mode]}` : 'Start creating'}
                 </Button>
               </div>

@@ -29,7 +29,6 @@ import { Segmented } from '@/components/creation/segmented'
 import { AudioCreations, audioDetail, sortAudioCreations, type AudioCreation } from '@/components/creation/audio-creations'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { SoundCard } from '@/components/creation/audio-cards'
-import { a47Button } from '@/components/creation/button-types'
 import { AudioModeSegmented } from './AudioModeSegmented'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
@@ -427,7 +426,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           studio="audio"
           title="Audio Studio"
           subtitle="Start with a sound. Pick a scene, or describe your own."
-          action={<Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
+          action={<Button type="button" kind="outline-pill" onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
         >
           <StarterRow label="Starter sounds">{soundCards(starterSounds)}</StarterRow>
         </StudioEmptyState> : <AudioCreations label="Sound scene library" view={resultView} sort={resultSort} selectedKey={openSceneId ? `voice:sound-scene:${openSceneId}` : null}
