@@ -182,6 +182,8 @@ export const REJECTION_GATE_LABELS: Record<string, string> = {
    * cannot vanish from the card; it has no gate because the model gave none.
    */
   unchosen: 'Considered, but other stories were chosen',
+  /** ENG-1580 — the headline the morning wrote told a different story from its own source. */
+  headline_mismatch: 'The headline did not match its source',
   /**
    * NOT a run code. `weekly-review.ts` writes the literal string `'unknown'` for a rejected row
    * whose `rejection_gate` is null, and `weekly-review-copy.ts` renders whatever it is given —
