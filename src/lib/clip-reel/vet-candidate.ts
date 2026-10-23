@@ -25,7 +25,7 @@ import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-qu
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 
 import { candidateCostRows, claimCandidate, getHunt, updateCandidate, type CandidateStatus, type VideoCandidateRow } from './candidate-store'
-import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, wantsCleanCopy, type CleanPlan } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
 import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
@@ -219,12 +219,14 @@ export async function vetCandidate(
     analysis.clutter = clutter
     let plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
     const huntCopy = plan.kind !== 'clean' || wantsCleanCopy(clutter, window)
+    let huntReport: CopyHuntReport | null = null
     if (huntCopy && overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
       // No money left to look for a copy: crop or drop as planned.
     } else if (huntCopy) {
       // ENG-1617 — the hunt gets a slot's full time (the search, the downloads, the copy's own watch),
       // never past the morning's own deadline (review: a verdict after it is thrown away, paid for).
       if (!options.deadlineMs) deadline = Math.max(deadline, Math.min(slotStart + CLEAN_COPY_SLOT_BUDGET_MS, huntDeadline(hunt) - HUNT_DEADLINE_MARGIN_MS))
+      const report: CopyHuntReport = { checked: [] }
       const found = await findAndWatchCleanCopy({
         service,
         workspaceId: candidate.client_workspace_id,
@@ -247,8 +249,11 @@ export async function vetCandidate(
         costRefs,
         onCost: saveCosts,
         originalPlan: plan,
+        report,
       }).catch(() => null)
       await saveCosts()
+      // ENG-1617 — what the hunt searched and checked stays on the row, as evidence (whichever copy is used).
+      huntReport = report
       if (found) {
         const { copy, probed: copyProbe, plan: copyPlan } = found
         const rewatched = { window: found.window, analysis: found.analysis }
@@ -295,6 +300,7 @@ export async function vetCandidate(
         }
       }
     }
+    if (huntReport) analysis = { ...analysis, copy_hunt: huntReport }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
     if (plan.kind === 'drop') return await finish('unfit', plan.reason)
     // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).

@@ -15,7 +15,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({
 vi.mock('sharp', () => ({ default: () => ({ resize: () => ({ jpeg: () => ({ toBuffer: async () => Buffer.from('jpg') }) }) }) }))
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
 
-import { CLEAN_COPY_MIN_SHORT_SIDE, COPY_SEARCH_HOURS, MAX_COPIES_COMPARED, cleanClipFilter, cleanCopyNote, copySearchQuery, findCleanCopy, pickCleanCopy, planAroundClutter, planPatches, rankCopies, shiftBands, wantsCleanCopy, withoutPatched } from '../clean-copy'
+import { type CopyHuntReport, CLEAN_COPY_MIN_SHORT_SIDE, COPY_SEARCH_HOURS, MAX_COPIES_COMPARED, cleanClipFilter, cleanCopyNote, copySearchQuery, findCleanCopy, pickCleanCopy, planAroundClutter, planPatches, rankCopies, shiftBands, wantsCleanCopy, withoutPatched } from '../clean-copy'
 
 const WINDOW = { startSeconds: 2, endSeconds: 30 }
 // A wide bar of another outlet's branding across the bottom (ENG-1442: captions no longer count).
@@ -247,6 +247,17 @@ describe('ENG-1617 — the cleanest copy, wider (Andre, 23 Oct)', () => {
     // The sharper wins, even from TikTok (Andre, 23 Oct); X or YouTube only breaks a tie; a cluttered match is never picked.
     expect(pickCleanCopy([m('tiktok', 1080, 1920), m('x', 720, 1280), m('youtube', 1080, 1920, false)], original)?.video.platform).toBe('tiktok')
     expect(pickCleanCopy([m('tiktok', 1080, 1920), m('youtube', 1080, 1920)], original)?.video.platform).toBe('youtube')
+  })
+
+  it('records what it searched and each copy it checked (kept on the clip as evidence)', async () => {
+    const videos = [found('x', '1'), found('x', '2')]
+    const report: CopyHuntReport = { checked: [] }
+    let n = 0
+    const params = { ...base(), report, search: vi.fn(async () => ({ videos, searches: [] })) as never, searchYouTube: vi.fn(async () => []) as never, compare: vi.fn(async () => verdict(true, n++ === 0)) as never }
+    await findCleanCopy(params)
+    expect(report).toMatchObject({ query: expect.any(String), found: 2, compared: 2 })
+    expect(report.checked.map((c) => c.outcome).sort()).toEqual(['same_clean', 'same_cluttered'])
+    expect(report.checked[0]).toMatchObject({ platform: 'x', width: 1080, height: 1920 })
   })
 
   it('stops paying for copies once a clean full-HD copy is in hand', async () => {

@@ -302,6 +302,25 @@ export interface CleanCopy {
 /** ENG-1617 — where a copy can come from: X, YouTube and TikTok are searched (Instagram cannot be, ENG-1170). */
 export type CopyPlatform = 'x' | 'youtube' | 'tiktok'
 
+/** ENG-1617 — one copy the hunt checked, and what became of it. */
+export interface CheckedCopy {
+  post_url: string
+  account: string
+  platform: CopyPlatform
+  outcome: 'same_clean' | 'same_cluttered' | 'different' | 'not_downloaded' | 'no_time' | 'unreadable'
+  clutter?: string
+  width?: number
+  height?: number
+}
+
+/** ENG-1617 — what a clean-copy hunt searched and checked: evidence on the clip's analysis (`copy_hunt`). */
+export interface CopyHuntReport {
+  query?: string
+  found?: number
+  compared?: number
+  checked: CheckedCopy[]
+}
+
 /** A copy the search found, before it is downloaded. */
 export interface CopyCandidate {
   platform: CopyPlatform
@@ -346,6 +365,8 @@ export interface FindCleanCopyParams {
   costRefs: ReelCostRef[]
   /** Called after every paid step, so a slot that dies part-way leaves its costs on the row. */
   onCost?: () => Promise<unknown>
+  /** ENG-1617 — filled with what the hunt searched and each copy it checked (kept on the clip's analysis). */
+  report?: CopyHuntReport
   /** Test seams. */
   search?: typeof searchTopicVideos
   searchYouTube?: typeof searchYouTubeClips
@@ -425,13 +446,17 @@ export async function findCleanCopy(params: FindCleanCopyParams): Promise<CleanC
     // Only a video short enough to download whole (a long one's moment is a story's, not a copy's).
     ...youtube.filter((c) => !c.long).map((c): CopyCandidate => ({ platform: 'youtube', postUrl: c.postUrl, account: c.account, caption: c.caption, postedAt: c.postedAt, views: c.views, durationSeconds: c.durationSeconds })),
   ], params.original, blocked)
+  if (params.report) Object.assign(params.report, { query, found: found.videos.length + youtube.length, compared: copies.length })
   if (copies.length === 0) return null
 
   const matched: MatchedCopy[] = []
+  const note = (copy: CopyCandidate, outcome: CheckedCopy['outcome'], extra: Partial<CheckedCopy> = {}) => {
+    params.report?.checked.push({ post_url: copy.postUrl, account: copy.account, platform: copy.platform, outcome, ...extra })
+  }
   const tryCopy = async (copy: CopyCandidate, index: number): Promise<void> => {
     const target = classifyReelSourceUrl(copy.postUrl)
-    if (!target.ok) return
-    if (params.timeLeft() < (target.platform === 'x' ? STEP_NEEDS_MS.xCopy : STEP_NEEDS_MS.paidCopy)) return
+    if (!target.ok) return note(copy, 'unreadable')
+    if (params.timeLeft() < (target.platform === 'x' ? STEP_NEEDS_MS.xCopy : STEP_NEEDS_MS.paidCopy)) return note(copy, 'no_time')
     const dir = join(params.workDir, `copy-${index}`)
     await mkdir(dir, { recursive: true })
     const got = await (params.acquire ?? acquireSocialVideo)(target, {
@@ -445,9 +470,10 @@ export async function findCleanCopy(params: FindCleanCopyParams): Promise<CleanC
       params.costRefs.push({ provider: 'apify', externalId: run.runId ?? null, costUsd: run.costUsd ?? null, recorded: Boolean(run.runId) })
       await params.onCost?.()
     }
-    if (!got.ok || params.timeLeft() < STEP_NEEDS_MS.compare) return
+    if (!got.ok) return note(copy, 'not_downloaded')
+    if (params.timeLeft() < STEP_NEEDS_MS.compare) return note(copy, 'no_time')
     const probed = await (params.probe ?? probeMedia)(got.path).catch(() => null)
-    if (!probed?.durationSeconds || !probed.hasAudio) return
+    if (!probed?.durationSeconds || !probed.hasAudio) return note(copy, 'unreadable')
     // The same moments of both: copies are often trimmed differently, so the times are taken from
     // the shorter of the two.
     const times = [0.25, 0.5, 0.75].map((share) => Math.max(0.5, Math.min(params.original.durationSeconds, probed.durationSeconds!) * share))
@@ -455,9 +481,13 @@ export async function findCleanCopy(params: FindCleanCopyParams): Promise<CleanC
       framesAt(params.original.path, times, join(params.workDir, `orig-${index}`)),
       framesAt(got.path, times, join(dir, 'f')),
     ])
-    if (originalFrames.length === 0 || copyFrames.length === 0) return
+    if (originalFrames.length === 0 || copyFrames.length === 0) return note(copy, 'unreadable')
     const verdict = await compareFrames(params, originalFrames, copyFrames)
     await params.onCost?.()
+    note(copy, !verdict ? 'unreadable' : !verdict.same_footage ? 'different' : verdict.copy_has_clutter ? 'same_cluttered' : 'same_clean', {
+      ...(verdict?.clutter ? { clutter: verdict.clutter.slice(0, 120) } : {}),
+      ...(probed.width && probed.height ? { width: probed.width, height: probed.height } : {}),
+    })
     if (verdict?.same_footage) matched.push({ video: copy, path: got.path, bytes: got.bytes, caption: got.caption ?? copy.caption, clean: !verdict.copy_has_clutter, width: probed.width ?? null, height: probed.height ?? null })
   }
   // A few at a time, X and YouTube first (X's are free); once a clean full-HD copy is in hand, none

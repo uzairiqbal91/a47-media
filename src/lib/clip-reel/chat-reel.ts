@@ -34,7 +34,7 @@ import { searchYouTubeClips, type YouTubeClip } from '@/lib/ingest/youtube-clips
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
 import type { BrandFitBrief } from './brand-fit'
-import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, planPatches, wantsCleanCopy, type CleanPlan, type ClutterPatch } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, planPatches, wantsCleanCopy, type CleanPlan, type ClutterPatch, type CopyHuntReport } from './clean-copy'
 import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
@@ -321,9 +321,12 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   const breaks = watched.analysis.breaks ?? null
   const credit: ClipState['credit'] = { postUrl: candidate.postUrl, account, platform: candidate.platform }
   let adopted: ClipState | null = null
+  let huntReport: CopyHuntReport | null = null
   // Not for a long video's moment, nor a video kept whole for its slides' many moments.
   if ((plan.kind !== 'clean' || wantsCleanCopy(clutter, window)) && !candidate.long && !ctx.keepWhole) {
     ctx.extendSlot?.(CLEAN_COPY_SLOT_BUDGET_MS)
+    const report: CopyHuntReport = { checked: [] }
+    huntReport = report
     const copied = await findAndWatchCleanCopy({
       service,
       workspaceId: reel.client_workspace_id,
@@ -346,6 +349,7 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
       timeLeft,
       costRefs,
       originalPlan: plan,
+      report,
     }).catch(() => null)
     if (copied) {
       const { copy } = copied
@@ -373,7 +377,8 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
 
   async function useClip(st: ClipState, last: boolean): Promise<ChatWatched | null> {
     let { window: clipWindow, plan: clipPlan, graphicsKept: kept } = st
-    let clipAnalysis = { ...st.analysis }
+    // ENG-1617 — what the hunt searched and checked stays on the row, as evidence.
+    let clipAnalysis: Record<string, unknown> = { ...st.analysis, ...(huntReport ? { copy_hunt: huntReport } : {}) }
     // ENG-1317 — nor is it ever dropped: a logo that cannot be cropped or cut off stays, flagged for a
     // person to check (staging, 15 Oct: the next run dropped the same Videoclaw video for "another outlet's
     // logo", its only clip; the page crop still crops around another outlet's logo where it can).
