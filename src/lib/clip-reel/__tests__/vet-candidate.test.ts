@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   remove: vi.fn(async () => undefined),
   findCopy: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
   thumb: vi.fn(async (..._a: unknown[]): Promise<string | null> => null),
+  platform: 'instagram',
 }))
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), findCleanCopy: m.findCopy }))
 vi.mock('../candidate-store', async (orig) => ({
@@ -28,7 +29,7 @@ vi.mock('../candidate-store', async (orig) => ({
   getHunt: async () => m.hunt,
 }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: m.spend }))
-vi.mock('@/lib/ingest/social-post-media', () => ({ classifyReelSourceUrl: () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }), acquireSocialVideo: m.acquire }))
+vi.mock('@/lib/ingest/social-post-media', () => ({ classifyReelSourceUrl: () => ({ ok: true, platform: m.platform, url: 'https://www.instagram.com/reel/x/' }), acquireSocialVideo: m.acquire }))
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: m.probe }))
 vi.mock('../prepare-reel', async (orig) => ({ ...(await orig<typeof import('../prepare-reel')>()), keepSource: m.keep }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: m.watch }))
@@ -49,6 +50,7 @@ const lastWrite = () => m.update.mock.calls.at(-1) as unknown as [unknown, strin
 
 beforeEach(() => {
   vi.clearAllMocks()
+  m.platform = 'instagram'
   m.hunt = { stage: 'watching', brief: { ownerUserId: 'owner-1', brandFit: { brandName: 'T10' } }, deadline_at: new Date(Date.now() + 15 * 60_000).toISOString() }
   m.claim.mockResolvedValue({ ...CANDIDATE })
   m.acquire.mockResolvedValue({ ok: true, path: '/tmp/x.mp4', bytes: 1000, caption: 'own caption', runId: 'run-1', costUsd: 0.003 })
@@ -114,6 +116,22 @@ describe('vetCandidate', () => {
     expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'skipped', reason: held })
     expect(lastWrite()[2]).toMatchObject({ status: 'skipped', reason: held, source_storage_path: null })
     expect(m.remove).toHaveBeenCalledWith('o/src.mp4', 'supabase', service)
+  })
+
+  it('ENG-1617 — a YouTube contender is downloaded (paid), its slot stretched so the run\'s wait leaves room to watch it', async () => {
+    m.platform = 'youtube'
+    m.watch.mockResolvedValue({ ...WATCH_OK, fit: { fits: true, score: 8, reason: 'fits', hardRule: null, viralScore: 7 } })
+    expect(await vetCandidate(service, 'cand-1')).toMatchObject({ status: 'fit' })
+    const options = (m.acquire.mock.calls[0] as unknown[])[1] as { allowYouTube?: boolean; youtubeWaitMs?: number }
+    expect(options.allowYouTube).toBe(true)
+    // 420 s slot − the watch (140 s) − the file fetch (60 s): well over the 280 s slot's 80 s.
+    expect(options.youtubeWaitMs).toBeGreaterThan(200_000)
+  })
+
+  it('review: a YouTube contender with too little of the morning left is not paid for', async () => {
+    m.platform = 'youtube'
+    expect(await vetCandidate(service, 'cand-1', new Date(), { deadlineMs: Date.now() + 150_000 })).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/not enough time/) })
+    expect(m.acquire).not.toHaveBeenCalled()
   })
 
   it('the cap is checked before any spend', async () => {

@@ -229,10 +229,12 @@ describe('ENG-1617 — the cleanest copy, wider (Andre, 23 Oct)', () => {
       found('youtube', '3', { views: 500 }),
       ...['4', '5', '6', '7', '8'].map((id) => found('tiktok', id)),
       found('x', '9', { durationSeconds: 90 }),
+      // Staging, 23 Oct: a trimmed clean Short (11 s of a 20-odd s clip) is a copy worth comparing.
+      found('youtube', '10', { durationSeconds: 15, views: 1 }),
     ], original, new Set())
     expect(MAX_COPIES_COMPARED).toBe(6)
     expect(ranked).toHaveLength(6)
-    expect(ranked.slice(0, 3).map((c) => c.account)).toEqual(['@a3', '@a2', '@a1'])
+    expect(ranked.slice(0, 4).map((c) => c.account)).toEqual(['@a3', '@a2', '@a10', '@a1'])
     expect(ranked.map((c) => c.account)).not.toContain('@a9')
   })
 

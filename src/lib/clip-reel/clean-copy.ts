@@ -57,6 +57,12 @@ export const MAX_COPIES_COMPARED = 6
 const COPIES_AT_ONCE = 3
 /** ENG-1617 (Andre, 23 Oct) — a viral clip is often first posted days before it spreads: 30 days (was 3). */
 export const COPY_SEARCH_HOURS = 30 * 24
+/**
+ * ENG-1617 (staging, 23 Oct) — how long a copy may be against the original: a repost is often trimmed
+ * or padded (the clean 11 s YouTube Short of a 20 s TikTok was left out at ±25%). The frames decide
+ * whether it is the same footage.
+ */
+export const COPY_LENGTH_RANGE = { min: 0.5, max: 2 } as const
 /** ENG-1617 — "clean wins, unless it's really poor": a copy at least this sharp on its shorter side. */
 export const CLEAN_COPY_MIN_SHORT_SIDE = 720
 /** A copy this sharp on its shorter side (full HD) is as good as copies come: the hunt stops there. */
@@ -351,7 +357,7 @@ export interface FindCleanCopyParams {
 
 /**
  * The copies worth downloading, best first (ENG-1617, Andre 23 Oct): never the original itself, never
- * an account on the never-repost list, about the same length; X and YouTube before TikTok, then the
+ * an account on the never-repost list, half to twice its length (a repost is often trimmed or padded); X and YouTube before TikTok, then the
  * most watched. PURE.
  */
 export function rankCopies(found: readonly CopyCandidate[], original: { postUrl: string; durationSeconds: number }, blocked: ReadonlySet<string>): CopyCandidate[] {
@@ -359,7 +365,7 @@ export function rankCopies(found: readonly CopyCandidate[], original: { postUrl:
   const originalKey = postKey(original.postUrl)
   const seen = new Set<string>([originalKey])
   return found
-    .filter((v) => v.durationSeconds != null && Math.abs(v.durationSeconds - d) <= d * 0.25)
+    .filter((v) => v.durationSeconds != null && v.durationSeconds >= d * COPY_LENGTH_RANGE.min && v.durationSeconds <= d * COPY_LENGTH_RANGE.max)
     // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
     .filter((v) => !(v.platform === 'youtube' ? ['instagram', 'tiktok', 'x', 'youtube'] : [v.platform]).some((p) => blocked.has(neverRepostKey(p, v.account))))
     .filter((v) => !seen.has(postKey(v.postUrl)) && Boolean(seen.add(postKey(v.postUrl))))

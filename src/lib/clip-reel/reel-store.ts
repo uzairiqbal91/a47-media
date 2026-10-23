@@ -151,7 +151,7 @@ export interface NewReel {
   workspaceId: string
   planDate: string
   sourcePostUrl: string
-  platform: ReelSourcePlatform
+  platform: ReelCreditPlatform
   account: string
   sourceCaption: string | null
   sourceSeconds: number | null

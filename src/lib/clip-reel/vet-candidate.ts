@@ -47,6 +47,10 @@ function huntDeadline(hunt: { deadline_at?: string | null }): number {
 
 /** What has to fit after the download: the watch (≤120 s) and the writes. */
 const AFTER_DOWNLOAD_MS = 140_000
+/** A YouTube download's file fetch after its run (`downloadYouTubeClip`: up to a minute). */
+const YOUTUBE_FILE_FETCH_MS = 60_000
+/** The least a YouTube download run is waited for (`downloadYouTubeClip` never waits less). */
+const YOUTUBE_RUN_MIN_MS = 30_000
 const DOWNLOAD_RETRY_NEEDS_MS = 200_000
 const WATCH_RETRY_MIN_MS = 60_000
 /** ENG-1201 — the overlay check (three frames, one call) and the steps after it. */
@@ -107,7 +111,14 @@ export async function vetCandidate(
     }
 
     const target = classifyReelSourceUrl(candidate.post_url)
-    if (!target.ok || target.platform === 'youtube') return await finish('failed', 'That post link could not be read as a video.')
+    if (!target.ok) return await finish('failed', 'That post link could not be read as a video.')
+    // ENG-1617 — a YouTube download is a paid run that is waited for: its slot runs longer, as a
+    // clean-copy hunt's does (inside the route's 450 s), never past the hunt's own deadline; with too
+    // little time left for the run, its wait and its watch, it is not paid for at all.
+    if (target.platform === 'youtube') {
+      if (!options.deadlineMs) deadline = Math.max(deadline, Math.min(slotStart + CLEAN_COPY_SLOT_BUDGET_MS, huntDeadline(hunt) - HUNT_DEADLINE_MARGIN_MS))
+      if (timeLeft() < AFTER_DOWNLOAD_MS + YOUTUBE_FILE_FETCH_MS + YOUTUBE_RUN_MIN_MS) return await finish('skipped', 'There was not enough time left this morning to download this YouTube video.')
+    }
     workDir = await mkdtemp(join(tmpdir(), `vet-${candidate.id.slice(0, 8)}-`))
     // ENG-1141 — the hunt's spend is written against the morning run that started it.
     const link = { runId: hunt.brief.runId ?? null }
@@ -115,7 +126,9 @@ export async function vetCandidate(
 
     // 1 — the clip. A plain vendor failure is retried once, as a reel's is.
     const download = async () => {
-      const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
+      // ENG-1617 — a YouTube contender (the morning's first search tier) is downloaded, paid per second;
+      // its wait ends with room to watch it.
+      const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, ...(target.platform === 'youtube' ? { allowYouTube: true, youtubeWaitMs: timeLeft() - AFTER_DOWNLOAD_MS - YOUTUBE_FILE_FETCH_MS } : {}) })
         .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
       // An X download is free (no vendor run): nothing to count, and never an unknown.
       if (target.platform !== 'x') costRefs.push(apifyRef(result))
