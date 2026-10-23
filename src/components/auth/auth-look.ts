@@ -8,6 +8,7 @@
  */
 
 import { a47Button } from '@/components/creation/button-types'
+import { fieldKindVariants } from '@/components/ui/input'
 import { useNewDirection } from '@/lib/dashboard/new-direction-context'
 
 const live = {
@@ -33,7 +34,8 @@ const live = {
   footnote: 'mt-8 text-center text-sm text-muted-foreground',
 }
 
-const field = 'type-body-md h-11 rounded-control border-input bg-card px-4 placeholder:text-placeholder focus-visible:ring-ring'
+// The A47 Text field (ui/input `kind="field"`); the auth pages pass it as className on <Input>.
+const field = fieldKindVariants({ kind: 'field' })
 const primary = `${a47Button({ type: 'primary' })} w-full`
 
 const a47: typeof live = {
