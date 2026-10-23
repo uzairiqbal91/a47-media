@@ -56,7 +56,7 @@ import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelCreditPlatform, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
-import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, smallerCopyFrame, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
+import { KEPT_SOURCE_SAFE_BYTES, SHRINK_MAX_MS, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkLimitMs, shrinkNeedsMs, smallerCopyFrame, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
@@ -1811,9 +1811,10 @@ export async function keepSource(
       if (!fit || !plan) return { kept: null, why: 'too_large' }
       const copyPath = `${path}.kept.mp4`
       const needs = shrinkNeedsMs(plan, fit.pixels)
-      // ENG-1463 review — a copy that cannot finish inside ffmpeg's own limit is never started
-      // (staging, 20 Oct: an 85.7 s full-HD copy ran 168 s and 120 s, and both failed).
-      if (needs > FFMPEG_TIMEOUT_MS) {
+      // ENG-1463 review — a copy that no slot could finish is never started (staging, 20 Oct: an
+      // 85.7 s full-HD copy ran 168 s and 120 s, and both failed). One that this slot cannot finish
+      // waits below for want of time.
+      if (needs > SHRINK_MAX_MS) {
         console.warn('[prepare-reel] a smaller copy of this clip could not finish in time; not kept', { bytes, seconds: plan.seconds, needsMs: needs })
         return { kept: null, why: 'too_large' }
       }
@@ -1824,7 +1825,7 @@ export async function keepSource(
           room = fit.budgetMs()
           if (room < needs) return false
           startedAt = Date.now()
-          await shrinkForKeeping(path, copyPath, plan, room)
+          await shrinkForKeeping(path, copyPath, plan, shrinkLimitMs(needs, room))
           return true
         })
         if (!made) {
@@ -1833,8 +1834,11 @@ export async function keepSource(
         }
       } catch (error) {
         console.warn('[prepare-reel] a smaller copy of a large clip could not be made', { bytes, error: (error as Error).message })
-        // ENG-1600 — cut short by the slot (its limit was under ffmpeg's own): a longer slot might finish it.
-        return room < FFMPEG_TIMEOUT_MS ? { kept: null, why: 'too_large', noTime: true } : { kept: null, why: 'too_large' }
+        // ENG-1600 — stopped at the slot's room (prod, 24 Oct: killed at 120 s with more estimated room
+        // than that): a longer slot might finish it. Stopped at its own limit, or failed for another
+        // reason, it would fail again.
+        const forRoom = (error as { killed?: boolean }).killed && shrinkLimitMs(needs, room) === room
+        return forRoom ? { kept: null, why: 'too_large', noTime: true } : { kept: null, why: 'too_large' }
       } finally {
         if (startedAt !== null) await fit.onCompute?.((Date.now() - startedAt) / 1000).catch(() => undefined)
       }

@@ -47,6 +47,22 @@ export const SHRINK_MIN_MS = 20_000
  */
 const SHRINK_MS_PER_FULL_HD_SECOND = 2_500
 const FULL_HD_PIXELS = 1920 * 1080
+/**
+ * ENG-1600 — the longest estimate a copy is started with anywhere: what the 420 s long slot leaves
+ * after its download and watch, with room to run past the estimate. Over it, a copy is never started
+ * (an 85.7 s full-HD copy, ~214 s, is still refused at once); under it, one this slot cannot fit
+ * waits for a slot with the room.
+ */
+export const SHRINK_MAX_MS = 200_000
+/**
+ * ENG-1600 (prod, 24 Oct) — ffmpeg's limit for a copy: twice its estimate, never under ffmpeg's usual
+ * 2 minutes and never over the slot's room. The 85.7 s full-HD clip's 720p copy, estimated at 119 s,
+ * took 77 s on staging and was killed at 120 s on production. An estimate far off (no pixels known)
+ * still stops near 2 minutes, so one copy never holds the render slot for a whole long slot. PURE.
+ */
+export function shrinkLimitMs(needsMs: number, roomMs: number): number {
+  return Math.min(roomMs, Math.max(FFMPEG_TIMEOUT_MS, needsMs * 2))
+}
 export function shrinkNeedsMs(plan: Pick<KeptCopyPlan, 'seconds'>, pixels?: number | null): number {
   if (pixels && pixels > 0) return Math.max(SHRINK_MIN_MS, Math.ceil((plan.seconds * SHRINK_MS_PER_FULL_HD_SECOND * pixels) / FULL_HD_PIXELS))
   return Math.max(SHRINK_MIN_MS, Math.ceil(plan.seconds * 300))
@@ -139,7 +155,8 @@ export async function shrinkForKeeping(srcPath: string, destPath: string, plan: 
     '-b:v', `${plan.videoKbps}k`, '-maxrate', `${plan.videoKbps}k`, '-bufsize', `${plan.videoKbps * 2}k`,
     '-c:a', 'aac', '-b:a', `${AUDIO_KBPS}k`,
     '-movflags', '+faststart', destPath,
-  ], { timeout: Math.min(FFMPEG_TIMEOUT_MS, timeoutMs), maxBuffer: 8 * 1024 * 1024 })
+    // ENG-1600 — killed outright at its limit: on SIGTERM ffmpeg would still finish the file first.
+  ], { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 })
 }
 
 /** The analysis's moments: null when the cut left them out. */
