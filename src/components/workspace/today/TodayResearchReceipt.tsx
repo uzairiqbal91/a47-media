@@ -75,17 +75,17 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
       </button>
 
       {open && (
-        <div className="mt-2 space-y-3 rounded-lg border border-black/10 bg-background p-3">
+        <div className="mt-2 space-y-3 rounded-lg border border-border bg-background p-3">
           {audienceLine && (
-            <p className="text-[12px] leading-relaxed text-muted-foreground">{audienceLine}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{audienceLine}</p>
           )}
 
           {candidateLine && (
-            <p className="text-[12px] leading-relaxed text-muted-foreground">{candidateLine}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{candidateLine}</p>
           )}
 
           {shortfallLine && (
-            <p className="text-[12px] leading-relaxed text-muted-foreground">{shortfallLine}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{shortfallLine}</p>
           )}
 
           {feeds.length > 0 && (
@@ -100,7 +100,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
                     // the name is typed by the client — two "Gulf News" rows gave two identical
                     // React keys and could paint one feed's count beside the other's name.
                     key={feed.slug}
-                    className="flex items-baseline justify-between gap-3 text-[12px] text-muted-foreground"
+                    className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground"
                   >
                     <span className="min-w-0 flex-1 truncate text-foreground">{feed.name}</span>
                     {/* A zero is the point of this list, not an omission from it: it is what tells
@@ -128,7 +128,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
               <ul className="mt-1 space-y-0.5">
                 {scans.map((line, index) => (
                   // Index, because two routines can produce the same sentence for two platforms.
-                  <li key={index} className="text-[12px] leading-relaxed text-muted-foreground">
+                  <li key={index} className="text-xs leading-relaxed text-muted-foreground">
                     {line}
                   </li>
                 ))}
@@ -143,7 +143,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
               </h3>
               <ul className="mt-1 space-y-1.5">
                 {unsearched.map((entry) => (
-                  <li key={entry.label} className="text-[12px] leading-relaxed text-muted-foreground">
+                  <li key={entry.label} className="text-xs leading-relaxed text-muted-foreground">
                     <span className="font-semibold text-foreground">{entry.label}:</span>{' '}
                     {entry.reason}
                   </li>

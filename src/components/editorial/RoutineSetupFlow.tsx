@@ -388,7 +388,7 @@ export function RoutineSetupFlow({
   return (
     <div className="mx-auto max-w-2xl px-4 py-6 lg:py-8">
       <header className="mb-6">
-        <h1 className="font-display text-2xl font-bold text-foreground lg:text-3xl">
+        <h1 className="type-heading-sm text-foreground lg:type-heading-md">
           {context.routine ? 'Your daily routine' : 'Set up my newsroom'}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -425,7 +425,7 @@ export function RoutineSetupFlow({
           aria-valuemax={100}
           aria-label="Setup progress"
         >
-          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${progress}%` }} />
+          <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${progress}%` }} />
         </div>
       </div>
 
@@ -447,7 +447,7 @@ export function RoutineSetupFlow({
 
       {step !== 'review' && (
         <>
-          <h2 className="mb-4 font-display text-xl font-semibold text-foreground">
+          <h2 className="mb-4 type-title-lg text-foreground">
             {ROUTINE_SETUP_STEP_TITLES[step]}
           </h2>
           {step === 1 && <StepBeat workspaceId={workspaceId} draft={draft} patch={patch} context={context} />}
@@ -494,7 +494,7 @@ export function RoutineSetupFlow({
 
       {step === 'review' && (
         <>
-          <h2 className="mb-1 font-display text-xl font-semibold text-foreground">
+          <h2 className="mb-1 type-title-lg text-foreground">
             Here is what I will do
           </h2>
           <p className="mb-4 text-sm text-muted-foreground">
@@ -738,7 +738,7 @@ function SavedScreen({
           <Check className="h-4 w-4" aria-hidden="true" />
         </span>
         <div>
-          <h1 className="font-display text-2xl font-bold text-foreground">
+          <h1 className="type-heading-sm text-foreground lg:type-heading-md">
             {outcome.isEdit ? 'Routine updated' : 'Your newsroom is set up'}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
