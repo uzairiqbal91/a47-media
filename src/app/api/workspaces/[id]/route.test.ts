@@ -33,6 +33,8 @@ vi.mock('@/components/mission-control/MissionControlHeader', () => ({ MissionCon
 vi.mock('@/components/workspace/WorkspaceProvider', () => ({ WorkspaceProvider: () => null }))
 vi.mock('@/components/workspace/WorkspaceTabs', () => ({ WorkspaceTabs: () => null }))
 vi.mock('@/components/workspace/ChatPanelWrapper', () => ({ ChatPanelWrapper: () => null }))
+// The workspace layout loads Fraunces (ENG-1486); next/font has no test runtime.
+vi.mock('@/app/fonts', () => ({ fraunces: { variable: 'font-fraunces-var' } }))
 vi.mock('@/components/dashboard/MobileTabBar', () => ({ MobileTabBar: () => null }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ CreditBalanceProvider: () => null }))
 vi.mock('@/components/credits/CreditBalanceErrorBoundary', () => ({ CreditBalanceErrorBoundary: () => null }))

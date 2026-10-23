@@ -35,7 +35,7 @@ export function ByTheNumbers({
     <section aria-labelledby="by-the-numbers-heading">
       <h2
         id="by-the-numbers-heading"
-        className="font-display text-sm font-semibold text-foreground"
+        className="type-title-md text-foreground"
       >
         By the numbers
       </h2>
@@ -43,7 +43,7 @@ export function ByTheNumbers({
       <div className="mt-3 grid grid-cols-2 gap-4 lg:grid-cols-4">
         {COLUMNS.map((column) => (
           <div key={column.key} className="rounded-lg border border-border bg-card p-5">
-            <div className="font-display text-3xl font-bold tabular-nums text-foreground">
+            <div className="text-3xl font-semibold tabular-nums text-foreground">
               {totals[column.key].toLocaleString()}
             </div>
             <div className="mt-1 text-xs text-muted-foreground">{column.label}</div>
@@ -71,7 +71,7 @@ export function ByTheNumbers({
                   <span className="w-16 text-right">{client.counts.approved}</span>
                   <span className="w-16 text-right">{client.counts.published}</span>
                 </span>
-                <span className="w-12 text-right font-display text-sm font-semibold tabular-nums text-foreground">
+                <span className="w-12 text-right text-sm font-semibold tabular-nums text-foreground">
                   {client.produced}
                 </span>
               </Link>
