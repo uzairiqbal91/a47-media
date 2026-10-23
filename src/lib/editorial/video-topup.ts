@@ -23,7 +23,7 @@ import { z } from 'zod'
 
 import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { NO_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import { MINIMAL_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import {
   claimSearch,
   finishSearch,
@@ -252,7 +252,7 @@ export async function makeSearchQueries(
         'No hashtags, no quotes, no operators. Reply with JSON only: {"queries": ["Dubai events", "UAE celebrities"]}',
       ].join('\n'),
       `Audience: ${hunt.brief.brandFit.audience}\nTopics:\n${topics.map((t) => `- ${t}`).join('\n')}`,
-      { model: SMALL_JOB_MODEL, reasoning: NO_REASONING, temperature: 0, maxTokens: 200, responseFormat: { type: 'json_object' }, timeout: 15_000, maxRetries: 1, tag: TOP_UP_QUERY_TAG, workspaceId: hunt.client_workspace_id },
+      { model: SMALL_JOB_MODEL, reasoning: MINIMAL_REASONING, temperature: 0, maxTokens: 200, responseFormat: { type: 'json_object' }, timeout: 15_000, maxRetries: 1, tag: TOP_UP_QUERY_TAG, workspaceId: hunt.client_workspace_id },
     )
     await recordOpenRouterCost(service, { workspaceId: hunt.client_workspace_id, actorUserId: hunt.brief.ownerUserId, operation: TOP_UP_LEDGER_OPERATION, completion, runId: hunt.brief.runId ?? null })
     const parsed = queriesSchema.safeParse(parseAIResponse(completion.content))

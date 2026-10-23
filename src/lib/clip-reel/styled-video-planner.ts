@@ -1037,7 +1037,8 @@ async function huntStyledClipsInScope(service: SupabaseClient, reelId: string, d
         // A pick of a link the operator pasted is still theirs (review of #1681): judged and kept as pasted.
         const pastedPick = request.pastedUrls.includes(pick.postUrl)
         const watched = !onAnother && isReelPlatform(pick.platform)
-          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : clipStory ?? null, pastedPick).catch(() => null)
+          // ENG-1617 (review) — a person picked it: a repost with no clean original is still theirs to use.
+          ? await watch({ ...pageCtx, personPicked: true }, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : clipStory ?? null, pastedPick).catch(() => null)
           : null
         if (!watched) {
           const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'

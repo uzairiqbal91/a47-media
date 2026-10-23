@@ -34,7 +34,7 @@ import { searchYouTubeClips, type YouTubeClip } from '@/lib/ingest/youtube-clips
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
 import type { BrandFitBrief } from './brand-fit'
-import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, planPatches, wantsCleanCopy, type CleanPlan, type ClutterPatch, type CopyHuntReport } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, REPOST_SKIPPED_REASON, cleanCopyNote, creditedHandles, isRepost, planAroundClutter, planPatches, wantsCleanCopy, type CleanPlan, type ClutterPatch, type CopyHuntReport } from './clean-copy'
 import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
@@ -192,6 +192,8 @@ export interface WatchContext {
   extendSlot?: (budgetMs: number) => void
   /** ENG-1617 — the ledger operation a clean-copy hunt's searches are written under (a chat reel's by default). */
   searchOperation?: VideoSearchOperation
+  /** ENG-1617 (review) — a person picked this clip (a plan card's alternate): a repost with no clean original is still used, as a pasted one is. */
+  personPicked?: boolean
 }
 
 /**
@@ -323,7 +325,8 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   let adopted: ClipState | null = null
   let huntReport: CopyHuntReport | null = null
   // Not for a long video's moment, nor a video kept whole for its slides' many moments.
-  if ((plan.kind !== 'clean' || wantsCleanCopy(clutter, window)) && !candidate.long && !ctx.keepWhole) {
+  // ENG-1617 — a repost crediting its creator ("via @x") too: the original is looked for.
+  if ((plan.kind !== 'clean' || wantsCleanCopy(clutter, window) || creditedHandles(file.caption ?? '', account, { markedOnly: true }).length > 0) && !candidate.long && !ctx.keepWhole) {
     ctx.extendSlot?.(CLEAN_COPY_SLOT_BUDGET_MS)
     const report: CopyHuntReport = { checked: [] }
     huntReport = report
@@ -372,6 +375,13 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   if (adopted) {
     const used = await useClip(adopted, false)
     if (used) return used
+  }
+  // ENG-1617 (Andre, 24 Oct) — a searched repost (another page's logo or watermark on it, or a caption
+  // crediting someone else) whose clean original was not found or kept is not used: no reposting the
+  // reposter. A clip the operator pasted is still used, cleaned up as before.
+  if (!operatorChose && !ctx.personPicked && !candidate.long && !ctx.keepWhole && isRepost(clutter, watched.window, file.caption ?? '', account)) {
+    reasons.push(`${account}: ${REPOST_SKIPPED_REASON}`)
+    return null
   }
   return useClip({ file, window, breaks, plan, analysis, credit, graphicsKept }, true)
 
@@ -637,10 +647,17 @@ async function findChatReelClipInScope(
     // ENG-1617 (review) — a YouTube clip's paid download is waited for (YOUTUBE_WATCH_NEEDS_MS): a slot
     // that watches one runs longer (inside the route's 450 s), so it is never refused for time.
     if (candidates.slice(0, WATCH_AT_MOST).some((c) => c.platform === 'youtube')) extendSlot(CLEAN_COPY_SLOT_BUDGET_MS)
-    const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchClip(watchCtx, c, searchedStory, Boolean(request.postUrl), true).catch((error: unknown) => {
+    const watchRound = async (round: ChatCandidate[]) => (await Promise.all(round.map((c) => watchClip(watchCtx, c, searchedStory, Boolean(request.postUrl), true).catch((error: unknown) => {
       console.error('[chat-reel] a clip could not be watched', { reelId, error: (error as Error).message })
       return null
     })))).filter((w): w is ChatWatched => Boolean(w))
+    let watched = await watchRound(candidates.slice(0, WATCH_AT_MOST))
+    // ENG-1617 (review) — the first two were reposts with no clean original: the next two are watched,
+    // while the slot still has room for them.
+    const next = candidates.slice(WATCH_AT_MOST, WATCH_AT_MOST * 2)
+    if (watched.length === 0 && next.length > 0 && reasons.some((r) => r.endsWith(REPOST_SKIPPED_REASON)) && next.every((c) => timeLeft() > watchNeedsMs(c) + 60_000)) {
+      watched = await watchRound(next)
+    }
     await saveCosts()
     if (watched.length === 0) {
       // "No clip fit the brand" only when a clip was judged not to fit; a clip that fit but could not

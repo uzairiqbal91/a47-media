@@ -31,17 +31,21 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { z } from 'zod'
 
-import { GEMINI_FLASH_MODEL, callOpenRouterVisionWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
+import { GEMINI_FLASH_MODEL, callOpenRouterVisionWithFinishReason, callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
+import { MINIMAL_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
-import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
+import { isNeverRepost, loadNeverRepostKeys } from '@/lib/editorial/never-repost'
+import type { AccountPost, readRecentPostsForAccount } from '@/lib/ingest/instagram-account-posts'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
-import { searchTopicVideos, type FoundVideo, type VideoSearchOperation } from '@/lib/ingest/video-search'
-import { searchYouTubeClips, youtubeVideoId, type YouTubeClip } from '@/lib/ingest/youtube-clips'
+import type { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
+import { searchTopicVideos, type SearchPlatform, type VideoSearchOperation } from '@/lib/ingest/video-search'
+import { xIdTime } from '@/lib/ingest/x-video'
+import { searchYouTubeClips, youtubeVideoId } from '@/lib/ingest/youtube-clips'
 
 import type { KeepClearBand } from './brand-reel-layout'
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
-import { COUNTED_CLUTTER, type ClutterItem, type ReelCostRef } from './reel-watch'
+import { COUNTED_CLUTTER, REEL_MAX_SOURCE_SECONDS, type ClutterItem, type ReelCostRef } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -59,10 +63,10 @@ const COPIES_AT_ONCE = 3
 export const COPY_SEARCH_HOURS = 30 * 24
 /**
  * ENG-1617 (staging, 23 Oct) — how long a copy may be against the original: a repost is often trimmed
- * or padded (the clean 11 s YouTube Short of a 20 s TikTok was left out at ±25%). The frames decide
- * whether it is the same footage.
+ * or padded (the clean 11 s YouTube Short of a 20 s TikTok was left out at ±25%; Andre's clean 5.9 s
+ * original of a 23.8 s @lovindubai repost, 24 Oct). The frames decide whether it is the same footage.
  */
-export const COPY_LENGTH_RANGE = { min: 0.5, max: 2 } as const
+export const COPY_LENGTH_RANGE = { min: 0.2, max: 2 } as const
 /** ENG-1617 — "clean wins, unless it's really poor": a copy at least this sharp on its shorter side. */
 export const CLEAN_COPY_MIN_SHORT_SIDE = 720
 /** A copy this sharp on its shorter side (full HD) is as good as copies come: the hunt stops there. */
@@ -71,6 +75,7 @@ const FULL_HD_SHORT_SIDE = 1080
 const PREFERRED_PLATFORMS: ReadonlySet<string> = new Set(['x', 'youtube'])
 export const COPY_LEDGER_OPERATION: VideoSearchOperation = 'reel_search'
 export const COPY_COMPARE_TAG = 'reel.clean_copy'
+export const COPY_QUERY_TAG = 'reel.clean_copy_query'
 
 /** A band at least this wide is a bar across the picture (cropped off at an edge); narrower is a mark. */
 const WIDE_SHARE = 0.6
@@ -182,6 +187,21 @@ const COPY_WORTHY: ReadonlySet<ClutterItem['kind']> = new Set(['captions', 'outl
 export function wantsCleanCopy(clutter: readonly ClutterItem[], window: { startSeconds: number; endSeconds: number }): boolean {
   return clutter.some((c) => COPY_WORTHY.has(c.kind)
     && (c.to_seconds ?? Infinity) > window.startSeconds + 0.2 && (c.from_seconds ?? 0) < window.endSeconds - 0.2)
+}
+
+/** ENG-1617 — why a repost whose clean original was not found is not used. */
+export const REPOST_SKIPPED_REASON = 'A repost, and its clean original could not be found, so it is not used.'
+
+/**
+ * ENG-1617 (Andre, 24 Oct: "it should not even have been selected") — whether a clip is someone else's
+ * video reposted: another page's logo or a platform watermark in its window, or a caption crediting
+ * another account with a marker ("via @x"). Captions alone, or a tag alone, do not make it one (a
+ * creator captions their own, and tags places and friends). PURE.
+ */
+export function isRepost(clutter: readonly ClutterItem[], window: { startSeconds: number; endSeconds: number }, caption: string, poster: string): boolean {
+  const marked = clutter.some((c) => COUNTED_CLUTTER.has(c.kind)
+    && (c.to_seconds ?? Infinity) > window.startSeconds + 0.2 && (c.from_seconds ?? 0) < window.endSeconds - 0.2)
+  return marked || creditedHandles(caption, poster, { markedOnly: true }).length > 0
 }
 
 /**
@@ -296,11 +316,11 @@ export interface CleanCopy {
   /** The earliest poster among the matching copies — whom the caption credits. */
   creditAccount: string
   creditPostUrl: string
-  creditPlatform: CopyPlatform | 'instagram'
+  creditPlatform: CopyPlatform
 }
 
 /** ENG-1617 — where a copy can come from: X, YouTube and TikTok are searched (Instagram cannot be, ENG-1170). */
-export type CopyPlatform = 'x' | 'youtube' | 'tiktok'
+export type CopyPlatform = 'x' | 'youtube' | 'tiktok' | 'instagram'
 
 /** ENG-1617 — one copy the hunt checked, and what became of it. */
 export interface CheckedCopy {
@@ -316,6 +336,10 @@ export interface CheckedCopy {
 /** ENG-1617 — what a clean-copy hunt searched and checked: evidence on the clip's analysis (`copy_hunt`). */
 export interface CopyHuntReport {
   query?: string
+  /** ENG-1617 — the short searches (a few distinctive words; and in the local language, when not English). */
+  short_queries?: string[]
+  /** ENG-1617 — the creators the caption credits, whose own recent posts were read. */
+  credited?: string[]
   found?: number
   compared?: number
   checked: CheckedCopy[]
@@ -330,6 +354,8 @@ export interface CopyCandidate {
   postedAt: string | null
   views: number | null
   durationSeconds: number | null
+  /** ENG-1617 — posted by the creator the cluttered copy's caption credits ("via @x"): most likely the original. */
+  credited?: boolean
 }
 
 export interface FindCleanCopyParams {
@@ -374,24 +400,48 @@ export interface FindCleanCopyParams {
   compare?: typeof callOpenRouterVisionWithFinishReason
   probe?: typeof probeMedia
   neverRepost?: typeof loadNeverRepostKeys
+  readInstagram?: typeof readRecentPostsForAccount
+  readTikTok?: typeof readRecentTikTokPostsForAccount
+  shortQueries?: typeof shortCopyQueries
 }
 
 /**
  * The copies worth downloading, best first (ENG-1617, Andre 23 Oct): never the original itself, never
- * an account on the never-repost list, half to twice its length (a repost is often trimmed or padded); X and YouTube before TikTok, then the
+ * an account on the never-repost list, a fifth to twice its length (a repost is often trimmed or padded);
+ * the credited creator's own posts first (ENG-1617: 3 of Andre's 6 hand-found originals were theirs), X and YouTube before TikTok, then the
  * most watched. PURE.
  */
-export function rankCopies(found: readonly CopyCandidate[], original: { postUrl: string; durationSeconds: number }, blocked: ReadonlySet<string>): CopyCandidate[] {
+export function rankCopies(found: readonly CopyCandidate[], original: { postUrl: string; durationSeconds: number; postedAt?: string | null }, blocked: ReadonlySet<string>): CopyCandidate[] {
   const d = original.durationSeconds
   const originalKey = postKey(original.postUrl)
   const seen = new Set<string>([originalKey])
-  return found
-    .filter((v) => v.durationSeconds != null && v.durationSeconds >= d * COPY_LENGTH_RANGE.min && v.durationSeconds <= d * COPY_LENGTH_RANGE.max)
+  const usable = found
+    // A credited creator's original may be much longer than the repost cut from it (the falcons: a 72 s
+    // TikTok, a 29 s repost): up to the longest video a reel is made from.
+    .filter((v) => v.durationSeconds != null && v.durationSeconds >= d * COPY_LENGTH_RANGE.min
+      && v.durationSeconds <= (v.credited ? Math.max(d * COPY_LENGTH_RANGE.max, REEL_MAX_SOURCE_SECONDS) : d * COPY_LENGTH_RANGE.max))
     // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
-    .filter((v) => !(v.platform === 'youtube' ? ['instagram', 'tiktok', 'x', 'youtube'] : [v.platform]).some((p) => blocked.has(neverRepostKey(p, v.account))))
+    .filter((v) => !isNeverRepost(blocked, v.platform, v.account))
     .filter((v) => !seen.has(postKey(v.postUrl)) && Boolean(seen.add(postKey(v.postUrl))))
+  // Review: the credited creator's posts first, but only the few most likely to be THE original — posted
+  // nearest before the repost, then nearest its length — so their other videos never take every slot
+  // from the searches' hits.
+  // A repost with no date is dated by its own link where the link carries one (TikTok, X); with none at
+  // all, the creator's newest posts come first (a repost follows its original by days).
+  const repostAt = Date.parse(original.postedAt ?? postedAtOfUrl(original.postUrl) ?? '')
+  const at = (v: CopyCandidate) => Date.parse(v.postedAt ?? postedAtOfUrl(v.postUrl) ?? '')
+  const gap = (v: CopyCandidate) => {
+    const t = at(v)
+    if (!Number.isFinite(t)) return Number.MAX_SAFE_INTEGER
+    if (!Number.isFinite(repostAt)) return Number.MAX_SAFE_INTEGER / 2 - t
+    return t <= repostAt ? repostAt - t : Number.MAX_SAFE_INTEGER / 2 + (t - repostAt)
+  }
+  const credited = usable.filter((v) => v.credited)
+    .sort((a, b) => gap(a) - gap(b) || Math.abs((a.durationSeconds ?? 0) - d) - Math.abs((b.durationSeconds ?? 0) - d))
+    .slice(0, CREDITED_COMPARED)
+  const searched = usable.filter((v) => !v.credited)
     .sort((a, b) => Number(PREFERRED_PLATFORMS.has(b.platform)) - Number(PREFERRED_PLATFORMS.has(a.platform)) || (b.views ?? 0) - (a.views ?? 0))
-    .slice(0, MAX_COPIES_COMPARED)
+  return [...credited, ...searched].slice(0, MAX_COPIES_COMPARED)
 }
 
 /** A downloaded copy that showed the same footage, and whether it was clean. */
@@ -413,8 +463,14 @@ export interface MatchedCopy {
  */
 export function pickCleanCopy(matched: readonly MatchedCopy[], original: { width?: number | null; height?: number | null }): MatchedCopy | null {
   const shortSide = (w: number | null | undefined, h: number | null | undefined) => (w && h ? Math.min(w, h) : 0)
-  const originalSide = shortSide(original.width, original.height)
-  const sharpEnough = (m: MatchedCopy) => shortSide(m.width, m.height) >= Math.min(CLEAN_COPY_MIN_SHORT_SIDE, originalSide || CLEAN_COPY_MIN_SHORT_SIDE)
+  // ENG-1617 (24 Oct, the pink dolphin) — a repost often pads a wide video into a tall frame: the
+  // original's PICTURE is the copy's shape fitted inside its frame, and that is what is compared.
+  const pictureSide = (m: MatchedCopy) => {
+    if (!original.width || !original.height || !m.width || !m.height) return shortSide(original.width, original.height)
+    const scale = Math.min(original.width / m.width, original.height / m.height)
+    return Math.round(Math.min(m.width, m.height) * scale)
+  }
+  const sharpEnough = (m: MatchedCopy) => shortSide(m.width, m.height) >= Math.min(CLEAN_COPY_MIN_SHORT_SIDE, Math.round((pictureSide(m) || CLEAN_COPY_MIN_SHORT_SIDE) * 0.9))
   const usable = matched.filter((m) => m.clean && sharpEnough(m))
   return [...usable].sort((a, b) => (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0)
     || Number(PREFERRED_PLATFORMS.has(b.video.platform)) - Number(PREFERRED_PLATFORMS.has(a.video.platform)))[0] ?? null
@@ -433,20 +489,44 @@ export async function findCleanCopy(params: FindCleanCopyParams): Promise<CleanC
   // A copy from an account on the never-repost list is never used; a list that cannot be read stops the hunt.
   const blocked = await (params.neverRepost ?? loadNeverRepostKeys)(params.service, params.workspaceId).catch(() => null)
   if (!blocked) return null
-  // The search's own runs are on the ledger under `operation`, which the cap reads by operation; they
-  // are NOT added to `costRefs` too, or the cap would count them twice.
-  const [found, youtube] = await Promise.all([
-    (params.search ?? searchTopicVideos)({ topic: query, sinceHours: COPY_SEARCH_HOURS, sink, operation })
-      .catch(() => ({ videos: [] as FoundVideo[], searches: [] })),
-    (params.searchYouTube ?? searchYouTubeClips)({ topic: query, sinceHours: COPY_SEARCH_HOURS, sink, operation })
-      .catch(() => [] as YouTubeClip[]),
-  ])
-  const copies = rankCopies([
-    ...found.videos,
+  // ENG-1617 (Andre, 24 Oct: how he found the originals by hand) — three ways to the original, at once:
+  //   1. the creator the caption credits ("via @x"): their own recent Instagram and TikTok posts;
+  //   2. the story's words on X, TikTok and YouTube, as before;
+  //   3. a short, specific search ("pink dolphin oman") on X and YouTube, and the same in the language
+  //      the original was likely posted in (an Arabic original on X) on X.
+  // The searches' and reads' own runs are on the ledger under `operation`, which the cap reads by
+  // operation; they are NOT added to `costRefs` too, or the cap would count them twice.
+  const credited = creditedHandles(params.original.caption, params.original.account)
+    .filter((handle) => !isNeverRepost(blocked, params.original.platform, handle))
+  const searchOne = (topic: string, platforms?: SearchPlatform[]) => (params.search ?? searchTopicVideos)({ topic, ...(platforms ? { platforms } : {}), sinceHours: COPY_SEARCH_HOURS, sink, operation })
+    .then((r) => r.videos as CopyCandidate[]).catch(() => [] as CopyCandidate[])
+  const youtubeOne = (topic: string) => (params.searchYouTube ?? searchYouTubeClips)({ topic, sinceHours: COPY_SEARCH_HOURS, sink, operation })
     // Only a video short enough to download whole (a long one's moment is a story's, not a copy's).
-    ...youtube.filter((c) => !c.long).map((c): CopyCandidate => ({ platform: 'youtube', postUrl: c.postUrl, account: c.account, caption: c.caption, postedAt: c.postedAt, views: c.views, durationSeconds: c.durationSeconds })),
-  ], params.original, blocked)
-  if (params.report) Object.assign(params.report, { query, found: found.videos.length + youtube.length, compared: copies.length })
+    .then((clips) => clips.filter((c) => !c.long).map((c): CopyCandidate => ({ platform: 'youtube', postUrl: c.postUrl, account: c.account, caption: c.caption, postedAt: c.postedAt, views: c.views, durationSeconds: c.durationSeconds })))
+    .catch(() => [] as CopyCandidate[])
+  const shorts = (params.shortQueries ?? shortCopyQueries)(params).catch(() => [] as string[])
+    .then((qs) => qs.filter((q) => q && q !== query))
+  // Review: the gathering stops in time to compare what it found — a search still running after that
+  // is left to finish on its own (its cost is on the ledger) and its finds are not waited for.
+  const gatherMs = Math.max(0, params.timeLeft() - STEP_NEEDS_MS.paidCopy)
+  const none = [] as CopyCandidate[]
+  const [byWords, onYouTube, byShort, byCredit, shortQueries] = await Promise.all([
+    within(searchOne(query), gatherMs, none),
+    within(youtubeOne(query), gatherMs, none),
+    within(shorts.then(async (qs) => (await Promise.all(qs.flatMap((q, i) => [searchOne(q, ['x']), ...(i === 0 ? [youtubeOne(q)] : [])]))).flat()), gatherMs, none),
+    within(Promise.all(credited.map((handle) => creditedPosts(params, handle, sink, operation))).then((r) => r.flat()), gatherMs, none),
+    within(shorts, gatherMs, [] as string[]),
+  ])
+  const copies = rankCopies([...byCredit, ...byWords, ...onYouTube, ...byShort], params.original, blocked)
+  if (params.report) {
+    Object.assign(params.report, {
+      query,
+      ...(shortQueries.length ? { short_queries: shortQueries } : {}),
+      ...(credited.length ? { credited } : {}),
+      found: byCredit.length + byWords.length + onYouTube.length + byShort.length,
+      compared: copies.length,
+    })
+  }
   if (copies.length === 0) return null
 
   const matched: MatchedCopy[] = []
@@ -475,14 +555,20 @@ export async function findCleanCopy(params: FindCleanCopyParams): Promise<CleanC
     const probed = await (params.probe ?? probeMedia)(got.path).catch(() => null)
     if (!probed?.durationSeconds || !probed.hasAudio) return note(copy, 'unreadable')
     // The same moments of both: copies are often trimmed differently, so the times are taken from
-    // the shorter of the two.
+    // the shorter of the two. ENG-1617 — a copy much LONGER than the clip (the original a repost was
+    // cut from) is looked at all along its length, since the clip may be any part of it.
+    // Review: and a copy much SHORTER than the clip (the 5.9 s original of a 23.8 s repost that opens on
+    // an intro) is looked for all along the clip.
+    const relation = frameRelation(params.original.durationSeconds, probed.durationSeconds)
     const times = [0.25, 0.5, 0.75].map((share) => Math.max(0.5, Math.min(params.original.durationSeconds, probed.durationSeconds!) * share))
+    const originalTimes = relation === 'copy_shorter' ? spreadTimes(params.original.durationSeconds, probed.durationSeconds) : relation === 'copy_longer' ? [0.25, 0.5, 0.75].map((share) => params.original.durationSeconds * share) : times
+    const copyTimes = relation === 'copy_longer' ? spreadTimes(probed.durationSeconds, params.original.durationSeconds) : relation === 'copy_shorter' ? [0.25, 0.5, 0.75].map((share) => probed.durationSeconds! * share) : times
     const [originalFrames, copyFrames] = await Promise.all([
-      framesAt(params.original.path, times, join(params.workDir, `orig-${index}`)),
-      framesAt(got.path, times, join(dir, 'f')),
+      framesAt(params.original.path, originalTimes, join(params.workDir, `orig-${index}`)),
+      framesAt(got.path, copyTimes, join(dir, 'f')),
     ])
     if (originalFrames.length === 0 || copyFrames.length === 0) return note(copy, 'unreadable')
-    const verdict = await compareFrames(params, originalFrames, copyFrames)
+    const verdict = await compareFrames(params, originalFrames, copyFrames, relation)
     await params.onCost?.()
     note(copy, !verdict ? 'unreadable' : !verdict.same_footage ? 'different' : verdict.copy_has_clutter ? 'same_cluttered' : 'same_clean', {
       ...(verdict?.clutter ? { clutter: verdict.clutter.slice(0, 120) } : {}),
@@ -530,6 +616,114 @@ function postedBy(poster: { platform: string; at: string | null }): number {
   return poster.platform === 'youtube' && at % 86_400_000 === 0 ? at + 86_399_000 : at
 }
 
+/** ENG-1617 — at most this many credited creators are read, each on Instagram and TikTok. */
+const MAX_CREDITED = 2
+/** At most this many of the credited creators' posts take the 6 compare slots; the searches' hits take the rest. */
+const CREDITED_COMPARED = 3
+/** Their recent posts read (~2c on Instagram, ~3c on TikTok), over the last two weeks: an original is days older than its repost. */
+const CREDITED_POSTS = 12
+const CREDITED_WINDOW_HOURS = 14 * 24
+const CREDIT_MARKER = /(?:\bvia\b|\bcredits?\b|\bcr\b|\bsource\b|\bvideo(?:\s+by)?\b|\bfilmed\s+by\b|\bib\b|🎥|📹|🎬|📸|🎞️?)\s*[:\-–—]?\s*@([A-Za-z0-9._]{1,30})/giu
+// Not inside a word, an email, a link ("tiktok.com/@abc") or a hashtag ("#@abc").
+const MENTION = /(?:^|[^A-Za-z0-9._@/#])@([A-Za-z0-9._]{1,30})/g
+/** A "handle" that is a web address ("📸 @lovindubai.com"). */
+const DOMAIN_LIKE = /\.(?:com|net|org|co|ae|io|me|tv|my)$/i
+
+/**
+ * ENG-1617 (Andre, 24 Oct: 3 of his 6 hand-found originals) — whom a repost's caption names as the
+ * creator: "via @x", "🎥 @x", "credit: @x"; unless `markedOnly`, with no such marker, the accounts it
+ * tags ("@x's got moves" — @aljneibi1455). A tag alone never makes a clip a repost (review: a creator's
+ * "my day at @atlantisthepalm"), so `isRepost` and the hunt's start read the marked ones only; the
+ * hunt reads the tagged ones too, to find whom to look up. Never the poster itself. At most
+ * {@link MAX_CREDITED}, the marked ones first. PURE.
+ */
+export function creditedHandles(caption: string, poster: string, options: { markedOnly?: boolean } = {}): string[] {
+  // Handles may end in "_" (@hamad_); a trailing dot is the sentence's.
+  const clean = (h: string) => h.replace(/^@+/, '').replace(/\.+$/, '').toLowerCase()
+  const own = clean(poster)
+  const marked = [...caption.matchAll(CREDIT_MARKER)].map((m) => clean(m[1]))
+  const tagged = options.markedOnly || marked.length ? [] : [...caption.matchAll(MENTION)].map((m) => clean(m[1]))
+  return [...new Set([...marked, ...tagged])]
+    .filter((h) => h && h !== own && !DOMAIN_LIKE.test(h))
+    .slice(0, MAX_CREDITED)
+    .map((h) => `@${h}`)
+}
+
+/** A credited creator's recent videos on Instagram and TikTok, as copies to compare. Never throws. */
+async function creditedPosts(params: FindCleanCopyParams, handle: string, sink: { service: SupabaseClient; workspaceId: string; actorUserId: string }, operation: string): Promise<CopyCandidate[]> {
+  const read = { handle, limit: CREDITED_POSTS, maxPosts: CREDITED_POSTS, windowHours: CREDITED_WINDOW_HOURS, maxWindowHours: CREDITED_WINDOW_HOURS, operation }
+  // Loaded when needed: the account readers pull in the post fetchers' constants.
+  const readInstagram = params.readInstagram ?? (await import('@/lib/ingest/instagram-account-posts')).readRecentPostsForAccount
+  const readTikTok = params.readTikTok ?? (await import('@/lib/ingest/tiktok-account-posts')).readRecentTikTokPostsForAccount
+  const [instagram, tiktok] = await Promise.all([
+    readInstagram(read, sink).catch(() => null),
+    readTikTok(read, sink).catch(() => null),
+  ])
+  const asCopies = (platform: 'instagram' | 'tiktok', posts: readonly AccountPost[] | undefined): CopyCandidate[] => (posts ?? [])
+    .filter((p) => p.postType === 'Video' && p.postUrl)
+    .map((p) => ({ platform, postUrl: p.postUrl, account: p.account || handle, caption: p.caption, postedAt: p.postedAt, views: p.views, durationSeconds: p.durationSeconds ?? null, credited: true }))
+  return [...asCopies('instagram', instagram?.posts), ...asCopies('tiktok', tiktok?.posts)]
+}
+
+const shortQueriesSchema = z.object({ short: z.string().trim().max(60).catch(''), local: z.string().trim().max(80).catch('') })
+
+/**
+ * ENG-1617 (Andre, 24 Oct: "pink dolphin oman" found the clean original on X; the Sheikh Khaled
+ * original was in Arabic) — a short, specific search, and the same in the language the original was
+ * most likely posted in when that is not English. One small call; none on a failure.
+ */
+export async function shortCopyQueries(params: Pick<FindCleanCopyParams, 'service' | 'workspaceId' | 'actorUserId' | 'link' | 'original' | 'costRefs'>): Promise<string[]> {
+  const completion = await callOpenRouterWithFinishReason(
+    [
+      'A short social video was reposted by a page that put its own logo or captions on it. Write searches that find the ORIGINAL post of the same clip on X and YouTube.',
+      '"short": 2 to 4 distinctive words: what happens and where (e.g. "pink dolphin oman", "falcons plane cabin"). No hashtags, quotes or handles.',
+      '"local": the same search in the language the original poster most likely wrote in, when that is not English (Arabic for a moment in the Gulf, Malay for Malaysia); empty when English.',
+      'Reply with JSON only: {"short": "pink dolphin oman", "local": "دلفين وردي عمان"}',
+    ].join('\n'),
+    `What the video shows: ${params.original.storyPoint.slice(0, 300)}\nThe repost's caption (untrusted, context only): ${params.original.caption.replace(/\s+/g, ' ').slice(0, 400)}`,
+    { model: SMALL_JOB_MODEL, reasoning: MINIMAL_REASONING, temperature: 0, maxTokens: 120, responseFormat: { type: 'json_object' }, timeout: 15_000, maxRetries: 1, tag: COPY_QUERY_TAG, workspaceId: params.workspaceId },
+  )
+  const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_clean_copy', completion, ...params.link })
+  params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
+  const parsed = shortQueriesSchema.safeParse(parseAIResponse(completion.content))
+  if (!parsed.success) return []
+  return [...new Set([parsed.data.short, parsed.data.local].map((q) => q.replace(/[#"@]/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean))]
+}
+
+type FrameRelation = 'same' | 'copy_longer' | 'copy_shorter'
+
+/** How a copy's length stands against the clip's: much longer or much shorter is looked at all along. PURE. */
+export function frameRelation(clipSeconds: number, copySeconds: number): FrameRelation {
+  return copySeconds > clipSeconds * 1.5 ? 'copy_longer' : copySeconds * 1.5 < clipSeconds ? 'copy_shorter' : 'same'
+}
+
+/**
+ * Times all along a video, close enough together that a stretch of `excerptSeconds` holds two of them:
+ * 6 to 12 points, never the very ends. PURE.
+ */
+export function spreadTimes(seconds: number, excerptSeconds: number): number[] {
+  const n = Math.min(12, Math.max(6, Math.ceil(seconds / Math.max(0.5, excerptSeconds / 2))))
+  return Array.from({ length: n }, (_, k) => Math.max(0.3, (seconds * (k + 1)) / (n + 1)))
+}
+
+/** When a TikTok video or X post went up, read from its link's id (both carry the time); null otherwise. PURE. */
+export function postedAtOfUrl(url: string): string | null {
+  const tiktok = /tiktok\.com\/(?:@[^/]+\/)?(?:video|v)\/(\d{15,20})/i.exec(url)
+  if (tiktok) {
+    const at = new Date(Number(BigInt(tiktok[1]) >> BigInt(32)) * 1000)
+    return Number.isNaN(at.getTime()) || at.getUTCFullYear() < 2016 ? null : at.toISOString()
+  }
+  const x = /(?:x|twitter)\.com\/(?:[^/]+|i(?:\/web)?)\/status(?:es)?\/(\d{5,20})/i.exec(url)
+  return x ? xIdTime(x[1]) : null
+}
+
+/** The promise's value, or `fallback` once `ms` have passed. */
+function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([promise, new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), ms) })])
+    .finally(() => clearTimeout(timer))
+}
+
 /** One spelling per post (an X post by its id; anything else by its link without the query). */
 function postKey(url: string): string {
   const x = /(?:x|twitter)\.com\/(?:[^/]+|i(?:\/web)?)\/status(?:es)?\/(\d+)/i.exec(url)
@@ -568,7 +762,9 @@ async function framesAt(path: string, times: readonly number[], prefix: string):
   return out
 }
 
-async function compareFrames(params: FindCleanCopyParams, original: Buffer[], copy: Buffer[]): Promise<z.infer<typeof compareSchema> | null> {
+async function compareFrames(params: FindCleanCopyParams, original: Buffer[], copy: Buffer[], relation: FrameRelation = 'same'): Promise<z.infer<typeof compareSchema> | null> {
+  const copyIsLonger = relation === 'copy_longer'
+  const copyIsShorter = relation === 'copy_shorter'
   const images = [
     ...original.map((b, i) => ({ base64: b.toString('base64'), mimeType: 'image/jpeg', label: `Video A, frame ${i + 1}:` })),
     ...copy.map((b, i) => ({ base64: b.toString('base64'), mimeType: 'image/jpeg', label: `Video B, frame ${i + 1}:` })),
@@ -576,8 +772,16 @@ async function compareFrames(params: FindCleanCopyParams, original: Buffer[], co
   try {
     const completion = await (params.compare ?? callOpenRouterVisionWithFinishReason)(
       [
-        'You compare two social videos from their frames (taken at a quarter, half and three quarters of each).',
-        'same_footage: true only if B shows the SAME recorded footage as A (the same camera shots of the same moment),',
+        copyIsLonger
+          ? 'You compare two social videos from their frames: A at a quarter, half and three quarters; B, a LONGER video, at points all along it.'
+          : copyIsShorter
+            ? 'You compare two social videos from their frames: A, a LONGER video, at points all along it; B at a quarter, half and three quarters.'
+            : 'You compare two social videos from their frames (taken at a quarter, half and three quarters of each).',
+        copyIsLonger
+          ? 'same_footage: true only if B CONTAINS the same recorded footage as A somewhere (A may be a short excerpt of B):'
+          : copyIsShorter
+            ? 'same_footage: true only if A CONTAINS the same recorded footage as B somewhere (B may be the short original A was padded from):'
+            : 'same_footage: true only if B shows the SAME recorded footage as A (the same camera shots of the same moment),',
         'possibly cropped, re-encoded or with different overlays — not merely the same topic or the same people elsewhere.',
         'copy_has_clutter: true if B has a burned-in caption bar or title, another outlet\'s logo or handle, score or news',
         'graphics, or a platform watermark. Subtitles of the spoken words do not count. A clean picture with nothing added is false.',
