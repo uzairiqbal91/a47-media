@@ -5,7 +5,7 @@ import path from 'node:path'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
-import { fitSlot, highlightWordIndices, kitHolesSvg, lineRuns, measuredFaceRatio, renderKitPage, slotWords, wrapWords, type KitPageText } from '../render-kit-page'
+import { boxClearOfRows, fitSlot, highlightWordIndices, kitHolesSvg, lineRuns, measuredFaceRatio, renderKitPage, slotWords, wrapWords, type KitPageText } from '../render-kit-page'
 import { kitFontFace, KIT_FACE } from '../video-kit-fonts'
 import { kitPageFor, type KitPageRole } from '../video-kit'
 import { VIDEO_PRESET_IDS, videoPreset } from '../video-kit-presets'
@@ -121,4 +121,64 @@ describe('kit fonts', () => {
     expect(kitFontFace({ family: 'sans', weight: 700, content: 'headline' }, 'Brand Face')).toBe('Brand Face')
     expect(kitFontFace({ family: 'sans', weight: 400, content: 'body' }, 'Brand Face')).toBe(KIT_FACE.inter)
   })
+})
+
+describe('ENG-1602 — a headline kept off the footage\'s own words', () => {
+  const box = { x: 60, y: 100, width: 960, height: 600 }
+
+  it('keeps the box when no row crosses it, else its stretches clear of them, else nothing', () => {
+    expect(boxClearOfRows(box, [{ top: 900, bottom: 1000 }])).toEqual([box])
+    expect(boxClearOfRows(box, [])).toEqual([box])
+    // A row just outside the box does not move it (the gap only keeps words off rows that cross it).
+    expect(boxClearOfRows(box, [{ top: 0, bottom: 95 }, { top: 705, bottom: 800 }])).toEqual([box])
+    // A headline card over the top of the box: what is left below it, a small gap away.
+    expect(boxClearOfRows(box, [{ top: 0, bottom: 400 }])).toEqual([{ x: 60, y: 412, width: 960, height: 288 }])
+    // Two rows: every clear stretch, top to bottom.
+    expect(boxClearOfRows(box, [{ top: 150, bottom: 200 }, { top: 600, bottom: 650 }])).toEqual([
+      { x: 60, y: 100, width: 960, height: 38 }, { x: 60, y: 212, width: 960, height: 376 }, { x: 60, y: 662, width: 960, height: 38 },
+    ])
+    // Overlapping rows count once; rows covering the whole box leave nothing.
+    expect(boxClearOfRows(box, [{ top: 0, bottom: 500 }, { top: 300, bottom: 600 }])).toEqual([{ x: 60, y: 612, width: 960, height: 88 }])
+    expect(boxClearOfRows(box, [{ top: 0, bottom: 1350 }])).toEqual([])
+  })
+
+  // Production, 23 Oct: a full-bleed cover whose clip shows its own headline card over its top ~42%.
+  const headline = { ...videoPreset('cream_editorial').pages.cover!.texts.find((t) => t.content === 'headline')!, box: { x: 60 / 1080, y: 40 / 1350, width: 960 / 1080, height: 760 / 1350 }, verticalAlign: 'top' as const, sizePx: 180 }
+  const page = { ...videoPreset('cream_editorial').pages.cover!, scrims: [], rules: [], logo: undefined, texts: [headline] }
+  const card = [{ top: 0, bottom: 567 }]
+
+  /** The most opaque pixel in rows [top, bottom) of the page (the media box is a hole: only words have ink there). */
+  async function inkIn(png: Buffer, top: number, bottom: number): Promise<number> {
+    const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    let max = 0
+    for (let y = top; y < bottom; y++) for (let x = 0; x < info.width; x++) max = Math.max(max, data[(y * info.width + x) * info.channels + 3])
+    return max
+  }
+
+  it('draws the headline below the card, never on it, however short its words', async () => {
+    const plain = await renderKitPage({ page, format: 'carousel', colours: T10, text: { headline: 'Pink dolphin off Oman' }, logo: null })
+    expect(await inkIn(plain.png, 0, 567)).toBeGreaterThan(200)
+    for (const words of ['Pink dolphin off Oman', 'Oman']) {
+      const out = await renderKitPage({ page, format: 'carousel', colours: T10, text: { headline: words }, logo: null, keepHeadlineOff: card })
+      expect(await inkIn(out.png, 0, 567)).toBe(0)
+      expect(await inkIn(out.png, 579, 800)).toBeGreaterThan(200)
+      expect(out.textBoxes).toEqual([{ x: 60, y: 579, width: 960, height: 221 }])
+    }
+  }, 30_000)
+
+  it('a bottom headline stays at its foot (over its fade) when it fits there, though the stretch above is taller', async () => {
+    const bottom = { ...page, texts: [{ ...headline, verticalAlign: 'bottom' as const, sizePx: 66, box: { x: 60 / 1080, y: 400 / 1350, width: 960 / 1080, height: 880 / 1350 } }] }
+    const out = await renderKitPage({ page: bottom, format: 'carousel', colours: T10, text: { headline: 'Pink dolphin off Oman' }, logo: null, keepHeadlineOff: [{ top: 900, bottom: 1000 }] })
+    expect(out.textBoxes).toEqual([{ x: 60, y: 1012, width: 960, height: 268 }])
+    expect(await inkIn(out.png, 888, 1012)).toBe(0)
+  }, 30_000)
+
+  it('leaves the headline out when it cannot fit clear of the card, and says so', async () => {
+    const out = await renderKitPage({ page, format: 'carousel', colours: T10, text: { headline: 'Rare pink dolphin spotted off the coast of Oman surprises a crowd of beachgoers on a Sunday' }, logo: null, keepHeadlineOff: card })
+    expect(await inkIn(out.png, 0, 1350)).toBe(0)
+    expect(out.textBoxes).toEqual([])
+    expect(out.warnings).toEqual(['The headline is not drawn: the clip shows its own words where it would go.'])
+    const covered = await renderKitPage({ page, format: 'carousel', colours: T10, text: { headline: 'Oman' }, logo: null, keepHeadlineOff: [{ top: 0, bottom: 1350 }] })
+    expect(covered.textBoxes).toEqual([])
+  }, 30_000)
 })

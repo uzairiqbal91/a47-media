@@ -10,7 +10,7 @@ const m = vi.hoisted(() => ({ compose: vi.fn(), render: vi.fn() }))
 vi.mock('../render-kit-page', async (orig) => ({ ...(await orig<typeof import('../render-kit-page')>()), renderKitPage: m.render }))
 vi.mock('../compose-kit-page', async (orig) => ({ ...(await orig<typeof import('../compose-kit-page')>()), composeKitVideo: m.compose }))
 
-import { renderKitVideoPage } from '../kit-video-page'
+import { clipWordRowsOnPage, renderKitVideoPage } from '../kit-video-page'
 
 const box = { x: 0, y: 600, width: 1080, height: 600 }
 const clip = (path: string, start: number, end: number) => ({ path, startSeconds: start, endSeconds: end, clean: { x: 0, y: 0, width: 1920, height: 1080 }, focus: { x: 960, y: 540 }, hasAudio: true })
@@ -76,5 +76,36 @@ describe('ENG-1294 — a clip with its own subtitles (Andre, 14 Oct)', () => {
     expect((wordsFor.mock.calls[0] as unknown[])[1]).toBe(1)
     // The second clip's words, moved past the first clip's 6 s.
     expect(m.compose.mock.calls.at(-1)?.[0].subtitles.words).toEqual([{ text: 'hello', start: 7, end: 7.4 }])
+  })
+})
+
+describe('ENG-1602 — the headline kept off a clip\'s own words', () => {
+  // A full-bleed 4:5 cover; a 9:16 clip whose own headline card fills its top 42% (production, 23 Oct).
+  const cover = { media: { box: { x: 0, y: 0, width: 1, height: 1 }, radiusPx: 0 }, scrims: [], rules: [], texts: [] } as never
+  const tall = { path: '/kt.mp4', startSeconds: 10, endSeconds: 14, clean: { x: 0, y: 0, width: 1080, height: 1920 }, focus: { x: 540, y: 960 }, hasAudio: true }
+
+  it('finds where the clip\'s own words land on the page, through its crop', () => {
+    // The 1080×1350 crop starts 284 px down the clip: the card's 806 px end at canvas row 522.
+    expect(clipWordRowsOnPage(cover, 'carousel', [{ ...tall, textBands: [{ top: 0, bottom: 806 }] }])).toEqual([{ top: 0, bottom: 522 }])
+    // A card shown only before this page's part of the clip is not on it; one shown during it is.
+    expect(clipWordRowsOnPage(cover, 'carousel', [{ ...tall, textBands: [{ top: 0, bottom: 806, from: 0, to: 9 }] }])).toEqual([])
+    expect(clipWordRowsOnPage(cover, 'carousel', [{ ...tall, textBands: [{ top: 0, bottom: 806, from: 13, to: 20 }] }])).toEqual([{ top: 0, bottom: 522 }])
+    // Its own subtitles' rows count only for a clip that shows its own subtitles.
+    expect(clipWordRowsOnPage(cover, 'carousel', [{ ...tall, ownSubtitleRows: [{ top: 1500, bottom: 1600 }] }])).toEqual([])
+    expect(clipWordRowsOnPage(cover, 'carousel', [{ ...tall, ownSubtitles: true, ownSubtitleRows: [{ top: 1500, bottom: 1600 }] }])).toEqual([{ top: 1216, bottom: 1316 }])
+    // No words of its own, or no video box: nothing to keep off.
+    expect(clipWordRowsOnPage(cover, 'carousel', [tall])).toEqual([])
+    expect(clipWordRowsOnPage({ scrims: [], rules: [], texts: [] } as never, 'carousel', [{ ...tall, textBands: [{ top: 0, bottom: 806 }] }])).toEqual([])
+  })
+
+  it('hands the rows to the drawing only when the caller asks (a style-matched video)', async () => {
+    m.render.mockResolvedValue({ png: Buffer.alloc(1), mediaBox: { x: 0, y: 0, width: 1080, height: 1350 }, stillBox: null, textBoxes: [], warnings: [] })
+    m.compose.mockResolvedValue({ seconds: 4 })
+    const clips = [{ ...tall, textBands: [{ top: 0, bottom: 806 }] }]
+    const page = { ...base, page: cover, format: 'carousel' as const, still: null, clips, subtitles: null }
+    await renderKitVideoPage(page)
+    expect(m.render.mock.calls.at(-1)![0].keepHeadlineOff).toBeUndefined()
+    await renderKitVideoPage({ ...page, headlineOffClipWords: true })
+    expect(m.render.mock.calls.at(-1)![0].keepHeadlineOff).toEqual([{ top: 0, bottom: 522 }])
   })
 })

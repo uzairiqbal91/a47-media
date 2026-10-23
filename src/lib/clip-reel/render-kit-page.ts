@@ -48,6 +48,12 @@ export interface RenderKitPageParams {
   logo: Buffer | null
   /** A registered brand heading face; it wins over the kit's family for headlines and end-card titles. */
   brandHeadingFont?: string
+  /**
+   * ENG-1602 — rows (canvas pixels) where the footage shows its own words (a headline card, a name
+   * banner): the headline goes in the tallest part of its box clear of them, or is not drawn when it
+   * cannot fit there.
+   */
+  keepHeadlineOff?: ReadonlyArray<{ top: number; bottom: number }>
 }
 
 export interface RenderKitPageResult {
@@ -71,7 +77,7 @@ const HEX = /^#[0-9a-f]{6}$/i
 /** Ascent of a line's box above its baseline, as a share of the size (`overlay-text-layer.tsx`). */
 const BASELINE_RATIO = 0.86
 
-function pixelBox(box: { x: number; y: number; width: number; height: number }, W: number, H: number): PixelBox {
+export function pixelBox(box: { x: number; y: number; width: number; height: number }, W: number, H: number): PixelBox {
   return { x: Math.round(box.x * W), y: Math.round(box.y * H), width: Math.round(box.width * W), height: Math.round(box.height * H) }
 }
 
@@ -269,6 +275,32 @@ export function wrapWords(words: string, maxWidth: number, size: number, weight:
 
 interface FittedSlot { lines: string[]; size: number; fitted: boolean }
 
+/** How far a moved headline stays from the footage's own words (canvas pixels). */
+const OWN_WORDS_GAP = 12
+
+/**
+ * ENG-1602 — a text box kept off rows of the footage's own words: `[box]` when none crosses it, else
+ * its stretches clear of them (and a small gap), top to bottom — none when nothing is left. PURE.
+ */
+export function boxClearOfRows(box: PixelBox, rows: ReadonlyArray<{ top: number; bottom: number }>): PixelBox[] {
+  const end = box.y + box.height
+  // Only rows that cross the box move it; the gap keeps the words off the rows that do.
+  const crossing = rows
+    .filter((r) => r.bottom > box.y && r.top < end)
+    .map((r) => ({ top: r.top - OWN_WORDS_GAP, bottom: r.bottom + OWN_WORDS_GAP }))
+    .sort((a, b) => a.top - b.top)
+  if (!crossing.length) return [box]
+  const stretches: PixelBox[] = []
+  let from = box.y
+  for (const r of [...crossing, { top: end, bottom: end }]) {
+    const top = Math.ceil(from)
+    const height = Math.floor(Math.min(r.top, end)) - top
+    if (height > 0) stretches.push({ x: box.x, y: top, width: box.width, height })
+    from = Math.max(from, r.bottom)
+  }
+  return stretches
+}
+
 /** The largest size, from the kit's size down to {@link FIT_FLOOR} of it (inclusive), at which every word fits the box. PURE. */
 export function fitSlot(words: string, slot: KitTextSlot, box: PixelBox, ratio = 1): FittedSlot {
   const weight = slot.weight >= 600 ? 700 : 400
@@ -344,16 +376,29 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
 
   const items: AbsoluteTextItem[] = []
   const blocks: string[] = []
+  const textBoxes: PixelBox[] = []
   for (const slot of page.texts) {
     const words = slotWords(slot, text)
     if (!words) continue
     const label = slot.content.replace('_', ' ')
-    if (slot.italic || slot.skewDeg !== 0) warnings.push(`The ${label}'s ${slot.italic ? 'italic' : 'slant'} is not drawn yet.`)
-    const box = pixelBox(slot.box, W, H)
+    const slotBox = pixelBox(slot.box, W, H)
+    // ENG-1602 — never over the footage's own headline: kept off its rows, or not drawn at all (as a
+    // reel on a clip with its own headline, ENG-1504). Shorter words never grow back onto them.
+    const clear = slot.content === 'headline' && params.keepHeadlineOff?.length ? boxClearOfRows(slotBox, params.keepHeadlineOff) : [slotBox]
+    const moved = clear[0] !== slotBox
     const face = kitFontFace(slot, params.brandHeadingFont)
     const weight = slot.weight >= 600 ? 700 : 400
     const ratio = await measuredFaceRatio(face, weight)
-    const fit = fitSlot(words, slot, box, ratio)
+    // A moved headline goes in the clear stretch nearest the slot's anchor (where its fade is) that holds it.
+    const order = !moved ? clear
+      : slot.verticalAlign === 'bottom' ? [...clear].reverse()
+        : slot.verticalAlign === 'center' ? [...clear].sort((a, b) => b.height - a.height) : clear
+    const tried = order.map((b) => ({ box: b, fit: fitSlot(words, slot, b, ratio) }))
+    const placed = moved ? tried.find((p) => p.fit.fitted) : tried[0]
+    if (!placed) { warnings.push(`The ${label} is not drawn: the clip shows its own words where it would go.`); continue }
+    const { box, fit } = placed
+    if (slot.italic || slot.skewDeg !== 0) warnings.push(`The ${label}'s ${slot.italic ? 'italic' : 'slant'} is not drawn yet.`)
+    textBoxes.push(box)
     if (!fit.fitted) warnings.push(`The ${label} is longer than its space even at ${fit.size}px; it is drawn whole.`)
     else if (fit.size < slot.sizePx) warnings.push(`The ${label} was drawn at ${fit.size}px to fit.`)
     const lineH = fit.size * slot.lineHeight
@@ -414,7 +459,7 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     height: H,
     mediaBox: page.media ? pixelBox(page.media.box, W, H) : null,
     stillBox: page.still ? pixelBox(page.still.box, W, H) : null,
-    textBoxes: page.texts.filter((slot) => slotWords(slot, text)).map((slot) => pixelBox(slot.box, W, H)),
+    textBoxes,
     warnings: [...new Set(warnings)],
   }
 }

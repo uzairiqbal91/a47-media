@@ -581,6 +581,8 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     // ENG-1344 — the slot's deadline is the bound (upload, poster and save after it), not a fixed 2 minutes.
     timeoutMs: () => Math.max(30_000, ctx.timeLeft() - AFTER_CUT_MS),
     label: `page ${index + 1}`,
+    // ENG-1602 — our headline never sits on the clip's own (a news clip's headline card).
+    headlineOffClipWords: true,
   })
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
