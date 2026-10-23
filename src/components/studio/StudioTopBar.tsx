@@ -32,7 +32,7 @@ export function StudioTopBar({
         <span className="hidden sm:inline">Mission Control</span>
       </Link>
       <div className="h-[22px] w-px bg-muted" />
-      <div className={cn(ui.display, 'text-[26px] italic')}>Studio</div>
+      <div className="font-heading text-[26px] italic">Studio</div>
 
       <div className={cn(ui.segment, 'ml-2 hidden sm:flex')}>
         <button type="button" onClick={() => onView('create')} className={view === 'create' ? ui.segmentOn : ui.segmentOff}>

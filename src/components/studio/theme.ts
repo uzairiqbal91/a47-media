@@ -20,7 +20,8 @@ export const ui = {
   buttonPrimary: 'inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed',
   buttonInk: 'inline-flex items-center justify-center gap-2 rounded-lg bg-foreground px-3.5 py-2 text-[13px] font-semibold text-background hover:bg-foreground/90',
   tint: ['bg-[#DDD3C4]', 'bg-[#C9D6D2]', 'bg-[#E0CCC7]', 'bg-[#D5DAC5]', 'bg-[#D4CFDE]', 'bg-[#CBD0D7]'],
-  display: 'font-heading',
+  /** In-tool titles are Inter (D5); only the page title, the top bar's "Studio", is Fraunces. */
+  display: 'font-sans',
 }
 
 export function tintFor(id: string): string {
