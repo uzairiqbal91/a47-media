@@ -945,7 +945,7 @@ async function generateConversationTitleFromDatabase(
   const result = await callOpenRouter(
     'You generate short conversation titles. Return ONLY the title, nothing else.',
     `Generate a 5-8 word title for this conversation:\n\n"${userInstruction.slice(0, 200)}"`,
-    { maxTokens: 30, temperature: 0.3 },
+    { maxTokens: 30, temperature: 0.3, tag: 'chat.conversation-title' },
   )
   const title = usableGeneratedTitle(result, userInstruction)
   if (!title) return null

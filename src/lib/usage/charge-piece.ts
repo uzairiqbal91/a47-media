@@ -52,8 +52,10 @@ export function pieceUsageCents(input: { modality: PieceModality; slides?: numbe
 }
 
 /**
- * Characters the voiceover spoke for a run: the TTS rows the vendor-cost ledger recorded
- * (`units.characters`), else the saved script's length.
+ * Characters the voiceover spoke for a run: the DashScope TTS rows the vendor-cost ledger recorded
+ * (`units.characters`), else the saved script's length. DashScope only, on purpose (ENG-1609): ILMU
+ * rows carry the run id only since ENG-1609's attribution scope, and counting them would raise what
+ * an ILMU-voiced audio piece costs a client — a price change that is Andre's call, not a tagging fix.
  */
 export async function voiceoverCharactersForRun(
   service: SupabaseClient,
@@ -61,7 +63,7 @@ export async function voiceoverCharactersForRun(
   contentOutputId: string,
 ): Promise<number> {
   try {
-    const { data } = await service.from('workspace_cost_ledger').select('units').eq('run_id', runId)
+    const { data } = await service.from('workspace_cost_ledger').select('units').eq('run_id', runId).eq('provider', 'dashscope')
     const total = ((data ?? []) as Array<{ units: Record<string, unknown> | null }>)
       .map((row) => Number(row.units?.characters))
       .filter((n) => Number.isFinite(n) && n > 0)

@@ -39,6 +39,7 @@ import { rebaseOntoCut, smallerCopyFrame, smallerCopySize } from './keep-source'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, showsBurnedInWords, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanByStored } from './clip-edges'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
 import { handleFromPostUrl } from './reel-limits'
@@ -350,7 +351,15 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
  * Step 1 — find the clip. Claims the row (queued + finding → making), never throws: every way out
  * leaves the row failed with a plain reason (refunded) or queued for the make step.
  */
+// ENG-1609 — every vendor call finding this chat reel's clip (the searches, the watches, the brand
+// check) is recorded against its workspace, user and chat task once the reel row is claimed.
 export async function findChatReelClip(
+  ...args: Parameters<typeof findChatReelClipInScope>
+): ReturnType<typeof findChatReelClipInScope> {
+  return withCostAttribution(null, () => findChatReelClipInScope(...args), args[1])
+}
+
+async function findChatReelClipInScope(
   service: SupabaseClient,
   reelId: string,
   deps: { dispatchMake?: (reelId: string) => Promise<unknown>; search?: typeof searchTopicVideos; watchList?: typeof watchListVideosForStory; now?: Date } = {},
@@ -381,6 +390,7 @@ export async function findChatReelClip(
   const request = reel.chat_request
   if (!request?.story && !request?.postUrl && !(request?.stories?.length)) return fail('The request did not say what the reel is about.')
   const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, ...reelLedgerLink(reel) }
+  addCostAttribution(reelId, { workspaceId: reel.client_workspace_id, publisherId: reel.requested_by, ...reelLedgerLink(reel) })
 
   const workDirs: string[] = []
   try {

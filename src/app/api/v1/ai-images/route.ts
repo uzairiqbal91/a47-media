@@ -60,6 +60,9 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
 import { measureAiCost } from '@/lib/usage/cost-scope'
+
+/** ENG-1609 — `ai_call_usage.tag` on a Dashboard image generation. */
+const AI_IMAGE_USAGE_TAG = 'dashboard.ai-image'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 
 const AutoImagePlanSchema = z.object({
@@ -510,6 +513,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
                 gpt_size as GptImage2Size,
                 sharedRefBase64s,
                 { publisherId },
+                AI_IMAGE_USAGE_TAG,
               ))
               ;({ buffer, contentType } = generated.value)
               // No metered call at all means the cost is unknown, not zero: keep the hold.
@@ -542,7 +546,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
               negative_prompt?.trim(),
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
-              { attribution: { publisherId } },
+              { tag: AI_IMAGE_USAGE_TAG, attribution: { publisherId } },
             )
             storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)

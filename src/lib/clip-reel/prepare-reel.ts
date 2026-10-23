@@ -49,6 +49,7 @@ import { pickCoverFrame, type ChooseActionFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, COVER_LOOK_MIN_MS, PASTED_COVER_CLEANED_NOTE, cleanCheckedCover, coverCleanMask, keepsPastedCover, stillToClip, type CoverMask } from './reel-cover-clean'
 import { lookAtCover, pickActionFrame, type LookResult } from './cover-look'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, burnedInWordRows, hasOwnSubtitles, ownTextShowing, showsBurnedInWords, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
 import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
@@ -359,7 +360,15 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
   }
 }
 
+// ENG-1609 — every vendor call making this reel (the watch, the words, the checks) is recorded
+// against its workspace, owner, plan item or chat task once the reel row is claimed.
 export async function prepareReel(
+  ...args: Parameters<typeof prepareReelInScope>
+): ReturnType<typeof prepareReelInScope> {
+  return withCostAttribution(null, () => prepareReelInScope(...args), args[1])
+}
+
+async function prepareReelInScope(
   service: SupabaseClient,
   reelId: string,
   now = new Date(),
@@ -513,6 +522,7 @@ export async function prepareReel(
     // reel: the agent task that asked).
     const link = reelLedgerLink(reel)
     const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, ...link }
+    addCostAttribution(reelId, { workspaceId: reel.client_workspace_id, publisherId: context.ownerUserId, ...link })
 
     // ── The source, the window and the words ──
     let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelSourcePlatform; postUrl: string }

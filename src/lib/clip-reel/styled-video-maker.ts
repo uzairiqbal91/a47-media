@@ -38,7 +38,8 @@ import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
 import { fetchKeptSource } from './prepare-reel'
 import { loadReelBranding } from './reel-brand'
-import { costRefRows } from './reel-store'
+import { costRefRows, reelLedgerLink } from './reel-store'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { renderKitPage, type KitPageText } from './render-kit-page'
@@ -82,13 +83,14 @@ const CAROUSEL_PAGE_MAX_SECONDS = 60
 const REEL_MAX_SECONDS = 60
 const STILL_BUCKET = 'ai_videos'
 
-const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at'
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at, chat_request'
 
 interface MakeRow {
   id: string
   client_workspace_id: string
   requested_by: string
   conversation_id: string | null
+  chat_request: object | null
   status: string
   chat_stage: string | null
   chat_charge: unknown
@@ -378,10 +380,19 @@ function existingCosts(row: MakeRow): ReelCostRef[] {
   return (row.cost_refs ?? []).map((r) => ({ provider: r.provider as ReelCostRef['provider'], externalId: r.external_id, costUsd: r.cost_usd, recorded: r.recorded }))
 }
 
-export async function makeStyledVideo(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+// ENG-1609 — every vendor call making this styled video's pages is recorded against its workspace, user
+// and chat task once the row is claimed.
+export async function makeStyledVideo(
+  ...args: Parameters<typeof makeStyledVideoInScope>
+): ReturnType<typeof makeStyledVideoInScope> {
+  return withCostAttribution(null, () => makeStyledVideoInScope(...args), args[1])
+}
+
+async function makeStyledVideoInScope(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claimForMake(service, reelId)
   if (!claimed) return
   const { row } = claimed
+  addCostAttribution(reelId, { workspaceId: row.client_workspace_id, publisherId: row.requested_by, taskId: reelLedgerLink(row).taskId })
   let request = claimed.request
   const deadline = Date.now() + STEP_BUDGET_MS
   const costRefs = existingCosts(row)

@@ -44,6 +44,7 @@ import { interleave, watchListVideosForStory, type WatchListVideo } from './chat
 import { createClipReelContentOutput } from './create-reel-output'
 import { handleFromPostUrl } from './reel-limits'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { REEL_MAX_SOURCE_SECONDS, burnedInWordRows, ownTextShowing, showsBurnedInWords, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
 import { ownTextBandShares } from './morning-kit'
 import { cleanEndsOf, storedBreaksOf } from './clip-edges'
@@ -423,10 +424,19 @@ export function planPages(format: StyledRequest['format'], stories: readonly Res
 
 const pickedSchema = z.object({ stories: z.array(z.object({ story: z.string().min(3).max(300), source_url: z.string() })).min(1) })
 
-export async function planStyledVideo(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+// ENG-1609 — every vendor call planning this styled video (its research, writer and checks) is recorded
+// against its workspace, user and chat task once the row is claimed.
+export async function planStyledVideo(
+  ...args: Parameters<typeof planStyledVideoInScope>
+): ReturnType<typeof planStyledVideoInScope> {
+  return withCostAttribution(null, () => planStyledVideoInScope(...args), args[1])
+}
+
+async function planStyledVideoInScope(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claim(service, reelId)
   if (!claimed) return
   const { row } = claimed
+  addCostAttribution(reelId, { workspaceId: row.client_workspace_id, publisherId: row.requested_by, taskId: reelLedgerLink(row).taskId })
   let request = claimed.request
   const deadline = Date.now() + STEP_BUDGET_MS
   const costRefs = existingCosts(row)
@@ -938,10 +948,19 @@ function framingOf(area: CleanArea | null, width: number, height: number): Parti
 /** A rectangle in source pixels as fractions of the frame. PURE. */
 const share = (r: { x: number; y: number; width: number; height: number }, width: number, height: number) => ({ x: r.x / width, y: r.y / height, width: r.width / width, height: r.height / height })
 
-export async function huntStyledClips(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+// ENG-1609 — every vendor call hunting this styled video's clips is recorded against its workspace, user
+// and chat task once the row is claimed.
+export async function huntStyledClips(
+  ...args: Parameters<typeof huntStyledClipsInScope>
+): ReturnType<typeof huntStyledClipsInScope> {
+  return withCostAttribution(null, () => huntStyledClipsInScope(...args), args[1])
+}
+
+async function huntStyledClipsInScope(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claim(service, reelId)
   if (!claimed) return
   const { row } = claimed
+  addCostAttribution(reelId, { workspaceId: row.client_workspace_id, publisherId: row.requested_by, taskId: reelLedgerLink(row).taskId })
   let request = claimed.request
   // A brief whose stories were just picked still needs its research and words: that is the plan step.
   if (request.plan.status === 'researching') {

@@ -10,6 +10,12 @@ import { runCostAttribution } from '../attribution'
  * throws, idempotent on the provider's own id, and a reported figure replaces a list-price estimate.
  */
 const SUPABASE_URL = 'https://example.supabase.co'
+// Every id column is `uuid` (ENG-1609: a malformed id is dropped rather than losing the row).
+const WS = '11111111-1111-4111-8111-111111111111'
+const USER = '22222222-2222-4222-8222-222222222222'
+const RUN = '33333333-3333-4333-8333-333333333333'
+const ITEM = '44444444-4444-4444-8444-444444444444'
+const TASK = '55555555-5555-4555-8555-555555555555'
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -39,17 +45,17 @@ describe('vendorCostRow', () => {
       basis: 'reported',
       externalId: 'gen-1',
       units: { tokens: 1000 },
-      attribution: { workspaceId: 'ws', publisherId: 'user', runId: 'run', planItemId: 'item', taskId: 'task' },
+      attribution: { workspaceId: WS, publisherId: USER, runId: RUN, planItemId: ITEM, taskId: TASK },
     })).toEqual({
-      client_workspace_id: 'ws',
-      actor_user_id: 'user',
+      client_workspace_id: WS,
+      actor_user_id: USER,
       provider: 'byteplus',
       operation: 'video_generation',
       cost_usd: 0.123457,
       external_id: 'gen-1',
-      task_id: 'task',
-      run_id: 'run',
-      plan_item_id: 'item',
+      task_id: TASK,
+      run_id: RUN,
+      plan_item_id: ITEM,
       units: { tokens: 1000 },
       basis: 'reported',
     })
@@ -72,13 +78,13 @@ describe('recordVendorCost', () => {
   })
 
   it('posts one row to the ledger with the service role', async () => {
-    recordVendorCost({ provider: 'tavily', operation: 'research_search', costUsd: 0.016, basis: 'rate_table', attribution: { runId: 'r' } })
+    recordVendorCost({ provider: 'tavily', operation: 'research_search', costUsd: 0.016, basis: 'rate_table', attribution: { runId: RUN } })
     await flush()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
     expect(url).toBe(`${SUPABASE_URL}/rest/v1/workspace_cost_ledger`)
     expect(init.method).toBe('POST')
-    expect(JSON.parse(init.body as string)).toMatchObject({ provider: 'tavily', cost_usd: 0.016, run_id: 'r', basis: 'rate_table' })
+    expect(JSON.parse(init.body as string)).toMatchObject({ provider: 'tavily', cost_usd: 0.016, run_id: RUN, basis: 'rate_table' })
   })
 
   it('treats a duplicate provider id as already recorded — no error, no second row', async () => {
@@ -133,13 +139,13 @@ describe('attribution reaches the model meter', () => {
       status: 'ok',
       durationMs: 1,
       costUsd: 0.02,
-      ...runCostAttribution('run-1', { client_workspace_id: 'ws', publisher_id: 'user', metadata: { agent_task_id: 'task-1' } }),
-      planItemId: 'item-1',
+      ...runCostAttribution(RUN, { client_workspace_id: WS, publisher_id: USER, metadata: { agent_task_id: TASK } }),
+      planItemId: ITEM,
       onCost,
     })
     await flush()
     const row = JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string)
-    expect(row).toMatchObject({ workspace_id: 'ws', task_id: 'task-1', publisher_id: 'user', run_id: 'run-1', plan_item_id: 'item-1' })
+    expect(row).toMatchObject({ workspace_id: WS, task_id: TASK, publisher_id: USER, run_id: RUN, plan_item_id: ITEM })
     expect(row).not.toHaveProperty('onCost')
     expect(onCost).toHaveBeenCalledTimes(1)
     expect(onCost).toHaveBeenCalledWith(0.02)

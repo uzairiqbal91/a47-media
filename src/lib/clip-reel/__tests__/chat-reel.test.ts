@@ -33,6 +33,7 @@ vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(asy
 
 import type { FoundVideo } from '@/lib/ingest/video-search'
 import { chatShortlist, findChatReelClip } from '../chat-reel'
+import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 
 function service() {
   return {
@@ -96,6 +97,17 @@ describe('findChatReelClip', () => {
     expect(kept).toMatchObject({ status: 'queued', chat_stage: 'making', source_post_url: found('2').postUrl, account: '@acct2', platform: 'x', window_start: 2, window_end: 30 })
     expect(dispatchMake).toHaveBeenCalledWith('reel-1')
     expect(m.refund).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1609 — the search and the watches run inside the reel\'s cost attribution (workspace, user, chat task)', async () => {
+    m.row = { ...m.row!, chat_request: { story: 'Rain floods a Dubai Mall car park', taskId: 'task-1' } }
+    const seen: unknown[] = []
+    m.watch.mockImplementation(async () => { seen.push(currentCostAttribution()); return fitWatch(8) })
+    const search = vi.fn(async () => { seen.push(currentCostAttribution()); return { videos: [found('1')], searches: [] } })
+    await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake: vi.fn(async () => undefined) })
+    expect(seen.length).toBeGreaterThanOrEqual(2)
+    for (const attribution of seen) expect(attribution).toEqual({ workspaceId: 'ws-1', publisherId: 'user-1', taskId: 'task-1' })
+    expect(currentCostAttribution()).toBeNull()
   })
 
   it('ENG-1196 — a watched Instagram account\'s video of the story is watched first, beside the search\'s best', async () => {
