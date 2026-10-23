@@ -367,13 +367,13 @@ function renderArticle(body: string) {
  *  as props — the latter is how the first version of this assertion "found" paragraph four inside an
  *  excerpt that had correctly cut it. */
 function renderedBody(container: HTMLElement): string {
-  return container.querySelector('.lg\\:hidden .text-\\[14px\\]')?.textContent ?? ''
+  return container.querySelector('.lg\\:hidden .text-sm')?.textContent ?? ''
 }
 
 describe('a long article on a phone (R15)', () => {
   it('shows the opening and says how much is left', async () => {
     const { container } = renderArticle(LONG_BODY)
-    // `renderedBody` reads the FIRST `.text-[14px]` element, which is the excerpt alone — the
+    // `renderedBody` reads the FIRST `.text-sm` element, which is the excerpt alone — the
     // remainder is a sibling inside `hidden lg:block`. That is what makes the negative assertion
     // below meaningful in jsdom, which applies no CSS and would otherwise see the whole article.
     await waitFor(() => expect(screen.getByText(/first 3 of 5 paragraphs/i)).toBeInTheDocument())
@@ -504,7 +504,7 @@ describe('the body is never cut into two markdown documents (R15)', () => {
     const { container } = renderArticle(LINK_BODY)
     await waitFor(() => expect(screen.getByRole('button', { name: /show the rest/i })).toBeInTheDocument())
 
-    const phone = container.querySelector('.lg\\:hidden .text-\\[14px\\]')!
+    const phone = container.querySelector('.lg\\:hidden .text-sm')!
     expect(phone.querySelector(LINK), 'the excerpt lost the link’s definition').toBeTruthy()
     expect(phone.textContent).not.toContain('[the filing][f1]')
     expect(phone.textContent, 'the cut stopped holding').not.toContain('Para four.')

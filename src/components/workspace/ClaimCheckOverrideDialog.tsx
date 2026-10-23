@@ -104,10 +104,10 @@ export function ClaimCheckOverrideDialog({
         if (!next && !submitting) onCancel()
       }}
     >
-      <DialogContent className="sm:max-w-[520px]">
+      <DialogContent className="theme-creator theme-a47 sm:max-w-[520px]">
         <DialogHeader>
-          <DialogTitle className="font-display text-lg flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-[#B8451E]" aria-hidden />
+          <DialogTitle className="text-lg flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-primary" aria-hidden />
             The claim check flagged this piece
           </DialogTitle>
           <DialogDescription className="text-[13px]">
@@ -115,7 +115,7 @@ export function ClaimCheckOverrideDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="rounded-[6px] border border-editorial-rule p-3 text-[13px] leading-relaxed">
+        <div className="rounded-control border border-border p-3 text-[13px] leading-relaxed">
           {refusal?.reason}
         </div>
 
