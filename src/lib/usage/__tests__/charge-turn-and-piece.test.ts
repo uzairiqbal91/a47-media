@@ -123,8 +123,20 @@ describe('pieces are charged at the price list', () => {
     db.rows('workspace_cost_ledger').push(
       { run_id: 'run-a', provider: 'dashscope', units: { characters: 1000 } },
       { run_id: 'run-a', provider: 'dashscope', units: { characters: 1000 } },
-      // ENG-1609 — ILMU rows now carry the run id too; they must not change the piece's price.
-      { run_id: 'run-a', provider: 'ilmu', units: { characters: 5000 } },
+      // Another vendor's row on the same run (a picture, a search) is never voiceover.
+      { run_id: 'run-a', provider: 'tavily', units: { characters: 5000 } },
+    )
+    await chargeFinishedPiece(db as never, { workspaceId: 'ws-1', actorUserId: 'staff-actor', runId: 'run-a', contentOutputId: 'co-a', modality: 'audio' })
+    expect(db.deducts[0].amount).toBe(55 + 10)
+  })
+
+  it('ENG-1618 — an ILMU-voiced audio piece is charged its voiceover like a DashScope one', async () => {
+    const db = new BillingFakeDb()
+    seedWorkspace(db)
+    fund(db)
+    db.rows('workspace_cost_ledger').push(
+      { run_id: 'run-a', provider: 'ilmu', units: { characters: 1000 } },
+      { run_id: 'run-a', provider: 'ilmu', units: { characters: 1000 } },
     )
     await chargeFinishedPiece(db as never, { workspaceId: 'ws-1', actorUserId: 'staff-actor', runId: 'run-a', contentOutputId: 'co-a', modality: 'audio' })
     expect(db.deducts[0].amount).toBe(55 + 10)
