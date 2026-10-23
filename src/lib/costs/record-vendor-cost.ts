@@ -71,6 +71,26 @@ export function ledgerCostAttribution(explicit: CostAttribution | null | undefin
   return { ...merged, workspaceId: own.workspaceId ?? null, publisherId: own.publisherId ?? null }
 }
 
+/**
+ * ENG-1609 — the link columns for a `workspace_cost_ledger` row written by a direct insert (the reel
+ * paths that await their write): the caller's run / task / plan item, gaps filled from the ambient
+ * scope like `recordVendorCost`. A missing id is left out, never written as null over a default. A
+ * row with no workspace (staff Studio spend) borrows nothing: there is no workspace to match.
+ */
+export function ledgerLinkColumns(
+  explicit: Pick<CostAttribution, 'workspaceId' | 'runId' | 'taskId' | 'planItemId'>,
+): { run_id?: string; task_id?: string; plan_item_id?: string } {
+  const a = explicit.workspaceId ? ledgerCostAttribution(explicit) : explicit
+  const runId = uuidOrNull(a.runId, 'run_id')
+  const taskId = uuidOrNull(a.taskId, 'task_id')
+  const planItemId = uuidOrNull(a.planItemId, 'plan_item_id')
+  return {
+    ...(runId ? { run_id: runId } : {}),
+    ...(taskId ? { task_id: taskId } : {}),
+    ...(planItemId ? { plan_item_id: planItemId } : {}),
+  }
+}
+
 /** Fire-and-forget. Never throws, never awaited by callers. */
 export function recordVendorCost(recorded: VendorCostEvent): void {
   try {

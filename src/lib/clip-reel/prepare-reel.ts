@@ -30,6 +30,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { ledgerLinkColumns } from '@/lib/costs/record-vendor-cost'
 
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
@@ -1945,9 +1946,7 @@ export async function recordComposeCost(
     operation: row.operation ?? 'reel_compose',
     cost_usd: costUsd,
     external_id: row.externalId,
-    plan_item_id: row.planItemId,
-    ...(row.runId ? { run_id: row.runId } : {}),
-    ...(row.taskId ? { task_id: row.taskId } : {}),
+    ...ledgerLinkColumns(row),
     basis: 'rate_table',
   })
   const recorded = !error || error.code === '23505'

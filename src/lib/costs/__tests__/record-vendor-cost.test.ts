@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { recordAiUsage } from '@/lib/ai/usage-meter'
 
-import { recordVendorCost, vendorCostRow } from '../record-vendor-cost'
+import { ledgerLinkColumns, recordVendorCost, vendorCostRow } from '../record-vendor-cost'
 import { runCostAttribution } from '../attribution'
 
 /**
@@ -165,5 +166,34 @@ describe('runCostAttribution', () => {
       runId: 'run-1', workspaceId: 'ws', publisherId: null, taskId: 'task-1',
     })
     expect(runCostAttribution('run-2', null)).toEqual({ runId: 'run-2', workspaceId: null, publisherId: null, taskId: null })
+  })
+})
+
+describe('ledgerLinkColumns (ENG-1609 — direct reel ledger inserts)', () => {
+  const OTHER_WS = '66666666-6666-4666-8666-666666666666'
+
+  it('fills the task a chat reel step did not name from the ambient scope', async () => {
+    const columns = await withCostAttribution({ workspaceId: WS, taskId: TASK }, async () =>
+      ledgerLinkColumns({ workspaceId: WS, planItemId: null }))
+    expect(columns).toEqual({ task_id: TASK })
+  })
+
+  it("keeps the caller's own ids and leaves missing ones out", async () => {
+    const columns = await withCostAttribution({ workspaceId: WS, taskId: TASK, runId: RUN }, async () =>
+      ledgerLinkColumns({ workspaceId: WS, planItemId: ITEM, runId: null }))
+    expect(columns).toEqual({ run_id: RUN, task_id: TASK, plan_item_id: ITEM })
+    expect(ledgerLinkColumns({ workspaceId: WS })).toEqual({})
+  })
+
+  it('a row with no workspace borrows nothing from a scope', async () => {
+    const columns = await withCostAttribution({ workspaceId: WS, taskId: TASK }, async () =>
+      ledgerLinkColumns({ workspaceId: null }))
+    expect(columns).toEqual({})
+  })
+
+  it("never borrows another workspace's task", async () => {
+    const columns = await withCostAttribution({ workspaceId: OTHER_WS, taskId: TASK }, async () =>
+      ledgerLinkColumns({ workspaceId: WS }))
+    expect(columns).toEqual({})
   })
 })
