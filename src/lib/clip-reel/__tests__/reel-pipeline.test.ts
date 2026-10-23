@@ -74,7 +74,8 @@ vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../ree
 const chatMocks = vi.hoisted(() => ({ claim: vi.fn(), refund: vi.fn(async (..._a: unknown[]) => undefined), settle: vi.fn(async (..._a: unknown[]) => undefined) }))
 vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: chatMocks.claim, refundChatReel: chatMocks.refund, settleChatReelCharge: chatMocks.settle }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
-vi.mock('@/lib/ingest/social-post-media', () => { const classify = () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }); return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
+const classified = vi.hoisted(() => [] as string[])
+vi.mock('@/lib/ingest/social-post-media', () => { const classify = (url?: string) => { classified.push(url ?? ''); return { ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' } }; return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe, extractClipFrame: mocks.frame }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
 vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
@@ -558,6 +559,21 @@ describe('prepareReel', () => {
       const recorded = (itemUpdates as Array<{ table: string; patch: Record<string, unknown> }>).find((u) => u.table === 'editorial_reels' && u.patch.source_storage_path === 'o/src.mp4')
       expect(recorded?.patch).toMatchObject({ source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/src.mp4' })
       expect(chatMocks.refund).not.toHaveBeenCalled()
+    } finally {
+      fileSizes.clear()
+    }
+  })
+
+  it('ENG-1617 — a clean copy too large to keep is downloaded again from the COPY, not the cluttered link it credits', async () => {
+    classified.length = 0
+    chatMocks.claim.mockResolvedValueOnce(chatClipNotKept({ analysis: { ...okWatch.analysis, keep_after_reel: true, clean_copy: { post_url: 'https://x.com/creator/status/1111111111111111111', account: '@creator', platform: 'x', note: 'Using a clean copy from X (@creator).' } } }))
+    fileSizes.set('/tmp/x.mp4', 56_532_141)
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 85.73, width: 1920, height: 1080, hasAudio: true })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })).status).toBe('ready')
+      expect(classified).toContain('https://x.com/creator/status/1111111111111111111')
+      expect(classified).not.toContain('https://x.com/DXBMediaOffice/status/2112180740779806856')
     } finally {
       fileSizes.clear()
     }
@@ -1560,8 +1576,8 @@ describe('prepareReel', () => {
     expect(mocks.watch).not.toHaveBeenCalled()
   })
 
-  it('over the day\'s $2 budget: skipped before any download', async () => {
-    mocks.spend.mockResolvedValueOnce({ totalUsd: 2.01, fromLedgerUsd: 2.01, reportedUsd: 0, unknownCalls: 0 })
+  it('over the day\'s $2.50 budget: skipped before any download', async () => {
+    mocks.spend.mockResolvedValueOnce({ totalUsd: 2.51, fromLedgerUsd: 2.51, reportedUsd: 0, unknownCalls: 0 })
     const out = await prepareReel(service().svc, 'reel-1')
     expect(out).toMatchObject({ status: 'skipped' })
     expect(mocks.acquire).not.toHaveBeenCalled()

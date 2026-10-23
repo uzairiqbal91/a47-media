@@ -424,6 +424,9 @@ describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', ()
     const swapped = highlight({}, [reelPage({ clip: searchedClip })])
     expect(styledContentClass(swapped, swapped.plan.pages, [xSource])).toBe('factual_unverified')
     expect(pastedVideoIsTheSource(swapped, swapped.plan.pages)).toBe(false)
+    // ENG-1617 — but a clean copy of the pasted video, credited to an earlier poster, is still that video.
+    const cleanCopy = highlight({}, [reelPage({ clip: { ...searchedClip, picked: { postUrl: X, platform: 'x', account: '@cb_doge' } } })])
+    expect(pastedVideoIsTheSource(cleanCopy, cleanCopy.plan.pages)).toBe(true)
   })
 
   it('ENG-1341 — a highlight reel cut from the pasted video\'s moments is the same case; a one-video carousel is not', () => {

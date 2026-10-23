@@ -139,8 +139,8 @@ describe('topUpHunt', () => {
     expect(m.finish).toHaveBeenCalledWith(expect.anything(), m.hunt, 'x', expect.anything())
   })
 
-  it('the $2 cap is checked before the search is paid for', async () => {
-    m.spend.mockResolvedValueOnce({ totalUsd: 1.95, fromLedgerUsd: 1.95, reportedUsd: 0, unknownCalls: 0 })
+  it('the $2.50 cap is checked before the search is paid for', async () => {
+    m.spend.mockResolvedValueOnce({ totalUsd: 2.45, fromLedgerUsd: 2.45, reportedUsd: 0, unknownCalls: 0 })
     expect(await topUpHunt(svc, 'plan-1', [], NOW, { search })).toMatchObject({ added: 0, note: expect.stringMatching(/budget/) })
     expect(search).not.toHaveBeenCalled()
   })

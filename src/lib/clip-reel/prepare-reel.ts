@@ -7,7 +7,7 @@
  * one video, so each video gets its own 5-minute slot and there is no video worker.
  *
  * The rules this enforces, each settled on 5 Oct:
- *  - the $2-per-client-per-day cap, from RECORDED costs, checked before any spend;
+ *  - the per-client-per-day cap ($2.50), from RECORDED costs, checked before any spend;
  *  - a failed download is retried once; a failed watch call is retried once (in `watchReel`);
  *  - a clip with no sound is skipped; a source over 5 minutes (or under 8 s) is skipped;
  *  - credit in the caption only — the reel carries none;
@@ -53,7 +53,7 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, burnedInWordRows, hasOwnSubtitles, ownTextShowing, showsBurnedInWords, watchReel, type ClutterItem, type ReelCostRef, type ReelWatchResult, type TimedRows } from './reel-watch'
 import { cleanByStored, storedBreaksOf } from './clip-edges'
-import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelSourcePlatform } from './reel-store'
+import { STORY_GONE_REASON, claimReel, costRefRows, reelLedgerLink, updateReel, type EditorialReelRow, type MontageClipRecord, type ReelCreditPlatform, type ReelSourcePlatform } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { withRenderSlot } from './render-gate'
 import { KEPT_SOURCE_SAFE_BYTES, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, smallerCopyFrame, type KeepResult, type KeptCut, type KeptSource } from './keep-source'
@@ -485,7 +485,7 @@ async function prepareReelInScope(
     // morning's cap, and its usage was charged when the operator asked (ENG-1182).
     const spend = chat ? null : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string)
     if (spend && overVideoBudget(spend)) {
-      return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
+      return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD.toFixed(2)}) for this client is used up.`)
     }
     // ENG-1144 — the client account pays for the reel (ENG-1289: 55¢ with the video styles on, else
     // 4¢). Out of usage: this reel is skipped
@@ -526,7 +526,7 @@ async function prepareReelInScope(
     addCostAttribution(reelId, { workspaceId: reel.client_workspace_id, publisherId: context.ownerUserId, ...link })
 
     // ── The source, the window and the words ──
-    let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelSourcePlatform; postUrl: string }
+    let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: ReelCreditPlatform; postUrl: string }
     let window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
     let analysis: ReelWatchResult['analysis']
     /** ENG-1180 — the clip's burned-in captions as they stand after any crop (a cropped-off one is gone). */
@@ -579,10 +579,13 @@ async function prepareReelInScope(
       ? await chatPrewatched(service, reel, join(workDir, 'source.mp4'), async () => {
         // ENG-1600 — a clip too large to keep in the find step: downloaded again (its paid run counted,
         // a plain vendor failure retried once), and used only at the length the find step watched.
-        const target = classifyReelSourceUrl(reel.source_post_url)
-        if (!target.ok || !isReelSourcePlatform(target.platform)) return null
+        // ENG-1617 — a clean copy replaced the clip: that copy is fetched (the row's link is whom it credits);
+        // a YouTube clip too (chat reels search YouTube).
+        const copyUrl = cleanCopyUrlOf(reel.analysis)
+        const target = classifyReelSourceUrl(copyUrl ?? reel.source_post_url)
+        if (!target.ok || !(isReelSourcePlatform(target.platform) || target.platform === 'youtube')) return null
         const download = async () => {
-          const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
+          const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, ...(target.platform === 'youtube' ? { allowYouTube: true, youtubeWaitMs: Math.min(200_000, timeLeft() - 200_000) } : {}) })
             .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
           if (target.platform !== 'x') costRefs.push(apifyRef(result))
           await saveCosts()
@@ -699,13 +702,17 @@ async function prepareReelInScope(
       //     still be running and charging, and an `unavailable` post is private or gone: neither
       //     is retried.
       const postUrl = swap ? swap.url : reel.source_post_url
-      const target = classifyReelSourceUrl(postUrl)
-      if (!target.ok || !isReelSourcePlatform(target.platform)) {
+      // ENG-1617 (review) — a clean copy replaced the clip: that copy is fetched, and the row's link and
+      // platform stay whom it credits.
+      const copyUrl = swap ? null : cleanCopyUrlOf(reel.analysis)
+      const target = classifyReelSourceUrl(copyUrl ?? postUrl)
+      // A chat reel's own clip may be a YouTube one (ENG-1617); a swapped-in link may not.
+      if (!target.ok || !(isReelSourcePlatform(target.platform) || (!swap && target.platform === 'youtube'))) {
         return finish('failed', 'That post link could not be read as an Instagram, TikTok or X video.')
       }
       // A fetch that THROWS (a dataset read after a paid run) still cost a run: counted as unknown.
       const download = async () => {
-        const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
+        const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, ...(target.platform === 'youtube' ? { allowYouTube: true, youtubeWaitMs: Math.min(200_000, timeLeft() - 200_000) } : {}) })
           .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
         // ENG-1170 — an X download is free (no vendor run): nothing to count, and never an unknown.
         if (target.platform !== 'x') costRefs.push(apifyRef(result))
@@ -719,7 +726,7 @@ async function prepareReelInScope(
         if (isApifyQuotaError(acquired.reason)) await reportApifyQuotaExhausted(service, acquired.reason)
         return finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
       }
-      const platform = target.platform as ReelSourcePlatform
+      const platform: ReelCreditPlatform = copyUrl || target.platform === 'youtube' ? reel.platform : target.platform as ReelSourcePlatform
       // A swapped clip is credited to ITS creator, not the first one's.
       // The creator the platform reports wins; a typed handle only fills in when nothing else names them.
       const swapAccount = swap ? (acquired.authorHandle ?? handleFromUrl(postUrl) ?? swap.account ?? null) : null
@@ -837,7 +844,10 @@ async function prepareReelInScope(
         // guessed window (the clamp once posted a clip's last 15 s instead of its six).
         if (watched.held) return finish('skipped', watched.held)
         window = watched.window
-        analysis = watched.analysis
+        // ENG-1617 (review) — a clip made from its clean copy again keeps that copy's record (the line on
+        // the card, and the link a later remake fetches).
+        const cleanCopy = !swap && cleanCopyUrlOf(reel.analysis) ? (reel.analysis as { clean_copy?: unknown }).clean_copy : undefined
+        analysis = watched.analysis && cleanCopy ? { ...watched.analysis, clean_copy: cleanCopy } as ReelWatchResult['analysis'] : watched.analysis
         if (keepAfterWatch) {
           // ENG-1230 — kept cut to the chosen window (plus a margin), and the reel is made from that
           // copy, so the row's times and its kept file share one timeline for every later change.
@@ -1109,7 +1119,7 @@ async function prepareReelInScope(
       ? keptCover.seconds - window.startSeconds
       : freshWatch && typeof analysis?.main_action_seconds === 'number' ? analysis.main_action_seconds - timeline.start : null
     const subtitleSpansOn = rendered.subtitles && 'spans' in rendered.subtitles ? rendered.subtitles.spans : []
-    // ENG-1177 — every cover look is paid for like the clean-up itself (so it counts toward the $2 cap).
+    // ENG-1177 — every cover look is paid for like the clean-up itself (so it counts toward the daily cap).
     const recordCoverLook = async (looked: LookResult<unknown>) => {
       if (!looked.called) return
       const completion = looked.completion
@@ -1692,7 +1702,7 @@ async function chatPrewatched(
 }
 
 interface Prewatched {
-  source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: ReelSourcePlatform; postUrl: string }
+  source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: ReelCreditPlatform; postUrl: string }
   /** ENG-1173 — clutter bands to crop off before drawing. */
   crop: { top: number; bottom: number } | null
   /** ENG-1322 — clutter blurred where it sits, before drawing. */
@@ -1717,7 +1727,7 @@ async function loadPrewatched(service: SupabaseClient, candidateId: string, dest
   const credit = candidate.analysis.credit as { account?: unknown; post_url?: unknown; platform?: unknown } | undefined
   const creditAccount = typeof credit?.account === 'string' ? credit.account : candidate.account
   const creditUrl = typeof credit?.post_url === 'string' ? credit.post_url : candidate.post_url
-  const creditPlatform = credit?.platform === 'instagram' || credit?.platform === 'tiktok' || credit?.platform === 'x' ? credit.platform : candidate.platform
+  const creditPlatform = credit?.platform === 'instagram' || credit?.platform === 'tiktok' || credit?.platform === 'x' || credit?.platform === 'youtube' ? credit.platform : candidate.platform
   const plan = candidate.analysis.clean_plan as CleanPlan | undefined
   return {
     source: { path: file.path, bytes: file.bytes, caption: candidate.source_caption ?? candidate.caption, seedTranscript: null, account: creditAccount, platform: creditPlatform, postUrl: creditUrl },
@@ -1749,6 +1759,12 @@ function readCostRefs(rows: EditorialReelRow['cost_refs']): ReelCostRef[] {
     costUsd: row.cost_usd,
     recorded: row.recorded,
   }))
+}
+
+/** ENG-1617 — the clean copy a reel's clip is made from, when one replaced it (the row's link is whom it credits). */
+function cleanCopyUrlOf(analysis: unknown): string | null {
+  const url = (analysis as { clean_copy?: { post_url?: unknown } } | null)?.clean_copy?.post_url
+  return typeof url === 'string' && url ? url : null
 }
 
 function isReelSourcePlatform(platform: string): platform is ReelSourcePlatform {

@@ -2,8 +2,9 @@
  * ENG-1182 (B1) — "make me a reel about this news", in chat. Two background steps on the chat reel's
  * own row (B0), each in its own server slot (ffmpeg cannot run in the workflow bundle):
  *
- *  1. FIND (here): search X and TikTok for the story (or take the link the operator pasted — the way
- *     an Instagram video is given, since no vendor finds recent Instagram videos by topic, ENG-1170),
+ *  1. FIND (here): search X, YouTube and TikTok for the story, X and YouTube watched first (ENG-1617),
+ *     or take the link the operator pasted — the way an Instagram video is given, since no vendor
+ *     finds recent Instagram videos by topic, ENG-1170;
  *     keep credible accounts off the never-repost list, then download and WATCH the best two with the
  *     brand-fit check (A1) and the clutter plan (A3). The best fit is kept on the row, credited to its
  *     original creator. Nothing fits: the row fails with the reason and the charge is refunded.
@@ -24,21 +25,23 @@ import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { readGuidelineGuardrails } from '@/lib/editorial/morning-pack-loader'
 import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
-import { credibleTopUp, rankTopUps } from '@/lib/editorial/video-topup'
+import { YOUTUBE_MIN_VIEWS, credibleTopUp, rankTopUps } from '@/lib/editorial/video-topup'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { YOUTUBE_MOMENT_MIN_MS } from '@/lib/ingest/youtube-moment'
 import { X_MOMENT_MIN_MS } from '@/lib/ingest/x-moment'
-import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
+import { searchTopicVideos, type FoundVideo, type VideoSearchOperation } from '@/lib/ingest/video-search'
+import { searchYouTubeClips, type YouTubeClip } from '@/lib/ingest/youtube-clips'
 import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
 import type { BrandFitBrief } from './brand-fit'
-import { planAroundClutter, planPatches, type ClutterPatch } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, planPatches, wantsCleanCopy, type CleanPlan, type ClutterPatch } from './clean-copy'
+import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { apifyRef, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut, smallerCopyFrame, smallerCopySize } from './keep-source'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MAX_WINDOW_SECONDS, REEL_MIN_SECONDS, REEL_MIN_SOURCE_SECONDS, showsBurnedInWords, watchReel, type ReelCostRef, type TimedBand } from './reel-watch'
 import { cleanByStored } from './clip-edges'
-import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
+import { costRefRows, reelLedgerLink, type ReelCreditPlatform, type ReelSourcePlatform } from './reel-store'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
@@ -107,6 +110,29 @@ export function chatShortlist(found: readonly FoundVideo[], blocked: ReadonlySet
   return rankTopUps(found.filter((video) => credibleTopUp(video, blocked))).slice(0, SHORTLIST)
 }
 
+/**
+ * ENG-1617 (Andre, 23 Oct) — X and YouTube copies of a video are the cleanest as a rule (reposts on
+ * Instagram and TikTok carry the reposter's logo and captions): they are watched first, then
+ * Instagram and TikTok, each in the order they came. PURE.
+ */
+export function cleanestSourcesFirst<T extends { platform: string }>(candidates: readonly T[]): T[] {
+  const rank = (platform: string) => (platform === 'x' || platform === 'youtube' ? 0 : 1)
+  return candidates.map((c, i) => ({ c, i })).sort((a, b) => rank(a.c.platform) - rank(b.c.platform) || a.i - b.i).map((x) => x.c)
+}
+
+/**
+ * ENG-1617 — a YouTube search's short clips a chat reel may use, most watched first: a real audience
+ * ({@link YOUTUBE_MIN_VIEWS}; YouTube's search names no subscriber count), and never a channel on the
+ * never-repost list (by handle, on any platform). PURE.
+ */
+export function usableYouTube(found: readonly YouTubeClip[], blocked: ReadonlySet<string>): ChatCandidate[] {
+  return found
+    .filter((v) => !v.long && (v.views ?? 0) >= YOUTUBE_MIN_VIEWS && !(['instagram', 'tiktok', 'x', 'youtube'] as const).some((p) => blocked.has(neverRepostKey(p, v.account))))
+    .sort((a, b) => (b.views ?? 0) - (a.views ?? 0))
+    .slice(0, SHORTLIST)
+    .map((v) => ({ postUrl: v.postUrl, account: v.account, platform: 'youtube' as const, caption: v.caption }))
+}
+
 export interface Watched {
   video: { postUrl: string; account: string; platform: ClipPlatform; caption: string }
   fitScore: number
@@ -123,6 +149,8 @@ export interface Watched {
   graphicsKept?: boolean
   /** Andre, 15 Oct — the brand's off-limits topic a pasted clip touches: made, flagged for a person. */
   offLimits?: string
+  /** ENG-1617 — the post the clip was found or pasted as, when a clean copy replaced it (`video` is whom it credits). */
+  picked?: { postUrl: string; account: string; platform: ClipPlatform }
 }
 
 /** ENG-1272 — YouTube clips come only to a style-matched video's hunt (`WatchContext.allowYouTube`). */
@@ -160,6 +188,10 @@ export interface WatchContext {
   allowYouTube?: boolean
   /** ENG-1297 — keep the whole video, not just around the watch's window: its slides use many moments. */
   keepWhole?: boolean
+  /** ENG-1617 — let this slot run up to this long from its start: a clean-copy hunt needs it. */
+  extendSlot?: (budgetMs: number) => void
+  /** ENG-1617 — the ledger operation a clean-copy hunt's searches are written under (a chat reel's by default). */
+  searchOperation?: VideoSearchOperation
 }
 
 /**
@@ -264,8 +296,8 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   if (watched.held) { reasons.push(`${account}: ${watched.held}`); return null }
   if (!watched.analysis || !watched.fit) { reasons.push(`${account}: it could not be watched.`); return null }
   if (!watched.fit.fits) { brandRejected.add(candidate.postUrl); reasons.push(`${account}: ${watched.fit.reason}`); return null }
-  let analysis: Record<string, unknown> = { ...watched.analysis }
-  let window = watched.window
+  const analysis: Record<string, unknown> = { ...watched.analysis }
+  const window = watched.window
   // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
   // the watch missed); what it finds joins the clutter cropped off or dropped for.
   const found = timeLeft() > 90_000
@@ -279,72 +311,146 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   // ENG-1442 — captions never crop or drop any clip now (`COUNTED_CLUTTER`); they stay on the row so our
   // subtitles are switched off for it. A pasted clip showing them is still flagged, as before.
   const clutter = operatorChose ? found.filter((item) => item.kind !== 'graphic') : found
-  let graphicsKept = operatorChose && found.some((item) => item.kind === 'graphic' || item.kind === 'captions')
+  const graphicsKept = operatorChose && found.some((item) => item.kind === 'graphic' || item.kind === 'captions')
   analysis.clutter = clutter
-  let plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
-  // ENG-1317 — nor is it ever dropped: a logo that cannot be cropped or cut off stays, flagged for a
-  // person to check (staging, 15 Oct: the next run dropped the same Videoclaw video for "another outlet's
-  // logo", its only clip; the page crop still crops around another outlet's logo where it can).
-  if (plan.kind === 'drop' && operatorChose) { plan = { kind: 'clean' }; graphicsKept = true }
-  if (graphicsKept) analysis.graphics_kept = true
-  // ENG-1442 (Andre, 19 Oct) — kept on the row: a pasted clip's reel cover keeps its own captions.
-  if (operatorChose) analysis.pasted = true
-  if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
-  // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
-  if (plan.kind === 'trim') window = { ...window, ...cleanByStored({ ...window, startSeconds: plan.startSeconds }, watched.analysis.breaks ?? null, { duration: probed.durationSeconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: plan.startSeconds }), adjustments: [...window.adjustments, plan.note] }
-  if (plan.kind !== 'clean') analysis.clean_plan = plan
-  // ENG-1230 — a clip over the video bucket's limit is kept as a smaller copy cut to its window; its
-  // times move onto the copy, so the make step and every later change read one timeline.
-  const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
-  const keeping = await keepSource(service, reel.requested_by, keepName, acquired.path, {
-    durationSeconds: probed.durationSeconds,
-    // ENG-1600 — a copy is costed at a server's pace for its frame (ENG-1463), so one that cannot finish
-    // is never started. A one-clip chat reel keeps its clip after the reel instead (at full HD it is
-    // refused at once); elsewhere (a roundup, a style-matched video's hunt) the copy is the smaller one
-    // kept after a morning reel (ENG-1468): 720 px on its shorter side, about half the work (staging,
-    // 22 Oct: an 85 s full-HD copy was started at full size and killed).
-    ...(keepAfterReel ? { pixels: probed.width * probed.height } : smallerCopyFrame(probed.width, probed.height)),
-    window: ctx.keepWhole ? { ...window, startSeconds: 0, endSeconds: probed.durationSeconds } : window,
-    budgetMs: () => timeLeft() - 15_000,
-    onCompute: async (seconds) => {
-      costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null, taskId: link.taskId }))
-    },
-  })
-  // ENG-1600 — a one-clip chat reel still uses a clip too large to keep now (prod, 22 Oct: an 86 s
-  // full-HD clip was dropped as "too large to store"): its make step downloads it again, makes the reel
-  // and keeps a 720p copy afterwards (ENG-1468), as a morning reel does. Nothing was cut, so its times
-  // stay on the clip's own timeline.
-  if (!keeping.kept && keeping.why === 'too_large' && keepAfterReel) analysis.keep_after_reel = true
-  else if (!keeping.kept) {
-    if (keeping.why === 'too_large') tooLarge.add(candidate.postUrl)
-    if (keeping.why === 'too_large' && keeping.noTime) tooLargeForNow?.add(candidate.postUrl)
-    reasons.push(keeping.why === 'too_large' ? `${account}: the clip is too large to store, so it is not used.` : `${account}: the clip could not be kept.`)
-    return null
+  const plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
+  // ENG-1617 (Andre, 23 Oct) — the cleanest copy first, a pasted clip's too: the same footage without
+  // what someone else put on it, from X, YouTube or TikTok. It replaces the clip (its own watch, trim
+  // and clean-up), credited to the ORIGINAL creator; none found: the clean-up below, as before.
+  const file = { path: acquired.path, bytes: acquired.bytes, caption: acquired.caption ?? candidate.caption, seconds: probed.durationSeconds, width: probed.width, height: probed.height }
+  const breaks = watched.analysis.breaks ?? null
+  const credit: ClipState['credit'] = { postUrl: candidate.postUrl, account, platform: candidate.platform }
+  let adopted: ClipState | null = null
+  // Not for a long video's moment, nor a video kept whole for its slides' many moments.
+  if ((plan.kind !== 'clean' || wantsCleanCopy(clutter, window)) && !candidate.long && !ctx.keepWhole) {
+    ctx.extendSlot?.(CLEAN_COPY_SLOT_BUDGET_MS)
+    const copied = await findAndWatchCleanCopy({
+      service,
+      workspaceId: reel.client_workspace_id,
+      actorUserId: reel.requested_by,
+      link,
+      original: {
+        postUrl: candidate.postUrl,
+        account,
+        platform: candidate.platform,
+        postedAt: acquired.postedAt ?? null,
+        path: acquired.path,
+        durationSeconds: probed.durationSeconds,
+        caption: file.caption ?? '',
+        storyPoint: watched.analysis.story_point,
+        width: probed.width,
+        height: probed.height,
+      },
+      searchOperation: ctx.searchOperation ?? CHAT_REEL_SEARCH_OPERATION,
+      workDir,
+      timeLeft,
+      costRefs,
+      originalPlan: plan,
+    }).catch(() => null)
+    if (copied) {
+      const { copy } = copied
+      adopted = {
+        file: { path: copy.path, bytes: copy.bytes, caption: copy.caption ?? file.caption, seconds: copied.probed.durationSeconds, width: copied.probed.width, height: copied.probed.height },
+        window: copied.window,
+        breaks: copied.analysis.breaks ?? null,
+        plan: copied.plan,
+        analysis: {
+          ...copied.analysis,
+          clean_copy: { post_url: copy.postUrl, account: copy.account, platform: copy.platform, note: cleanCopyNote(copy, clutter, operatorChose) },
+        },
+        credit: { postUrl: copy.creditPostUrl, account: copy.creditAccount, platform: copy.creditPlatform },
+        graphicsKept: false,
+      }
+    }
   }
-  const local = { path: acquired.path, window: { startSeconds: window.startSeconds, endSeconds: window.endSeconds } }
-  let sourceSeconds = probed.durationSeconds
-  let frame = { width: probed.width, height: probed.height }
-  if (keeping.kept && keeping.cut) {
-    ({ window, analysis } = rebaseOntoCut(window, analysis, keeping.cut))
-    sourceSeconds = keeping.cut.seconds
-    // ENG-1600 — a smaller copy's own frame: the makers place their crops on the kept file in pixels.
-    // Unread, it is the size ffmpeg gives that copy.
-    frame = keeping.cut.width && keeping.cut.height
-      ? { width: keeping.cut.width, height: keeping.cut.height }
-      : keepAfterReel ? frame : smallerCopySize(probed.width, probed.height)
+  // The copy is used only once its file is kept (review: a copy too large to keep in time lost the
+  // clip); otherwise the original, cleaned up as before.
+  if (adopted) {
+    const used = await useClip(adopted, false)
+    if (used) return used
   }
-  return {
-    video: { postUrl: candidate.postUrl, account, platform: candidate.platform, caption: acquired.caption ?? candidate.caption },
-    fitScore: (watched.fit.score ?? 0) * 10 + (watched.fit.viralScore ?? 0),
-    kept: keeping.kept,
-    probed: { durationSeconds: sourceSeconds, ...frame },
-    window,
-    analysis,
-    local,
-    ...(watched.fit.promo ? { promo: true } : {}),
-    ...(graphicsKept ? { graphicsKept: true } : {}),
-    ...(operatorChose && watched.fit.offLimits ? { offLimits: watched.fit.offLimits } : {}),
+  return useClip({ file, window, breaks, plan, analysis, credit, graphicsKept }, true)
+
+  async function useClip(st: ClipState, last: boolean): Promise<ChatWatched | null> {
+    let { window: clipWindow, plan: clipPlan, graphicsKept: kept } = st
+    let clipAnalysis = { ...st.analysis }
+    // ENG-1317 — nor is it ever dropped: a logo that cannot be cropped or cut off stays, flagged for a
+    // person to check (staging, 15 Oct: the next run dropped the same Videoclaw video for "another outlet's
+    // logo", its only clip; the page crop still crops around another outlet's logo where it can).
+    if (clipPlan.kind === 'drop' && operatorChose) { clipPlan = { kind: 'clean' }; kept = true }
+    if (kept) clipAnalysis.graphics_kept = true
+    // ENG-1442 (Andre, 19 Oct) — kept on the row: a pasted clip's reel cover keeps its own captions.
+    if (operatorChose) clipAnalysis.pasted = true
+    if (clipPlan.kind === 'drop') { reasons.push(`${account}: ${clipPlan.reason}`); return null }
+    // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).
+    if (clipPlan.kind === 'trim') clipWindow = { ...clipWindow, ...cleanByStored({ ...clipWindow, startSeconds: clipPlan.startSeconds }, st.breaks, { duration: st.file.seconds, min: REEL_MIN_SECONDS, max: REEL_MAX_WINDOW_SECONDS, floor: clipPlan.startSeconds }), adjustments: [...clipWindow.adjustments, clipPlan.note] }
+    if (clipPlan.kind !== 'clean') clipAnalysis.clean_plan = clipPlan
+    // ENG-1230 — a clip over the video bucket's limit is kept as a smaller copy cut to its window; its
+    // times move onto the copy, so the make step and every later change read one timeline.
+    const keepName = `chat-reel-src-${reelId}-${randomUUID()}`
+    const keeping = await keepSource(service, reel.requested_by, keepName, st.file.path, {
+      durationSeconds: st.file.seconds,
+      // ENG-1600 — a copy is costed at a server's pace for its frame (ENG-1463), so one that cannot finish
+      // is never started. A one-clip chat reel keeps its clip after the reel instead (at full HD it is
+      // refused at once); elsewhere (a roundup, a style-matched video's hunt) the copy is the smaller one
+      // kept after a morning reel (ENG-1468): 720 px on its shorter side, about half the work (staging,
+      // 22 Oct: an 85 s full-HD copy was started at full size and killed).
+      ...(keepAfterReel ? { pixels: st.file.width * st.file.height } : smallerCopyFrame(st.file.width, st.file.height)),
+      window: ctx.keepWhole ? { ...clipWindow, startSeconds: 0, endSeconds: st.file.seconds } : clipWindow,
+      budgetMs: () => timeLeft() - 15_000,
+      onCompute: async (seconds) => {
+        costRefs.push(await recordComposeCost(service, { workspaceId: reel.client_workspace_id, ownerUserId: reel.requested_by, externalId: keepName, seconds, planItemId: null, taskId: link.taskId }))
+      },
+    })
+    // ENG-1600 — a one-clip chat reel still uses a clip too large to keep now (prod, 22 Oct: an 86 s
+    // full-HD clip was dropped as "too large to store"): its make step downloads it again, makes the reel
+    // and keeps a 720p copy afterwards (ENG-1468), as a morning reel does. Nothing was cut, so its times
+    // stay on the clip's own timeline.
+    if (!keeping.kept && keeping.why === 'too_large' && keepAfterReel) clipAnalysis.keep_after_reel = true
+    else if (!keeping.kept) {
+      if (!last) return null
+      if (keeping.why === 'too_large') tooLarge.add(candidate.postUrl)
+      if (keeping.why === 'too_large' && keeping.noTime) tooLargeForNow?.add(candidate.postUrl)
+      reasons.push(keeping.why === 'too_large' ? `${account}: the clip is too large to store, so it is not used.` : `${account}: the clip could not be kept.`)
+      return null
+    }
+    const local = { path: st.file.path, window: { startSeconds: clipWindow.startSeconds, endSeconds: clipWindow.endSeconds } }
+    let sourceSeconds = st.file.seconds
+    let frame = { width: st.file.width, height: st.file.height }
+    if (keeping.kept && keeping.cut) {
+      ({ window: clipWindow, analysis: clipAnalysis } = rebaseOntoCut(clipWindow, clipAnalysis, keeping.cut))
+      sourceSeconds = keeping.cut.seconds
+      // ENG-1600 — a smaller copy's own frame: the makers place their crops on the kept file in pixels.
+      // Unread, it is the size ffmpeg gives that copy.
+      frame = keeping.cut.width && keeping.cut.height
+        ? { width: keeping.cut.width, height: keeping.cut.height }
+        : keepAfterReel ? frame : smallerCopySize(st.file.width, st.file.height)
+    }
+    return {
+      video: { postUrl: st.credit.postUrl, account: st.credit.account, platform: st.credit.platform, caption: st.file.caption },
+      fitScore: (watched.fit!.score ?? 0) * 10 + (watched.fit!.viralScore ?? 0),
+      kept: keeping.kept,
+      probed: { durationSeconds: sourceSeconds, ...frame },
+      window: clipWindow,
+      analysis: clipAnalysis,
+      local,
+      ...(watched.fit!.promo ? { promo: true } : {}),
+      ...(kept ? { graphicsKept: true } : {}),
+      ...(operatorChose && watched.fit!.offLimits ? { offLimits: watched.fit!.offLimits } : {}),
+      ...(st === adopted ? { picked: { postUrl: candidate.postUrl, account, platform: candidate.platform } } : {}),
+    }
   }
+}
+
+/** One way a watched clip can be used: its file, trim, clean-up, reading and whom it credits. */
+interface ClipState {
+  file: { path: string; bytes: number; caption: string; seconds: number; width: number; height: number }
+  window: Watched['window']
+  breaks: Parameters<typeof cleanByStored>[1]
+  plan: CleanPlan
+  analysis: Record<string, unknown>
+  credit: { postUrl: string; account: string; platform: ClipPlatform }
+  graphicsKept: boolean
 }
 
 /**
@@ -362,10 +468,13 @@ export async function findChatReelClip(
 async function findChatReelClipInScope(
   service: SupabaseClient,
   reelId: string,
-  deps: { dispatchMake?: (reelId: string) => Promise<unknown>; search?: typeof searchTopicVideos; watchList?: typeof watchListVideosForStory; now?: Date } = {},
+  deps: { dispatchMake?: (reelId: string) => Promise<unknown>; search?: typeof searchTopicVideos; searchYouTube?: typeof searchYouTubeClips; watchList?: typeof watchListVideosForStory; now?: Date } = {},
 ): Promise<FindOutcome> {
-  const deadline = Date.now() + FIND_BUDGET_MS
+  const slotStart = Date.now()
+  let deadline = slotStart + FIND_BUDGET_MS
   const timeLeft = () => deadline - Date.now()
+  // ENG-1617 — a clean-copy hunt may stretch the slot (inside the route's 450 s).
+  const extendSlot = (budgetMs: number) => { deadline = Math.max(deadline, slotStart + budgetMs) }
   const { data: claimed } = await service
     .from('editorial_reels')
     .update({ status: 'making', claimed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
@@ -394,7 +503,7 @@ async function findChatReelClipInScope(
 
   const workDirs: string[] = []
   try {
-    // ── The candidates: the operator's link, or a search of X and TikTok ──
+    // ── The candidates: the operator's link, or a search of X, YouTube and TikTok ──
     let blocked: Set<string>
     try {
       blocked = await loadNeverRepostKeys(service, reel.client_workspace_id)
@@ -407,7 +516,8 @@ async function findChatReelClipInScope(
     /** ENG-1230 — the clips judged not to fit, and those too large to store: the summary names the true cause. */
     const brandRejected = new Set<string>()
     const tooLarge = new Set<string>()
-    const watchCtx: WatchContext = { service, reelId, workspaceId: reel.client_workspace_id, requestedBy: reel.requested_by, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft }
+    // ENG-1617 — a YouTube clip may be downloaded (paid, a few minutes at most): YouTube is searched too.
+    const watchCtx: WatchContext = { service, reelId, workspaceId: reel.client_workspace_id, requestedBy: reel.requested_by, sink, blocked, brief, costRefs, reasons, brandRejected, tooLarge, workDirs, timeLeft, extendSlot, allowYouTube: true }
     const watchOne = (candidate: ChatCandidate, story: string | null, operatorChose = false): Promise<Watched | null> => watchCandidate(watchCtx, candidate, story, operatorChose)
     // ── ENG-1183: a roundup — each story searched at once, its best clip watched, at most 4 ──
     if (Array.isArray(request.stories) && request.stories.length >= 2) {
@@ -419,7 +529,7 @@ async function findChatReelClipInScope(
           (deps.search ?? searchTopicVideos)({ topic: story, platforms: ['x', 'tiktok'], sinceHours: CHAT_SEARCH_HOURS, sink, operation: CHAT_REEL_SEARCH_OPERATION, now: deps.now }).catch(() => null),
           watchList.then((byStory) => byStory.get(story) ?? []).catch(() => [] as WatchListVideo[]),
         ])
-        const shortlist = interleave(watched, searched ? chatShortlist(searched.videos, blocked) : [])
+        const shortlist = cleanestSourcesFirst(interleave(watched, searched ? chatShortlist(searched.videos, blocked) : []))
         // The best clip, and the next one if the best cannot be used.
         const tried = shortlist.slice(0, 2)
         for (const video of tried) {
@@ -443,8 +553,8 @@ async function findChatReelClipInScope(
           story,
           postUrl: watched.video.postUrl,
           account: watched.video.account,
-          // A roundup never takes YouTube (its hunt does not allow it).
-          platform: watched.video.platform as ReelSourcePlatform,
+          // Whom it credits: a clean copy's original creator may be on YouTube (ENG-1617).
+          platform: watched.video.platform as ReelCreditPlatform,
           ...watched.kept,
           width: watched.probed.width,
           height: watched.probed.height,
@@ -479,15 +589,16 @@ async function findChatReelClipInScope(
       return { status: 'found', reelId, postUrl: lead.postUrl }
     }
 
-    let candidates: Array<{ postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }>
+    let candidates: ChatCandidate[]
     if (request.postUrl) {
       const target = classifyReelSourceUrl(request.postUrl)
       const account = handleFromPostUrl(request.postUrl)
       if (!target.ok || !isReelPlatform(target.platform)) return fail('That link could not be read as an Instagram, TikTok or X video.')
       candidates = [{ postUrl: request.postUrl, account: account ?? '', platform: target.platform as ReelSourcePlatform, caption: '' }]
     } else {
-      // ENG-1196 — the client's watched Instagram accounts too, read beside the X and TikTok search.
-      const [searched, watchListed] = await Promise.all([
+      // ENG-1196 — the client's watched Instagram accounts too, read beside the X and TikTok search;
+      // ENG-1617 — and YouTube's recent short clips.
+      const [searched, watchListed, youtube] = await Promise.all([
         (deps.search ?? searchTopicVideos)({
           topic: request.story,
           platforms: ['x', 'tiktok'],
@@ -502,16 +613,25 @@ async function findChatReelClipInScope(
         (deps.watchList ?? watchListVideosForStory)(service, { workspaceId: reel.client_workspace_id, stories: [request.story ?? ''], blocked, sink })
           .then((byStory) => byStory.get(request.story ?? '') ?? [])
           .catch(() => [] as WatchListVideo[]),
+        (deps.searchYouTube ?? searchYouTubeClips)({ topic: request.story ?? '', sinceHours: CHAT_SEARCH_HOURS, sink, operation: CHAT_REEL_SEARCH_OPERATION, now: deps.now })
+          .catch(() => [] as YouTubeClip[]),
       ])
-      if (!searched && watchListed.length === 0) return fail('The video search failed. Try again in a minute.')
-      candidates = interleave(watchListed, searched ? chatShortlist(searched.videos, blocked) : [])
-        .map((video) => ({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }))
+      if (!searched && watchListed.length === 0 && youtube.length === 0) return fail('The video search failed. Try again in a minute.')
+      // ENG-1617 (Andre, 23 Oct) — X and YouTube first, then Instagram and TikTok.
+      candidates = cleanestSourcesFirst([
+        ...interleave(watchListed, searched ? chatShortlist(searched.videos, blocked) : [])
+          .map((video): ChatCandidate => ({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption })),
+        ...usableYouTube(youtube, blocked),
+      ])
       if (candidates.length === 0) {
-        return fail('No recent video of that story turned up on your watched Instagram accounts, X or TikTok. Paste a video link (Instagram, TikTok or X) to make it from that one.')
+        return fail('No recent video of that story turned up on X, YouTube, TikTok or your watched Instagram accounts. Paste a video link (Instagram, TikTok or X) to make it from that one.')
       }
     }
 
     const searchedStory = request.postUrl ? null : (request.story ?? null)
+    // ENG-1617 (review) — a YouTube clip's paid download is waited for (YOUTUBE_WATCH_NEEDS_MS): a slot
+    // that watches one runs longer (inside the route's 450 s), so it is never refused for time.
+    if (candidates.slice(0, WATCH_AT_MOST).some((c) => c.platform === 'youtube')) extendSlot(CLEAN_COPY_SLOT_BUDGET_MS)
     const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchClip(watchCtx, c, searchedStory, Boolean(request.postUrl), true).catch((error: unknown) => {
       console.error('[chat-reel] a clip could not be watched', { reelId, error: (error as Error).message })
       return null

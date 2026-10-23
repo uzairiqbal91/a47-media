@@ -10,6 +10,8 @@ import type { ReelCostRef } from './reel-watch'
 export type ReelStatus = 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
 /** Where a reposted clip comes from. ENG-1170 added X. */
 export type ReelSourcePlatform = 'instagram' | 'tiktok' | 'x'
+/** ENG-1617 — whom a reel credits: a clean copy found on YouTube may be the original creator's. */
+export type ReelCreditPlatform = ReelSourcePlatform | 'youtube'
 
 /** The reason a video is skipped when its story was dropped, swapped out or cancelled. */
 export const STORY_GONE_REASON = 'This story was dropped, so its video is not made.'
@@ -20,7 +22,7 @@ export const MONTAGE_MAX_CLIPS = 5
 /** ENG-1176 — one clip of a montage, as the finished reel used it. */
 export interface MontageClipRecord {
   account: string
-  platform: ReelSourcePlatform
+  platform: ReelCreditPlatform
   post_url: string
   /** Seconds inside that clip. */
   start: number
@@ -50,7 +52,7 @@ export interface EditorialReelRow {
   plan_date: string
   status: ReelStatus
   source_post_url: string
-  platform: ReelSourcePlatform
+  platform: ReelCreditPlatform
   account: string
   source_caption: string | null
   source_seconds: number | null

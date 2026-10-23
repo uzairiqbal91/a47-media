@@ -15,7 +15,7 @@
  *     read means no top-up at all;
  *   - it is then WATCHED and judged against the brand like every other contender (A1), and a person
  *     approves the finished video before it can post.
- * Every search counts toward the $2-per-client-per-day video cap (`reel_search`).
+ * Every search counts toward the per-client-per-day video cap ($2.50) (`reel_search`).
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
@@ -54,6 +54,11 @@ export const TOP_UP_TIERS: ReadonlyArray<{ tier: Exclude<CandidateTier, 'watch_l
  * A verified account ranks ahead at equal reach; an UNKNOWN follower count never passes.
  */
 export const MIN_FOLLOWERS: Record<SearchPlatform, number> = { x: 10_000, tiktok: 50_000 }
+/**
+ * ENG-1617 — YouTube's search names no subscriber count: a YouTube clip shows a real audience by its
+ * views instead (twice the trending bar's, as X's follower floor is twice its views bar).
+ */
+export const YOUTUBE_MIN_VIEWS = 10_000
 /** At most this many search phrases per tier (each phrase is one search per platform). */
 export const MAX_SEARCH_QUERIES = 3
 /** A top-up starts only with this much of the hunt left: a search (~1 min) and its watches (~2–3 min). */

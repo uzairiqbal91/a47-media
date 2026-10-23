@@ -64,6 +64,13 @@ export const styledClipSchema = z.object({
   patches: z.array(rectSchema).max(8).optional(),
   /** What the clip shows, in one line, for the plan card. */
   shows: z.string().default(''),
+  /** ENG-1617 — where the clip came from when a clean copy replaced a cluttered one, for the plan card. */
+  sourceNote: z.string().max(300).optional(),
+  /**
+   * ENG-1617 — the post the clip was found or pasted as, when a clean copy replaced it (`postUrl` is
+   * then whom the clip credits): the clip is known by both links.
+   */
+  picked: z.object({ postUrl: z.string(), platform: z.string(), account: z.string() }).optional(),
   fitScore: z.number().default(0),
   /** official: the subject's own account; news: a news outlet; fan: anyone else (a person decides). */
   sourceKind: z.enum(['official', 'news', 'fan']).default('news'),
