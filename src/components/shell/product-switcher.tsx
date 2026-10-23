@@ -72,7 +72,7 @@ export function ProductSwitcher({
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
           </TooltipTrigger>
-          <TooltipContent side="right">{product.name}</TooltipContent>
+          <TooltipContent side="right" className="theme-creator theme-a47">{product.name}</TooltipContent>
         </Tooltip>
       )}
       <DropdownMenuContent align="start" side="bottom" sideOffset={6} className="theme-creator theme-a47 w-56">
