@@ -115,6 +115,7 @@ describe('findCleanCopy', () => {
     searchYouTube: vi.fn(async () => []) as never,
     neverRepost: vi.fn(async () => new Set<string>()) as never,
     shortQueries: vi.fn(async () => []) as never,
+    lens: vi.fn(async () => []) as never,
   })
   const verdict = (same: boolean, clutter: boolean) => ({ content: JSON.stringify({ same_footage: same, copy_has_clutter: clutter, clutter: '' }), finishReason: 'stop', requestId: 'gen-c', costUsd: 0.001 })
 
@@ -167,6 +168,7 @@ describe('ENG-1617 — the cleanest copy, wider (Andre, 23 Oct)', () => {
     acquire: vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10, caption: 'copy caption', runId: 'run-1', costUsd: 0.01 })) as never,
     neverRepost: vi.fn(async () => new Set<string>()) as never,
     shortQueries: vi.fn(async () => []) as never,
+    lens: vi.fn(async () => []) as never,
     probe: vi.fn(async () => ({ durationSeconds: 31, width: 1080, height: 1920, hasAudio: true })) as never,
   })
 
@@ -362,6 +364,7 @@ describe('ENG-1617 — the way Andre found the originals by hand (24 Oct)', () =
       search: vi.fn(async () => ({ videos: [], searches: [] })) as never,
       searchYouTube: vi.fn(async () => []) as never,
       shortQueries: vi.fn(async () => ['falcons plane cabin']) as never,
+      lens: vi.fn(async () => []) as never,
       readInstagram: readInstagram as never,
       readTikTok: readTikTok as never,
       compare: vi.fn(async () => verdict(true, false)) as never,
@@ -369,6 +372,86 @@ describe('ENG-1617 — the way Andre found the originals by hand (24 Oct)', () =
     expect(readTikTok).toHaveBeenCalledWith(expect.objectContaining({ handle: '@georgebxckley', windowHours: 336, maxWindowHours: 336 }), expect.anything())
     expect(copy).toMatchObject({ platform: 'tiktok', account: '@georgebxckley', creditAccount: '@georgebxckley' })
     expect(report).toMatchObject({ credited: ['@georgebxckley'], short_queries: ['falcons plane cabin'] })
+  })
+
+  it('ENG-1623 — a reverse picture-search hit is compared (its length and creator read once downloaded) and credited', async () => {
+    const report: CopyHuntReport = { checked: [] }
+    const lens = vi.fn(async () => [{ platform: 'instagram' as const, postUrl: 'https://www.instagram.com/p/DeurvU7CHou/', account: '', title: 'the salute' }])
+    const copy = await findCleanCopy({
+      service: {} as never, workspaceId: 'ws-1', actorUserId: 'owner-1', workDir: '/tmp/clean-copy-lens', timeLeft: () => 400_000, costRefs: [] as never[], report,
+      original: { ...original, caption: 'A small moment #lovin', postedAt: '2026-10-22T03:00:00.000Z' },
+      acquire: vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10, caption: 'cap', authorHandle: 'Amer.Abdulla' })) as never,
+      probe: vi.fn(async () => ({ durationSeconds: 12, width: 720, height: 1280, hasAudio: true })) as never,
+      neverRepost: vi.fn(async () => new Set<string>()) as never,
+      search: vi.fn(async () => ({ videos: [], searches: [] })) as never,
+      searchYouTube: vi.fn(async () => []) as never,
+      shortQueries: vi.fn(async () => []) as never,
+      lens: lens as never,
+      compare: vi.fn(async () => verdict(true, false)) as never,
+    })
+    expect(lens).toHaveBeenCalledWith(expect.objectContaining({ videoPath: '/tmp/o.mp4', postUrl: original.postUrl }))
+    expect(copy).toMatchObject({ platform: 'instagram', account: '@Amer.Abdulla', postUrl: 'https://www.instagram.com/p/DeurvU7CHou/' })
+    expect(report).toMatchObject({ by_picture: 1 })
+  })
+
+  it('ENG-1623 — the creator the caption names is credited over a reposter that posted first; a YouTube hit is named through oEmbed before it is paid for', async () => {
+    const youtubeChannel = vi.fn(async () => '@ytcreator')
+    const copy = await findCleanCopy({
+      service: {} as never, workspaceId: 'ws-1', actorUserId: 'owner-1', workDir: '/tmp/clean-copy-credit2', timeLeft: () => 400_000, costRefs: [] as never[],
+      original: { ...original, caption: 'Wow 🤯 via @realcreator #lovindubai', postedAt: '2026-10-22T03:00:00.000Z' },
+      acquire: vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10 })) as never,
+      probe: vi.fn(async () => ({ durationSeconds: 20, width: 1080, height: 1920, hasAudio: true })) as never,
+      neverRepost: vi.fn(async () => new Set<string>()) as never,
+      search: vi.fn(async () => ({ videos: [], searches: [] })) as never,
+      searchYouTube: vi.fn(async () => []) as never,
+      shortQueries: vi.fn(async () => []) as never,
+      readInstagram: vi.fn(async () => ({ status: 'ok', posts: [], windowHours: 336 })) as never,
+      readTikTok: vi.fn(async () => ({ status: 'ok', posts: [] })) as never,
+      lens: vi.fn(async () => [{ platform: 'youtube' as const, postUrl: 'https://www.youtube.com/shorts/sVePTOGeZVc', account: '', title: '' }]) as never,
+      youtubeChannel: youtubeChannel as never,
+      compare: vi.fn(async () => verdict(true, false)) as never,
+    })
+    expect(youtubeChannel).toHaveBeenCalledWith('https://www.youtube.com/shorts/sVePTOGeZVc')
+    expect(copy).toMatchObject({ platform: 'youtube', account: '@ytcreator', creditAccount: '@realcreator', creditPostUrl: 'https://www.tiktok.com/@realcreator' })
+  })
+
+  it('review: a tag is no credit, a blocked "via" account is never credited, and the credit links where that creator\'s posts were found', async () => {
+    const run = (caption: string, blocked: string[] = [], igPosts: unknown[] = []) => findCleanCopy({
+      service: {} as never, workspaceId: 'ws-1', actorUserId: 'owner-1', workDir: '/tmp/clean-copy-credit3', timeLeft: () => 400_000, costRefs: [] as never[],
+      original: { ...original, caption, postedAt: '2026-10-22T03:00:00.000Z' },
+      acquire: vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10, authorHandle: 'atlantisthepalm' })) as never,
+      probe: vi.fn(async () => ({ durationSeconds: 20, width: 1080, height: 1920, hasAudio: true })) as never,
+      neverRepost: vi.fn(async () => new Set(blocked)) as never,
+      search: vi.fn(async () => ({ videos: [], searches: [] })) as never, searchYouTube: vi.fn(async () => []) as never, shortQueries: vi.fn(async () => []) as never,
+      readInstagram: vi.fn(async () => ({ status: 'ok', posts: igPosts, windowHours: 336 })) as never,
+      readTikTok: vi.fn(async () => ({ status: 'ok', posts: [] })) as never,
+      // Posted after the clip (a later repost of the same footage).
+      lens: vi.fn(async () => [{ platform: 'x' as const, postUrl: 'https://x.com/atlantisthepalm/status/2114500000000000000', account: '@atlantisthepalm', title: '' }]) as never,
+      compare: vi.fn(async () => verdict(true, false)) as never,
+    })
+    // A tag: the earliest poster (the clip's own, dated before the venue's repost) keeps the credit.
+    expect(await run('My day at @atlantisthepalm')).toMatchObject({ creditAccount: '@lovindubai' })
+    // A blocked "via" account is never credited.
+    expect(await run('via @blockedpage', ['tiktok:@blockedpage'])).toMatchObject({ creditAccount: '@lovindubai' })
+    // The "via" creator's posts were read on Instagram: the credit links their Instagram profile.
+    const ig = { account: '@realcreator', ownerConfirmed: true, caption: '', postUrl: 'https://www.instagram.com/p/OTHER/', postedAt: '2026-10-01T00:00:00.000Z', postType: 'Video', engagement: 1, likes: 1, comments: 0, views: 1, durationSeconds: 400 }
+    expect(await run('via @realcreator', [], [ig])).toMatchObject({ creditAccount: '@realcreator', creditPostUrl: 'https://www.instagram.com/realcreator/', creditPlatform: 'instagram' })
+  })
+
+  it('ENG-1623 — a picture-search hit whose creator cannot be named, or whose length is far off, is not used', async () => {
+    const base2 = (acquire: unknown, probe: unknown) => ({
+      service: {} as never, workspaceId: 'ws-1', actorUserId: 'owner-1', workDir: '/tmp/clean-copy-lens2', timeLeft: () => 400_000, costRefs: [] as never[], report: { checked: [] } as CopyHuntReport,
+      original, acquire: acquire as never, probe: probe as never,
+      neverRepost: vi.fn(async () => new Set<string>()) as never, search: vi.fn(async () => ({ videos: [], searches: [] })) as never, searchYouTube: vi.fn(async () => []) as never, shortQueries: vi.fn(async () => []) as never,
+      lens: vi.fn(async () => [{ platform: 'instagram' as const, postUrl: 'https://www.instagram.com/p/AAAA/', account: '', title: '' }]) as never,
+      compare: vi.fn(async () => verdict(true, false)) as never,
+    })
+    const nameless = base2(vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10 })), vi.fn(async () => ({ durationSeconds: 20, width: 720, height: 1280, hasAudio: true })))
+    expect(await findCleanCopy(nameless)).toBeNull()
+    expect(nameless.report.checked[0]).toMatchObject({ outcome: 'no_creator' })
+    const tooLong = base2(vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10, authorHandle: 'x' })), vi.fn(async () => ({ durationSeconds: 900, width: 720, height: 1280, hasAudio: true })))
+    expect(await findCleanCopy(tooLong)).toBeNull()
+    expect(tooLong.report.checked[0]).toMatchObject({ outcome: 'wrong_length' })
   })
 
   it('a repost padded to five times the original\'s length still finds it (Andre\'s 5.9 s original of a 23.8 s repost)', () => {
