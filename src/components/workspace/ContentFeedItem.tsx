@@ -231,7 +231,7 @@ interface ContentFeedItemProps {
 
 const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
   carousel: { label: 'Carousel', className: 'bg-secondary/10 text-secondary' },
-  video: { label: 'Video', className: 'bg-editorial-callout text-editorial-teal' },
+  video: { label: 'Video', className: 'bg-muted text-foreground' },
   text: { label: 'Text', className: 'bg-secondary/10 text-secondary' },
   audio: { label: 'Audio', className: 'bg-amber-500/10 text-amber-600' },
   graphic: { label: 'Graphic', className: 'bg-teal-600/10 text-teal-600' },
@@ -369,7 +369,7 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
               read. The visible sibling below is the phone treatment, because a `title` never fires
               on a touchscreen (R14). Both carry the same explanation. */}
           <span
-            className="flex-shrink-0 self-start rounded px-1.5 py-0.5 font-semibold bg-[#F6E7E1] text-[#B8451E]"
+            className="flex-shrink-0 self-start rounded px-1.5 py-0.5 font-semibold bg-accent text-primary"
             title="This piece breaks one of the publication's own standing editorial rules. A member of the A47 team has to clear it before it can be published."
           >
             Awaiting clearance
@@ -580,7 +580,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
     return (
       <div
         className={cn(
-          'bg-card rounded-2xl border border-black/10 overflow-hidden flex flex-col transition-all hover:border-black/20',
+          'bg-card rounded-2xl border border-border overflow-hidden flex flex-col transition-colors hover:border-foreground/30',
           fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
           borderStyle
         )}
@@ -628,7 +628,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
                   Automation
                 </span>
               )}
-              <span className={cn('font-display font-semibold text-sm truncate', item.reviewStatus === 'rejected' && 'line-through')}>
+              <span className={cn('font-semibold text-sm truncate', item.reviewStatus === 'rejected' && 'line-through')}>
                 {item.title}
               </span>
             </div>
@@ -650,7 +650,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   return (
     <div
       className={cn(
-        'bg-card rounded-2xl border border-black/10 p-4 transition-all',
+        'bg-card rounded-2xl border border-border p-4 transition-colors',
         fromThisChat && 'border-primary/30 ring-1 ring-primary/20',
         borderStyle
       )}
@@ -670,7 +670,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             src={item.thumbnailUrl}
             alt=""
             loading="lazy"
-            className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-black/5"
+            className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 object-cover border border-border/60"
           />
         ) : (
           <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center p-1">
@@ -719,7 +719,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           )}
           <span
             className={cn(
-              'font-display font-semibold text-sm',
+              'font-semibold text-sm',
               item.reviewStatus === 'rejected' && 'line-through'
             )}
           >
