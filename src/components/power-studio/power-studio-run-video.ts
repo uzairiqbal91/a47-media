@@ -152,6 +152,22 @@ export function canvasRatioLockedAdaptive(
   return modelId === 'seedance-2-5' && seedanceCanvasPorts(catalogId) === 'frames' && hasStartFrame
 }
 
+/** ENG-1607 — the shape on the block's summary line, matching what the Inspector shows. */
+export function canvasRatioChip(
+  data: { modelId: string | null; catalogId?: string | null; options: Record<string, unknown> },
+  { editing, hasStartFrame, hasFirstFrame }: { editing: boolean; hasStartFrame: boolean; hasFirstFrame: boolean },
+): string | null {
+  if (!data.modelId || !(data.modelId in AI_VIDEO_MODELS)) return null
+  const spec = (AI_VIDEO_MODELS[data.modelId as ModelId].options as { ratio?: { default: string; choices: readonly string[] } }).ratio
+  if (!spec) return null
+  if (editing) return 'clip shape'
+  const followsInput =
+    canvasRatioLockedAdaptive(data.modelId, data.catalogId, hasFirstFrame) ||
+    hideCanvasVideoSetting(data.modelId, 'ratio', spec, hasStartFrame)
+  const value = followsInput ? 'adaptive' : typeof data.options.ratio === 'string' ? data.options.ratio : spec.default
+  return value === 'adaptive' ? 'Smart' : value
+}
+
 export function canvasSettingChoiceLabel(key: string, choice: string): string | null {
   if (key !== 'characterOrientation') return null
   if (choice === 'video') return 'Follow video (≤30s)'
