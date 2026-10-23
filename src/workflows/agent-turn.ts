@@ -281,6 +281,7 @@ export interface ProductionAgentRuntime {
   generateConversationTitle: (
     conversationId: string,
     userInstruction: string,
+    attribution?: { workspaceId: string; taskId: string; publisherId: string },
   ) => Promise<string | null>
   enqueuePreferenceNap: (input: PreferenceNapInput) => Promise<{ started: boolean }>
   upsertMessage: (input: UpsertTaskMessageInput) => Promise<unknown>
@@ -931,6 +932,7 @@ async function loadPriorAttachmentsFromDatabase(
 async function generateConversationTitleFromDatabase(
   conversationId: string,
   userInstruction: string,
+  attribution?: { workspaceId: string; taskId: string; publisherId: string },
 ): Promise<string | null> {
   'use step'
   const service = await createServiceClient()
@@ -945,7 +947,8 @@ async function generateConversationTitleFromDatabase(
   const result = await callOpenRouter(
     'You generate short conversation titles. Return ONLY the title, nothing else.',
     `Generate a 5-8 word title for this conversation:\n\n"${userInstruction.slice(0, 200)}"`,
-    { maxTokens: 30, temperature: 0.3, tag: 'chat.conversation-title' },
+    // ENG-1609 — this step runs outside the turn's cost scope, so it names its workspace and task.
+    { maxTokens: 30, temperature: 0.3, tag: 'chat.conversation-title', attribution },
   )
   const title = usableGeneratedTitle(result, userInstruction)
   if (!title) return null
@@ -1861,8 +1864,8 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     loadHistory: (conversationId, limit) => loadHistoryFromDatabase(conversationId, limit),
     loadPriorAttachments: (conversationId, beforeTaskId) =>
       loadPriorAttachmentsFromDatabase(conversationId, beforeTaskId),
-    generateConversationTitle: (conversationId, userInstruction) =>
-      generateConversationTitleFromDatabase(conversationId, userInstruction),
+    generateConversationTitle: (conversationId, userInstruction, attribution) =>
+      generateConversationTitleFromDatabase(conversationId, userInstruction, attribution),
     enqueuePreferenceNap: (input) => enqueuePreferenceNapFromStep(input),
     upsertMessage: (input) => upsertTaskMessageFromStep(input),
     appendEvent: (input) => appendTaskEventFromStep(input),
@@ -2603,6 +2606,7 @@ export async function runProductionAgent(input: {
       await runtime.generateConversationTitle(
         loaded.task.conversationId,
         loaded.userInstruction,
+        { workspaceId: loaded.task.workspaceId, taskId: loaded.task.id, publisherId: loaded.task.actorUserId },
       ).catch(() => null)
     }
     await recordToolInputRejections({
