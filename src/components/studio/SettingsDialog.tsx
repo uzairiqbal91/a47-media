@@ -47,10 +47,10 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
     }
   }
 
-  const field = 'w-full rounded-lg border border-[#E6DFD3] bg-[#FFFDF9] px-3 py-2 text-[14px] outline-none focus:border-[#B8451E]'
+  const field = 'w-full rounded-lg border border-border bg-card px-3 py-2 text-sm outline-none focus:border-primary'
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="theme-creator theme-a47 max-w-md">
         <DialogHeader>
           <DialogTitle>Studio settings</DialogTitle>
           <DialogDescription>Only admins see this. Changes apply within a minute.</DialogDescription>

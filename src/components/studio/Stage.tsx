@@ -70,7 +70,7 @@ export function Stage({
           </div>
 
           {selected.status === 'ready' && selected.assets.length > 0 ? (
-            <div className={cn('flex min-h-[320px] flex-1 items-center justify-center overflow-hidden rounded-2xl', selected.assets[0].kind === 'video' ? 'bg-black' : 'bg-[#EFE8DD]')}>
+            <div className={cn('flex min-h-[320px] flex-1 items-center justify-center overflow-hidden rounded-2xl', selected.assets[0].kind === 'video' ? 'bg-black' : 'bg-muted')}>
               <MediaPreview asset={selected.assets[0]} full className="max-h-[62vh]" />
             </div>
           ) : (
@@ -94,7 +94,7 @@ export function Stage({
           ) : null}
 
           <div className="flex flex-col gap-2.5">
-            <div className="text-[14px] leading-relaxed">{selected.prompt}</div>
+            <div className="text-sm leading-relaxed">{selected.prompt}</div>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className={cn('text-xs', ui.muted)}>
                 By {selected.creatorName} · cost {formatUsd(selected.costEstimateUsd)} · saved to the team gallery
@@ -143,13 +143,13 @@ export function Stage({
         <div className="flex flex-col gap-2">
           <div className="flex items-baseline justify-between">
             <div className={ui.label}>Your recent</div>
-            <button type="button" onClick={onOpenGallery} className={cn('text-xs', ui.muted, 'hover:text-[#1A1714]')}>
+            <button type="button" onClick={onOpenGallery} className={cn('text-xs', ui.muted, 'hover:text-foreground')}>
               Open team gallery
             </button>
           </div>
           <div className="flex gap-2.5 overflow-x-auto pb-1">
             {recent.map((j) => (
-              <button key={j.id} type="button" onClick={() => onSelect(j.id)} className={cn('shrink-0 rounded-[10px] border-2', j.id === selected?.id ? 'border-[#B8451E]' : 'border-transparent')}>
+              <button key={j.id} type="button" onClick={() => onSelect(j.id)} className={cn('shrink-0 rounded-card border-2', j.id === selected?.id ? 'border-primary' : 'border-transparent')}>
                 <MediaPreview asset={j.assets[0] ?? null} className="h-[84px] w-[148px]" />
               </button>
             ))}
@@ -164,7 +164,7 @@ function EmptyStage() {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
       <div className={cn(ui.display, 'text-[30px] italic')}>Describe it. Watch it arrive.</div>
-      <div className={cn('max-w-md text-[14px]', ui.muted)}>
+      <div className={cn('max-w-md text-sm', ui.muted)}>
         Pick a model on the left, type a few words, press Enhance if you like, then Generate. Results land here and in the team gallery.
       </div>
     </div>

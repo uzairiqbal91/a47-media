@@ -1,6 +1,8 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
+import { fraunces } from '@/app/fonts'
+import { cn } from '@/lib/utils'
 import { workbenchTitle } from '@/lib/workspace/workbench-title'
 
 export const metadata = { title: workbenchTitle('Studio') }
@@ -22,7 +24,9 @@ export default async function StudioLayout({ children }: { children: React.React
   if (!isStaff) redirect('/dashboard')
 
   return (
-    <div className="studio-theme h-dvh w-full overflow-hidden bg-[#F6F1E9] text-[#1A1714]">
+    // ENG-1486 — the A47 look, the staff shell's recipe: the token block applies under both classes,
+    // and Fraunces is what `font-heading` resolves to inside it.
+    <div className={cn('theme-creator theme-a47 h-dvh w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
       {children}
       <AppToaster />
     </div>
