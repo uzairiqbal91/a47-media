@@ -114,7 +114,9 @@ const X_POST = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i
 const ASK_WORDS = new Set(['make', 'create', 'do', 'build', 'generate', 'produce', 'turn', 'into', 'a', 'an', 'the', 'me', 'us', 'please', 'pls', 'can', 'could', 'you', 'i', 'want', 'need', 'video', 'carousel', 'reel', 'about', 'on', 'of', 'for', 'this', 'that', 'it', 'post', 'tweet', 'here', 'story', 'news',
   // ENG-1317 — editing words name no topic either (staging, 15 Oct: "make a reel from this video, cut to the part that
   // tells the story: <link>" sent the model's paraphrase "Cut the supplied a16z video…" to research, which found nothing).
-  'from', 'cut', 'clip', 'trim', 'to', 'part', 'bit', 'moment', 'section', 'segment', 'tells', 'tell', 'best', 'just', 'its', 'where'])
+  'from', 'cut', 'clip', 'trim', 'to', 'part', 'bit', 'moment', 'section', 'segment', 'tells', 'tell', 'best', 'just', 'its', 'where',
+  // ENG-1599 — footage words name no topic either (production, 22 Oct: "make a reel from this video, using the whole clip").
+  'use', 'using', 'keep', 'whole', 'entire', 'full', 'footage', 'as', 'and', 'with'])
 
 /**
  * The operator asked for a video of the link itself ("a video carousel about this <link>"): their
@@ -148,8 +150,48 @@ const VIDEO_ONLY_WORDS = new Set([...ASK_WORDS, ...THEIR_VIDEO_WORDS, 'highlight
  * (production, 16 and 18 Oct). PURE.
  */
 export function storyOnlyDescribesTheirVideo(story: string): boolean {
-  const words = story.toLowerCase().replace(/’/g, "'").split(/[^\p{L}\p{N}']+/u).map((w) => w.replace(/^'+|'+$/g, '')).filter(Boolean)
+  const words = wordsOf(story)
   return words.some((w) => THEIR_VIDEO_WORDS.has(w)) && words.every((w) => VIDEO_ONLY_WORDS.has(w))
+}
+
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().replace(/’/g, "'").split(/[^\p{L}\p{N}']+/u).map((w) => w.replace(/^'+|'+$/g, '')).filter(Boolean)
+}
+
+/** Words that make a clause an instruction about the operator's video, not a topic. */
+const FOOTAGE_WORDS = new Set([...THEIR_VIDEO_WORDS, 'footage', 'clip', 'video', 'reel', 'whole', 'entire', 'keep', 'use', 'using', 'link', 'url'])
+
+/**
+ * ENG-1599 — the model's story without the clauses that only say how to use the operator's video
+ * (production, 22 Oct: "Dubai's new 2026-27 sports events calendar; use the operator's linked video as
+ * footage and keep the whole clip" was researched as written and found nothing). Empty when no clause
+ * names a topic. PURE.
+ */
+export function storyTopic(story: string): string {
+  // Clauses at even places, the separators before them at odd ones ("1,000" is never split).
+  const parts = story.split(/(\s*(?:;|,(?=\s)|[()]|\s[–—-]\s)\s*)/)
+  // A clause goes only when it is ABOUT the footage: "EU fines Meta, X" keeps its "X".
+  const aboutFootage = (clause: string) => {
+    const words = wordsOf(clause)
+    return words.some((w) => FOOTAGE_WORDS.has(w)) && words.every((w) => VIDEO_ONLY_WORDS.has(w))
+  }
+  let kept = ''
+  let dropped = false
+  for (let i = 0; i < parts.length; i += 2) {
+    if (aboutFootage(parts[i])) { dropped = true; continue } // with the separator before it
+    kept += (i > 0 ? parts[i - 1] : '') + parts[i]
+  }
+  // Nothing to drop: the story as the model wrote it.
+  if (!dropped) return story.trim()
+  // A bracket whose partner went with a dropped clause goes too.
+  const open: number[] = []
+  const unpaired = new Set<number>()
+  for (const [i, c] of [...kept].entries()) {
+    if (c === '(') open.push(i)
+    else if (c === ')') { if (open.length) open.pop(); else unpaired.add(i) }
+  }
+  for (const i of open) unpaired.add(i)
+  return [...kept].filter((_, i) => !unpaired.has(i)).join('').replace(/^[\s;,–—-]+|[\s;,–—-]+$/g, '')
 }
 
 export async function executeMakeStyledVideo(
@@ -191,8 +233,11 @@ export async function executeMakeStyledVideo(
     || (args.format == null && askedSlides && !asksForReel(message) && (slidesHaveAVideo || mentionsSlides(message)))
     ? 'carousel'
     : 'reel'
-  const listed = Array.isArray(args.stories) ? (args.stories as unknown[]).map(text).filter(Boolean) : []
-  const story = text(args.story)
+  // ENG-1599 — only the words that name a topic are researched, never the footage instructions; a story
+  // with none ("make a reel from the operator's linked video") stays as it is, to say it describes their video.
+  const topicOnly = (s: string) => storyTopic(s) || s
+  const listed = Array.isArray(args.stories) ? (args.stories as unknown[]).map(text).filter(Boolean).map(topicOnly) : []
+  const story = topicOnly(text(args.story))
   let stories = listed.length ? listed : story ? [story] : []
   let brief = text(args.brief)
   let count = typeof args.story_count === 'number' && Number.isFinite(args.story_count) ? Math.floor(args.story_count) : undefined

@@ -36,7 +36,7 @@ export type VideoReviewAction =
 /** `1:02` from seconds. */
 
 function platformName(platform: string): string {
-  return platform === 'tiktok' ? 'TikTok' : platform === 'x' ? 'X' : 'Instagram'
+  return platform === 'tiktok' ? 'TikTok' : platform === 'x' ? 'X' : platform === 'youtube' ? 'YouTube' : 'Instagram'
 }
 export function clock(seconds: number | null | undefined): string {
   const s = Math.max(0, Math.round(seconds ?? 0))
@@ -428,6 +428,7 @@ export function TodayVideoReview({
           )}
           {reel.style && <p className="text-muted-foreground">Style: {reel.style.name}.</p>}
           {reel.coverNote && <p className="text-muted-foreground" data-testid="video-cover-note">Cover: {reel.coverNote}</p>}
+          {reel.sourceNote && <p className="text-muted-foreground" data-testid="video-source-note">{reel.sourceNote}</p>}
           <p className="text-muted-foreground">
             Credited in the caption to {handle} on {platformName(reel.platform)}.{' '}
             <a href={reel.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { OpenRouterCompletion } from './openrouter'
 import type { CostAttribution } from './usage-meter'
+import { ledgerLinkColumns } from '@/lib/costs/record-vendor-cost'
 
 /** ENG-1141 — the action a ledger row's spend served: a run, a plan item or an agent task. */
 export type LedgerLink = Pick<CostAttribution, 'runId' | 'planItemId' | 'taskId'>
@@ -46,9 +47,7 @@ export async function recordOpenRouterCost(
     operation: row.operation,
     cost_usd: costUsd,
     external_id: requestId,
-    ...(row.runId ? { run_id: row.runId } : {}),
-    ...(row.planItemId ? { plan_item_id: row.planItemId } : {}),
-    ...(row.taskId ? { task_id: row.taskId } : {}),
+    ...ledgerLinkColumns(row),
     basis: 'reported',
   })
   // 23505 = this request id is already recorded: the charge is in the ledger, which is what matters.

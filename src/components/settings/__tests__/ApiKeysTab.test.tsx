@@ -179,7 +179,7 @@ describe('a47 skill download', () => {
     expect(cursor.filename).toBe('SKILL.md')
     expect(cursor.body).toContain('name: a47-generate')
     expect(cursor.body).toContain('A plain request just starts')
-    expect(claude.body).toContain('references: [{ id }]')
+    expect(claude.body).toContain('pick_reference')
     expect(codex.body).toContain('call `save_chat_photo` on that same turn')
     expect(cursor.body).toContain('Start every requested job in the same turn')
     expect(cursor.body).toContain('Show each finished file as soon as that one is ready')

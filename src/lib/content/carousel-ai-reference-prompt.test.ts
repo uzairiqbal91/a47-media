@@ -1481,3 +1481,51 @@ describe('ENG-1579 — a repeat repaint is told, last, the subjects it must not 
     expect(repeatRepaintClosingNote({ avoid: [{ positions: [1] }] })).toBeUndefined()
   })
 })
+
+describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all drew documents) — distinct targets', () => {
+  it('the closing note names the other repaints\' targets as do-not-draw, and this slide\'s own target last', async () => {
+    const { repeatRepaintClosingNote } = await import('./carousel-ai-reference-prompt')
+    const note = repeatRepaintClosingNote({
+      avoid: [{ positions: [2], subject: 'stacks of gold coins' }],
+      otherPictures: [{ position: 2, shows: 'stacks of gold coins' }],
+      siblingTargets: ['a brass gavel', 'a sukuk certificate'],
+      target: 'a calculator beside a ledger',
+    })
+    expect(note).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show stacks of gold coins. Other slides being repainted now will show a brass gavel; a sukuk certificate. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw this instead: a calculator beside a ledger.')
+    // A target alone is still said last.
+    expect(repeatRepaintClosingNote({ target: 'a brass gavel' })).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: Draw this instead: a brass gavel.')
+  })
+
+  it('the mid-prompt rule carries the target and the other repaints\' targets', () => {
+    const rule = pictureSubjectRule({ own: 'Sukuk costs add to losses', cover: { headline: 'UJSB losses', subjects: [] }, stylePicture: true, siblingTargets: ['a brass gavel'], target: 'a sukuk certificate' })
+    expect(rule).toContain('- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: a brass gavel. This slide\'s picture is none of those either.')
+    expect(rule).toContain('- DRAW THIS INSTEAD: a sukuk certificate. It fits this slide\'s words and no other slide shows it.')
+    expect(pictureSubjectRule({ own: 'x', cover: { headline: 'y', subjects: [] }, stylePicture: true })).not.toContain('DRAW THIS INSTEAD')
+  })
+
+  it('two subjects clash on what the picture IS, not on how it is shown', async () => {
+    const { pictureSubjectsClash } = await import('./carousel-ai-reference-prompt')
+    expect(pictureSubjectsClash('stacks of gold coins on a desk', 'Plant growing from soil with stacks of coins')).toBe(true)
+    expect(pictureSubjectsClash('Stack of official documents with ornate borders', 'Magnifying glass over financial documents')).toBe(true)
+    expect(pictureSubjectsClash('a stack of papers on a desk', 'a stack of coins on a desk')).toBe(false)
+    expect(pictureSubjectsClash('a brass gavel', 'a sukuk certificate')).toBe(false)
+  })
+
+  it('parallel repaints get distinct targets: a suggestion clashing with another slide\'s picture or an earlier target is dropped', async () => {
+    const { assignRepaintTargets } = await import('./carousel-ai-reference-prompt')
+    const targets = assignRepaintTargets({
+      positions: [5, 3, 4, 6],
+      suggestions: [
+        { position: 3, subject: 'a brass gavel' },
+        { position: 4, subject: 'a wooden gavel on a block' },
+        { position: 5, subject: 'stacks of coins' },
+        { position: 6, subject: 'a sukuk certificate' },
+        { position: 9, subject: 'never repainted' },
+      ],
+      pictures: [{ position: 2, shows: 'stacks of gold coins' }, { position: 5, shows: 'a ledger' }],
+    })
+    // 4 repeats 3's gavel; 5 would draw slide 2's coins again: neither gets a target.
+    expect([...targets]).toEqual([[3, 'a brass gavel'], [6, 'a sukuk certificate']])
+    expect(new Set(targets.values()).size).toBe(targets.size)
+  })
+})

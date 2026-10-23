@@ -324,7 +324,8 @@ export async function probeCarouselSlideMedia(
  * comparison it replaces — a thinking budget can eat a short reply and leave a `length` stop (dead) or a
  * fragment jsonrepair would close into a verdict; only a clean stop is an answer.
  */
-const PICTURE_REPEATS_MAX_TOKENS = 2048
+// ENG-1579 — 3072 since the reply carries a fourth list (`instead`): a reply cut short is no verdict.
+const PICTURE_REPEATS_MAX_TOKENS = 3072
 
 /**
  * ENG-1501 (Amna, 20 Oct: "two slides get the same image") — which slides of one carousel show the
@@ -341,6 +342,13 @@ export type CarouselPictureRepeats =
       unrelated: Array<{ position: number; picture?: string }>
       /** What each slide's picture shows, as the check described it (for a repaint to steer clear of). */
       pictures: Array<{ position: number; shows: string }>
+      /**
+       * ENG-1579 (production 6ef34692, 23 Oct: six repaints told only "not coins" all drew documents) —
+       * per slide in a repeat group or off its words, ONE new subject its repaint draws instead: from its
+       * own words, unlike every other slide's picture and every other one suggested. Read in the same
+       * call (no extra one); absent when the check suggested none.
+       */
+      instead?: Array<{ position: number; subject: string }>
     }
   | { status: 'unavailable'; reason: string }
 
@@ -357,11 +365,22 @@ const pictureRepeatsReplySchema = z.object({
     slide: z.number().int(),
     picture: z.string().max(200).nullable().optional(),
   }).passthrough()).optional(),
+  // ENG-1579 (review) — read on its own, entry by entry (`insteadEntrySchema`): a bad suggestion is
+  // dropped, never the verdict with it.
+  instead: z.unknown().optional(),
 }).passthrough()
+
+const insteadEntrySchema = z.object({ slide: z.number().int(), subject: z.string().max(200) }).passthrough()
+
+/** ENG-1579 — what a suggested new subject may be: a photographic picture shows a thing (ENG-1358). */
+const INSTEAD_KIND = {
+  things: 'an object, material, nature detail or close-up (no people, no writing, no places or buildings)',
+  any: 'an object, scene, setting or activity (no real, named person)',
+} as const
 
 export async function findRepeatedCarouselPictures(
   slides: Array<{ position: number; png: Buffer }>,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; thingsOnly?: boolean } = {},
 ): Promise<CarouselPictureRepeats> {
   if (slides.length < 2) return { status: 'checked', repeats: [], unrelated: [], pictures: [] }
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
@@ -384,9 +403,15 @@ slide with no picture repeats nothing. List each group of slides that repeat one
 list when none do.
 Then read each slide's own words and list each slide whose picture has NOTHING to do with them (a
 mountain path on a slide about how money raised will be spent). A picture that fits loosely or as a
-fair symbol is fine: list only a clear mismatch. Return one compact JSON object only.`,
+fair symbol is fine: list only a clear mismatch.
+Last, for EVERY slide in a repeat group and every unrelated slide, name ONE new picture subject it
+could show instead: ${options.thingsOnly ? INSTEAD_KIND.things : INSTEAD_KIND.any}, concrete
+enough to paint, that fits that slide's own words. Each one must differ from what every other slide's
+picture shows AND from every other new subject you name: no two slides get the same thing, or the same
+kind of thing (two kinds of paperwork, two piles of money). An empty list when no slide needs one.
+Return one compact JSON object only.`,
       images,
-      'Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}]}',
+      'Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}],"instead":[{"slide":slide number,"subject":"its new subject in a few words"}]}',
       {
         model: PICTURE_REPEATS_MODEL,
         temperature: 0,
@@ -418,7 +443,15 @@ fair symbol is fine: list only a clear mismatch. Return one compact JSON object 
       .filter((entry, index, all) => shown.has(entry.slide) && entry.shows?.trim() && all.findIndex((other) => other.slide === entry.slide) === index)
       .map((entry) => ({ position: entry.slide, shows: entry.shows!.trim() }))
       .sort((a, b) => a.position - b.position)
-    return { status: 'checked', repeats, unrelated, pictures }
+    const instead = (Array.isArray(parsed.data.instead) ? parsed.data.instead : [])
+      .flatMap((entry) => {
+        const read = insteadEntrySchema.safeParse(entry)
+        return read.success ? [read.data] : []
+      })
+      .filter((entry, index, all) => shown.has(entry.slide) && entry.subject.trim() && all.findIndex((other) => other.slide === entry.slide) === index)
+      .map((entry) => ({ position: entry.slide, subject: entry.subject.trim() }))
+      .sort((a, b) => a.position - b.position)
+    return { status: 'checked', repeats, unrelated, pictures, ...(instead.length > 0 ? { instead } : {}) }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
   }
@@ -582,6 +615,7 @@ The original headline begins "${params.headline.slice(0, 120)}"; it is removal c
     referenceImageUrls: [params.sourceImageUrl],
     referenceLabels: ['finished_slide_to_media_free_base'],
     budgetMs: 150_000,
+    usageTag: 'carousel.media-free-base',
   })
   return {
     bytes: await sharp(generated.bytes).resize(WIDTH, HEIGHT, { fit: 'cover' }).png().toBuffer(),

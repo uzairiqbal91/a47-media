@@ -38,6 +38,7 @@ import {
 } from '@/lib/content/carousel-slide-photo-request'
 import { readFormatIntent } from '@/lib/content/format-intent'
 import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { postgrestErrorText } from '@/lib/supabase/pg-errors'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { numberCheckWithOperatorWords } from '@/lib/content/source-numbers'
 import {
@@ -159,7 +160,7 @@ async function loadPiece(client: SupabaseClient, input: { workspaceId: string; c
     .eq('id', input.contentOutputId)
     .eq('client_workspace_id', input.workspaceId)
     .maybeSingle()
-  if (error) throw new Error(`Could not read the piece: ${error.message}`)
+  if (error) throw new Error(`Could not read the piece: ${postgrestErrorText(error)}`)
   return data as { id: string; run_id: string; is_current?: boolean | null; carousel_copy: unknown; review_status: string | null; lesson_check: unknown } | null
 }
 
@@ -196,20 +197,51 @@ async function claimRender(client: SupabaseClient, variantId: string, owner: str
   if (!written.applied) throw new CarouselSlideChangeRefusal(BUSY)
 }
 
-async function releaseRender(client: SupabaseClient, variantId: string, owner: string): Promise<void> {
-  try {
+/**
+ * ENG-1598 (production, 22 Oct) — one failed read left the hold in place for 12 minutes and refused the
+ * operator's retry as "still being painted". A release that fails to load or patch is tried again; only
+ * this owner's hold is ever let go.
+ */
+const RELEASE_RETRY_WAITS_MS = [500, 1_500, 4_000]
+
+async function releaseRender(client: SupabaseClient, variantId: string, owner: string, deadlineAt?: number): Promise<void> {
+  // It lapses on its own; a release that keeps failing only delays the next change.
+  await withRetries('release the render', RELEASE_RETRY_WAITS_MS, deadlineAt, async () => {
     await updateCarouselRenderVariantMetadataIf({
       client,
       variantId,
       buildPatch: (current) => {
-        const claim = (current.renderMetadata as Record<string, unknown>)[CLAIM_KEY] as Partial<SlideChangeClaim> | null | undefined
+        const claim = asRecord(current.renderMetadata)[CLAIM_KEY] as Partial<SlideChangeClaim> | null | undefined
         return claim?.owner === owner ? { [CLAIM_KEY]: null } : null
       },
     })
-  } catch (error) {
-    // It lapses on its own; a failed release only delays the next change.
-    console.warn('[change-carousel-slides] could not release the render:', error instanceof Error ? error.message : error)
+  })
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/**
+ * ENG-1598 — runs `attempt` until it succeeds, pausing `waits` between tries, never pausing past
+ * `deadlineAt`. Every failure is logged; true once a try succeeded.
+ */
+async function withRetries(what: string, waits: readonly number[], deadlineAt: number | undefined, attempt: () => Promise<void>): Promise<boolean> {
+  for (let tried = 0; tried <= waits.length; tried += 1) {
+    if (tried > 0) {
+      if (deadlineAt !== undefined && Date.now() + waits[tried - 1] > deadlineAt) return false
+      await wait(waits[tried - 1])
+    }
+    try {
+      await attempt()
+      return true
+    } catch (error) {
+      console.warn(`[change-carousel-slides] could not ${what} (try ${tried + 1} of ${waits.length + 1}):`, error instanceof Error ? error.message : error)
+    }
   }
+  return false
 }
 
 /** Positions on a render whose slide record carries one of `codes`. */
@@ -437,7 +469,7 @@ async function prepareRewrite(
       rewritten: { carouselCopy: next, ...(renderCopy ? { renderCopy } : {}), ...(photoSetAside ? { photoSetAside: true } : {}) },
     }
   } catch (error) {
-    await releaseRender(client, variant.id, request.owner)
+    await releaseRender(client, variant.id, request.owner, request.deadlineAt)
     throw error
   }
 }
@@ -463,7 +495,7 @@ export async function prepareCarouselSlideChange(client: SupabaseClient, request
     .eq('client_workspace_id', request.workspaceId)
   query = variantId ? query.eq('id', variantId) : query.eq('is_selected', true)
   const { data, error } = await query.maybeSingle()
-  if (error) throw new Error(`Could not read the carousel render: ${error.message}`)
+  if (error) throw new Error(`Could not read the carousel render: ${postgrestErrorText(error)}`)
   const variant = data as VariantRow | null
   if (!variant) {
     throw new CarouselSlideChangeRefusal(variantId
@@ -600,7 +632,7 @@ export async function prepareCarouselSlideChange(client: SupabaseClient, request
       added: { insertAfter, carouselCopy: next, keptFrom: insertionKeptFrom(total, insertAfter, newSlides.length), lessonCheck },
     }
   } catch (error) {
-    await releaseRender(client, variant.id, request.owner)
+    await releaseRender(client, variant.id, request.owner, request.deadlineAt)
     throw error
   }
 }
@@ -609,16 +641,21 @@ export async function prepareCarouselSlideChange(client: SupabaseClient, request
 async function retireUnapplied(client: SupabaseClient, variant: { id: string; qaSnapshot: Record<string, unknown> | null }, why: string): Promise<void> {
   const qa = variant.qaSnapshot ?? {}
   const codes = Array.isArray(qa.reasonCodes) ? (qa.reasonCodes as unknown[]).filter((code): code is string => typeof code === 'string') : []
-  const { error } = await client.from('content_render_variants')
-    .update({
-      status: 'failed',
-      qa_snapshot: { ...qa, status: 'failed', reasonCodes: Array.from(new Set([...codes, 'slide_change_not_applied'])), safeSummary: why.slice(0, 1_000) },
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', variant.id)
-    .eq('is_selected', false)
-  if (error) console.warn('[change-carousel-slides] could not retire an unapplied render:', error.message)
+  // ENG-1598 review — a retire usually runs while the database is failing reads, so it is tried again too.
+  await withRetries('retire an unapplied render', RETIRE_RETRY_WAITS_MS, undefined, async () => {
+    const { error, status } = await client.from('content_render_variants')
+      .update({
+        status: 'failed',
+        qa_snapshot: { ...qa, status: 'failed', reasonCodes: Array.from(new Set([...codes, 'slide_change_not_applied'])), safeSummary: why.slice(0, 1_000) },
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', variant.id)
+      .eq('is_selected', false)
+    if (error) throw new Error(postgrestErrorText(error, status))
+  })
 }
+
+const RETIRE_RETRY_WAITS_MS = [300, 1_000]
 
 /**
  * The operation's clock: the render is given all but RENDER_RESERVE_MS (its own finishing — uploads,
@@ -627,6 +664,41 @@ async function retireUnapplied(client: SupabaseClient, variant: { id: string; qa
  */
 const RENDER_RESERVE_MS = 35_000
 const APPLY_RESERVE_MS = 10_000
+
+/**
+ * ENG-1598 (production, 22 Oct) — the reads that decide whether the change may be applied: the piece's
+ * stored words and whether the source render is still selected. A read that FAILS is not a change: it
+ * is tried again after a short wait (never into the apply reserve), and only a read that answered can
+ * say the carousel changed.
+ */
+const APPLY_READ_RETRY_WAITS_MS = [200, 600]
+
+type ApplyCheck =
+  | { ok: true; piece: Awaited<ReturnType<typeof loadPiece>>; sourceSelected: boolean }
+  | { ok: false; error: string }
+
+async function readBeforeApply(client: SupabaseClient, target: CarouselSlideChangeTarget, deadlineAt: number | undefined): Promise<ApplyCheck> {
+  let lastError = ''
+  for (let attempt = 0; attempt <= APPLY_READ_RETRY_WAITS_MS.length; attempt += 1) {
+    if (attempt > 0) {
+      const pause = APPLY_READ_RETRY_WAITS_MS[attempt - 1]
+      if (deadlineAt !== undefined && Date.now() + pause > deadlineAt - APPLY_RESERVE_MS) break
+      await wait(pause)
+    }
+    try {
+      const piece = await loadPiece(client, target)
+      const { data: source, error } = await client.from('content_render_variants')
+        .select('is_selected')
+        .eq('id', target.sourceVariantId)
+        .maybeSingle()
+      if (error) throw new Error(`Could not read the source render: ${postgrestErrorText(error)}`)
+      return { ok: true, piece, sourceSelected: (source as { is_selected?: boolean } | null)?.is_selected === true }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+  }
+  return { ok: false, error: lastError }
+}
 
 /** Let go of the render when the change ends without reaching the paint (the handler failed before it). */
 export async function releaseCarouselSlideChange(client: SupabaseClient, target: Pick<CarouselSlideChangeTarget, 'sourceVariantId' | 'owner'>): Promise<void> {
@@ -641,7 +713,7 @@ export async function applyCarouselSlideChange(
   try {
     return await paintAndApply(client, target, input)
   } finally {
-    await releaseRender(client, target.sourceVariantId, target.owner)
+    await releaseRender(client, target.sourceVariantId, target.owner, input.deadlineAt)
   }
 }
 
@@ -724,19 +796,27 @@ async function paintAndApply(
 
   // Review round 1 — the copy and the selection are two writes: never start them with the clock nearly
   // out, or a process stopped between them leaves words and pictures of different lengths.
-  if (input.deadlineAt !== undefined && Date.now() > input.deadlineAt - APPLY_RESERVE_MS) {
+  const tooLate = () => input.deadlineAt !== undefined && Date.now() > input.deadlineAt - APPLY_RESERVE_MS
+  const retireTooLate = async () => {
     const why = 'The change was painted too close to its time limit to be applied safely, so this render was not applied.'
     await retireUnapplied(client, variant, why)
     return failed(`${why} Nothing was changed; ask again to try once more.`)
   }
+  if (tooLate()) return retireTooLate()
   // Only now is anything applied — and only if nothing changed while it was painted.
-  const piece = await loadPiece(client, target)
+  const check = await readBeforeApply(client, target, input.deadlineAt)
+  // ENG-1598 review — a slow (or retried) read must not start the two writes inside the reserve either.
+  if (check.ok && tooLate()) return retireTooLate()
+  if (!check.ok) {
+    // ENG-1598 — a read that failed is not a change: say so, and nothing is applied.
+    console.warn('[change-carousel-slides] could not check the carousel before applying:', { contentOutputId: target.contentOutputId, error: check.error })
+    const why = "Couldn't check the carousel before applying the change, so nothing was changed and this render was not applied."
+    await retireUnapplied(client, variant, why)
+    return failed(`${why} The carousel the operator had is still selected; ask again to try once more.`)
+  }
+  const { piece, sourceSelected } = check
   const current = (piece?.carousel_copy && typeof piece.carousel_copy === 'object' ? piece.carousel_copy : null) as Copy | null
-  const { data: source } = await client.from('content_render_variants')
-    .select('is_selected')
-    .eq('id', target.sourceVariantId)
-    .maybeSingle()
-  if (!current || carouselCopyFingerprint(current) !== target.copyFingerprint || (source as { is_selected?: boolean } | null)?.is_selected !== true) {
+  if (!current || carouselCopyFingerprint(current) !== target.copyFingerprint || !sourceSelected) {
     const why = 'The carousel was changed while this was being painted (its words were edited, or another render was selected), so this render was not applied.'
     await retireUnapplied(client, variant, why)
     return failed(`${why} Nothing else was changed; ask again if the change is still wanted.`)

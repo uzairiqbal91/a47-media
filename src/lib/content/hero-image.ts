@@ -55,6 +55,7 @@ export async function renderHeroImageBytes(
     prompt,
     aspectRatio: '4:3',
     seedreamSize: '2K',
+    usageTag: 'content.hero-image',
     ...(budgetMs !== undefined ? { budgetMs } : {}),
   })
   const cropped = await sharp(raw)

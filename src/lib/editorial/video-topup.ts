@@ -2,7 +2,8 @@
  * ENG-1172 (A2) — watch list first, then X, then wider (Andre, 9 Oct; decided, never re-asked):
  *
  *   1. the watch list (ENG-1033's bar: more than 500 likes or 5,000 views, last 24 h);
- *   2. fewer than 3 videos fit the brand → search X by the CLIENT'S TOPICS, last 24 h only;
+ *   2. fewer than 3 videos fit the brand → search X and YouTube (ENG-1617, Andre 23 Oct) by the
+ *      CLIENT'S TOPICS, last 24 h only;
  *   3. still short → wider: TikTok outside the watch list (Instagram cannot be searched for recent
  *      videos by topic — ENG-1170's vendor test), big credible accounts only.
  *
@@ -15,7 +16,7 @@
  *     read means no top-up at all;
  *   - it is then WATCHED and judged against the brand like every other contender (A1), and a person
  *     approves the finished video before it can post.
- * Every search counts toward the $2-per-client-per-day video cap (`reel_search`).
+ * Every search counts toward the per-client-per-day video cap ($2.50) (`reel_search`).
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
@@ -39,12 +40,13 @@ import { searchTopicVideos, type FoundVideo, type SearchPlatform } from '@/lib/i
 
 import { normalizeFootageHandle, readStoredFootageAccounts } from './footage-accounts'
 import { dropAlreadyReposted } from './morning-videos'
-import { loadNeverRepostKeys, neverRepostKey } from './never-repost'
+import { isNeverRepost, loadNeverRepostKeys, neverRepostKey } from './never-repost'
 import { TRENDING_MIN_LIKES, TRENDING_MIN_VIEWS } from './types'
 import { VIDEO_MAX_SOURCE_SECONDS, VIDEO_MIN_SOURCE_SECONDS } from './video-candidates'
 
 export const TOP_UP_TIERS: ReadonlyArray<{ tier: Exclude<CandidateTier, 'watch_list'>; platforms: SearchPlatform[] }> = [
-  { tier: 'x', platforms: ['x'] },
+  // ENG-1617 (Andre, 23 Oct) — YouTube beside X: the cleanest copies of a video are on X and YouTube.
+  { tier: 'x', platforms: ['x', 'youtube'] },
   { tier: 'wider', platforms: ['tiktok'] },
 ]
 /**
@@ -53,7 +55,12 @@ export const TOP_UP_TIERS: ReadonlyArray<{ tier: Exclude<CandidateTier, 'watch_l
  * noise, not news. TikTok's floor is higher because follower counts there run higher for the same reach.
  * A verified account ranks ahead at equal reach; an UNKNOWN follower count never passes.
  */
-export const MIN_FOLLOWERS: Record<SearchPlatform, number> = { x: 10_000, tiktok: 50_000 }
+export const MIN_FOLLOWERS: Record<Exclude<SearchPlatform, 'youtube'>, number> = { x: 10_000, tiktok: 50_000 }
+/**
+ * ENG-1617 — YouTube's search names no subscriber count: a YouTube clip shows a real audience by its
+ * views instead (twice the trending bar's, as X's follower floor is twice its views bar).
+ */
+export const YOUTUBE_MIN_VIEWS = 10_000
 /** At most this many search phrases per tier (each phrase is one search per platform). */
 export const MAX_SEARCH_QUERIES = 3
 /** A top-up starts only with this much of the hunt left: a search (~1 min) and its watches (~2–3 min). */
@@ -63,7 +70,7 @@ export const TOP_UP_MIN_TIME_LEFT_MS = 5 * 60_000
  * $0.016, TikTok about $0.045 for 15 results — its per-result price bounds it far below the actor's
  * $0.50 run ceiling).
  */
-const SEARCH_ESTIMATE_USD: Record<SearchPlatform, number> = { x: 0.1, tiktok: 0.1 }
+const SEARCH_ESTIMATE_USD: Record<SearchPlatform, number> = { x: 0.1, tiktok: 0.1, youtube: 0.05 }
 const CONTENDER_ESTIMATE_USD = 2 * UNKNOWN_CALL_ESTIMATE_USD
 export const TOP_UP_QUERY_TAG = 'reel.search_queries'
 export const TOP_UP_LEDGER_OPERATION = 'reel_search'
@@ -76,8 +83,11 @@ export function nextTopUpTier(hunt: Pick<VideoHuntRow, 'tiers_done'>): (typeof T
 
 /** Credible, viral, the right length, and not on the never-repost list. PURE. */
 export function credibleTopUp(video: FoundVideo, neverRepost: ReadonlySet<string>): boolean {
-  if (neverRepost.has(neverRepostKey(video.platform, video.account))) return false
-  if (video.followers == null || video.followers < MIN_FOLLOWERS[video.platform]) return false
+  if (isNeverRepost(neverRepost, video.platform, video.account)) return false
+  // ENG-1617 — YouTube's search names no subscriber count: its views show the audience instead.
+  if (video.platform === 'youtube') {
+    if (video.views == null || video.views < YOUTUBE_MIN_VIEWS) return false
+  } else if (video.followers == null || video.followers < MIN_FOLLOWERS[video.platform]) return false
   const viral = (video.likes != null && video.likes > TRENDING_MIN_LIKES) || (video.views != null && video.views > TRENDING_MIN_VIEWS)
   if (!viral) return false
   const d = video.durationSeconds

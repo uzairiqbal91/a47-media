@@ -465,10 +465,10 @@ describe('startVideoHunt', () => {
     expect(m.insertHunt).not.toHaveBeenCalled()
   })
 
-  it('the $2 cap is checked before any spend, at a conservative estimate per contender', async () => {
-    m.spend.mockResolvedValueOnce({ totalUsd: 1.75, fromLedgerUsd: 1.75, reportedUsd: 0, unknownCalls: 0 })
+  it('the $2.50 cap is checked before any spend, at a conservative estimate per contender', async () => {
+    m.spend.mockResolvedValueOnce({ totalUsd: 2.25, fromLedgerUsd: 2.25, reportedUsd: 0, unknownCalls: 0 })
     expect(await startVideoHunt(service as never, input(6))).toEqual({ started: true, candidates: 2 })
-    m.spend.mockResolvedValueOnce({ totalUsd: 1.95, fromLedgerUsd: 1.95, reportedUsd: 0, unknownCalls: 0 })
+    m.spend.mockResolvedValueOnce({ totalUsd: 2.45, fromLedgerUsd: 2.45, reportedUsd: 0, unknownCalls: 0 })
     expect(await startVideoHunt(service as never, input(6))).toEqual({ started: false, reason: 'over_budget' })
   })
 })

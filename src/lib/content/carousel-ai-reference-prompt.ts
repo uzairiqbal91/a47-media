@@ -1250,6 +1250,14 @@ export interface CarouselPictureSubject {
   offCopy?: { picture?: string }
   /** ENG-1501 — on a repaint: what the deck's OTHER slides show, so the new picture is none of them. */
   otherPictures?: Array<{ position: number; shows: string }>
+  /**
+   * ENG-1579 — on a repaint: the one subject this slide draws instead, assigned up front from its own
+   * words and unlike every other slide's (`assignRepaintTargets`), so repaints running side by side
+   * cannot all settle on the same next-best thing.
+   */
+  target?: string
+  /** ENG-1579 — what the OTHER repaints of the same round were told to draw: this one draws none of them. */
+  siblingTargets?: string[]
 }
 
 /**
@@ -1311,6 +1319,8 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     ...(subject.avoid ?? []).map((repeat) => `- REPEATED PICTURE: slide${repeat.positions.length > 1 ? 's' : ''} ${repeat.positions.join(', ')} already show${repeat.positions.length > 1 ? '' : 's'} ${repeat.subject ? subjectText(repeat.subject, 80) : 'the picture this slide first got'}. This slide's picture shows something clearly different: never that subject, redrawn, recoloured or reframed.`),
     ...(subject.otherPictures?.length ? [`- THE OTHER SLIDES ALREADY SHOW: ${subject.otherPictures.slice(0, 10).map((other) => `slide ${other.position}, ${subjectText(other.shows, 80)}`).join('; ')}. This slide's picture is none of those.`] : []),
     ...(subject.offCopy ? [`- UNRELATED PICTURE: this slide's first picture showed ${subject.offCopy.picture ? subjectText(subject.offCopy.picture, 80) : 'something'}, which has nothing to do with its words. Never that again: this slide's picture plainly shows what its words are about.`] : []),
+    ...(subject.siblingTargets?.length ? [`- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: ${subject.siblingTargets.slice(0, 10).map((other) => subjectText(other, 80)).join('; ')}. This slide's picture is none of those either.`] : []),
+    ...(subject.target ? [`- DRAW THIS INSTEAD: ${subjectText(subject.target, 120)}. It fits this slide's words and no other slide shows it.`] : []),
   ]
   if (subject.stylePicture === undefined) {
     // Unknown is not "a picture": whether this slide has one is STYLE's to say.
@@ -1336,13 +1346,72 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
  * as documents, slide 7 as coins) — the subjects a repeat repaint must not draw, said LAST: the same list
  * mid-prompt lost to the STYLE description (as ENG-1366 found for end cards). Undefined with none.
  */
-export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures'>): string | undefined {
-  const subjects = [...new Set([
+export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures' | 'target' | 'siblingTargets'>): string | undefined {
+  // ENG-1579 (production 6ef34692, 23 Oct) — the other repaints' targets too: six repaints side by side,
+  // each told only "not coins", all drew documents.
+  const shown = [...new Set([
     ...(subject.avoid ?? []).flatMap((repeat) => (repeat.subject ? [subjectText(repeat.subject, 80)] : [])),
     ...(subject.otherPictures ?? []).map((other) => subjectText(other.shows, 80)),
   ].filter(Boolean))].slice(0, 10)
-  if (subjects.length === 0) return undefined
-  return `LAST WORD ON THIS SLIDE'S PICTURE: other slides of this carousel already show ${subjects.join('; ')}. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw one clearly different subject that fits this slide's own words.`
+  const coming = [...new Set((subject.siblingTargets ?? []).map((other) => subjectText(other, 80)).filter(Boolean))].slice(0, 10)
+  const lines = [
+    ...(shown.length ? [`other slides of this carousel already show ${shown.join('; ')}.`] : []),
+    ...(coming.length ? [`Other slides being repainted now will show ${coming.join('; ')}.`] : []),
+  ]
+  const draw = subject.target
+    ? `Draw this instead: ${subjectText(subject.target, 120)}.`
+    : 'Draw one clearly different subject that fits this slide\'s own words.'
+  if (lines.length === 0) return subject.target ? `LAST WORD ON THIS SLIDE'S PICTURE: ${draw}` : undefined
+  return `LAST WORD ON THIS SLIDE'S PICTURE: ${lines.join(' ')} Do not draw any of these, or anything close to them (the same object, material or scene in another form). ${draw}`
+}
+
+/** Words that say how a subject is shown, not what it is: two subjects sharing only these do not clash. */
+const SUBJECT_FILLER = new Set([
+  'a', 'an', 'the', 'of', 'on', 'in', 'with', 'and', 'or', 'over', 'under', 'beside', 'near', 'at', 'by', 'for', 'from', 'into', 'its', 'some',
+  'stack', 'pile', 'heap', 'row', 'set', 'group', 'close', 'closeup', 'up', 'view', 'detail', 'shot', 'photo', 'picture', 'image', 'illustration',
+  'desk', 'table', 'surface', 'background', 'foreground', 'top', 'side', 'front', 'back', 'scene',
+  'small', 'large', 'big', 'tall', 'single', 'several', 'many', 'few', 'blurred', 'dark', 'light', 'bright', 'white', 'black', 'visible',
+  'modern', 'old', 'new', 'ornate', 'decorative', 'official', 'financial', 'ascending', 'growing',
+])
+
+const subjectWords = (value: string) => new Set(value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
+  .map((word) => (word.length > 3 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word))
+  .filter((word) => word.length > 1 && !SUBJECT_FILLER.has(word)))
+
+/**
+ * ENG-1579 — do two picture subjects name the same thing? True when they share a word that says what
+ * the picture IS (coins, documents, gavel), not only how it is shown (a stack, on a desk, dark). A guard
+ * behind the check's own instruction: a false "clash" only drops a target back to the do-not-draw list.
+ */
+export function pictureSubjectsClash(a: string, b: string): boolean {
+  const left = subjectWords(a)
+  for (const word of subjectWords(b)) if (left.has(word)) return true
+  return false
+}
+
+/**
+ * ENG-1579 — one target subject per slide repainted in a round, assigned before any of them paints: the
+ * check's suggestion for that slide (from its own words), kept only when it clashes with no OTHER slide's
+ * current picture and no target already given out this round. Slides in order; a slide with no usable
+ * suggestion gets none (it is still told what not to draw).
+ */
+export function assignRepaintTargets(params: {
+  positions: number[]
+  suggestions: Array<{ position: number; subject: string }>
+  pictures: Array<{ position: number; shows: string }>
+}): Map<number, string> {
+  const targets = new Map<number, string>()
+  for (const position of [...params.positions].sort((a, b) => a - b)) {
+    const subject = params.suggestions.find((entry) => entry.position === position)?.subject.trim()
+    if (!subject) continue
+    const taken = [
+      ...params.pictures.filter((picture) => picture.position !== position).map((picture) => picture.shows),
+      ...targets.values(),
+    ]
+    if (taken.some((other) => pictureSubjectsClash(subject, other))) continue
+    targets.set(position, subject)
+  }
+  return targets
 }
 
 /** ENG-891 — a slide's picture rules from the photo desk; built in `carousel-photo-window.ts`. */

@@ -12,10 +12,16 @@ import {
   seedanceReferenceVideoHoldSeconds,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
+import {
+  attachMinimaxH3ExecutionMetadata,
+  buildMinimaxH3Input,
+  minimaxH3OptionsFromStored,
+} from '@/lib/ai/fal-minimax-h3-video'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { coordinateVideoIdempotency } from '@/lib/ai/video-idempotency'
 import { PHOTO_BOTH_FRAMES, PHOTO_BOTH_SOURCES, PHOTO_WAITING, mintChatPhotoToken, saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
+import { REFERENCE_ONE_PICTURE, REFERENCE_OUT_OF_RANGE } from '@/lib/mcp/reference-images'
 import { estimateVideoCost, startVideo } from '@/lib/mcp/start-media'
 import { MCP_PUBLIC_TOOLS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
 import {
@@ -43,6 +49,7 @@ vi.mock('@/lib/mcp/chat-photo', async () => {
 const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const FOREIGN_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const LAST_FRAME_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const SUPABASE = 'https://proj.supabase.co'
 
 function emptyLibrary(copyToUploads: ReferenceLibrary['copyToUploads']): ReferenceLibrary {
@@ -466,6 +473,95 @@ describe('references by library id', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
+  it('sends an owned MiniMax first and last frame to the image-to-video job (ENG-1490)', async () => {
+    const download = vi.fn(async () => ({ data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }))
+    const upload = vi.fn(async () => ({ error: null }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: (table: string) => ({
+        select: () => ({
+          in: () => ({
+            eq: async () => ({
+              data: table === 'ai_image_generations'
+                ? [
+                  { id: IMAGE_ID, storage_path: `${PUBLISHER_ID}/rocket.png`, deleted_at: null },
+                  { id: LAST_FRAME_ID, storage_path: `${PUBLISHER_ID}/landing.png`, deleted_at: null },
+                ]
+                : [],
+              error: null,
+            }),
+          }),
+        }),
+      }),
+      storage: { from: () => ({ download, upload }) },
+    } as never)
+    const uploads = `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads`
+    const first = `${uploads}/mcp-ref-${IMAGE_ID}.png`
+    const last = `${uploads}/mcp-ref-${LAST_FRAME_ID}.png`
+    const input: McpVideoStartInput = {
+      prompt: 'the rocket lifts off',
+      model: 'minimax-h3-max',
+      duration: 2,
+      resolution: '480p',
+      references: [
+        { id: IMAGE_ID, role: 'first_frame' },
+        { id: LAST_FRAME_ID, role: 'last_frame' },
+      ],
+    }
+    const estimate = await estimateVideoCost(PUBLISHER_ID, input)
+    expect(estimate.error).toBeUndefined()
+    const cents = Number(/confirmedUsageCents: (\d+)/.exec(estimate.text)?.[1])
+    const started = await startVideo(PUBLISHER_ID, { ...input, confirmedUsageCents: cents })
+    expect(started.error).toBeUndefined()
+
+    const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
+    expect(body.options.references).toEqual([
+      { type: 'image', url: first, role: 'first_frame' },
+      { type: 'image', url: last, role: 'last_frame' },
+    ])
+    const normalized = normalizeVideoSubmission(
+      { prompt: body.prompt, model: body.model, options: body.options },
+      { pricingMode: 'manual' },
+    )
+    expect(normalized.ok).toBe(true)
+    if (!normalized.ok) return
+    const stored = attachMinimaxH3ExecutionMetadata(normalized.value.providerOptions, 'minimax-h3-max')
+    expect(stored.falEndpointId).toBe('minimax/h3-max/image-to-video')
+    const falInput = buildMinimaxH3Input(
+      'minimax/h3-max/image-to-video',
+      body.prompt,
+      minimaxH3OptionsFromStored(stored),
+    )
+    expect(falInput.image_url).toBe(first)
+    expect(falInput.end_image_url).toBe(last)
+  })
+
+  it('refuses a reference the model would drop before any charge (ENG-1490)', () => {
+    const frame = `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads/mcp-ref-${IMAGE_ID}.png`
+    const base: McpVideoStartInput = {
+      prompt: 'the rocket lifts off',
+      model: 'minimax-h3-max',
+      duration: 2,
+      resolution: '480p',
+      references: [{ id: IMAGE_ID, role: 'first_frame' }],
+    }
+    // The shape that charged on production: MiniMax never reads firstFrameUrl.
+    const dropped = prepareMcpVideoQuote(base, { firstFrameUrl: frame })
+    expect(dropped.ok).toBe(false)
+    if (dropped.ok) return
+    expect(dropped.message).toMatch(/cannot use/)
+
+    const gemini = prepareMcpVideoQuote(
+      { prompt: 'the rocket lifts off', model: 'gemini-omni-flash' },
+      { lastFrameUrl: frame },
+    )
+    expect(gemini.ok).toBe(false)
+
+    const kept = prepareMcpVideoQuote(base, {
+      references: [{ type: 'image', url: frame, role: 'first_frame' }],
+    })
+    expect(kept.ok).toBe(true)
+  })
+
   it('rejects a last frame on Turbo and too many Omni images before any lookup', async () => {
     vi.mocked(createServiceClient).mockRejectedValue(new Error('should not read'))
     const turbo = await estimateVideoCost(PUBLISHER_ID, {
@@ -707,5 +803,134 @@ describe('chat photo on start_video', () => {
     const missing = await startVideo(PUBLISHER_ID, { prompt: 'animate this', photoToken: waiting })
     expect(missing).toEqual({ text: PHOTO_WAITING, error: true })
     delete process.env.SUPABASE_SERVICE_ROLE_KEY
+  })
+})
+
+describe('referenceChoice', () => {
+  const NEWER = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const PROCESSING = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
+  function library() {
+    const rows = [
+      {
+        id: IMAGE_ID,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Older boat',
+        created_at: '2026-08-01T00:00:00.000Z',
+        status: 'completed',
+        storage_path: `${PUBLISHER_ID}/library/${IMAGE_ID}.png`,
+        image_url: null,
+        deleted_at: null,
+      },
+      {
+        id: PROCESSING,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Still working',
+        created_at: '2026-08-03T00:00:00.000Z',
+        status: 'processing',
+        storage_path: `${PUBLISHER_ID}/library/${PROCESSING}.png`,
+        image_url: null,
+        deleted_at: null,
+      },
+      {
+        id: NEWER,
+        publisher_id: PUBLISHER_ID,
+        prompt: 'Newer boat',
+        created_at: '2026-08-02T00:00:00.000Z',
+        status: 'completed',
+        storage_path: `${PUBLISHER_ID}/library/${NEWER}.png`,
+        image_url: null,
+        deleted_at: null,
+      },
+      {
+        id: FOREIGN_ID,
+        publisher_id: '11111111-1111-4111-8111-111111111111',
+        prompt: 'Not mine',
+        created_at: '2026-08-04T00:00:00.000Z',
+        status: 'completed',
+        storage_path: '11111111-1111-4111-8111-111111111111/library/x.png',
+        image_url: null,
+        deleted_at: null,
+      },
+    ]
+    const download = vi.fn(async () => ({ data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }))
+    const upload = vi.fn(async () => ({ error: null }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => {
+        let byId = false
+        const builder: Record<string, unknown> = {}
+        const self = () => builder
+        builder.select = self
+        builder.eq = self
+        builder.is = self
+        builder.order = self
+        builder.or = self
+        builder.in = () => {
+          byId = true
+          return builder
+        }
+        builder.limit = async () => ({ data: rows, error: null })
+        builder.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => (
+          Promise.resolve({
+            data: byId ? rows.filter((row) => row.publisher_id === PUBLISHER_ID) : rows,
+            error: null,
+          }).then(resolve, reject)
+        )
+        return builder
+      },
+      storage: { from: () => ({ download, upload }) },
+    } as never)
+  }
+
+  it('maps the number to that completed picture, not a newer or foreign one', async () => {
+    library()
+    vi.mocked(runPublisherVideoPost).mockImplementation(async () => NextResponse.json(
+      { ids: [VIDEO_ID], status: 'pending' },
+      { status: 202 },
+    ))
+    const estimate = await estimateVideoCost(PUBLISHER_ID, { prompt: 'float', referenceChoice: 2 })
+    expect(estimate.error).toBeUndefined()
+    expect(estimate.text).toContain(`confirmedUsageCents: ${MCP_VIDEO_CENTS}`)
+    expect(estimate.text).not.toMatch(UUID)
+
+    const started = await startVideo(PUBLISHER_ID, {
+      prompt: 'float',
+      referenceChoice: 2,
+      confirmedUsageCents: MCP_VIDEO_CENTS,
+    })
+    expect(started.error).toBeUndefined()
+    expect(started.text).not.toMatch(UUID)
+    const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
+    expect(body.idempotencyKey).toBe(IMAGE_ID)
+    expect(body.options.firstFrameUrl).toContain(IMAGE_ID)
+    expect(body.options.firstFrameUrl).not.toContain(NEWER)
+    expect(body.referenceChoice).toBeUndefined()
+
+    const first = await startVideo(PUBLISHER_ID, {
+      prompt: 'float',
+      referenceChoice: 1,
+      confirmedUsageCents: MCP_VIDEO_CENTS,
+    })
+    expect(first.error).toBeUndefined()
+    const firstBody = await vi.mocked(runPublisherVideoPost).mock.calls[1]?.[0]?.json()
+    expect(firstBody.idempotencyKey).toBe(NEWER)
+    expect(firstBody.options.firstFrameUrl).not.toContain(PROCESSING)
+  })
+
+  it('refuses a number that is not in the list, or a number plus another picture', async () => {
+    library()
+    const missing = await startVideo(PUBLISHER_ID, { prompt: 'float', referenceChoice: 9 })
+    expect(missing).toEqual({ text: REFERENCE_OUT_OF_RANGE, error: true })
+    expect(missing.text).not.toMatch(UUID)
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
+
+    const both = await startVideo(PUBLISHER_ID, {
+      prompt: 'float',
+      referenceChoice: 1,
+      photo: CHAT_PHOTO,
+    })
+    expect(both).toEqual({ text: REFERENCE_ONE_PICTURE, error: true })
+    expect(runPublisherVideoPost).not.toHaveBeenCalled()
   })
 })

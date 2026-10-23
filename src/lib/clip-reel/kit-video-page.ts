@@ -11,7 +11,7 @@
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 import type { SpokenWord } from './reel-subtitles'
 import { composeKitVideo, cropForBox, framingForBox, textBandsOnCanvas, type ClipTextBand, type KitClipSegment } from './compose-kit-page'
-import { renderKitPage, scrimDarknessAt, type KitPageText, type PixelBox, type RenderKitPageResult } from './render-kit-page'
+import { pixelBox, renderKitPage, scrimDarknessAt, type KitPageText, type PixelBox, type RenderKitPageResult } from './render-kit-page'
 import { VIDEO_CANVAS, fullFrameKitPage, type KitPage, type VideoFormat, type VideoKit } from './video-kit'
 
 /** A clip on disk, the part of it the page shows, and where it is clean (source pixels). */
@@ -72,6 +72,11 @@ export interface KitVideoPageParams {
   timeoutMs: () => number
   /** How errors name this page ("page 2"). */
   label?: string
+  /**
+   * ENG-1602 — the page's headline stays off the rows where its clips show their own words (a
+   * style-matched video: production, 23 Oct, our cover headline over a clip's own headline card).
+   */
+  headlineOffClipWords?: boolean
 }
 
 /** How dark a page's fade may be over a clip's own subtitles and leave them readable (white stays ≥ 70% bright). */
@@ -134,6 +139,24 @@ export function ownWordsFraming(clip: KitVideoClip, page: KitPage, format: Video
   return { ...framingForBox({ ...clip, content }, clear), inner: { x: 0, y: clear.y - mediaBox.y, width: clear.width, height: clear.height } }
 }
 
+/**
+ * ENG-1602 — the canvas rows where the clips show their own words (`textBands`, and their own
+ * subtitles' rows when known) while the page shows them, through each clip's framing in the page's
+ * video box. Empty when no clip says where its words are. PURE.
+ */
+export function clipWordRowsOnPage(page: KitPage, format: VideoFormat, clips: readonly KitVideoClip[]): Array<{ top: number; bottom: number }> {
+  if (!page.media) return []
+  const mediaBox = pixelBox(page.media.box, VIDEO_CANVAS[format].width, VIDEO_CANVAS[format].height)
+  const clear = clips.some((clip) => clip.ownSubtitles) ? clearPartOfMedia(page, format, mediaBox) : mediaBox
+  return clips.flatMap((clip) => {
+    // A headline card shown only before or after this page's part of the clip is not on it.
+    const shown = (clip.textBands ?? []).filter((b) => (b.from == null || b.from < clip.endSeconds) && (b.to == null || b.to > clip.startSeconds))
+    const rows = [...shown, ...(clip.ownSubtitles ? clip.ownSubtitleRows ?? [] : [])]
+    if (!rows.length) return []
+    return textBandsOnCanvas({ ...ownWordsFraming(clip, page, format, mediaBox, clear), textBands: rows }, mediaBox).map(({ top, bottom }) => ({ top, bottom }))
+  })
+}
+
 /** Draw, fill and compose one video page. Returns its length and the drawing's warnings. */
 export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ seconds: number; warnings: string[]; drawn: RenderKitPageResult }> {
   const page = params.still ? params.page : fullFrameKitPage(params.page)
@@ -144,6 +167,7 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
     text: params.text,
     logo: params.logo,
     brandHeadingFont: params.brandHeadingFont ?? undefined,
+    ...(params.headlineOffClipWords ? { keepHeadlineOff: clipWordRowsOnPage(page, params.format, params.clips) } : {}),
   })
   if (!drawn.mediaBox) throw new Error(`the style's ${params.label ?? 'page'} has no video box`)
   if (!params.clips.length) throw new Error(`${params.label ?? 'the page'} has no clip to show`)

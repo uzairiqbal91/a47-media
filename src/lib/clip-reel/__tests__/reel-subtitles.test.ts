@@ -163,7 +163,7 @@ describe('transcribeReelWindow', () => {
       } as never,
     }
   }
-  const params = { clipPath: '/clip.mp4', startSeconds: 12, durationSeconds: 20, workDir: '/tmp', workspaceId: 'ws-1', ownerUserId: 'u-1', planItemId: 'pi-1', externalId: 'reel-1:reel-subtitles:1:1', language: 'en', budgetMs: 120_000 }
+  const params = { clipPath: '/clip.mp4', startSeconds: 12, durationSeconds: 20, workDir: '/tmp', workspaceId: 'ws-1', ownerUserId: 'u-1', planItemId: '44444444-4444-4444-8444-444444444444', externalId: 'reel-1:reel-subtitles:1:1', language: 'en', budgetMs: 120_000 }
 
   const or = (words: unknown[], cost = 0.0005) => new Response(JSON.stringify({ text: 'x', words, usage: { cost, seconds: 20 } }))
   const route = (handlers: Record<string, () => Response | Promise<Response>>) => vi.fn(async (url: string) => {
@@ -184,7 +184,7 @@ describe('transcribeReelWindow', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(io.execArgs[0]).toEqual(expect.arrayContaining(['-ss', '12.000', '-t', '20.000', '-vn']))
     expect(JSON.parse((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toMatchObject({ audio_url: 'https://signed/audio.m4a', chunk_level: 'word', language: 'en' })
-    expect(s.inserted[0]).toMatchObject({ provider: 'fal', operation: 'reel_subtitles', external_id: 'reel-1:reel-subtitles:1:1', plan_item_id: 'pi-1' })
+    expect(s.inserted[0]).toMatchObject({ provider: 'fal', operation: 'reel_subtitles', external_id: 'reel-1:reel-subtitles:1:1', plan_item_id: '44444444-4444-4444-8444-444444444444' })
     expect(s.removed).toHaveLength(1)
     // WAV: the private bucket refuses audio/mp4 (review, 9 Oct).
     expect(s.uploads[0][1]).toBe('audio/wav')

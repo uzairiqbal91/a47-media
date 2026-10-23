@@ -108,6 +108,7 @@ import {
   referenceVideoLimitMessage,
   SEEDANCE_EDIT_REFUSAL_TOAST,
   seedanceEditState,
+  canvasRatioChip,
   canvasRatioLockedAdaptive,
   canvasSettingChoiceLabel,
   hideCanvasVideoSetting,
@@ -320,14 +321,20 @@ function referenceVideoWired(nodeId: string, nodes: PowerStudioNode[], edges: Ed
   })
 }
 
-function optionChips(data: PowerNodeData, editing: boolean): string | null {
+function optionChips(data: PowerNodeData, editing: boolean, ratio: string | null): string | null {
   const parts: string[] = []
   if (editing) parts.push('Edit · clip length')
   else if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
   if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
   if (typeof data.options.quality === 'string') parts.push(String(data.options.quality))
-  if (typeof data.options.size === 'string') parts.push(String(data.options.size))
+  if (typeof data.options.size === 'string' && data.kind !== 'imageGen') parts.push(String(data.options.size))
+  if (ratio) parts.push(ratio)
   return parts.length ? parts.join(' · ') : null
+}
+
+/** GPT Image and Nano Banana take a shape from the Size menu (default 1:1); Seedream does not. */
+function imageModelPicksShape(modelId: string): boolean {
+  return isGptImageModelId(modelId) || modelId === 'nano-banana-pro' || modelId === 'nano-banana-flash'
 }
 
 function isVideoMediaUrl(url: string): boolean {
@@ -1072,7 +1079,19 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     ? wiredVideoDurationSec(id, flowNodes, edges)
     : null
   const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds, editing })
-  const chips = optionChips(data, editing)
+  const ratioChip =
+    data.kind === 'videoGen'
+      ? canvasRatioChip(data, {
+          editing,
+          hasStartFrame: edges.some(
+            edge => edge.target === id && (edge.targetHandle === FIRST_FRAME_HANDLE || edge.targetHandle === 'image'),
+          ),
+          hasFirstFrame: edges.some(edge => edge.target === id && edge.targetHandle === FIRST_FRAME_HANDLE),
+        })
+      : data.kind === 'imageGen' && data.modelId && imageModelPicksShape(data.modelId)
+        ? String(data.options.size ?? '1:1')
+        : null
+  const chips = optionChips(data, editing, ratioChip)
   // ENG-1142 (b): "about X% of your week" for a Run above 2% of it.
   const weekPreview = useCostPreview(creditEstimate?.credits)
   const canRunImage = data.kind === 'imageGen'

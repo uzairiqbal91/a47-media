@@ -462,6 +462,16 @@ describe('POST /api/mcp gallery', () => {
     expect(content?.text).toContain('updateModelContext')
     expect(content?.text).toContain('sendMessage')
     expect(content?.text).toContain('start_video')
+    expect(content?.text).toContain('reference_image_page')
+    expect(content?.text).toContain('estimate_video_cost')
+    expect(content?.text).toContain('Generate')
+    const pick = tools.find((tool) => tool.name === 'pick_reference')
+    const page = tools.find((tool) => tool.name === 'reference_image_page')
+    expect((pick?._meta as { ui?: { resourceUri?: string; visibility?: string[] } }).ui?.resourceUri).toBe(CHAT_PHOTO_URI)
+    expect((pick?._meta as { ui?: { visibility?: string[] } }).ui?.visibility).toEqual(['model', 'app'])
+    expect((page?._meta as { ui?: { visibility?: string[] } }).ui?.visibility).toEqual(['app'])
+    expect(pick?.description).toContain('referenceChoice')
+    expect(pick?.description).not.toContain('Put the id on the next line')
     expect(save?.description).toContain('first message')
     expect(save?.description).not.toContain('Put the id on the next line')
     expect(startVideo?.description).toContain('Do not show an id')
@@ -469,6 +479,48 @@ describe('POST /api/mcp gallery', () => {
     const ui = (content?._meta as { ui?: { csp?: { connectDomains?: string[]; resourceDomains?: string[] } } })?.ui
     expect(ui?.csp?.connectDomains).toEqual(['https://proj.supabase.co'])
     expect(ui?.csp?.resourceDomains).toEqual(mediaPreviewResourceOrigins())
+  })
+
+  it('lists library pictures by name and keeps ids off the model text', async () => {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-secret-value-0123456789'
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    const older = { ...imageRow(IMAGE_ID, '2026-08-01T00:00:00.000Z'), prompt: 'Older boat' }
+    const newer = { ...imageRow(IMAGE_2, '2026-08-02T00:00:00.000Z'), prompt: 'Newer boat' }
+    const processing = {
+      ...imageRow(VIDEO_ID, '2026-08-03T00:00:00.000Z'),
+      prompt: 'Still working',
+      status: 'processing',
+    }
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({ data: [older, processing, newer], error: null } as Resolved),
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(PNG, { status: 200, headers: { 'content-type': 'image/png' } })))
+    const picked = await payload(await post(rpc('tools/call', {
+      name: 'pick_reference',
+      arguments: { prompt: 'make it move', kind: 'video' },
+    })))
+    const text = picked.result?.content?.[0]?.text ?? ''
+    expect(text.indexOf('1. Newer boat')).toBeGreaterThanOrEqual(0)
+    expect(text.indexOf('1. Newer boat')).toBeLessThan(text.indexOf('2. Older boat'))
+    expect(text).not.toContain('Still working')
+    expect(text).not.toContain(IMAGE_ID)
+    expect(text).not.toContain(IMAGE_2)
+    expect(text).toContain('referenceChoice')
+    const structured = picked.result?.structuredContent as { mode?: string; prompt?: string } | undefined
+    expect(structured?.mode).toBe('pick')
+    expect(structured?.prompt).toBe('make it move')
+    expect(JSON.stringify(structured)).not.toContain(IMAGE_ID)
+    const page = await payload(await post(rpc('tools/call', {
+      name: 'reference_image_page',
+      arguments: {},
+    })))
+    const titles = (page.result?.structuredContent as { titles?: string[] } | undefined)?.titles
+    expect(titles).toEqual(['Newer boat', 'Older boat'])
+    expect(JSON.stringify(page.result?.structuredContent)).not.toContain(IMAGE_ID)
+    expect(page.result?.content?.[0]?.text).not.toContain(IMAGE_ID)
+    expect(page.result?._meta?.['a47/media']?.items?.map((item) => item.id)).toEqual([IMAGE_2, IMAGE_ID])
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY
   })
 
   it('returns image, video, and voice pages over the tool', async () => {

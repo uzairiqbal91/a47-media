@@ -16,7 +16,16 @@
  * same call. A Seedance video whose tokens could not be read at completion is first recorded at
  * list price; when the settlement retry reads its tokens, the real figure takes the row over.
  */
-import { keepAlive, meterEnabled, reportCost, shortError, type CostAttribution } from '@/lib/ai/usage-meter'
+import {
+  ambientCostAttribution,
+  keepAlive,
+  mergeCostAttribution,
+  meterEnabled,
+  reportCost,
+  shortError,
+  uuidOrNull,
+  type CostAttribution,
+} from '@/lib/ai/usage-meter'
 
 export interface VendorCostEvent {
   /** `workspace_cost_ledger.provider` — the vendor billed: 'byteplus', 'dashscope', 'google', … */
@@ -37,23 +46,55 @@ export function vendorCostRow(event: VendorCostEvent): Record<string, unknown> |
   if (typeof event.costUsd !== 'number' || !Number.isFinite(event.costUsd) || event.costUsd < 0) return null
   const a = event.attribution ?? {}
   return {
-    client_workspace_id: a.workspaceId ?? null,
-    actor_user_id: a.publisherId ?? null,
+    client_workspace_id: uuidOrNull(a.workspaceId, 'client_workspace_id'),
+    actor_user_id: uuidOrNull(a.publisherId, 'actor_user_id'),
     provider: event.provider,
     operation: event.operation,
     cost_usd: Number(event.costUsd.toFixed(6)),
     external_id: event.externalId ?? null,
-    task_id: a.taskId ?? null,
-    run_id: a.runId ?? null,
-    plan_item_id: a.planItemId ?? null,
+    task_id: uuidOrNull(a.taskId, 'task_id'),
+    run_id: uuidOrNull(a.runId, 'run_id'),
+    plan_item_id: uuidOrNull(a.planItemId, 'plan_item_id'),
     units: event.units ?? null,
     basis: event.basis,
   }
 }
 
+/**
+ * ENG-1609 — the call site's attribution with the ambient scope's run, plan item, task and tally
+ * filling its gaps. The workspace and user are NOT borrowed: both are foreign keys on this table
+ * (`client_workspaces`, `auth.users`), and a 409 on either would lose the whole cost row.
+ */
+export function ledgerCostAttribution(explicit: CostAttribution | null | undefined): CostAttribution {
+  const own: CostAttribution = { ...explicit }
+  const merged = mergeCostAttribution(own, ambientCostAttribution())
+  return { ...merged, workspaceId: own.workspaceId ?? null, publisherId: own.publisherId ?? null }
+}
+
+/**
+ * ENG-1609 — the link columns for a `workspace_cost_ledger` row written by a direct insert (the reel
+ * paths that await their write): the caller's run / task / plan item, gaps filled from the ambient
+ * scope like `recordVendorCost`. A missing id is left out, never written as null over a default. A
+ * row with no workspace (staff Studio spend) borrows nothing: there is no workspace to match.
+ */
+export function ledgerLinkColumns(
+  explicit: Pick<CostAttribution, 'workspaceId' | 'runId' | 'taskId' | 'planItemId'>,
+): { run_id?: string; task_id?: string; plan_item_id?: string } {
+  const a = explicit.workspaceId ? ledgerCostAttribution(explicit) : explicit
+  const runId = uuidOrNull(a.runId, 'run_id')
+  const taskId = uuidOrNull(a.taskId, 'task_id')
+  const planItemId = uuidOrNull(a.planItemId, 'plan_item_id')
+  return {
+    ...(runId ? { run_id: runId } : {}),
+    ...(taskId ? { task_id: taskId } : {}),
+    ...(planItemId ? { plan_item_id: planItemId } : {}),
+  }
+}
+
 /** Fire-and-forget. Never throws, never awaited by callers. */
-export function recordVendorCost(event: VendorCostEvent): void {
+export function recordVendorCost(recorded: VendorCostEvent): void {
   try {
+    const event: VendorCostEvent = { ...recorded, attribution: ledgerCostAttribution(recorded.attribution) }
     const row = vendorCostRow(event)
     if (!row) return
     reportCost(event.attribution, row.cost_usd as number)

@@ -15,7 +15,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({
 vi.mock('sharp', () => ({ default: () => ({ resize: () => ({ jpeg: () => ({ toBuffer: async () => Buffer.from('jpg') }) }) }) }))
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
 
-import { cleanClipFilter, copySearchQuery, findCleanCopy, planAroundClutter, planPatches, shiftBands, withoutPatched } from '../clean-copy'
+import { type CopyHuntReport, CLEAN_COPY_MIN_SHORT_SIDE, COPY_SEARCH_HOURS, MAX_COPIES_COMPARED, cleanClipFilter, cleanCopyNote, copySearchQuery, findCleanCopy, pickCleanCopy, planAroundClutter, planPatches, rankCopies, shiftBands, wantsCleanCopy, withoutPatched } from '../clean-copy'
 
 const WINDOW = { startSeconds: 2, endSeconds: 30 }
 // A wide bar of another outlet's branding across the bottom (ENG-1442: captions no longer count).
@@ -112,6 +112,8 @@ describe('findCleanCopy', () => {
   const base = () => ({
     service: {} as never, workspaceId: 'ws-1', actorUserId: 'owner-1', original, workDir: '/tmp/clean-copy-test', timeLeft: () => 280_000, costRefs: [] as never[],
     acquire: vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10, caption: 'copy caption' })) as never,
+    searchYouTube: vi.fn(async () => []) as never,
+    neverRepost: vi.fn(async () => new Set<string>()) as never,
   })
   const verdict = (same: boolean, clutter: boolean) => ({ content: JSON.stringify({ same_footage: same, copy_has_clutter: clutter, clutter: '' }), finishReason: 'stop', requestId: 'gen-c', costUsd: 0.001 })
 
@@ -148,6 +150,138 @@ describe('findCleanCopy', () => {
     const search = vi.fn()
     expect(await findCleanCopy({ ...base(), timeLeft: () => 60_000, search: search as never })).toBeNull()
     expect(search).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1617 — the cleanest copy, wider (Andre, 23 Oct)', () => {
+  const original = { postUrl: 'https://www.instagram.com/reel/orig/', account: '@lovindubai', platform: 'instagram' as const, postedAt: '2026-10-09T03:00:00.000Z', path: '/tmp/o.mp4', durationSeconds: 30, caption: 'Rain floods Dubai Mall car park', storyPoint: 'Rain floods a car park', width: 1080, height: 1920 }
+  const found = (platform: 'x' | 'tiktok' | 'youtube', id: string, extra: Record<string, unknown> = {}) => ({
+    platform,
+    postUrl: platform === 'x' ? `https://x.com/a${id}/status/${id.padStart(19, '1')}` : platform === 'tiktok' ? `https://www.tiktok.com/@a${id}/video/${id.padStart(19, '7')}` : `https://www.youtube.com/shorts/${id.padStart(11, 'y')}`,
+    account: `@a${id}`, caption: 'c', postedAt: '2026-10-09T01:00:00.000Z', views: 1_000, durationSeconds: 31, ...extra,
+  })
+  const verdict = (same: boolean, clutter: boolean) => ({ content: JSON.stringify({ same_footage: same, copy_has_clutter: clutter, clutter: '' }), finishReason: 'stop', requestId: 'gen-c', costUsd: 0.001 })
+  const base = () => ({
+    service: {} as never, workspaceId: 'ws-1', actorUserId: 'owner-1', original, workDir: '/tmp/clean-copy-test-1617', timeLeft: () => 400_000, costRefs: [] as never[],
+    acquire: vi.fn(async () => ({ ok: true, path: '/tmp/c.mp4', bytes: 10, caption: 'copy caption', runId: 'run-1', costUsd: 0.01 })) as never,
+    neverRepost: vi.fn(async () => new Set<string>()) as never,
+    probe: vi.fn(async () => ({ durationSeconds: 31, width: 1080, height: 1920, hasAudio: true })) as never,
+  })
+
+  it('searches X, TikTok and YouTube at once, over the last 30 days, under the caller\'s operation', async () => {
+    const search = vi.fn(async () => ({ videos: [], searches: [] }))
+    const searchYouTube = vi.fn(async () => [])
+    await findCleanCopy({ ...base(), search: search as never, searchYouTube: searchYouTube as never, searchOperation: 'chat_reel_search' })
+    expect(COPY_SEARCH_HOURS).toBe(720)
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ sinceHours: 720, operation: 'chat_reel_search' }))
+    expect(searchYouTube).toHaveBeenCalledWith(expect.objectContaining({ sinceHours: 720, operation: 'chat_reel_search' }))
+  })
+
+  it('a clean YouTube copy is downloaded (paid) and used, credited to the earliest poster', async () => {
+    const yt = { ...found('youtube', '1'), channelName: 'A1', short: true }
+    const params = { ...base(), search: vi.fn(async () => ({ videos: [], searches: [] })) as never, searchYouTube: vi.fn(async () => [yt]) as never, compare: vi.fn(async () => verdict(true, false)) as never }
+    expect(await findCleanCopy(params)).toMatchObject({ platform: 'youtube', account: '@a1', creditAccount: '@a1', creditPlatform: 'youtube' })
+    expect(params.acquire).toHaveBeenCalledWith(expect.objectContaining({ platform: 'youtube' }), expect.objectContaining({ allowYouTube: true }))
+    expect(params.costRefs).toContainEqual({ provider: 'apify', externalId: 'run-1', costUsd: 0.01, recorded: true })
+  })
+
+  it('a YouTube date with only the day is read as that day\'s end: a same-day re-upload is not credited', async () => {
+    const yt = { ...found('youtube', '1'), channelName: 'A1', short: true, postedAt: '2026-10-09T00:00:00.000Z' }
+    const params = { ...base(), search: vi.fn(async () => ({ videos: [], searches: [] })) as never, searchYouTube: vi.fn(async () => [yt]) as never, compare: vi.fn(async () => verdict(true, false)) as never }
+    expect(await findCleanCopy(params)).toMatchObject({ platform: 'youtube', creditAccount: '@lovindubai', creditPlatform: 'instagram' })
+  })
+
+  it('review: YouTube watch links are told apart by their video id (the query is not dropped for them)', () => {
+    const watch = (id: string) => ({ ...found('youtube', '1'), postUrl: `https://www.youtube.com/watch?v=${id}`, account: `@${id}` })
+    const ranked = rankCopies([watch('aaaaaaaaaa1'), watch('bbbbbbbbbb2'), watch('cccccccccc3')], { postUrl: 'https://www.youtube.com/watch?v=dddddddddd4', durationSeconds: 30 }, new Set())
+    expect(ranked).toHaveLength(3)
+    // The original itself, under another spelling, is still not a copy of itself.
+    expect(rankCopies([watch('dddddddddd4')], { postUrl: 'https://youtu.be/dddddddddd4', durationSeconds: 30 }, new Set())).toEqual([])
+  })
+
+  it('a long YouTube video is never offered as a copy', async () => {
+    const yt = { ...found('youtube', '1'), channelName: 'A1', short: false, long: true }
+    const params = { ...base(), search: vi.fn(async () => ({ videos: [], searches: [] })) as never, searchYouTube: vi.fn(async () => [yt]) as never, compare: vi.fn() as never }
+    expect(await findCleanCopy(params)).toBeNull()
+    expect(params.acquire).not.toHaveBeenCalled()
+  })
+
+  it('a copy from an account on the never-repost list is never downloaded; an unreadable list stops the hunt', async () => {
+    const search = vi.fn(async () => ({ videos: [found('x', '1')], searches: [] }))
+    const blocked = { ...base(), neverRepost: vi.fn(async () => new Set(['x:@a1'])) as never, search: search as never, searchYouTube: vi.fn(async () => []) as never, compare: vi.fn() as never }
+    expect(await findCleanCopy(blocked)).toBeNull()
+    expect(blocked.acquire).not.toHaveBeenCalled()
+    // A YouTube channel is blocked by its handle on any platform (the list has no YouTube of its own).
+    const yt = { ...found('youtube', '1'), channelName: 'A1', short: true }
+    const channel = { ...base(), neverRepost: vi.fn(async () => new Set(['tiktok:@a1'])) as never, search: vi.fn(async () => ({ videos: [], searches: [] })) as never, searchYouTube: vi.fn(async () => [yt]) as never, compare: vi.fn() as never }
+    expect(await findCleanCopy(channel)).toBeNull()
+    expect(channel.acquire).not.toHaveBeenCalled()
+    const unreadable = { ...base(), neverRepost: vi.fn(async () => { throw new Error('down') }) as never, search: search as never }
+    search.mockClear()
+    expect(await findCleanCopy(unreadable)).toBeNull()
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('up to 6 copies, X and YouTube before TikTok, then the most watched', () => {
+    const ranked = rankCopies([
+      found('tiktok', '1', { views: 9_000_000 }),
+      found('x', '2', { views: 10 }),
+      found('youtube', '3', { views: 500 }),
+      ...['4', '5', '6', '7', '8'].map((id) => found('tiktok', id)),
+      found('x', '9', { durationSeconds: 90 }),
+      // Staging, 23 Oct: a trimmed clean Short (11 s of a 20-odd s clip) is a copy worth comparing.
+      found('youtube', '10', { durationSeconds: 15, views: 1 }),
+    ], original, new Set())
+    expect(MAX_COPIES_COMPARED).toBe(6)
+    expect(ranked).toHaveLength(6)
+    expect(ranked.slice(0, 4).map((c) => c.account)).toEqual(['@a3', '@a2', '@a10', '@a1'])
+    expect(ranked.map((c) => c.account)).not.toContain('@a9')
+  })
+
+  it('clean wins unless it is really poor: a blurrier-than-720p copy loses to a sharp original, not to a blurry one', () => {
+    const m = (platform: 'x' | 'tiktok' | 'youtube', width: number, height: number, clean = true) => ({ video: found(platform, `${width}`), path: '/p', bytes: 1, caption: null, clean, width, height })
+    expect(CLEAN_COPY_MIN_SHORT_SIDE).toBe(720)
+    expect(pickCleanCopy([m('tiktok', 576, 1024)], { width: 1080, height: 1920 })).toBeNull()
+    expect(pickCleanCopy([m('tiktok', 576, 1024)], { width: 480, height: 854 })).toMatchObject({ width: 576 })
+    expect(pickCleanCopy([m('tiktok', 720, 1280)], { width: 1080, height: 1920 })).toMatchObject({ width: 720 })
+    // The sharper wins, even from TikTok (Andre, 23 Oct); X or YouTube only breaks a tie; a cluttered match is never picked.
+    expect(pickCleanCopy([m('tiktok', 1080, 1920), m('x', 720, 1280), m('youtube', 1080, 1920, false)], original)?.video.platform).toBe('tiktok')
+    expect(pickCleanCopy([m('tiktok', 1080, 1920), m('youtube', 1080, 1920)], original)?.video.platform).toBe('youtube')
+  })
+
+  it('records what it searched and each copy it checked (kept on the clip as evidence)', async () => {
+    const videos = [found('x', '1'), found('x', '2')]
+    const report: CopyHuntReport = { checked: [] }
+    let n = 0
+    const params = { ...base(), report, search: vi.fn(async () => ({ videos, searches: [] })) as never, searchYouTube: vi.fn(async () => []) as never, compare: vi.fn(async () => verdict(true, n++ === 0)) as never }
+    await findCleanCopy(params)
+    expect(report).toMatchObject({ query: expect.any(String), found: 2, compared: 2 })
+    expect(report.checked.map((c) => c.outcome).sort()).toEqual(['same_clean', 'same_cluttered'])
+    expect(report.checked[0]).toMatchObject({ platform: 'x', width: 1080, height: 1920 })
+  })
+
+  it('stops paying for copies once a clean full-HD copy is in hand', async () => {
+    const videos = [found('x', '1'), found('x', '2'), found('x', '3'), found('tiktok', '4'), found('tiktok', '5')]
+    const params = { ...base(), search: vi.fn(async () => ({ videos, searches: [] })) as never, searchYouTube: vi.fn(async () => []) as never, compare: vi.fn(async () => verdict(true, false)) as never }
+    expect(await findCleanCopy(params)).toMatchObject({ platform: 'x' })
+    expect(params.acquire).toHaveBeenCalledTimes(3)
+  })
+
+  it('a reposter\'s captions, another outlet\'s logo or a watermark in the window is worth a clean copy; the creator\'s own graphics are not', () => {
+    const at = (kind: string, from: number | null, to: number | null) => ({ kind, top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: from, to_seconds: to }) as never
+    const window = { startSeconds: 5, endSeconds: 30 }
+    expect(wantsCleanCopy([at('captions', null, null)], window)).toBe(true)
+    expect(wantsCleanCopy([at('outlet_logo', 10, 12)], window)).toBe(true)
+    expect(wantsCleanCopy([at('watermark', 0, 3)], window)).toBe(false)
+    expect(wantsCleanCopy([at('graphic', null, null)], window)).toBe(false)
+  })
+
+  it('the plan line says where the copy came from, whom it credits, and what the first copy had', () => {
+    const logo = { kind: 'outlet_logo' as const, top: 0, bottom: 0.1, left: 0, right: 0.2, from_seconds: null, to_seconds: null }
+    expect(cleanCopyNote({ platform: 'x', account: '@creator', creditAccount: '@creator' }, [logo], true))
+      .toBe("Using a clean copy from X (@creator). The copy you sent had another outlet's logo on it.")
+    expect(cleanCopyNote({ platform: 'youtube', account: '@reup', creditAccount: '@creator' }, [{ ...logo, kind: 'captions' }], false))
+      .toBe('Using a clean copy from YouTube (@reup, credited to @creator). The first copy found had captions burned in.')
   })
 })
 
