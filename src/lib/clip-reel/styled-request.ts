@@ -170,6 +170,11 @@ export const styledPageSchema = z.object({
   photo: styledPhotoSchema.optional(),
   /** Why no photo passed the check: the page is drawn as text. */
   photoNote: z.string().optional(),
+  /**
+   * ENG-1601 — what its research could not confirm (the writer's note, and any hedge taken out of the
+   * body), for the person approving the plan. Never drawn on the video and never in its caption.
+   */
+  reviewNote: z.string().optional(),
   /** An alternate a person picked on the plan card, waiting to be watched (V7). */
   swapTo: styledAlternateSchema.optional(),
   /** Why the alternate a person picked was not used (the page kept what it had). */

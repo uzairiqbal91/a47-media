@@ -15,7 +15,9 @@ const plan = {
     { index: 0, role: 'cover', kind: 'video', headline: 'The week', body: '', stat: null, sources: [], clip: null, moreClips: 0, useClipOfPage: 2, alternates: [], clipNote: null, swapNote: null, swapping: false, flags: { sensitive: false, fanUpload: false } },
     { index: 1, role: 'inside', kind: 'video', headline: 'Apple sets a launch', body: 'On 13 October.', stat: '13 OCT', sources: [{ name: '9to5mac.com', url: 'https://9to5mac.com/a', date: null }],
       clip: { account: '@DigitalTrends', platform: 'x', postUrl: 'https://x.com/d/status/1', shows: 'The invite', sourceKind: 'fan', startSeconds: 0, endSeconds: 12, previewUrl: null },
-      moreClips: 0, useClipOfPage: null, alternates: [{ postUrl: 'https://x.com/e/status/2', account: '@verge', platform: 'x', caption: 'Apple event' }], clipNote: null, swapNote: null, swapping: false, flags: { sensitive: false, fanUpload: true } },
+      moreClips: 0, useClipOfPage: null, alternates: [{ postUrl: 'https://x.com/e/status/2', account: '@verge', platform: 'x', caption: 'Apple event' }], clipNote: null, swapNote: null, swapping: false, flags: { sensitive: false, fanUpload: true },
+      // ENG-1601 — what the research could not confirm: shown to the person approving, never posted.
+      reviewNotes: ['The available report does not confirm the venue.'] },
     { index: 2, role: 'inside', kind: 'photo', headline: 'HSBC cuts', body: '', stat: null, sources: [], clip: null, moreClips: 0, useClipOfPage: null, alternates: [], clipNote: 'No recent video of this story turned up.', swapNote: null, swapping: false, flags: { sensitive: false, fanUpload: false } },
     { index: 3, role: 'end', kind: 'text', headline: 'Follow us', body: '', stat: null, sources: [], clip: null, moreClips: 0, useClipOfPage: null, alternates: [], clipNote: null, swapNote: null, swapping: false, flags: { sensitive: false, fanUpload: false } },
   ],
@@ -38,6 +40,8 @@ describe('StyledVideoReview — the plan', () => {
     expect(screen.getByText(/Fan upload: check who made it/)).toBeTruthy()
     expect(screen.getByText('No recent video of this story turned up.')).toBeTruthy()
     expect(screen.getByText('Shows the clip of page 2.')).toBeTruthy()
+    expect(screen.getByText('The available report does not confirm the venue.', { exact: false })).toBeTruthy()
+    expect(screen.getByText(/Check before approving \(not posted\):/)).toBeTruthy()
     expect(screen.getByText(/Story three/)).toBeTruthy()
 
     const approve = screen.getByRole('button', { name: /Approve plan/ }) as HTMLButtonElement

@@ -42,6 +42,7 @@ import { costRefRows } from './reel-store'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { renderKitPage, type KitPageText } from './render-kit-page'
+import { pageReviewNotes, splitEvidenceHedges } from './reel-review-notes'
 import { readStyledRequest, videoPagesOf, type StyledClip, type StyledMadePage, type StyledPage, type StyledRequest } from './styled-request'
 import { closeDraftPiece, freePlanClips, pastedVideoIsTheSource, setDraftContent } from './styled-video-planner'
 import { VIDEO_CANVAS, kitPageFor, type KitPage, type VideoKit } from './video-kit'
@@ -648,13 +649,16 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
   const sources = uniqueSources(pages)
   // ENG-1303 — a carousel's caption tells its whole story (written once, from the pages as made).
   // Only with time for it: a slot cut off mid-write loses every page made (review of #1696).
-  const story = request.format === 'carousel' && ctx.timeLeft() > 60_000 ? await carouselStory(ctx, pages).catch(() => null) : null
+  const written = request.format === 'carousel' && ctx.timeLeft() > 60_000 ? await carouselStory(ctx, pages).catch(() => null) : null
+  // ENG-1601 — the caption writer's own hedge about the research is never posted: the reviewer reads it.
+  const storyHedges = written ? splitEvidenceHedges(written) : null
+  const story = storyHedges ? storyHedges.text.trim() || null : null
   const contentClass = styledContentClass(request, pages, sources)
   // ENG-1383 — a highlight reel of the operator's own pasted video says so in its caption (the publish
   // gate puts the line back on any caption that ships without it).
   const flag = contentClass === 'pasted_video' ? pastedVideoFlagLine(sources) : null
-  const written = styledCaption(request.format, pages, story)
-  const caption = flag ? withPastedVideoFlag(written, flag) : written
+  const captionText = styledCaption(request.format, pages, story)
+  const caption = flag ? withPastedVideoFlag(captionText, flag) : captionText
   const credits = videoCredits(pages)
   const content: StyledVideoContent & Record<string, unknown> = {
     kind: STYLED_VIDEO_KIND,
@@ -683,6 +687,9 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
       ...(ctx.styleNote ? [ctx.styleNote] : []),
       // V7 — a clip a person picked after the video was made, and refused.
       ...pages.flatMap((p, i) => (p.swapNote ? [`Page ${i + 1}: ${p.swapNote}`] : [])),
+      // ENG-1601 — what the research could not confirm or tie to the clip: for the reviewer, never posted.
+      ...pages.flatMap((p, i) => pageReviewNotes(request, p).map((note) => (request.format === 'reel' ? note : `Page ${i + 1}: ${note}`))),
+      ...(storyHedges?.hedges ?? []).map((hedge) => `Left out of the caption: ${hedge}`),
       ...made.flatMap((m) => m.warnings.map((w) => `Page ${m.index + 1}: ${w}`)),
     ],
   }

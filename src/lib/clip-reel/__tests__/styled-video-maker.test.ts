@@ -127,6 +127,8 @@ const request = (over: Partial<StyledRequest> = {}): StyledRequest => ({
 
 beforeEach(() => vi.clearAllMocks())
 
+const STORY_CPL = 'Navin Bidaisee takes a superhuman catch at Warner Park in CPL 2026'
+
 describe('ENG-1344 — a long video page waits for a slot with room for its cut', () => {
   it('keeps the 150 s floor for short pages and grows 4 s a second for long ones', () => {
     expect(videoPageNeedsMs(10)).toBe(150_000)
@@ -343,6 +345,33 @@ describe('ENG-1279 — photos from outside a story\'s sources are credited', () 
     const page = (photoUrl: string, sourceUrl: string, kind: 'photo' | 'video' = 'photo') => ({ role: 'inside', kind, headline: 'h', body: '', sources: [{ url: sourceUrl, title: 't', source_name: 'Own' }], moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false }, photo: { url: photoUrl, sourceUrl: photoUrl.replace(/\/[^/]+$/, '/a'), shows: '' } }) as never
     expect(photosLine([page('https://gulfnews.com/p.jpg', 'https://thenational.ae/x'), page('https://gulfnews.com/q.jpg', 'https://reuters.com/y'), page('https://reuters.com/r.jpg', 'https://reuters.com/z')])).toBe('Photos: gulfnews.com.')
     expect(photosLine([page('https://reuters.com/r.jpg', 'https://reuters.com/z')])).toBeNull()
+  })
+})
+
+describe('ENG-1601 — what the research could not confirm is for the reviewer, never the caption', () => {
+  const CPL = 'https://x.com/CPL/status/2112884136549757363'
+  const crictracker = { url: 'https://www.crictracker.com/cricket-players/navin-bidaisee/news/', title: '', source_name: 'crictracker.com', published_date: '2026-10-10' }
+  const reelPage = page({
+    role: 'reel', newsId: 'n1', headline: 'Bidaisee catch ends de Kock’s hundred',
+    body: 'Navin Bidaisee took a stunning catch to dismiss Quinton de Kock after he reached a hundred in the CPL.',
+    reviewNote: 'The available report does not confirm the venue or how the catch was taken.',
+    clip: clip(1, { postUrl: CPL, account: '@CPL' }), sources: [crictracker],
+  })
+  const tables = (req: StyledRequest) => ({
+    content_outputs: [{ id: 'piece-1', client_workspace_id: 'ws-1', content: { kind: 'styled_video' }, review_status: 'draft' }],
+    editorial_reels: [{ id: 'reel-1', origin: 'chat', client_workspace_id: 'ws-1', requested_by: 'owner-1', status: 'queued', chat_stage: 'making', styled: req, chat_charge: { status: 'ok', chargedTo: 'pub-1', usageRef: 'dd:1', cents: 55 }, cost_refs: [], content_output_id: null }],
+  })
+
+  it('the finished reel lists the note and the clip\'s date gap for review; its caption carries neither', async () => {
+    const t = tables(request({ format: 'reel', styleRef: 'preset:a47_reel', stories: [STORY_CPL], pastedUrls: [CPL], hold: { videoPages: 1, cents: 55 }, plan: { status: 'approved', pages: [reelPage], dropped: [] } }))
+    await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: (async (_ctx: unknown, index: number) => ({ index, kind: 'video', url: 'https://s/p0', storagePath: 'o/p0', storageProvider: 'supabase', seconds: 25, posterUrl: 'https://s/p0-poster.jpg', warnings: [] })) as never })
+    const content = t.content_outputs[0].content as unknown as { text: string; warnings: string[] }
+    expect(content.warnings).toEqual([
+      'The available report does not confirm the venue or how the catch was taken.',
+      'The clip was posted on 21 Oct, but the closest source its words come from is dated 10 Oct: check the clip shows this same story before approving.',
+    ])
+    expect(content.text).toMatch(/^Bidaisee catch ends de Kock’s hundred\n\nNavin Bidaisee took a stunning catch/)
+    expect(content.text).not.toMatch(/does not confirm|posted on/)
   })
 })
 

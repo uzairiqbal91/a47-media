@@ -35,6 +35,8 @@ interface PlanPage {
   photo?: { url: string; shows: string; source: string; sourceUrl: string } | null
   photoNote?: string | null
   swapNote: string | null
+  /** ENG-1601 — what the research could not confirm or tie to the clip (never on the video or its caption). */
+  reviewNotes?: string[]
   swapping: boolean
   flags: { sensitive: boolean; fanUpload: boolean; promo?: boolean; graphics?: boolean; offLimits?: string | null }
 }
@@ -328,6 +330,9 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
         )}
         {page.photoNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.photoNote}</p>}
         {page.swapNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.swapNote}</p>}
+        {(page.reviewNotes ?? []).map((note) => (
+          <p key={note} className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /><span><span className="font-medium">Check before approving (not posted):</span> {note}</span></p>
+        ))}
         {page.swapping && <p className="flex items-center gap-1 text-[11px] text-sky-900"><Loader2 className="h-3 w-3 animate-spin" />Checking the clip you picked…</p>}
 
         {editable && !editing && (
