@@ -438,7 +438,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
       </BrandTile>
 
       <Sheet open={pickerOpen} onOpenChange={setPickerOpen}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-lg">
+        <SheetContent side="right" className="theme-creator theme-a47 w-full overflow-y-auto sm:max-w-lg">
           <SheetHeader>
             <SheetTitle>Choose the narrator</SheetTitle>
             <SheetDescription>
@@ -493,7 +493,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
 
             {canEdit && (
               <div className="space-y-3 rounded-lg border border-border bg-card p-4">
-                <h4 className="font-display text-sm font-semibold text-foreground">Clone their voice</h4>
+                <h4 className="text-sm font-semibold text-foreground">Clone their voice</h4>
                 <p className="font-sans text-sm text-muted-foreground">
                   Record 15 to 30 seconds of the client reading, or upload a clip. The voice belongs to this
                   client, so anyone on the team can use it. It costs {formatUsageDollars(VOICE_CLONE_COST)} of usage from your

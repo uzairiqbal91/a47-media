@@ -89,7 +89,7 @@ function Flags({ sensitive, fanUpload, promo, graphics, offLimits = null }: { se
 
 function CheckedTick({ checked, onChange, flagged }: { checked: boolean; onChange: (v: boolean) => void; flagged: boolean }) {
   return (
-    <label className="flex items-start gap-2 text-[12px]">
+    <label className="flex items-start gap-2 text-xs">
       <input type="checkbox" className="mt-0.5 h-4 w-4" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>
         I&apos;ve checked this
@@ -198,10 +198,10 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
       <div className="flex items-center justify-between gap-2">
         <div>
           <p className="text-[13px] font-semibold">Plan · {plan.format === 'reel' ? 'Reel' : plan.oneVideo ? `Video carousel, ${plan.pages.length} slides from one video` : `Video carousel, ${stories} ${stories === 1 ? 'story' : 'stories'}`}</p>
-          <p className="text-[12px] text-muted-foreground">Nothing is made or posted until you approve. Subtitles {plan.subtitles ? 'on where someone speaks' : 'off'}.</p>
+          <p className="text-xs text-muted-foreground">Nothing is made or posted until you approve. Subtitles {plan.subtitles ? 'on where someone speaks' : 'off'}.</p>
           {plan.ownPostSource && <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">{OWN_POST_NOTE}</span>}
           {plan.reference && (
-            <p className="text-[12px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {plan.reference.note ?? <>In the look of <a href={plan.reference.url} target="_blank" rel="noreferrer" className="underline">your reference</a>.</>}
             </p>
           )}
@@ -210,10 +210,10 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
       </div>
 
       {plan.stage === 'failed' && plan.error && (
-        <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-[12px] text-rose-950">{plan.error}</p>
+        <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-950">{plan.error}</p>
       )}
       {!plan.editable && plan.stage !== 'failed' && (
-        <p className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-[12px] text-sky-950">
+        <p className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
           {content.plan_status === 'remaking'
             ? 'Making your change. The updated video shows here in a minute or two.'
@@ -230,7 +230,7 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
       </ol>
 
       {plan.dropped.length > 0 && (
-        <div className="rounded-xl border bg-muted/40 p-3 text-[12px]">
+        <div className="rounded-xl border bg-muted/40 p-3 text-xs">
           <p className="font-semibold">Left out</p>
           <ul className="mt-1 space-y-1 text-muted-foreground">
             {plan.dropped.map((d) => <li key={d.story}><span className="text-foreground">{d.story}</span>: {d.reason}</li>)}
@@ -290,7 +290,7 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
         {editing ? (
           <div className="space-y-1.5">
             <input className="w-full rounded border px-2 py-1 text-[13px] font-semibold" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label="Headline" />
-            <textarea className="w-full rounded border px-2 py-1 text-[12px]" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label="Text" />
+            <textarea className="w-full rounded border px-2 py-1 text-xs" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label="Text" />
             <div className="flex gap-1.5">
               <Button size="sm" className="h-7 text-[11px]" onClick={async () => { if (await send({ action: 'edit_page', index: page.index, headline, body }, 'Saved.')) setEditing(false) }}>Save</Button>
               <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => { setHeadline(page.headline); setBody(page.body); setEditing(false) }}>Cancel</Button>
@@ -299,7 +299,7 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
         ) : (
           <>
             <p className="text-[13px] font-semibold leading-snug">{page.headline || <span className="text-muted-foreground">No headline</span>}</p>
-            {page.body && <p className="text-[12px] text-muted-foreground">{page.body}</p>}
+            {page.body && <p className="text-xs text-muted-foreground">{page.body}</p>}
             {page.stat && <p className="font-mono text-[11px] text-muted-foreground">{page.stat}</p>}
           </>
         )}
@@ -369,7 +369,7 @@ function MadePageTools({ page, busy, change }: { page: PlanPage; busy: boolean; 
   if (editing) {
     return (
       <div className="space-y-1.5 pt-1">
-        <input className="w-full rounded border px-2 py-1 text-[12px] font-semibold" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label={`Headline of page ${page.index + 1}`} />
+        <input className="w-full rounded border px-2 py-1 text-xs font-semibold" value={headline} maxLength={140} onChange={(e) => setHeadline(e.target.value)} aria-label={`Headline of page ${page.index + 1}`} />
         <textarea className="w-full rounded border px-2 py-1 text-[11px]" rows={3} value={body} maxLength={320} onChange={(e) => setBody(e.target.value)} aria-label={`Text of page ${page.index + 1}`} />
         <div className="flex gap-1.5">
           <Button size="sm" className="h-7 text-[11px]" disabled={busy} onClick={async () => { if (await change({ action: 'edit_made_page', index: page.index, headline, body })) setEditing(false) }}>Save and redraw</Button>
@@ -510,11 +510,11 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
       {content.text && (
         <div className="rounded-xl border p-3">
           <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Caption</p>
-          <p className="whitespace-pre-wrap text-[12px]">{content.text}</p>
+          <p className="whitespace-pre-wrap text-xs">{content.text}</p>
         </div>
       )}
       {(content.warnings ?? []).length > 0 && (
-        <ul className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[12px] text-amber-950">
+        <ul className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
           {(content.warnings ?? []).map((w) => <li key={w}>{w}</li>)}
         </ul>
       )}

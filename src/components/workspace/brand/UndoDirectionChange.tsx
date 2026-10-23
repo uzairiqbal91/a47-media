@@ -126,7 +126,7 @@ export function UndoDirectionChange({
 
       {open && (
         <Dialog open onOpenChange={(next) => !undoing && setOpen(next)}>
-          <DialogContent className="max-w-lg" role="alertdialog">
+          <DialogContent className="theme-creator theme-a47 max-w-lg" role="alertdialog">
             <DialogHeader>
               <DialogTitle>Put back what they had before {when}?</DialogTitle>
               <DialogDescription>

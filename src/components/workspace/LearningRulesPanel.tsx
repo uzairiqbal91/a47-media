@@ -58,7 +58,7 @@ function RuleRow({
   }
 
   return (
-    <div className="border border-editorial-rule rounded-md p-4 space-y-2">
+    <div className="border border-border rounded-md p-4 space-y-2">
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <p className="font-sans text-sm text-foreground">{rule.rule_text}</p>
@@ -196,7 +196,7 @@ export function LearningRulesSection({ workspaceId }: { workspaceId: string }) {
     <section className="space-y-4">
       <div className="flex items-center gap-2">
         <Brain className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-display text-base font-semibold text-foreground">Lessons from rejections</h3>
+        <h3 className="text-base font-semibold text-foreground">Lessons from rejections</h3>
       </div>
       <p className="font-sans text-sm text-muted-foreground">
         Every reason given when a piece is rejected becomes a lesson that the next pieces follow straight

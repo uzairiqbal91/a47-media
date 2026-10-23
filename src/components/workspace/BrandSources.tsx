@@ -1213,7 +1213,7 @@ export function BrandSources({
                 type="button"
                 disabled={busyIds.has(asset.id)}
                 onClick={() => deleteAsset(asset)}
-                className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-white hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
+                className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
               >
                 {busyIds.has(asset.id) && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
                 Delete
@@ -1783,7 +1783,7 @@ export function BrandSources({
 
       {/* ENG-1332 — the reference library: everything about sources and raw pictures, on demand. */}
       <Sheet open={libraryOpen} onOpenChange={(open) => { setLibraryOpen(open); if (!open) { setSelectMode(false); setSelectedIds(new Set()) } }}>
-        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-3xl">
+        <SheetContent side="right" className="theme-creator theme-a47 w-full overflow-y-auto sm:max-w-3xl">
           <SheetHeader>
             <SheetTitle>Sources &amp; pictures</SheetTitle>
             <SheetDescription>

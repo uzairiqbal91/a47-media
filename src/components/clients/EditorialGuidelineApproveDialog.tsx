@@ -145,7 +145,7 @@ export function EditorialGuidelineApproveDialog({
 
   return (
     <Dialog open={open} onOpenChange={v => (!v ? onClose() : undefined)}>
-      <DialogContent>
+      <DialogContent className="theme-creator theme-a47">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CheckCircle2 className="w-5 h-5 text-emerald-600" />

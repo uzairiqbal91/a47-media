@@ -162,7 +162,7 @@ function SectionCard({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-0.5">
-          <h2 className="font-display text-lg font-semibold text-foreground">{meta.title}</h2>
+          <h2 className="text-lg font-semibold text-foreground">{meta.title}</h2>
           <p className="font-sans text-xs text-muted-foreground">{meta.lede}</p>
         </div>
         <StatusPill state={section.state} id={section.id} />
@@ -217,7 +217,7 @@ function KnowledgeCard({ count, href }: { count: KnowledgeShelfCount | null; hre
       className="flex min-h-[44px] flex-col gap-3 rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary lg:p-5"
     >
       <div className="space-y-0.5">
-        <h2 className="font-display text-lg font-semibold text-foreground">{meta.title}</h2>
+        <h2 className="text-lg font-semibold text-foreground">{meta.title}</h2>
         <p className="font-sans text-xs text-muted-foreground">{meta.lede}</p>
       </div>
       <div className="space-y-1.5 rounded-md border border-dashed border-border px-3 py-2.5">
@@ -300,7 +300,7 @@ function IdentityHeader({
             />
           )}
           <div className="space-y-1">
-            <h1 className="font-display text-2xl font-semibold text-foreground">
+            <h1 className="type-heading-sm text-foreground lg:type-heading-md">
               {data.workspaceName}
             </h1>
             <div className="flex flex-wrap items-center gap-2 font-sans text-xs text-muted-foreground">

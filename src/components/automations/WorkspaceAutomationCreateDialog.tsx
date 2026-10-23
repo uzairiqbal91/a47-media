@@ -216,9 +216,9 @@ export function WorkspaceAutomationCreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!submitting) onOpenChange(o) }}>
-      <DialogContent className="sm:max-w-lg bg-card border-border max-h-[90vh] overflow-y-auto">
+      <DialogContent className="theme-creator theme-a47 sm:max-w-lg bg-card border-border max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="font-display text-xl font-bold text-foreground">
+          <DialogTitle className="text-xl font-bold text-foreground">
             {isEdit ? 'Edit automation' : 'New automation'}
           </DialogTitle>
           <DialogDescription className="font-sans text-muted-foreground">
@@ -309,7 +309,7 @@ export function WorkspaceAutomationCreateDialog({
                 <SelectTrigger id="auto-frequency">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator theme-a47">
                   <SelectItem value="hourly">Hourly</SelectItem>
                   <SelectItem value="daily">Daily</SelectItem>
                   <SelectItem value="weekly">Weekly</SelectItem>
@@ -342,7 +342,7 @@ export function WorkspaceAutomationCreateDialog({
                       type="button"
                       onClick={() => toggleDay(day)}
                       className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                        active ? 'bg-primary text-white' : 'bg-muted text-muted-foreground hover:bg-muted/70'
+                        active ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/70'
                       }`}
                     >
                       {label}
@@ -360,7 +360,7 @@ export function WorkspaceAutomationCreateDialog({
                 <SelectTrigger id="auto-tz">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="theme-creator theme-a47">
                   {timezoneOptions.map((tz) => (
                     <SelectItem key={tz} value={tz}>{tz}</SelectItem>
                   ))}

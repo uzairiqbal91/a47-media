@@ -81,7 +81,7 @@ export function ConflictDialog({
           <div>
             <h2
               id={dialogTitleId}
-              className="text-base font-display font-semibold text-foreground"
+              className="text-base font-semibold text-foreground"
             >
               Another staff member edited &ldquo;{sectionLabel}&rdquo;
             </h2>

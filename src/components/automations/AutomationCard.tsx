@@ -54,7 +54,7 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
   }
 
   return (
-    <div className="relative block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group">
+    <div className="relative block rounded-lg border bg-card overflow-hidden hover:border-foreground/30 transition-colors group">
       {/* Running Overlay */}
       {isRunning && (
         <div className="absolute inset-0 z-10 bg-card/80 flex flex-col items-center justify-center gap-2">

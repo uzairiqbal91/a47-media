@@ -114,9 +114,9 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-black/10 bg-background p-5" data-testid="brand-claims-section">
+    <section className="space-y-3 rounded-xl border border-border bg-background p-5" data-testid="brand-claims-section">
       <div className="space-y-1">
-        <h2 className="font-display text-lg font-semibold text-foreground">What we can say about ourselves</h2>
+        <h2 className="text-lg font-semibold text-foreground">What we can say about ourselves</h2>
         <p className="font-sans text-[13px] text-muted-foreground">
           One claim per line, one sentence each, written as the brand says it, for example &ldquo;We make the best coffee in Dubai.&rdquo;
           Scheduled posts may use only these claims about the brand. They are not fact-checked against the news and
@@ -126,7 +126,7 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
       </div>
       {/* A setting that could not be read is not shown as Off. */}
       {!loading && !loadFailed && (
-        <label className="flex items-start gap-3 rounded-lg border border-black/10 p-3" data-testid="brand-claims-always-checked">
+        <label className="flex items-start gap-3 rounded-lg border border-border p-3" data-testid="brand-claims-always-checked">
           <Switch
             checked={alwaysChecked}
             onCheckedChange={(next) => void saveAlwaysChecked(next)}
@@ -135,7 +135,7 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
           />
           <span className="space-y-0.5">
             <span className="block font-sans text-[13px] font-medium text-foreground">Always check brand claims (regulated client)</span>
-            <span className="block font-sans text-[12px] text-muted-foreground">
+            <span className="block font-sans text-xs text-muted-foreground">
               {alwaysChecked
                 ? 'On: nothing the brand says about itself is labelled or skipped, even from this list. Every claim needs a source or a person\u2019s approval.'
                 : 'Off: the brand\u2019s own opinions and the claims on this list are labelled for your team instead of fact-checked.'}
@@ -162,10 +162,10 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
             aria-label="What we can say about ourselves"
           />
           {loadFailed && (
-            <p className="font-sans text-[12px] text-destructive">The saved claims could not be loaded. Reload the page before editing them.</p>
+            <p className="font-sans text-xs text-destructive">The saved claims could not be loaded. Reload the page before editing them.</p>
           )}
           {(tooLong || tooMany) && (
-            <p className="font-sans text-[12px] text-destructive">
+            <p className="font-sans text-xs text-destructive">
               {tooMany ? `At most ${MAX_CLAIMS} claims.` : `Each claim must be at most ${MAX_CHARS} characters.`}
             </p>
           )}

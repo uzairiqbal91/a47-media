@@ -119,7 +119,7 @@ export function LensVersionHistoryList({
   if (isLoading) {
     return (
       <div className="mt-6 border-t border-border pt-4">
-        <h4 className="text-sm font-display font-semibold text-foreground mb-3">
+        <h4 className="text-sm font-semibold text-foreground mb-3">
           Version history
         </h4>
         <p className="text-xs text-muted-foreground font-sans flex items-center gap-2">
@@ -133,7 +133,7 @@ export function LensVersionHistoryList({
   if (error) {
     return (
       <div className="mt-6 border-t border-border pt-4">
-        <h4 className="text-sm font-display font-semibold text-foreground mb-3">
+        <h4 className="text-sm font-semibold text-foreground mb-3">
           Version history
         </h4>
         <p className="text-xs text-destructive font-sans">
@@ -146,7 +146,7 @@ export function LensVersionHistoryList({
   if (versions.length === 0) {
     return (
       <div className="mt-6 border-t border-border pt-4">
-        <h4 className="text-sm font-display font-semibold text-foreground mb-3">
+        <h4 className="text-sm font-semibold text-foreground mb-3">
           Version history
         </h4>
         <p className="text-xs text-muted-foreground font-sans italic">
@@ -159,7 +159,7 @@ export function LensVersionHistoryList({
 
   return (
     <div className="mt-6 border-t border-border pt-4">
-      <h4 className="text-sm font-display font-semibold text-foreground mb-3">
+      <h4 className="text-sm font-semibold text-foreground mb-3">
         Version history
         <span className="ml-2 text-xs text-muted-foreground font-sans font-normal">
           ({versions.length})

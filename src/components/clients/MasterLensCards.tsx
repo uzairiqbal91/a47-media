@@ -405,7 +405,7 @@ function SectionCard(props: SectionCardProps) {
     >
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="flex items-center gap-2">
-          <h4 className="text-sm font-display font-semibold text-foreground">
+          <h4 className="text-sm font-semibold text-foreground">
             {props.section.label}
           </h4>
           {props.showDefinitiveBadge && (

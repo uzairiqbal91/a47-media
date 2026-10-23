@@ -195,7 +195,7 @@ function FieldControlBody({
           <SelectTrigger id={fieldId}>
             <SelectValue placeholder="Select…" />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="theme-creator theme-a47">
             {(field.selectOptions ?? []).map(opt => (
               <SelectItem key={opt.value} value={opt.value}>
                 {opt.label}
@@ -281,7 +281,7 @@ function FieldControlBody({
           id={fieldId}
           role="note"
           aria-label={`${field.label} — handled offline`}
-          className="rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500"
+          className="rounded-md border border-dashed border-border bg-muted px-3 py-2 text-sm text-muted-foreground"
         >
           Handled offline by the technical team.
         </div>

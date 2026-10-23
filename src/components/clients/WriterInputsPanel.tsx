@@ -212,7 +212,7 @@ export function WriterInputsPanel({ workspaceId, runId }: WriterInputsPanelProps
     return (
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="border-b border-border px-4 py-3">
-          <h3 className="font-display text-sm font-semibold text-foreground">
+          <h3 className="text-sm font-semibold text-foreground">
             What fed this piece
           </h3>
           <p className="font-sans text-xs text-muted-foreground">
@@ -250,7 +250,7 @@ export function WriterInputsPanel({ workspaceId, runId }: WriterInputsPanelProps
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
-            <h3 className="font-display text-sm font-semibold text-foreground">
+            <h3 className="text-sm font-semibold text-foreground">
               What the writer reads
             </h3>
             <p className="font-sans text-xs text-muted-foreground">

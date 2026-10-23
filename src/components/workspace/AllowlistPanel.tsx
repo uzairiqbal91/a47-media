@@ -107,7 +107,7 @@ export function AllowlistPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <section className="bg-card border rounded-lg p-5 mb-6" data-testid="client-allowlist-panel">
-      <h2 className="font-display text-base font-semibold text-foreground mb-1">Who can review</h2>
+      <h2 className="text-base font-semibold text-foreground mb-1">Who can review</h2>
       <p className="font-sans text-xs text-muted-foreground mb-4">
         These emails may log in and see this client&apos;s Mission Control — approve, reject,
         change-request. Staff always can. Who pays is separate: billing an account does not let it in.
