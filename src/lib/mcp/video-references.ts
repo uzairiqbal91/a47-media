@@ -1,3 +1,4 @@
+import { AI_VIDEO_MODELS, isSeedance2, isValidModelId } from '@/lib/ai/ai-video-models'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
@@ -55,11 +56,17 @@ export function publicUploadUrl(objectPath: string): string | null {
   return `${base}/storage/v1/object/public/ai_videos/${objectPath}`
 }
 
+/** Seedance and MiniMax H3 read one `references` list; the rest read named frame fields. */
+function takesReferenceList(modelId: string): boolean {
+  return isValidModelId(modelId)
+    && (isSeedance2(modelId) || AI_VIDEO_MODELS[modelId].provider === 'minimax')
+}
+
 function optionsFromResolved(
   modelId: string,
   resolved: { role: McpVideoReferenceRole; url: string; durationSec?: number }[],
 ): Record<string, unknown> {
-  if (modelId === 'seedance-2-5') {
+  if (takesReferenceList(modelId)) {
     return {
       references: resolved.map((reference) => ({
         type: mediaForRole(reference.role),
