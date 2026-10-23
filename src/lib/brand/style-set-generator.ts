@@ -1,0 +1,136 @@
+/**
+ * ENG-1544 — the style set generator's screens: the flag, the route, and the shape the screens read.
+ *
+ * The engine (ENG-1543, Uzair) is not on staging yet. The screens build against this contract,
+ * proposed on ENG-1543 on 23 Oct, through a provider (`style-set-generator-client.ts`): the sample
+ * provider plays a round from fixed pictures; the API provider calls the routes once they exist.
+ * The tables and the stored shapes are ENG-1540's (`style-generations.ts`); this file is only what
+ * a screen needs to draw a round.
+ *
+ * Staff only (ENG-1544): the page refuses anyone who is not staff, and the Styles tile shows the
+ * entry only to staff while the flag is on.
+ */
+import type { StyleChargeStatus, StyleGenerationKind, StyleGenerationStatus, StyleVariationLetter } from '@/lib/brand/style-generations'
+import { STYLE_ROUNDS_PER_BRAND_PER_WEEK, formatUsageDollars, styleRoundHoldCents } from '@/lib/usage/prices'
+
+type GeneratorEnv = { STYLE_SET_GENERATOR_ENABLED?: string; STYLE_SET_GENERATOR_PROVIDER?: string; NODE_ENV?: string }
+
+/** On in `next dev`; off on staging and production until `STYLE_SET_GENERATOR_ENABLED=true`. */
+export function isStyleSetGeneratorEnabled(env: GeneratorEnv = process.env as GeneratorEnv): boolean {
+  if (env.STYLE_SET_GENERATOR_ENABLED === 'true') return true
+  if (env.STYLE_SET_GENERATOR_ENABLED === 'false') return false
+  return env.NODE_ENV === 'development'
+}
+
+export type StyleSetProviderKind = 'sample' | 'api'
+
+/** `sample` until ENG-1543's routes are on staging; then `STYLE_SET_GENERATOR_PROVIDER=api`. */
+export function styleSetProviderKind(env: GeneratorEnv = process.env as GeneratorEnv): StyleSetProviderKind {
+  return env.STYLE_SET_GENERATOR_PROVIDER === 'api' ? 'api' : 'sample'
+}
+
+export const STYLE_SET_ROUND_PARAM = 'round'
+
+export function styleSetGeneratorHref(workspaceId: string, roundId?: string | null): string {
+  const base = `/w/${workspaceId}/brand/style-sets`
+  return roundId ? `${base}?${STYLE_SET_ROUND_PARAM}=${encodeURIComponent(roundId)}` : base
+}
+
+// ─── What the screens read ───
+
+export type StyleRoundStage = 'reading' | 'awaiting_approval' | 'painting' | 'done'
+export type StyleVariationStatus = 'queued' | 'painting' | 'ready' | 'failed'
+export type StyleRoundMode = 'make_it_mine' | 'use_as_is'
+export type StyleReferenceOrigin = 'upload' | 'instagram_post' | 'reference_set'
+
+export interface StyleRoundReadingItem {
+  id: string
+  text: string
+  /** The brand fact behind a leave-out, shown muted after the text. */
+  why?: string
+  checked: boolean
+}
+
+export interface StyleRoundSlide {
+  role: 'cover' | 'middle' | 'end'
+  label: string
+  /** Null until that slide is painted, so a column fills in slide by slide. */
+  url: string | null
+}
+
+export interface StyleRoundVariation {
+  letter: StyleVariationLetter
+  version: number
+  name: string
+  description: string
+  fonts: { heading: string; body: string }
+  status: StyleVariationStatus
+  progress: { done: number; total: number }
+  slides: StyleRoundSlide[]
+  chargeStatus: StyleChargeStatus | null
+  adoptedReferenceSetId: string | null
+}
+
+export interface StyleRound {
+  id: string
+  kind: StyleGenerationKind
+  mode: StyleRoundMode
+  status: StyleGenerationStatus
+  stage: StyleRoundStage
+  reference: { name: string; origin: StyleReferenceOrigin; slides: Array<{ assetId: string; url: string }> }
+  brand: { colours: string[]; headingFont: string; bodyFont: string; lookInWords: string }
+  /** Present from `awaiting_approval` on. */
+  reading: { keep: StyleRoundReadingItem[]; leaveOut: StyleRoundReadingItem[] } | null
+  quote: { usageCents: number; minutes: number; roundsLeftThisWeek: number }
+  eta: { secondsLeft: number } | null
+  /** The approved piece whose copy the previews reuse. */
+  story: { title: string }
+  variations: StyleRoundVariation[]
+}
+
+export interface ActiveRoundSummary {
+  id: string
+  stage: StyleRoundStage
+  readyCount: number
+  total: number
+  eta: { secondsLeft: number } | null
+}
+
+export interface StartRoundInput {
+  kind: StyleGenerationKind
+  mode: StyleRoundMode
+  source: { referenceSetId?: string; files?: File[]; instagramPostUrl?: string }
+}
+
+export interface StyleSetProvider {
+  startRound(input: StartRoundInput): Promise<StyleRound>
+  readRound(roundId: string): Promise<StyleRound>
+  approveReading(roundId: string, picks: { keep: string[]; leaveOut: string[] }): Promise<StyleRound>
+  retryVariation(roundId: string, letter: StyleVariationLetter): Promise<StyleRound>
+  adoptVariation(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean }): Promise<{ referenceSetId: string }>
+  activeRound(): Promise<ActiveRoundSummary | null>
+}
+
+// ─── Copy the screens share ───
+
+export const STYLE_ROUND_MINUTES = 3
+
+/** "$2.60 of usage" for a fresh round: the five holds, as ENG-1541 charges them. */
+export function styleRoundUsageLabel(cents: number = styleRoundHoldCents()): string {
+  return `${formatUsageDollars(cents)} of usage`
+}
+
+export function styleRoundsLeftLabel(left: number): string {
+  if (left <= 0) return 'No rounds left this week'
+  return `${left} of ${STYLE_ROUNDS_PER_BRAND_PER_WEEK} rounds left this week`
+}
+
+export function styleRoundEtaLabel(secondsLeft: number): string {
+  if (secondsLeft <= 10) return 'almost done'
+  if (secondsLeft < 90) return 'about a minute left'
+  return `about ${Math.round(secondsLeft / 60)} min left`
+}
+
+export function readyCount(round: Pick<StyleRound, 'variations'>): number {
+  return round.variations.filter((variation) => variation.status === 'ready').length
+}

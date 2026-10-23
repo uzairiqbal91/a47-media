@@ -18,6 +18,7 @@ import {
 } from '@/lib/content/carousel-style-text-free-slides'
 import { BrandFonts } from './BrandFonts'
 import { BrandTile, TileAction } from './brand/BrandTile'
+import { NewStyleSetTile, RunningRoundTile, type StyleSetGeneratorAccess } from './brand/style-sets/GeneratorTiles'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 
@@ -257,10 +258,16 @@ export function BrandSources({
   view = 'styles',
   colorOverrides = null,
   stylesHref,
+  generator = null,
+  layout = 'tile',
 }: {
   workspaceId: string
   canEdit?: boolean
   view?: BrandSourcesView
+  /** ENG-1544 — the style set generator's tiles on the Styles gallery (staff, flag on). */
+  generator?: StyleSetGeneratorAccess | null
+  /** ENG-1544 round 2 — `column`: the Carousels column of the two-column Styles screen (Fish's pick C). */
+  layout?: 'tile' | 'column'
   /** Colours set by hand before ENG-1332. They still apply; the Colours tile says so. */
   colorOverrides?: BrandColorOverrides | null
   /** Where sources are managed, for the Identity view's link. */
@@ -1656,10 +1663,13 @@ export function BrandSources({
   return (
     <>
       <BrandTile
-        title="Carousel styles"
+        title={layout === 'column' ? 'Carousels' : 'Carousel styles'}
+        icon={layout === 'column' ? <LayoutGrid className="h-[18px] w-[18px]" /> : undefined}
         testId="carousel-styles-tile"
         note={!loaded
           ? 'Loading the styles…'
+          : layout === 'column'
+          ? 'Slides for Instagram carousels and graphics, made in the style marked In use.'
           : looseStyleIds.length > 0 || referenceSets.some((set) => isSelectedSet(set)) || (canEdit && referenceSets.length > 0)
           ? 'New carousels and graphics are made in the style marked In use.'
           : 'No styles yet: carousels use the house layout in the brand\'s colours.'}
@@ -1681,10 +1691,12 @@ export function BrandSources({
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading the styles…
           </p>
         ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="carousel-styles-gallery">
+        <div className={layout === 'column' ? 'grid grid-cols-3 gap-3' : 'grid grid-cols-2 gap-3 sm:grid-cols-4'} data-testid="carousel-styles-gallery">
+          {/* ENG-1544 — a round in progress sits first, so leaving the wizard page is safe. */}
+          {canEdit && generator && <RunningRoundTile workspaceId={workspaceId} access={generator} />}
           {looseStyleIds.length > 0 && (
             <div className="flex min-w-0 flex-col gap-1.5" data-testid="style-thumb-loose">
-              <div className="relative aspect-[4/5] overflow-hidden rounded-md border border-border bg-muted outline outline-2 outline-offset-1 outline-primary">
+              <div className={`relative ${layout === 'column' ? 'aspect-[3/4] border-2 border-primary' : 'aspect-[4/5] border border-border outline outline-2 outline-offset-1 outline-primary'} overflow-hidden rounded-md bg-muted`}>
                 {setTilesById.get(looseStyleIds[0])?.url && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={setTilesById.get(looseStyleIds[0])!.url} alt="" className="h-full w-full object-cover" />
@@ -1719,7 +1731,7 @@ export function BrandSources({
                 data-testid={`style-thumb-${set.id}`}
                 className="flex min-w-0 flex-col gap-1.5 text-left"
               >
-                <span className={`relative block aspect-[4/5] w-full overflow-hidden rounded-md border border-border bg-muted ${inUse ? 'outline outline-2 outline-offset-1 outline-primary' : ''} ${open ? 'ring-2 ring-foreground/40' : ''}`}>
+                <span className={`relative block w-full overflow-hidden rounded-md bg-muted ${layout === 'column' ? `aspect-[3/4] ${inUse ? 'border-2 border-primary' : 'border border-border'}` : `aspect-[4/5] border border-border ${inUse ? 'outline outline-2 outline-offset-1 outline-primary' : ''}`} ${open ? 'ring-2 ring-foreground/40' : ''}`}>
                   {thumb && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />
@@ -1731,11 +1743,13 @@ export function BrandSources({
               </button>
             )
           })}
-          {canEdit && (
+          {canEdit && generator && <NewStyleSetTile workspaceId={workspaceId} />}
+          {/* With the generator on, a set from loose pictures is made inside Sources & pictures ("Select pictures to make a set"). */}
+          {canEdit && !generator && (
             <button
               type="button"
               onClick={() => { setLibraryOpen(true); setSelectMode(true); setSelectedIds(new Set()) }}
-              className="flex aspect-[4/5] items-center justify-center rounded-md border border-dashed border-border p-3 text-center font-sans text-xs text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+              className={`flex ${layout === 'column' ? 'aspect-[3/4]' : 'aspect-[4/5]'} items-center justify-center rounded-md border border-dashed border-border p-3 text-center font-sans text-xs text-muted-foreground hover:border-foreground/40 hover:text-foreground`}
             >
               + New style from pictures
             </button>

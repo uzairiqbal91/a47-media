@@ -1,0 +1,186 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { ChevronLeft } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { brandSetupHref } from '@/lib/clients/brand-screen-param'
+import type { StyleVariationLetter } from '@/lib/brand/style-generations'
+import type { StartRoundInput, StyleRound, StyleRoundVariation, StyleSetProvider, StyleSetProviderKind } from '@/lib/brand/style-set-generator'
+import { STYLE_SET_ROUND_PARAM } from '@/lib/brand/style-set-generator'
+import { createStyleSetProvider } from '@/lib/brand/style-set-generator-client'
+import { StepStrip, type StyleSetStep } from './StepStrip'
+import { StartStep } from './StartStep'
+import { ReadingStep } from './ReadingStep'
+import { CustomiseStep } from './CustomiseStep'
+import { SaveDialog } from './SaveDialog'
+
+/**
+ * ENG-1544 — Brand Setup › Styles › New style set, as its own page with a step strip (Fish's pick
+ * A, 23 Oct). The step is read from the round: no round is Start; a round that is reading or
+ * awaiting approval is What we read; painting or done is Customise; Save is a dialog over it.
+ *
+ * The round id lives in the URL (`?round=`), so the Styles tile's "Open" and a reload land on the
+ * same round. The page polls the provider while the round runs: every 5 s against the API, as the
+ * video styles section does, faster against the sample so the fill-in is visible.
+ */
+
+const POLL_MS: Record<StyleSetProviderKind, number> = { sample: 1500, api: 5000 }
+
+/** Reel goes to today's "Learn a look" on Styles, opened on reels, until Phase 3 (ENG-1548). */
+export const LEARN_REELS_HASH = '#learn-reels'
+
+export function StyleSetWizard({
+  workspaceId,
+  providerKind,
+  initialRoundId,
+  currentStyleName,
+  providerOverride,
+}: {
+  workspaceId: string
+  providerKind: StyleSetProviderKind
+  initialRoundId: string | null
+  currentStyleName: string | null
+  /** Tests inject a provider; the page never does. */
+  providerOverride?: StyleSetProvider
+}) {
+  const router = useRouter()
+  const provider = useMemo(() => providerOverride ?? createStyleSetProvider(providerKind, workspaceId), [providerOverride, providerKind, workspaceId])
+  const [roundId, setRoundId] = useState<string | null>(initialRoundId)
+  const [round, setRound] = useState<StyleRound | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [retrying, setRetrying] = useState<StyleVariationLetter | null>(null)
+  const [picked, setPicked] = useState<StyleRoundVariation | null>(null)
+  const stylesHref = brandSetupHref(workspaceId, 'styles')
+
+  const load = useCallback(async (id: string) => {
+    try {
+      const next = await provider.readRound(id)
+      setRound(next)
+      setLoadError(null)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'The round could not be read.')
+    }
+  }, [provider])
+
+  useEffect(() => { if (roundId) void load(roundId) }, [roundId, load])
+
+  const running = round !== null && round.status === 'running' && round.stage !== 'awaiting_approval'
+  const roundRef = useRef(roundId)
+  roundRef.current = roundId
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => { if (roundRef.current) void load(roundRef.current) }, POLL_MS[providerKind])
+    return () => clearInterval(timer)
+  }, [running, providerKind, load])
+
+  // Only the `round` query changes; the path stays whatever served this page.
+  function setUrlRound(id: string | null) {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (id) url.searchParams.set(STYLE_SET_ROUND_PARAM, id)
+    else url.searchParams.delete(STYLE_SET_ROUND_PARAM)
+    window.history.replaceState(window.history.state, '', url.toString())
+  }
+
+  async function start(input: StartRoundInput) {
+    setBusy(true)
+    try {
+      const next = await provider.startRound(input)
+      setRound(next)
+      setRoundId(next.id)
+      setUrlRound(next.id)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The round could not be started.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function approve(picks: { keep: string[]; leaveOut: string[] }) {
+    if (!roundId) return
+    setBusy(true)
+    try {
+      setRound(await provider.approveReading(roundId, picks))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The reading could not be approved.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function retry(letter: StyleVariationLetter) {
+    if (!roundId) return
+    setRetrying(letter)
+    try {
+      setRound(await provider.retryVariation(roundId, letter))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'That set could not be painted again.')
+    } finally {
+      setRetrying(null)
+    }
+  }
+
+  async function save(input: { name: string; useNow: boolean }) {
+    if (!roundId || !picked) return
+    setBusy(true)
+    try {
+      await provider.adoptVariation(roundId, picked.letter, input)
+      toast.success(input.useNow ? `${input.name} saved. New carousels use it.` : `${input.name} saved. Pick it on Styles when you want it.`)
+      setPicked(null)
+      router.push(stylesHref)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The set could not be saved.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function backToStart() {
+    setRound(null)
+    setRoundId(null)
+    setUrlRound(null)
+  }
+
+  const step: StyleSetStep = !roundId ? 1 : !round ? 2 : round.stage === 'reading' || round.stage === 'awaiting_approval' ? 2 : 3
+
+  return (
+    <div className="flex-1 space-y-5 p-4 lg:p-6" data-testid="style-set-wizard" data-provider={providerKind}>
+      {/* Round 2 (Fish, 23 Oct): the back action on its own row, the title under it, no description. */}
+      <div className="space-y-4">
+        <Button asChild variant="outline" className="gap-1.5">
+          <Link href={stylesHref} data-testid="style-set-back">
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            Styles
+          </Link>
+        </Button>
+        <h1 className="font-display text-3xl font-semibold text-foreground">New style set</h1>
+      </div>
+      <StepStrip current={step} />
+
+      {loadError && roundId && (
+        <div role="alert" className="mx-auto flex w-full max-w-[1060px] flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-5 font-sans text-sm text-foreground">
+          <span>{loadError}</span>
+          <button type="button" onClick={backToStart} className="font-medium text-primary hover:underline">Start a new round</button>
+        </div>
+      )}
+
+      {step === 1 && !loadError && (
+        <StartStep reelHref={`${stylesHref}${LEARN_REELS_HASH}`} busy={busy} onContinue={(input) => void start(input)} />
+      )}
+      {step === 2 && round && (
+        <ReadingStep round={round} busy={busy} onBack={backToStart} onApprove={(picks) => void approve(picks)} />
+      )}
+      {step === 2 && !round && !loadError && (
+        <div className="mx-auto w-full max-w-[1060px] rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">Loading the round…</div>
+      )}
+      {step === 3 && round && (
+        <CustomiseStep round={round} busyLetter={retrying} onRetry={(letter) => void retry(letter)} onPick={setPicked} />
+      )}
+      <SaveDialog variation={picked} currentStyleName={currentStyleName} busy={busy} onClose={() => setPicked(null)} onSave={(input) => void save(input)} />
+    </div>
+  )
+}
