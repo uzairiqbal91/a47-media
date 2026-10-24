@@ -22,7 +22,12 @@ Rules:
  * Returns empty array on any error (silent degradation).
  * Single retry (maxRetries: 1) to preserve timeout budget.
  */
-export async function classifyArticleTopics(title: string, summary: string | null): Promise<string[]> {
+export async function classifyArticleTopics(
+  title: string,
+  summary: string | null,
+  /** ENG-1656 — the desk this call is recorded against, when it serves one. */
+  workspaceId: string | null = null,
+): Promise<string[]> {
   try {
     const content = summary
       ? `Title: ${title}\nSummary: ${summary}`
@@ -39,6 +44,7 @@ export async function classifyArticleTopics(title: string, summary: string | nul
         timeout: 10_000,
         maxRetries: 1,
         tag: 'classify.article-topics',
+        workspaceId,
       }
     )
 
@@ -68,8 +74,8 @@ export async function classifyArticleTopics(title: string, summary: string | nul
  * labels onto the style-set list. Keyword cues are the fallback when the model returns nothing
  * that maps. Returns [] on a model failure (the caller then uses the brand's default set).
  */
-export async function classifyStoryStyleTags(title: string, summary: string | null): Promise<string[]> {
-  const topics = await classifyArticleTopics(title, summary)
+export async function classifyStoryStyleTags(title: string, summary: string | null, workspaceId: string | null = null): Promise<string[]> {
+  const topics = await classifyArticleTopics(title, summary, workspaceId)
   const mapped = styleTagsFromArticleTopics(topics)
   if (mapped.length > 0) return mapped
   return suggestStyleSetTags({ name: title, notes: [summary, ...topics].filter((part) => part && part.length > 0).join(' ') })

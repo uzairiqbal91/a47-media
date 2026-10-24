@@ -14,6 +14,7 @@ import { classifyStoryStyleTags } from '@/lib/ai/article-classifier'
 import { applyPieceStyleOverride, type BrandIdentity } from '@/lib/brand/brand-identity'
 import { deriveReferenceSetSelection, isUuid, loadReferenceSet, loadUsableByAssetId } from '@/lib/brand/reference-sets'
 import { listBrandStyleSets, type BrandStyleSetSummary } from '@/lib/brand/style-generations'
+import { withChosenCarouselDefault } from '@/lib/brand/style-set-gallery'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
 import { breakStyleSetTie } from '@/lib/brand/style-set-tiebreak'
 import { createCarouselRenderVariant, type CarouselRenderMethod } from '@/lib/content/carousel-render-variants'
@@ -21,6 +22,12 @@ import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
 
 /** How many style-switch re-renders one piece gets before the next one is refused. */
 export const STYLE_SWITCH_FREE_CAP = 3
+
+/**
+ * ENG-1656 — false until a renderer paints the queued version a switch opens. Until then the
+ * switch route refuses, so a piece never says "Using" a set its pictures are not in.
+ */
+export const STYLE_SWITCH_RENDERS = false
 
 export const STYLE_CHOICE_SOURCES = ['match', 'tie', 'default', 'named', 'switch', 'auto'] as const
 export type StyleChoiceSource = (typeof STYLE_CHOICE_SOURCES)[number]
@@ -165,6 +172,8 @@ export async function chooseStyleSetForStory(
   input: ChooseStyleSetInput,
   breakTie: typeof breakStyleSetTie = breakStyleSetTie,
   story: { title: string; summary?: string | null } = { title: '' },
+  /** ENG-1656 — the desk the tie-break call is recorded against. */
+  workspaceId: string | null = null,
 ): Promise<StyleChoice | null> {
   const first = chooseStyleSet(input)
   if (!first.tied) return first.choice
@@ -172,6 +181,7 @@ export async function chooseStyleSetForStory(
   const winner = await breaker(
     story,
     first.tied.map((set) => ({ id: set.id, name: set.name, tags: set.tags })),
+    workspaceId,
   ).catch(() => null)
   return chooseStyleSet({ ...input, tieWinnerId: winner, tieBreakAttempted: true }).choice
 }
@@ -191,12 +201,9 @@ export function setsForMatch(sets: readonly BrandStyleSetSummary[]): StyleSetFor
 async function loadSets(client: SupabaseClient, workspaceId: string): Promise<StyleSetForMatch[]> {
   if (!isUuid(workspaceId)) return []
   try {
-    // ENG-1653: the carousel default is the style the brand chose (Use this style), not the
-    // `is_style_default` flag, which a backfill set to each brand's oldest set. Every reader here
-    // (a new run, Auto, the switch menu) then agrees on it.
+    // ENG-1653: every reader here (a new run, Auto, the switch menu) uses the brand's chosen style.
     const chosenId = await brandChosenSetId(client, workspaceId)
-    return setsForMatch(await listBrandStyleSets(client, workspaceId))
-      .map((set) => (set.medium === 'carousel' ? { ...set, isDefault: set.id === chosenId } : set))
+    return setsForMatch(withChosenCarouselDefault(await listBrandStyleSets(client, workspaceId), chosenId))
   } catch (error) {
     console.warn('[style-choice] could not list style sets:', error instanceof Error ? error.message : error)
     return []
@@ -236,7 +243,7 @@ export async function resolveStyleChoiceForRun(
     article: { title: string; summary?: string | null; topicTags?: string[] | null; sourceType?: string | null }
     requestedName?: string | null
     breakTie?: typeof breakStyleSetTie
-    classify?: (title: string, summary: string | null) => Promise<string[]>
+    classify?: (title: string, summary: string | null, workspaceId: string) => Promise<string[]>
   },
 ): Promise<StyleChoice | null> {
   if (!wantsStyle(input.modality)) return null
@@ -247,7 +254,7 @@ export async function resolveStyleChoiceForRun(
   let storyTags = styleTagsFromArticleTopics(input.article.topicTags ?? [])
   if (storyTags.length === 0 && input.article.sourceType === OPERATOR_COPY_SOURCE_TYPE) {
     const classify = input.classify ?? classifyStoryStyleTags
-    storyTags = await classify(input.article.title, input.article.summary ?? null)
+    storyTags = await classify(input.article.title, input.article.summary ?? null, input.workspaceId)
   }
   if (storyTags.length === 0) {
     storyTags = suggestStyleSetTags({ name: input.article.title, notes: input.article.summary })
@@ -256,6 +263,7 @@ export async function resolveStyleChoiceForRun(
     { sets, storyTags, requestedName: input.requestedName },
     input.breakTie ?? breakStyleSetTie,
     { title: input.article.title, summary: input.article.summary },
+    input.workspaceId,
   )
 }
 
@@ -419,6 +427,7 @@ export async function switchPieceStyle(
       { sets: decks, storyTags },
       input.breakTie ?? breakStyleSetTie,
       { title: '' },
+      input.workspaceId,
     )
     next = chosen
       ? { ...chosen, source: 'auto', reason: `Auto (recommended): ${chosen.reason}` }
@@ -507,7 +516,7 @@ export async function morningStyleSetId(
   try {
     const video = (await loadSets(client, workspaceId)).filter((set) => set.medium === 'video')
     if (video.length === 0) return null
-    const choice = await chooseStyleSetForStory({ sets: video, storyTags }, undefined, { title: storyText.slice(0, 200) })
+    const choice = await chooseStyleSetForStory({ sets: video, storyTags }, undefined, { title: storyText.slice(0, 200) }, workspaceId)
     // ENG-1653: only a tag match moves a reel. With no match the brand's own reel kit default stays.
     if (choice?.source !== 'match' && choice?.source !== 'tie') return null
     return choice.medium === 'video' ? choice.setId : null

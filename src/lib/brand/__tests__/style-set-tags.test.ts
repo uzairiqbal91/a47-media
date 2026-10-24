@@ -10,6 +10,7 @@ import {
   setStyleSetDefault,
   setStyleSetTags,
   suggestTagsForStyleSet,
+  withChosenCarouselDefault,
 } from '@/lib/brand/style-set-gallery'
 import { STYLE_SET_TOPIC_TAGS, normalizeStyleSetTags, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
 
@@ -123,6 +124,22 @@ describe('ENG-1546 style set tags', () => {
     expect(flagged.map((row) => row.id)).toEqual([PROMO])
     const elsewhere = tables.brand_kit_reference_sets.find((row) => row.client_workspace_id === OTHER)
     expect(elsewhere?.is_style_default).toBe(true)
+    // ENG-1656: only the old default is cleared; a set that was never default is not rewritten.
+    expect(tables.brand_kit_reference_sets.find((row) => row.id === SERIOUS)?.updated_at).toBeUndefined()
+  })
+
+  it('ENG-1656: the carousel default is the style the brand chose, for the gallery and the agent', () => {
+    const sets = [
+      { id: SPORTS, medium: 'carousel' as const, isDefault: true },
+      { id: SERIOUS, medium: 'carousel' as const, isDefault: false },
+      { id: PROMO, medium: 'video' as const, isDefault: true },
+    ]
+    expect(withChosenCarouselDefault(sets, SERIOUS).map((set) => [set.id, set.isDefault])).toEqual([
+      [SPORTS, false],
+      [SERIOUS, true],
+      [PROMO, true],
+    ])
+    expect(withChosenCarouselDefault(sets, null).filter((set) => set.medium === 'carousel' && set.isDefault)).toEqual([])
   })
 
   it('saves a fixed tag and a custom tag only when they are accepted', async () => {
