@@ -3,10 +3,14 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { Plus } from 'lucide-react'
+import { Archive, Gauge, Plus, Receipt, ShieldAlert } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { AddClientDialog } from '@/components/clients/AddClientDialog'
 import { ClientTile } from '@/components/mission-control/launchpad/ClientTile'
 import type { LaunchpadClient } from '@/lib/mission-control/launchpad'
+import { ABUSE_WATCH_HREF } from '@/lib/abuse-watch/reviewers'
+
+const OPS_LINK = 'min-h-[44px] text-muted-foreground sm:min-h-0'
 
 /**
  * The launchpad grid: one tile per live client, "Add client" as the last cell.
@@ -24,12 +28,15 @@ export function ClientTileGrid({
   isExternal = false,
   reviewableWorkspaceIds = [],
   ownWorkspaceIds = [],
-}: { 
+  abuseWatch = false,
+}: {
   clients: LaunchpadClient[]
   isExternal?: boolean
   reviewableWorkspaceIds?: string[]
   /** Exact-email mappings. Used only to mark this login's own client (ENG-954). */
   ownWorkspaceIds?: string[]
+  /** ENG-1412: this login is one of the named Abuse watch reviewers. */
+  abuseWatch?: boolean
 }) {
   const [adding, setAdding] = useState(false)
   const searchParams = useSearchParams()
@@ -82,29 +89,37 @@ export function ClientTileGrid({
       </div>
 
       {!isExternal && (
-        <div className="mt-1 flex gap-4">
-          <Link
-            href="/mission-control/archived"
-            // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
-            // destination, and a 16px-tall text link is not a tap target (R20).
-            className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-          >
-            View archived
-          </Link>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {/* Real destinations, so 44px tall on a phone (R20); the compact size from `sm` up. */}
+          <Button asChild variant="outline" size="sm" className={OPS_LINK}>
+            <Link href="/mission-control/archived">
+              <Archive aria-hidden="true" />
+              View archived
+            </Link>
+          </Button>
           {/* ENG-1141 — staff only, like the archived list: the page gates on `is_staff` itself. */}
-          <Link
-            href="/mission-control/costs"
-            className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-          >
-            Vendor costs
-          </Link>
+          <Button asChild variant="outline" size="sm" className={OPS_LINK}>
+            <Link href="/mission-control/costs">
+              <Receipt aria-hidden="true" />
+              Vendor costs
+            </Link>
+          </Button>
           {/* ENG-1262 — staff only, no dollars: the page gates on `is_staff` itself. */}
-          <Link
-            href="/mission-control/capacity"
-            className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-          >
-            Capacity
-          </Link>
+          <Button asChild variant="outline" size="sm" className={OPS_LINK}>
+            <Link href="/mission-control/capacity">
+              <Gauge aria-hidden="true" />
+              Capacity
+            </Link>
+          </Button>
+          {/* ENG-1412 — named reviewers only, not all staff: other staff would be bounced to /dashboard. */}
+          {abuseWatch && (
+            <Button asChild variant="outline" size="sm" className={OPS_LINK}>
+              <Link href={ABUSE_WATCH_HREF}>
+                <ShieldAlert aria-hidden="true" />
+                Abuse watch
+              </Link>
+            </Button>
+          )}
         </div>
       )}
 

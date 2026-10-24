@@ -98,13 +98,17 @@ CREATE TABLE IF NOT EXISTS auth.users (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email              text,
   raw_user_meta_data jsonb DEFAULT '{}'::jsonb,
+  -- ENG-1362: `is_free_plan_eligible` reads the sign-in provider ('google') from this GoTrue column.
+  raw_app_meta_data  jsonb DEFAULT '{}'::jsonb,
   created_at         timestamptz NOT NULL DEFAULT now(),
   -- ENG-1142: the weekly free allowance goes only to a confirmed email
   -- (`ensure_usage_allowance` reads this GoTrue column).
   email_confirmed_at timestamptz,
   -- GoTrue stores the password hash here. The harness only needs the column
   -- so `current_user_has_password` can compile; it never returns the hash.
-  encrypted_password text
+  encrypted_password text,
+  -- ENG-1412: `abuse_watch_accounts` shows whether an account is banned (GoTrue column).
+  banned_until       timestamptz
 );
 
 -- These MUST read the same GUC production reads (`request.jwt.claims`), or every
