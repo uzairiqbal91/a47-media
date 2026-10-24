@@ -29,7 +29,6 @@ import { usePathname } from 'next/navigation'
 import { ChevronDown, CircleUserRound, PanelLeft, Settings } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { a47IconButton } from '@/components/creation/button-types'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { cn } from '@/lib/utils'
 import { NavItem, ToolItem } from './nav-item'
@@ -204,7 +203,7 @@ export function Sidebar({
           )}
           {onToggle && !widthLocked && (
             <div className="shell-nav-collapse shell-nav-reveal" inert={labelsOpen ? undefined : true}>
-              <Button type="button" size="icon" data-shell-collapse aria-label="Collapse sidebar" onClick={() => toggleTo(false)} className={a47IconButton({ style: 'ghost' })}>
+              <Button type="button" size="icon" data-shell-collapse aria-label="Collapse sidebar" onClick={() => toggleTo(false)} kind="icon-ghost">
                 <PanelLeft strokeWidth={1.75} aria-hidden="true" />
               </Button>
             </div>
@@ -261,7 +260,7 @@ export function Sidebar({
         <div className="shell-nav-account">
           {account}
           <div className="shell-nav-settings shell-nav-reveal" inert={labelsOpen ? undefined : true}>
-            <Button asChild size="icon" className={a47IconButton({ style: 'ghost' })}>
+            <Button asChild size="icon" kind="icon-ghost">
               <Link href={SETTINGS_HREF} aria-label="Settings" onClick={onNavigate}>
                 <Settings strokeWidth={1.75} aria-hidden="true" />
               </Link>

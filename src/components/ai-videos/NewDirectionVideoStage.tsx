@@ -29,7 +29,6 @@ import { useBlobDownload, videoDownloadName } from '@/components/creation/use-bl
 import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { TemplateMasonry } from '@/components/creation/template-masonry'
 import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/creation/stage-header'
-import { a47Button } from '@/components/creation/button-types'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { videoModelDisplay, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { videoStillFromOptions } from '@/lib/ai/video-still'
@@ -130,7 +129,7 @@ export function NewDirectionVideoStage({
             title="Video Studio"
             subtitle="Start with an idea, or make one your own."
             action={
-              <Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setTab('templates')}>
+              <Button type="button" kind="outline-pill" onClick={() => setTab('templates')}>
                 Browse all templates
               </Button>
             }
@@ -204,7 +203,7 @@ export function NewDirectionVideoStage({
             </StageGrid>
             )}
             {hasMore && (
-              <Button type="button" disabled={isLoadingMore} className={a47Button({ type: 'outlinePill' })} onClick={onLoadMore}>
+              <Button type="button" disabled={isLoadingMore} kind="outline-pill" onClick={onLoadMore}>
                 {isLoadingMore ? 'Loading…' : 'Load more videos'}
               </Button>
             )}

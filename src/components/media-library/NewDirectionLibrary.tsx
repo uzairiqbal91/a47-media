@@ -21,7 +21,6 @@ import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contra
 import { type ReactNode } from 'react'
 import { Heart, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { a47Button } from '@/components/creation/button-types'
 import { MediaCard, type MediaCardDownload } from '@/components/creation/media-card'
 import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { imageDownloadName, useBlobDownload, videoDownloadName } from '@/components/creation/use-blob-download'
@@ -305,14 +304,14 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
         {state === 'error' && (
           <div role="alert" className="flex flex-col items-start gap-3">
             <p className="type-body-md text-stage-accent">{error}</p>
-            <Button type="button" onClick={props.onRetry} className={a47Button({ type: 'outline' })}>Retry</Button>
+            <Button type="button" onClick={props.onRetry} kind="outline">Retry</Button>
           </div>
         )}
         {state === 'ready' && items.length === 0 && !hasMore && (
           <div className="flex flex-col items-center gap-4 py-16 text-center">
             <h2 className="type-heading-md text-stage-foreground">{filtered ? 'Nothing matches that' : 'Nothing here yet'}</h2>
             <p className="type-body-md text-stage-muted">{filtered ? 'Try another filter, or clear them all.' : 'Everything you make shows up here, in one place.'}</p>
-            <Button type="button" onClick={filtered ? props.onClearFilters : props.onStartCreating} className={a47Button({ type: 'outlinePill' })}>
+            <Button type="button" onClick={filtered ? props.onClearFilters : props.onStartCreating} kind="outline-pill">
               {filtered ? 'Clear filters' : 'Start creating'}
             </Button>
           </div>
@@ -341,12 +340,12 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
         {state === 'ready' && loadMoreError && hasMore && (
           <div role="alert" className="mt-6 flex flex-wrap items-center gap-3">
             <p className="type-body-sm text-stage-accent">{loadMoreError}</p>
-            <Button type="button" onClick={props.onLoadMore} className={a47Button({ type: 'outline' })}>Retry load more</Button>
+            <Button type="button" onClick={props.onLoadMore} kind="outline">Retry load more</Button>
           </div>
         )}
         {state === 'ready' && hasMore && (
           <div className="mt-8 flex justify-center">
-            <Button type="button" disabled={loadingMore} onClick={props.onLoadMore} className={a47Button({ type: 'outlinePill' })}>
+            <Button type="button" disabled={loadingMore} onClick={props.onLoadMore} kind="outline-pill">
               {loadingMore ? 'Loading…' : 'Load more'}
             </Button>
           </div>
