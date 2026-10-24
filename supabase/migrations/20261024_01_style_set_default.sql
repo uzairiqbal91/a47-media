@@ -59,6 +59,9 @@ CREATE TRIGGER brand_reel_styles_one_style_default
   EXECUTE FUNCTION public.brand_style_sets_one_default();
 
 REVOKE ALL ON FUNCTION public.brand_style_sets_one_default() FROM PUBLIC, anon, authenticated;
+-- The trigger runs as the writer. Service role is the only writer; it still needs EXECUTE
+-- after the PUBLIC grant is taken away.
+GRANT EXECUTE ON FUNCTION public.brand_style_sets_one_default() TO service_role;
 
 -- A workspace that already has sets and no default keeps the earliest carousel set, else the
 -- earliest video kit. New brands get their default when someone marks one.

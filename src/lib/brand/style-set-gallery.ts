@@ -134,8 +134,11 @@ export async function setStyleSetTags(
 }
 
 /**
- * Marks this set as the brand's only default. Clears the flag on every other carousel set and
- * video kit in the workspace first, so two defaults cannot stand even before the database trigger.
+ * Marks this set as the brand's only default.
+ *
+ * The chosen row is set first. The database trigger then clears every other default in that
+ * same statement, so a failed follow-up cannot leave the brand with none. The clears after it
+ * cover a database that has the column and not the trigger yet, and they never touch this row.
  */
 export async function setStyleSetDefault(
   client: SupabaseClient,
@@ -145,22 +148,24 @@ export async function setStyleSetDefault(
   const set = await locateSet(client, workspaceId, setId)
   if (!set) throw new StyleSetTagError('Style set not found', 404)
   const now = new Date().toISOString()
-  const clear = { is_style_default: false, updated_at: now }
-  const clearedCarousel = await client
-    .from('brand_kit_reference_sets')
-    .update(clear)
-    .eq('client_workspace_id', workspaceId)
-  if (clearedCarousel.error) throw new Error(`style sets: could not clear the previous default: ${clearedCarousel.error.message}`)
-  const clearedVideo = await client
-    .from('brand_reel_styles')
-    .update(clear)
-    .eq('client_workspace_id', workspaceId)
-  if (clearedVideo.error) throw new Error(`style sets: could not clear the previous default: ${clearedVideo.error.message}`)
   const { error } = await client
     .from(tableFor(set.medium))
     .update({ is_style_default: true, updated_at: now })
     .eq('id', setId)
     .eq('client_workspace_id', workspaceId)
   if (error) throw new Error(`style sets: could not set the default: ${error.message}`)
+  const clear = { is_style_default: false, updated_at: now }
+  const clearedCarousel = await client
+    .from('brand_kit_reference_sets')
+    .update(clear)
+    .eq('client_workspace_id', workspaceId)
+    .neq('id', setId)
+  if (clearedCarousel.error) throw new Error(`style sets: could not clear the previous default: ${clearedCarousel.error.message}`)
+  const clearedVideo = await client
+    .from('brand_reel_styles')
+    .update(clear)
+    .eq('client_workspace_id', workspaceId)
+    .neq('id', setId)
+  if (clearedVideo.error) throw new Error(`style sets: could not clear the previous default: ${clearedVideo.error.message}`)
   return { id: setId, isDefault: true }
 }

@@ -31,7 +31,10 @@ function memory(seed: Record<string, Row[]>) {
       let op: 'select' | 'update' = 'select'
       let payload: Row = {}
       const filters: Array<[string, unknown]> = []
-      const matched = () => rows.filter((row) => filters.every(([column, value]) => row[column] === value))
+      const excluded: Array<[string, unknown]> = []
+      const matched = () => rows.filter((row) =>
+        filters.every(([column, value]) => row[column] === value)
+        && excluded.every(([column, value]) => row[column] !== value))
       const exec = () => {
         const hit = matched()
         if (op === 'update') for (const row of hit) Object.assign(row, payload)
@@ -41,6 +44,7 @@ function memory(seed: Record<string, Row[]>) {
         select: () => builder,
         update: (value: Row) => { op = 'update'; payload = value; return builder },
         eq: (column: string, value: unknown) => { filters.push([column, value]); return builder },
+        neq: (column: string, value: unknown) => { excluded.push([column, value]); return builder },
         order: () => builder,
         maybeSingle: async () => {
           const { data, error } = exec()
