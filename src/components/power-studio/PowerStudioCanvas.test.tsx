@@ -9,13 +9,25 @@ vi.mock('@/components/credits/CreditBalanceProvider', () => ({
 }))
 
 type MockNode = { id: string; type: string; selected?: boolean; data: Record<string, unknown> }
-type MockEdge = { id: string; source: string; target: string }
+type MockEdge = {
+  id: string
+  source: string
+  target: string
+  sourceHandle?: string | null
+  targetHandle?: string | null
+  reconnectable?: boolean | 'source' | 'target'
+  zIndex?: number
+}
+type MockConnection = { source: string; target: string; sourceHandle: string | null; targetHandle: string | null }
 type MockChange = { type?: string; id?: string; selected?: boolean }
 
 let mockFlowNodes: MockNode[] = []
 let lastConnectEnd:
   | ((event: MouseEvent | TouchEvent, state: { fromHandle: unknown; toHandle: unknown }) => void)
   | undefined
+let lastReconnect: ((oldEdge: MockEdge, connection: MockConnection) => void) | undefined
+let lastReconnectStart: ((event: unknown, edge: MockEdge) => void) | undefined
+let lastReconnectEnd: (() => void) | undefined
 
 vi.mock('@xyflow/react', () => ({
   ReactFlow: ({
@@ -27,6 +39,9 @@ vi.mock('@xyflow/react', () => ({
     onEdgesChange,
     onSelectionChange,
     onConnectEnd,
+    onReconnect,
+    onReconnectStart,
+    onReconnectEnd,
     deleteKeyCode,
     children,
   }: {
@@ -41,11 +56,17 @@ vi.mock('@xyflow/react', () => ({
       event: MouseEvent | TouchEvent,
       state: { fromHandle: unknown; toHandle: unknown },
     ) => void
+    onReconnect?: (oldEdge: MockEdge, connection: MockConnection) => void
+    onReconnectStart?: (event: unknown, edge: MockEdge) => void
+    onReconnectEnd?: () => void
     deleteKeyCode?: string | string[] | null
     children?: ReactNode
   }) => {
     mockFlowNodes = nodes
     lastConnectEnd = onConnectEnd
+    lastReconnect = onReconnect
+    lastReconnectStart = onReconnectStart
+    lastReconnectEnd = onReconnectEnd
     useEffect(() => {
       function onKey(event: KeyboardEvent) {
         const codes = Array.isArray(deleteKeyCode) ? deleteKeyCode : deleteKeyCode ? [deleteKeyCode] : []
@@ -69,7 +90,12 @@ vi.mock('@xyflow/react', () => ({
     return (
       <div>
         {edges.map(edge => (
-          <span key={edge.id} data-edge-id={edge.id} />
+          <span
+            key={edge.id}
+            data-edge-id={edge.id}
+            data-reconnectable={edge.reconnectable || undefined}
+            data-z-index={edge.zIndex}
+          />
         ))}
         {nodes.map(node => {
           const Card = nodeTypes[node.type]
@@ -101,6 +127,7 @@ vi.mock('@xyflow/react', () => ({
     'aria-label': label,
     className,
     'data-connected': connected,
+    'data-moving': moving,
     style,
     tabIndex,
     onClick,
@@ -112,6 +139,7 @@ vi.mock('@xyflow/react', () => ({
     'aria-label'?: string
     className?: string
     'data-connected'?: boolean
+    'data-moving'?: boolean
     tabIndex?: number
     style?: { top?: string; backgroundColor?: string; borderColor?: string }
     onClick?: (event: {
@@ -131,6 +159,7 @@ vi.mock('@xyflow/react', () => ({
       aria-label={label}
       data-handle={label}
       data-connected={connected || undefined}
+      data-moving={moving || undefined}
       className={className}
       tabIndex={tabIndex}
       style={style}
@@ -1674,7 +1703,16 @@ describe('Power Studio canvas', () => {
     it('lists every shortcut on the keyboard button', () => {
       render(<PowerStudioCanvas />)
       const hint = screen.getByRole('button', { name: 'Canvas shortcuts' }).getAttribute('title') ?? ''
-      for (const shortcut of ['⌘/Ctrl+Z', 'Ctrl+Y', '⌘/Ctrl+A', '⌘/Ctrl+C', '⌘/Ctrl+V', '⌘/Ctrl+Enter', 'Option/Alt']) {
+      for (const shortcut of [
+        '⌘/Ctrl+Z',
+        'Ctrl+Y',
+        '⌘/Ctrl+A',
+        '⌘/Ctrl+C',
+        '⌘/Ctrl+V',
+        '⌘/Ctrl+Enter',
+        'Option/Alt',
+        'drag an input dot to move its wire',
+      ]) {
         expect(hint).toContain(shortcut)
       }
     })
@@ -1807,6 +1845,138 @@ describe('Power Studio canvas', () => {
     expect(body.options.sourceDurationSec).toBe(10.2)
     expect(body.options.resolution).toBe('720p')
     vi.unstubAllGlobals()
+  })
+})
+
+describe('⌘/Ctrl + drag moves a wire (ENG-1488)', () => {
+  const promptToImage: MockEdge = {
+    id: 'e-prompt-image',
+    source: 'prompt-1',
+    target: 'imageGen-1',
+    sourceHandle: 'text',
+    targetHandle: 'text',
+  }
+  const promptToVideo = (target: string, targetHandle: string): MockConnection => ({
+    source: 'prompt-1',
+    target,
+    sourceHandle: 'text',
+    targetHandle,
+  })
+
+  function edgeIds(container: HTMLElement) {
+    return [...container.querySelectorAll('[data-edge-id]')].map(edge => edge.getAttribute('data-edge-id'))
+  }
+
+  it('lets wire ends be picked up only while Ctrl is held', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const wire = () => container.querySelector('[data-edge-id="e-prompt-image"]')!
+
+    expect(wire()).not.toHaveAttribute('data-reconnectable')
+    fireEvent.keyDown(window, { key: 'Control' })
+    expect(wire()).toHaveAttribute('data-reconnectable', 'target')
+    expect(Number(wire().getAttribute('data-z-index'))).toBeGreaterThan(1000)
+    fireEvent.keyUp(window, { key: 'Control' })
+    expect(wire()).not.toHaveAttribute('data-reconnectable')
+  })
+
+  it('lights up the picked input dot, moves the wire, and leaves the old input empty', () => {
+    const { container } = render(<PowerStudioCanvas />)
+
+    act(() => lastReconnectStart?.({}, promptToImage))
+    const image = container.querySelector('[data-node-id="imageGen-1"]') as HTMLElement
+    expect(image.querySelector('[data-moving]')).toBeTruthy()
+
+    act(() => {
+      lastReconnect?.(promptToImage, promptToVideo('videoGen-1', 'text'))
+      lastReconnectEnd?.()
+    })
+    expect(edgeIds(container)).toEqual(['e-prompt-1-videoGen-1-text'])
+    expect(container.querySelector('[data-moving]')).toBeNull()
+  })
+
+  it('replaces the wire already plugged into the input it lands on', () => {
+    const { container } = render(
+      <PowerStudioCanvas
+        initialEdges={[
+          promptToImage,
+          { id: 'e-prompt-video', source: 'prompt-1', target: 'videoGen-1', sourceHandle: 'text', targetHandle: 'text' },
+        ]}
+      />,
+    )
+
+    act(() => lastReconnect?.(promptToImage, promptToVideo('videoGen-1', 'text')))
+    expect(edgeIds(container)).toEqual(['e-prompt-1-videoGen-1-text'])
+  })
+
+  it('leaves the wire where it was when the input cannot take it', () => {
+    const { container } = render(<PowerStudioCanvas />)
+
+    act(() => lastReconnect?.(promptToImage, promptToVideo('prompt-1', 'text')))
+    expect(edgeIds(container)).toEqual(['e-prompt-image'])
+  })
+
+  it('snaps back without opening the add menu when dropped on empty canvas', () => {
+    const { container } = render(<PowerStudioCanvas />)
+
+    act(() => {
+      lastReconnectStart?.({}, promptToImage)
+      lastConnectEnd?.({ clientX: 420, clientY: 240 } as MouseEvent, {
+        fromHandle: { nodeId: 'prompt-1', id: 'text', type: 'source' },
+        toHandle: null,
+      })
+      lastReconnectEnd?.()
+    })
+    expect(screen.queryByRole('dialog', { name: /Add/i })).not.toBeInTheDocument()
+    expect(edgeIds(container)).toEqual(['e-prompt-image'])
+  })
+
+  it('keeps a finished image on the card its wire was moved away from', () => {
+    const { container } = render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'prompt-1',
+            type: 'prompt',
+            position: { x: 0, y: 0 },
+            data: { ...createPowerNodeData('prompt', 'Prompt'), text: 'A red bike' },
+          },
+          {
+            id: 'imageGen-1',
+            type: 'imageGen',
+            position: { x: 300, y: 0 },
+            data: {
+              ...createPowerNodeData('imageGen', 'GPT Image'),
+              status: 'done',
+              previewUrl: 'https://cdn.example.com/bike.png',
+            },
+          },
+          {
+            id: 'videoGen-1',
+            type: 'videoGen',
+            position: { x: 600, y: 0 },
+            data: { ...createPowerNodeData('videoGen', 'Seedance 2.5'), modelId: 'seedance-2-5' },
+          },
+        ]}
+        initialEdges={[promptToImage]}
+      />,
+    )
+
+    act(() => lastReconnect?.(promptToImage, promptToVideo('videoGen-1', 'text')))
+    const image = container.querySelector('[data-node-id="imageGen-1"]') as HTMLElement
+    expect(image.querySelector('img[src="https://cdn.example.com/bike.png"]')).toBeTruthy()
+  })
+
+  it('is one undo step, then redo puts the wire back on the new input', () => {
+    const { container } = render(<PowerStudioCanvas />)
+
+    act(() => lastReconnect?.(promptToImage, promptToVideo('videoGen-1', 'text')))
+    expect(edgeIds(container)).toEqual(['e-prompt-1-videoGen-1-text'])
+
+    fireEvent.keyDown(document, { key: 'z', metaKey: true })
+    expect(edgeIds(container)).toEqual(['e-prompt-image'])
+
+    fireEvent.keyDown(document, { key: 'z', metaKey: true, shiftKey: true })
+    expect(edgeIds(container)).toEqual(['e-prompt-1-videoGen-1-text'])
   })
 })
 

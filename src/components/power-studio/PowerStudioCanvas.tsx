@@ -196,9 +196,21 @@ const runVideoNodeContext = createContext<(id: string) => void>(() => {})
 const openPortMenuContext = createContext<
   (args: { nodeId: string; handleId: string; clientX: number; clientY: number }) => void
 >(() => {})
+/** Id of the wire being moved with ⌘/Ctrl + drag (ENG-1488), so its input dot can glow. */
+const movingWireContext = createContext<string | null>(null)
 const unplugPortContext = createContext<(nodeId: string, handleId: string, type: 'source' | 'target') => void>(
   () => {},
 )
+
+/**
+ * ENG-1488 — while ⌘ (Mac) / Ctrl (Windows) is held, every wire's input end can be dragged to another input,
+ * like Unreal's Ctrl-drag. Raised above the blocks so the drag handle React Flow draws on the wire's end
+ * sits over the input dot instead of under it.
+ */
+const WIRE_MOVE_Z_INDEX = 2000
+/** Grab spot radius: a 24 px target, the same as the dot's own hit area. */
+const WIRE_GRAB_RADIUS = 12
+const MOVING_WIRE_STYLE: CSSProperties = { stroke: 'hsl(var(--primary))', strokeWidth: 3 }
 
 const CANVAS_SHORTCUTS_HINT = [
   '⌘/Ctrl+Z undo · ⇧⌘Z or Ctrl+Y redo',
@@ -207,6 +219,7 @@ const CANVAS_SHORTCUTS_HINT = [
   '⌘/Ctrl+Enter run the selected block',
   'Delete removes the selected blocks',
   'Option/Alt + click a dot unplugs its wires',
+  'Hold ⌘/Ctrl and drag an input dot to move its wire',
   'Drag from a dot into space to add a block that fits',
 ].join('\n')
 
@@ -254,6 +267,7 @@ function PortHandle({
   label,
   empty,
   connected = false,
+  moving = false,
   onEmptyClick,
   onUnplug,
 }: {
@@ -266,6 +280,8 @@ function PortHandle({
   label?: string
   empty?: boolean
   connected?: boolean
+  /** Its wire is picked up with ⌘/Ctrl (ENG-1488). */
+  moving?: boolean
   onEmptyClick?: (event: ReactMouseEvent) => void
   /** Option/Alt + click removes every wire on this dot (ENG-1494). */
   onUnplug?: () => void
@@ -287,11 +303,13 @@ function PortHandle({
         type={type}
         position={type === 'source' ? Position.Right : Position.Left}
         data-connected={connected || undefined}
+        data-moving={moving || undefined}
         className={cn(
           '!h-2.5 !w-2.5 !cursor-crosshair !rounded-full !border-2 !bg-stage-card',
           'transition-[scale,background-color] [transition-duration:120ms] ease-out motion-reduce:transition-none',
           'hover:!bg-[var(--port-color)] hover:[scale:1.2] focus-visible:!bg-[var(--port-color)] focus-visible:[scale:1.2]',
           'data-[connected]:!bg-[var(--port-color)]',
+          'data-[moving]:[scale:1.4] data-[moving]:!shadow-[0_0_0_4px_color-mix(in_srgb,var(--port-color)_45%,transparent)]',
           // 24 × 24 hit area around the 10 px dot. `scale`, not `transform`: React Flow positions the dot with transform.
           "after:absolute after:-inset-[7px] after:content-['']",
         )}
@@ -1032,6 +1050,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const openPortMenu = useContext(openPortMenuContext)
   const unplugPort = useContext(unplugPortContext)
   const selectNode = useContext(selectNodeContext)
+  const movingWireId = useContext(movingWireContext)
   const edges = useEdges()
   const flowNodes = useNodes<PowerStudioNode>()
   const updateNodeInternals = useUpdateNodeInternals()
@@ -1197,7 +1216,8 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   return (
     <div className={cn('group/node relative', NODE_WIDTH[data.kind])} data-selected={selected || undefined}>
       {inputs.map((port: PortSpec, index: number) => {
-        const empty = !edges.some(edge => edge.target === id && edge.targetHandle === port.id)
+        const wire = edges.find(edge => edge.target === id && edge.targetHandle === port.id)
+        const empty = !wire
         return (
           <PortHandle
             key={`in-${port.id}`}
@@ -1210,6 +1230,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             label={port.label}
             empty={empty}
             connected={!empty}
+            moving={Boolean(wire && wire.id === movingWireId)}
             onEmptyClick={event =>
               openPortMenu({
                 nodeId: id,
@@ -2651,6 +2672,11 @@ export function PowerStudioCanvas({
   const paneRef = useRef<HTMLDivElement>(null)
   /** React Flow fires a pane click after connect-end; keep the add menu open. */
   const ignoreNextPaneClickRef = useRef(false)
+  /** ENG-1488 — ⌘ (Mac) / Ctrl (Windows) is down, so wires' input ends can be picked up and moved. */
+  const [wireMoveKeyHeld, setWireMoveKeyHeld] = useState(false)
+  const [movingWireId, setMovingWireId] = useState<string | null>(null)
+  /** React Flow fires connect-end for a wire move too; this keeps the add menu shut, so a missed drop snaps back. */
+  const wireMoveActiveRef = useRef(false)
 
   const selected = useMemo(() => nodes.find(node => node.id === selectedId) ?? null, [nodes, selectedId])
   const selectedCanEdit = selected?.data.kind === 'videoGen'
@@ -2817,17 +2843,23 @@ export function PowerStudioCanvas({
     [kindById, nodes],
   )
 
-  function wiredReferenceVideoCount(targetId: string, replacingHandle: string | null | undefined): number {
+  function wiredReferenceVideoCount(
+    targetId: string,
+    replacingHandle: string | null | undefined,
+    movingEdgeId?: string,
+  ): number {
     return edges.filter(edge => {
       if (edge.target !== targetId || !isReferenceHandle(edge.targetHandle)) return false
       if (replacingHandle && edge.targetHandle === replacingHandle) return false
+      if (edge.id === movingEdgeId) return false
       const source = nodes.find(node => node.id === edge.source)
       return Boolean(source && NODE_OUTPUT_KIND[source.data.kind] === 'video')
     }).length
   }
 
-  const onConnect = useCallback(
-    (connection: Connection) => {
+  /** Plugs a wire into an input, replacing that input's wire. `movingEdgeId` is unplugged too (ENG-1488 move). */
+  const connectWire = useCallback(
+    (connection: Connection, movingEdgeId?: string) => {
       if (!isValidConnection(connection)) return
       const target = nodes.find(node => node.id === connection.target)
       const source = nodes.find(node => node.id === connection.source)
@@ -2839,7 +2871,7 @@ export function PowerStudioCanvas({
       ) {
         const message = referenceVideoLimitMessage(
           target.data.modelId,
-          wiredReferenceVideoCount(connection.target ?? '', connection.targetHandle),
+          wiredReferenceVideoCount(connection.target ?? '', connection.targetHandle, movingEdgeId),
         )
         if (message) {
           toast.error(message)
@@ -2850,6 +2882,7 @@ export function PowerStudioCanvas({
       setEdges(prev => {
         const withoutSameHandle = prev.filter(
           edge =>
+            edge.id !== movingEdgeId &&
             !(edge.target === connection.target && edge.targetHandle === connection.targetHandle),
         )
         return addEdge(
@@ -2879,6 +2912,16 @@ export function PowerStudioCanvas({
     setEdges(prev => prev.filter(edge => edge.source !== target.id))
     return true
   }
+
+  const onConnect = useCallback((connection: Connection) => connectWire(connection), [connectWire])
+
+  const onReconnect = useCallback(
+    (oldEdge: Edge, connection: Connection) => {
+      if (connection.target === oldEdge.target && connection.targetHandle === oldEdge.targetHandle) return
+      connectWire(connection, oldEdge.id)
+    },
+    [connectWire],
+  )
 
   const patchNode = useCallback((id: string, partial: Partial<PowerNodeData>) => {
     setNodes(prev =>
@@ -3569,6 +3612,58 @@ export function PowerStudioCanvas({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  useEffect(() => {
+    // ⌘ on Mac: there Ctrl+click is a right-click.
+    const moveKey = /Mac/.test(navigator.userAgent) ? 'Meta' : 'Control'
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === moveKey) setWireMoveKeyHeld(true)
+    }
+    function onKeyUp(event: KeyboardEvent) {
+      if (event.key === moveKey) setWireMoveKeyHeld(false)
+    }
+    function release() {
+      setWireMoveKeyHeld(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', release)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!movingWireId) return
+    // A press that never drags ends without a reconnect-end, so drop the highlight on release.
+    function release() {
+      if (!wireMoveActiveRef.current) setMovingWireId(null)
+    }
+    window.addEventListener('pointerup', release)
+    return () => window.removeEventListener('pointerup', release)
+  }, [movingWireId])
+
+  const flowEdges = useMemo(() => {
+    if (!wireMoveKeyHeld && !movingWireId) return edges
+    return edges.map(edge => ({
+      ...edge,
+      reconnectable: 'target' as const,
+      zIndex: WIRE_MOVE_Z_INDEX,
+      ...(edge.id === movingWireId ? { style: { ...edge.style, ...MOVING_WIRE_STYLE } } : {}),
+    }))
+  }, [edges, movingWireId, wireMoveKeyHeld])
+
+  const onReconnectStart = useCallback((_event: unknown, edge: Edge) => {
+    wireMoveActiveRef.current = true
+    setMovingWireId(edge.id)
+  }, [])
+
+  const onReconnectEnd = useCallback(() => {
+    wireMoveActiveRef.current = false
+    setMovingWireId(null)
+  }, [])
+
   function openPortMenuFromHandle(args: {
     nodeId: string
     handleId: string
@@ -3596,6 +3691,7 @@ export function PowerStudioCanvas({
   }
 
   const onConnectEnd = useCallback((event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => {
+    if (wireMoveActiveRef.current) return
     const intent = portMenuFromConnectEnd(connectionState)
     if (!intent) return
     const client = clientPointFromEvent(event)
@@ -3741,21 +3837,33 @@ export function PowerStudioCanvas({
         <div
           ref={paneRef}
           className="theme-creator theme-a47 isolate bg-stage text-stage-foreground relative min-h-[22rem] min-w-0 flex-1 overflow-hidden lg:min-h-0"
+          onPointerDownCapture={event => {
+            // ENG-1488 — light up the picked wire and its input dot on press, before any drag.
+            const target = event.target
+            if (!(target instanceof Element) || !target.closest('.react-flow__edgeupdater-target')) return
+            setMovingWireId(target.closest('.react-flow__edge')?.getAttribute('data-id') ?? null)
+          }}
         >
           <selectNodeContext.Provider value={setSelectedId}>
             <patchNodeContext.Provider value={patchNode}>
               <runImageNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runImageNode(id)}>
               <runVideoNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runVideoNode(id)}>
                 <openPortMenuContext.Provider value={openPortMenuFromHandle}>
+                <movingWireContext.Provider value={movingWireId}>
                 <unplugPortContext.Provider value={unplugPort}>
                   <ReactFlow
                     nodes={nodes}
-                    edges={edges}
+                    edges={flowEdges}
                     nodeTypes={nodeTypes}
                     onNodesChange={onNodesChange}
                     onEdgesChange={onEdgesChange}
                     onConnect={onConnect}
                     onConnectEnd={onConnectEnd}
+                    edgesReconnectable={false}
+                    onReconnect={onReconnect}
+                    onReconnectStart={onReconnectStart}
+                    onReconnectEnd={onReconnectEnd}
+                    connectionLineStyle={movingWireId ? MOVING_WIRE_STYLE : undefined}
                     isValidConnection={isValidConnection}
                     onNodeClick={(_, node) => {
                       setSelectedId(node.id)
@@ -3798,7 +3906,10 @@ export function PowerStudioCanvas({
                     snapToGrid
                     snapGrid={SNAP_GRID}
                     // A hovered or selected block sits above its neighbours so its port names are never covered.
-                    className="[&_.react-flow\_\_node:hover]:!z-[1000] [&_.react-flow\_\_node.selected]:!z-[999]"
+                    // ENG-1488: React Flow draws a wire's grab spot one radius outside the input dot; shift it
+                    // (radius + half the 10 px dot) so pressing the dot itself picks the wire up.
+                    reconnectRadius={WIRE_GRAB_RADIUS}
+                    className="[&_.react-flow\_\_node:hover]:!z-[1000] [&_.react-flow\_\_node.selected]:!z-[999] [&_.react-flow\_\_edgeupdater-target]:[transform:translateX(17px)]"
                   >
                     <Controls
                       showInteractive={false}
@@ -3810,6 +3921,7 @@ export function PowerStudioCanvas({
                     <TidyOverlapsOnce onMove={moveBlocks} />
                   </ReactFlow>
                 </unplugPortContext.Provider>
+                </movingWireContext.Provider>
                 </openPortMenuContext.Provider>
               </runVideoNodeContext.Provider>
             </runImageNodeContext.Provider>
