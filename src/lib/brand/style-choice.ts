@@ -12,7 +12,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { classifyStoryStyleTags } from '@/lib/ai/article-classifier'
 import { applyPieceStyleOverride, type BrandIdentity } from '@/lib/brand/brand-identity'
-import { deriveReferenceSetSelection, isUuid, loadReferenceSet } from '@/lib/brand/reference-sets'
+import { deriveReferenceSetSelection, isUuid, loadReferenceSet, loadUsableByAssetId } from '@/lib/brand/reference-sets'
 import { listBrandStyleSets, type BrandStyleSetSummary } from '@/lib/brand/style-generations'
 import { styleTagsFromArticleTopics, suggestStyleSetTags } from '@/lib/brand/style-set-tags'
 import { breakStyleSetTie } from '@/lib/brand/style-set-tiebreak'
@@ -77,11 +77,10 @@ function nameList(names: readonly string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
+// ENG-1653: no oldest-set guess. With no default, the brand's own style stays, so a brand whose
+// style is not a set (pictures picked one by one) is never painted in a set it did not choose.
 function defaultSet(sets: readonly StyleSetForMatch[]): StyleSetForMatch | null {
-  const open = sets.filter(usable)
-  return open.find((set) => set.isDefault)
-    ?? [...open].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0]
-    ?? null
+  return sets.filter(usable).find((set) => set.isDefault) ?? null
 }
 
 function matchedTags(set: StyleSetForMatch, storyTags: readonly string[]): string[] {
@@ -192,10 +191,32 @@ export function setsForMatch(sets: readonly BrandStyleSetSummary[]): StyleSetFor
 async function loadSets(client: SupabaseClient, workspaceId: string): Promise<StyleSetForMatch[]> {
   if (!isUuid(workspaceId)) return []
   try {
+    // ENG-1653: the carousel default is the style the brand chose (Use this style), not the
+    // `is_style_default` flag, which a backfill set to each brand's oldest set. Every reader here
+    // (a new run, Auto, the switch menu) then agrees on it.
+    const chosenId = await brandChosenSetId(client, workspaceId)
     return setsForMatch(await listBrandStyleSets(client, workspaceId))
+      .map((set) => (set.medium === 'carousel' ? { ...set, isDefault: set.id === chosenId } : set))
   } catch (error) {
     console.warn('[style-choice] could not list style sets:', error instanceof Error ? error.message : error)
     return []
+  }
+}
+
+async function brandChosenSetId(client: SupabaseClient, workspaceId: string): Promise<string | null> {
+  if (!isUuid(workspaceId)) return null
+  try {
+    const { data, error } = await client
+      .from('brand_kits')
+      .select('visual_identity')
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    const id = (data as { visual_identity?: { style_reference_set_id?: unknown } | null } | null)?.visual_identity?.style_reference_set_id
+    return typeof id === 'string' ? id : null
+  } catch (error) {
+    console.warn('[style-choice] could not read the brand\'s chosen style:', error instanceof Error ? error.message : error)
+    return null
   }
 }
 
@@ -487,7 +508,9 @@ export async function morningStyleSetId(
     const video = (await loadSets(client, workspaceId)).filter((set) => set.medium === 'video')
     if (video.length === 0) return null
     const choice = await chooseStyleSetForStory({ sets: video, storyTags }, undefined, { title: storyText.slice(0, 200) })
-    return choice?.medium === 'video' ? choice.setId : null
+    // ENG-1653: only a tag match moves a reel. With no match the brand's own reel kit default stays.
+    if (choice?.source !== 'match' && choice?.source !== 'tie') return null
+    return choice.medium === 'video' ? choice.setId : null
   } catch (error) {
     console.warn('[style-choice] morning match skipped:', error instanceof Error ? error.message : error)
     return null
@@ -509,9 +532,11 @@ export async function identityForPieceStyle(
     const sets = await loadSets(client, workspaceId)
     const checked = recheckStyleChoice(readRawStyleChoice(metadata), sets)
     if (!checked || checked.medium !== 'carousel') return identity
+    // ENG-1653: the brand's own set is already on the kit, with switched-off pictures left out.
+    if (checked.setId === identity.visualIdentity?.style_reference_set_id) return identity
     const set = await loadReferenceSet(client, workspaceId, checked.setId)
     if (!set) return identity
-    const usableAssets = new Map(set.items.map((item) => [item.assetId, true as boolean | null]))
+    const usableAssets = await loadUsableByAssetId(client, workspaceId, set.items.map((item) => item.assetId))
     const selection = deriveReferenceSetSelection(set, usableAssets)
     if (selection.assetIds.length === 0) return identity
     return applyPieceStyleOverride(identity, {
