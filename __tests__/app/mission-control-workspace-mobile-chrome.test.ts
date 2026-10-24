@@ -20,13 +20,15 @@ function read(path: string): string {
   return readFileSync(resolve(process.cwd(), path), 'utf8')
 }
 
+// ENG-1486: the staff layout has no <main> of its own. Its scroll region is the creator shell's
+// (`MissionControlFrame` → `AppShell`), which reserves the bar unless told the page does.
 const LAYOUTS = [
-  ['Mission Control staff', 'src/app/mission-control/(staff)/layout.tsx'],
-  ['Mission Control preview', 'src/app/mission-control/preview/layout.tsx'],
-  ['workspace', 'src/app/w/[workspaceId]/layout.tsx'],
+  ['Mission Control staff', 'src/app/mission-control/(staff)/layout.tsx', 'shell'],
+  ['Mission Control preview', 'src/app/mission-control/preview/layout.tsx', 'main'],
+  ['workspace', 'src/app/w/[workspaceId]/layout.tsx', 'main'],
 ] as const
 
-describe.each(LAYOUTS)('%s layout — mobile chrome wiring', (_name, path) => {
+describe.each(LAYOUTS)('%s layout — mobile chrome wiring', (_name, path, scrollRegion) => {
   const source = read(path)
 
   it('mounts the tab bar after the column that holds <main>, not inside it', () => {
@@ -34,15 +36,24 @@ describe.each(LAYOUTS)('%s layout — mobile chrome wiring', (_name, path) => {
     // flex flow: the bar is a DOM descendant of the `flex h-screen` row in all three shells, and
     // `position: fixed` is the property that actually removes it. That property is asserted on
     // MobileTabBar itself, below, because it is the one place a regression could land.
-    const columnEnd = source.indexOf('</div>', source.indexOf('<main'))
+    const columnEnd = scrollRegion === 'main'
+      ? source.indexOf('</div>', source.indexOf('<main'))
+      : source.indexOf('</MissionControlFrame>')
     const tabBarAt = source.indexOf('<MobileTabBar')
 
+    expect(columnEnd).toBeGreaterThan(-1)
     expect(tabBarAt).toBeGreaterThan(-1)
     expect(tabBarAt).toBeGreaterThan(columnEnd)
   })
 
   it('reserves the bar\'s height on the scroll region', () => {
-    expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
+    if (scrollRegion === 'main') {
+      expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
+    } else {
+      expect(source).toContain('<MissionControlFrame')
+      expect(source).not.toMatch(/mobileNavClearance=\{false\}/)
+      expect(read('src/components/shell/app-shell.tsx')).toMatch(/mobileNavClearance && 'mobile-nav-clearance'/)
+    }
   })
 
   it('mounts the shared toaster rather than a hand-configured one', () => {
@@ -224,8 +235,9 @@ describe('workspace shell — sizes to the VISIBLE viewport (ENG-439 U1 / R23)',
     // way to scroll to it. `h-dvh` measures what the viewer can see.
     // Scoped to `className`, not the whole file: the layout's own comment explains why `h-screen`
     // is wrong here, and a test that forbids the string outright forbids documenting the decision.
-    expect(source).not.toMatch(/className="[^"]*\bh-screen\b/)
-    expect(source).toMatch(/className="[^"]*\bh-dvh\b/)
+    // `className={cn('…')}` as well as `className="…"`: the shell's root merges in the Fraunces variable.
+    expect(source).not.toMatch(/className=\{?(?:cn\()?['"][^'"]*\bh-screen\b/)
+    expect(source).toMatch(/className=\{?(?:cn\()?['"][^'"]*\bh-dvh\b/)
   })
 
   it('clears the tab bar with padding on the scroll region, and NOT by shortening the shell', () => {
@@ -235,6 +247,13 @@ describe('workspace shell — sizes to the VISIBLE viewport (ENG-439 U1 / R23)',
     // workspace screen — the opposite of the overflow R23 exists to remove.
     expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
     expect(source).not.toMatch(/className="[^"]*--mobile-tab-bar-h/)
+  })
+
+  it('does not let the shell reserve the bar a second time (ENG-1486)', () => {
+    // The shell's own <main> wraps this layout's <main> and the phone chat column, which each clear
+    // the bar already. Both reserving it is the same dead band as subtracting it from the shell.
+    expect(source).toContain('<MissionControlFrame')
+    expect(source).toMatch(/mobileNavClearance=\{false\}/)
   })
 })
 

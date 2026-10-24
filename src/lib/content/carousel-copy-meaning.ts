@@ -1276,8 +1276,10 @@ export function operatorClaimsUnsupported(operatorCopy: string | undefined, arti
       const figure = /\d/.test(token) || SCALE_WORD.test(token) || MARKETING_CLAIM_WORDS.has(token.toLocaleLowerCase())
       const date = MONTH.test(token) && /^\p{Lu}/u.test(token)
       const pronoun = /^i(?:['’`´]\p{L}+)?$/iu.test(token)
+      // ENG-1622 — an auxiliary verb is never a name: "Does" opening a quoted question mid-sentence
+      // (prod, 24 Oct: 'The useful question is not, "Does this card give me lounge access?"').
       const name = !sentenceStart && !pronoun && /^\p{Lu}/u.test(token) && token.length > 1
-        && !FUNCTION_WORDS.has(token.toLocaleLowerCase())
+        && !FUNCTION_WORDS.has(token.toLocaleLowerCase()) && !AUXILIARIES.has(token.toLocaleLowerCase())
       if ((figure || date || name) && !evidenceHasClaim(haystack, token) && !claims.includes(token)) claims.push(token)
     })
   }

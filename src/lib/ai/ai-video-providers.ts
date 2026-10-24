@@ -111,6 +111,11 @@ export interface Seedance2Reference {
   /** Display name for the composer and the clip. Omitted from the BytePlus body. */
   fileName?: string
   /**
+   * Server-measured clip length, kept only after its receipt verified (ENG-1334). The Seedance 2.5
+   * hold and the 1080p promote read it. Omitted from the BytePlus body.
+   */
+  measuredDurationSec?: number
+  /**
    * Our storage path for the original file. The provider only receives `url`
    * (`asset://` once a portrait is active). The detail view signs this path.
    */
@@ -170,6 +175,8 @@ function seedance2ReferenceFromStored(value: unknown): Seedance2Reference | null
     url: ref.url,
     role,
     ...(typeof ref.durationSec === 'number' && Number.isFinite(ref.durationSec) ? { durationSec: ref.durationSec } : {}),
+    ...(typeof ref.measuredDurationSec === 'number' && Number.isFinite(ref.measuredDurationSec) && ref.measuredDurationSec > 0
+      ? { measuredDurationSec: ref.measuredDurationSec } : {}),
     ...(fileName ? { fileName } : {}),
   }
 }
@@ -603,4 +610,35 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
       : undefined,
     totalTokens: status === 'succeeded' ? parseSeedance25TotalTokens(data) : undefined,
   }
+}
+
+export type UpstreamCancelPhase = 'not_started' | 'running' | 'finished' | 'unknown'
+
+/**
+ * DELETE only while the task is still queued.
+ * The same call deletes a finished record, so a running or finished task is never sent.
+ */
+export async function cancelQueuedSeedanceJob(
+  taskId: string,
+  apiKeyOverride?: string,
+): Promise<UpstreamCancelPhase> {
+  let polled: { status: string }
+  try {
+    polled = await pollSeedanceJob(taskId, apiKeyOverride)
+  } catch {
+    return 'unknown'
+  }
+  if (polled.status === 'succeeded' || polled.status === 'failed' || polled.status === 'cancelled' || polled.status === 'expired') {
+    return 'finished'
+  }
+  const queued = polled.status === 'pending' || polled.status === 'queued' || polled.status === 'submitted'
+  if (!queued) return 'running'
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) return 'unknown'
+  const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    signal: AbortSignal.timeout(15_000),
+  })
+  return res.ok ? 'not_started' : 'unknown'
 }

@@ -22,6 +22,9 @@ export interface UploadedReference {
   fileName: string
   /** Browser-observed estimate metadata; never authoritative for server billing. */
   durationSec?: number
+  /** Server-measured clip length and its signature (ENG-1334); the only length the hold trusts. */
+  measuredDurationSec?: number
+  durationReceipt?: string
   routerThumbnail?: string
 }
 

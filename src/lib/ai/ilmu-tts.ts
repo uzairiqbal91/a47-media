@@ -15,6 +15,8 @@
  */
 
 import type { TTSProvider, TTSOptions } from './tts-provider'
+import type { CostAttribution } from './usage-meter'
+import { stripPacingCues } from './dashscope-tts'
 import { ILMU_TTS_MODEL, SYNTHESIS_BUDGET_MS } from './ai-voice-models'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
@@ -64,6 +66,8 @@ export interface IlmuSynthesizeOptions {
    * the deadline and every attempt is sized from what is actually left.
    */
   deadlineMs?: number
+  /** ENG-1642 — the run / workspace / user this voiceover is for, on its cost row (an audio piece is charged its characters). */
+  attribution?: CostAttribution
 }
 
 /**
@@ -206,6 +210,7 @@ export async function ilmuSynthesize(
         operation: 'voiceover',
         ...priceVoiceover('ilmu', text.length),
         units: { model: ILMU_TTS_MODEL, characters: text.length },
+        ...(options.attribution ? { attribution: options.attribution } : {}),
       })
       return buffer
     } catch (error) {
@@ -253,15 +258,27 @@ export class IlmuProvider implements TTSProvider {
    * ten chunks would be a 40-minute worst case inside whatever ceiling the caller
    * declared.
    */
-  private deadlineMs = Date.now() + SYNTHESIS_BUDGET_MS
+  private deadlineMs: number
 
-  async synthesize(text: string, voiceId: string, _options?: TTSOptions): Promise<ArrayBuffer> {
+  /**
+   * ENG-1642 — the deadline is fixed when the provider is made, so `getProvider` makes one per piece
+   * (a shared instance would refuse every call once its process was older than the budget).
+   */
+  constructor(options: { deadlineMs?: number } = {}) {
+    this.deadlineMs = options.deadlineMs ?? Date.now() + SYNTHESIS_BUDGET_MS
+  }
+
+  async synthesize(text: string, voiceId: string, options?: TTSOptions): Promise<ArrayBuffer> {
     // WAV for the shared pipeline — concatenateWavBuffers expects WAV chunks.
-    return ilmuSynthesize(text, voiceId, 'wav', { deadlineMs: this.deadlineMs })
+    return ilmuSynthesize(text, voiceId, 'wav', {
+      deadlineMs: this.deadlineMs,
+      ...(options?.attribution ? { attribution: options.attribution } : {}),
+    })
   }
 
   prepareText(text: string): string {
-    // ILMU has no inline tag/markup syntax — plain text in, plain speech out.
-    return text.trim()
+    // ILMU has no inline tag/markup syntax — plain text in, plain speech out. ENG-1642: a script's
+    // pacing cues ("(PAUSE)", "(SLOWER)") become pauses or go, never read aloud.
+    return stripPacingCues(text)
   }
 }

@@ -11,7 +11,7 @@
  *            accessible name and the tooltip.
  *
  * Staff read "Staff — unlimited". A free user without a confirmed email (plan 'none', no weekly
- * limit) reads "Verify your email to get $1 of free usage a week"; a confirmed account on plan
+ * limit) reads "Verify your email to get free usage every week"; a confirmed account on plan
  * 'none' (paused or ended plan) reads "No active plan — …". Every state links to billing.
  * "Resets in …" appears only after mount (see useMountedNow) so server and browser HTML match.
  * (There is no in-app "resend verification email" flow yet, so 'verify' links to billing too.)

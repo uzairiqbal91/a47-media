@@ -5,6 +5,8 @@ import { fraunces, inter, newsreader } from './fonts'
 import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { THEME_COLOR } from '@/lib/constants/theme-color'
 import { SITE_DESCRIPTION, SITE_OG_IMAGE, SITE_TITLE, SITE_URL } from '@/lib/seo/site'
+// Generated from tokens/a47.tokens.json (ENG-1459). Loaded before globals.css, which still holds the legacy editorial tokens.
+import '@/styles/tokens.css'
 import './globals.css'
 
 // Fallback for every route without its own metadata (the app, auth, onboarding). The homepage and the

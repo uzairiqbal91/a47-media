@@ -3,7 +3,7 @@ import { chmodSync, existsSync } from 'node:fs'
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import type { ShowcaseLogoJob } from '@/lib/dashboard/showcase-logo-dispatch'
-import { publishHeldShowcaseInline, publishStoredShowcaseLogoById } from '@/lib/dashboard/showcase-logo-publish'
+import { nextShowcaseLogoPost, publishHeldShowcaseInline, publishStoredShowcaseLogo } from '@/lib/dashboard/showcase-logo-publish'
 import { promoteInputFromJob, promoteShowcaseInline } from '@/lib/dashboard/showcase-promote-publish'
 
 function stagedBinaryPath(): string {
@@ -29,8 +29,13 @@ export function showcaseWorkerFfmpegPath(): string | null {
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
-/** A 1080p logo burn is allowed 240s, plus the download and the upload. */
-export const maxDuration = 300
+/**
+ * A 1080p logo burn is allowed 240s, the download 120s, plus the upload and the poster frame.
+ * 600 leaves that whole chain room so Vercel does not kill a slow burn mid-way (ENG-1520).
+ * Keep SHOWCASE_LOGO_CLAIM_MS (showcase-logo-publish.ts) longer than this, so a second run never
+ * takes over a burn that is still going. Next needs a literal here, so it cannot import it.
+ */
+export const maxDuration = 600
 
 function authorized(request: Request): boolean {
   const cronSecret = process.env.CRON_SECRET
@@ -49,9 +54,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseJob(value: unknown): ShowcaseLogoJob | null {
   if (!isRecord(value) || typeof value.op !== 'string') return null
-  if (value.op === 'publish-auto' && typeof value.id === 'string' && value.id) {
-    return { op: 'publish-auto', id: value.id }
-  }
   if (value.op === 'publish-held' && typeof value.id === 'string' && value.id && typeof value.actorId === 'string' && value.actorId) {
     return {
       op: 'publish-held',
@@ -67,8 +69,34 @@ function parseJob(value: unknown): ShowcaseLogoJob | null {
 }
 
 /**
- * The only function that ships the ffmpeg binary. Review pages and the video cron call this
- * when their own filesystem does not have it — those functions are already near the 250MB limit.
+ * The scheduled logo run (Vercel cron, every minute; ENG-1520). Burns and publishes the next held
+ * post that is ready for its logo, one per run, on its own function so a slow or failing burn
+ * never holds up the video cron. Nothing waiting: one read, then `{ idle: true }`.
+ */
+export async function GET(request: Request) {
+  if (!authorized(request)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  try {
+    const service = await createServiceClient()
+    const row = await nextShowcaseLogoPost(service)
+    if (!row) return NextResponse.json({ idle: true })
+    const ffmpegPath = showcaseWorkerFfmpegPath()
+    if (!ffmpegPath) {
+      return NextResponse.json({ error: 'ffmpeg is not available for the showcase logo' }, { status: 500 })
+    }
+    const outcome = await publishStoredShowcaseLogo(service, row, ffmpegPath)
+    return NextResponse.json({ idle: false, id: row.id, outcome })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Showcase logo failed'
+    console.error('[showcase-logo] scheduled run failed', message)
+    return NextResponse.json({ error: message }, { status: 500 })
+  }
+}
+
+/**
+ * The only function that ships the ffmpeg binary. The staff review actions call this when their
+ * own filesystem does not have it — those functions are already near the 250MB limit.
  */
 export async function POST(request: Request) {
   if (!authorized(request)) {
@@ -84,10 +112,6 @@ export async function POST(request: Request) {
     }
     const service = await createServiceClient()
     switch (job.op) {
-      case 'publish-auto': {
-        const outcome = await publishStoredShowcaseLogoById(service, job.id, ffmpegPath)
-        return NextResponse.json({ outcome })
-      }
       case 'publish-held': {
         const result = await publishHeldShowcaseInline(service, job.id, job.actorId, ffmpegPath, job.title)
         return NextResponse.json(result)

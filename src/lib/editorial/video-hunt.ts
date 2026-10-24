@@ -24,6 +24,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { callOpenRouterWithFinishReason, parseAIResponse, type OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
@@ -224,9 +225,16 @@ const SEARCH_SLOT_NEEDS_MS = 150_000
  * candidates is read AFTER the caller's own write, so the last watch to finish always sees zero, and
  * {@link claimChoice} lets exactly one caller choose.
  */
-export async function advanceVideoHunt(service: SupabaseClient, planId: string, now = new Date(), deps: AdvanceDeps = {}): Promise<AdvanceOutcome> {
+// ENG-1627 — the hunt's own AI calls (the search phrases, the final choice) are recorded against its
+// client and the morning run: each advance runs in a slot of its own, outside the morning's scope.
+export async function advanceVideoHunt(...args: Parameters<typeof advanceVideoHuntInScope>): ReturnType<typeof advanceVideoHuntInScope> {
+  return withCostAttribution(null, () => advanceVideoHuntInScope(...args), args[1])
+}
+
+async function advanceVideoHuntInScope(service: SupabaseClient, planId: string, now = new Date(), deps: AdvanceDeps = {}): Promise<AdvanceOutcome> {
   const hunt = await getHunt(service, planId)
   if (!hunt) return 'no_hunt'
+  addCostAttribution(planId, { workspaceId: hunt.client_workspace_id, runId: hunt.brief.runId ?? null, publisherId: hunt.brief.ownerUserId })
   if (hunt.stage === 'done') return 'done'
   const seen = await listCandidates(service, planId)
   const pastDeadline = now.getTime() >= new Date(hunt.deadline_at).getTime()
@@ -250,7 +258,7 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     if (topped.kind === 'not_ours') return hunt.stage === 'searching' ? 'waiting' : 'not_ours'
     if (topped.added > 0) return 'searching'
     // Nothing added: on to the next tier, or the choice — on the real clock.
-    return advanceVideoHunt(service, planId, new Date(), deps)
+    return advanceVideoHuntInScope(service, planId, new Date(), deps)
   }
 
   const claimed = await claimChoice(service, planId, now)

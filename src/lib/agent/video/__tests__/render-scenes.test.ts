@@ -25,7 +25,7 @@ vi.mock('@/lib/story-studio/model-routing', () => ({
   autoModel: () => 'seedance-2-0',
   routeShot: () => ({ model: 'seedance-2-0', provider: 'byteplus', creditCost: 6, options: { ratio: '9:16', duration: 6, references: [] } }),
 }))
-vi.mock('@/lib/ai/ai-video-models', () => ({ calculateVideoCreditCost: (_m: string, d: number) => d }))
+vi.mock('@/lib/ai/ai-video-models', async (orig) => ({ ...(await orig<typeof import('@/lib/ai/ai-video-models')>()), calculateVideoCreditCost: (_m: string, d: number) => d }))
 vi.mock('@/lib/ai/story-studio/prompts', () => ({ buildKeyframePrompt: (p: string) => p }))
 vi.mock('@/lib/ai/audio-utils', () => ({ chunkTextForTTS: (t: string) => [t], concatenateWavBuffers: (b: ArrayBuffer[]) => b[0] }))
 vi.mock('@/lib/ai/dashscope-tts', () => ({

@@ -17,6 +17,7 @@ import {
   readableInk,
   renderReelOverlay,
   sanitizeReelHeadline,
+  withContextLine,
 } from '../render-brand-reel-overlay'
 import { boxInside } from '../reel-safe-zone'
 
@@ -215,5 +216,52 @@ describe('review fixes — the window, the seam, the invisible logo', () => {
       .jpeg({ quality: 80 }).toBuffer()
     const logo = await prepareReelLogo(jpeg)
     expect(logo!.width / logo!.height).toBeGreaterThan(3.5)
+  })
+})
+
+describe('ENG-1625 — the line of context under the headline', () => {
+  const HEADLINE = 'A delivery rider stops to help a stranded driver in Dubai'
+  const LINE = 'He pushed the car for ten minutes on Sheikh Zayed Road.'
+
+  it('offers the sizes of 48 px and up with the line first, then the headline alone; no line, no change', () => {
+    const plain = fitReelHeadline(HEADLINE, 894)
+    const fits = withContextLine(plain, LINE, 894)
+    const withLine = fits.filter((f) => f.context)
+    // The line never shrinks the headline to its smallest size (review).
+    expect(withLine.map((f) => f.fontSize)).toEqual(plain.filter((f) => f.fontSize >= 48).map((f) => f.fontSize))
+    expect(fits.slice(withLine.length)).toEqual(plain)
+    for (const [i, fit] of withLine.entries()) {
+      expect(fit.context!.fontSize).toBeLessThan(fit.fontSize)
+      expect(fit.context!.lines.join(' ')).toBe(LINE)
+      expect(fit.blockHeight).toBe(plain[i].blockHeight + fit.context!.gap + fit.context!.lines.length * fit.context!.lineHeight)
+    }
+    expect(withContextLine(plain, null, 894)).toEqual(plain)
+    expect(withContextLine(plain, '  ', 894)).toEqual(plain)
+  })
+
+  it('draws the line inside the headline\'s box, below the headline', async () => {
+    const fits = withContextLine(fitReelHeadline(HEADLINE, 894), LINE, 894)
+    const layout = planReelLayout({ template: 'headline_strip', sourceWidth: 1080, sourceHeight: 1920, headlineHeights: fits.map((f) => f.blockHeight), logo: null })
+    const fit = fits[layout.headline!.sizeIndex]
+    expect(fit.context).toBeTruthy()
+    const out = await renderReelOverlay({ layout, fit, colors: COLORS })
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(boxInside(out.textBounds!, layout.headline!.box)).toBe(true)
+    const alone = await renderReelOverlay({ layout, fit: { ...fit, context: undefined }, colors: COLORS })
+    if (!alone.ok) throw new Error('headline alone did not draw')
+    // The line adds ink below where the headline alone ends.
+    expect(out.textBounds!.y + out.textBounds!.height).toBeGreaterThan(alone.textBounds!.y + alone.textBounds!.height)
+  })
+
+  it('a box with no room for both keeps the headline', () => {
+    const fits = withContextLine(fitReelHeadline(HEADLINE, 894), LINE, 894)
+    const smallest = fits.length - 1
+    expect(fits[smallest].context).toBeUndefined()
+    // A face ending just above where the smallest headline alone would sit: every lined box is taller and meets it.
+    const alone = planReelLayout({ template: 'headline_strip', sourceWidth: 1080, sourceHeight: 1920, headlineHeights: [fits[smallest].blockHeight], logo: null })
+    const face = { kind: 'face' as const, top: 0, bottom: (alone.headline!.box.y - 2) / 1920 }
+    const layout = planReelLayout({ template: 'headline_strip', sourceWidth: 1080, sourceHeight: 1920, headlineHeights: fits.map((f) => f.blockHeight), logo: null, keepClear: [face] })
+    expect(layout.headline?.sizeIndex).toBe(smallest)
   })
 })

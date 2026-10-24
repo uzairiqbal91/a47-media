@@ -1,6 +1,7 @@
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { videoStillFromOptions } from '@/lib/ai/video-still'
+import { clipSecondsFromOptions, isGenerationStuck } from '@/lib/media/generation-stuck'
 import {
   generationViewItem,
   type GenerationViewItem,
@@ -35,7 +36,7 @@ async function signedVoice(supabase: ServiceClient, path: string): Promise<strin
 async function loadImage(supabase: ServiceClient, publisherId: string, id: string): Promise<GenerationViewItem | null> {
   const { data, error } = await supabase
     .from('ai_image_generations')
-    .select('id,publisher_id,status,prompt,image_url')
+    .select('id,publisher_id,status,prompt,image_url,created_at')
     .eq('id', id)
     .eq('publisher_id', publisherId)
     .is('deleted_at', null)
@@ -48,13 +49,14 @@ async function loadImage(supabase: ServiceClient, publisherId: string, id: strin
     status: data.status,
     title: titleFrom(data.prompt, 'Image'),
     ...(raw ? { src: await openable(raw) } : {}),
+    ...(isGenerationStuck({ kind: 'image', status: data.status, createdAt: data.created_at }) ? { stuck: true } : {}),
   })
 }
 
 async function loadVideo(supabase: ServiceClient, publisherId: string, id: string): Promise<GenerationViewItem | null> {
   const read = async () => supabase
     .from('ai_video_generations')
-    .select('id,publisher_id,status,prompt,video_url,options')
+    .select('id,publisher_id,status,prompt,video_url,options,created_at')
     .eq('id', id)
     .eq('publisher_id', publisherId)
     .maybeSingle()
@@ -81,13 +83,19 @@ async function loadVideo(supabase: ServiceClient, publisherId: string, id: strin
     title: titleFrom(row.prompt, 'Video'),
     ...(raw ? { src: await openable(raw) } : {}),
     ...(posterRaw ? { poster: await openable(posterRaw) } : {}),
+    ...(isGenerationStuck({
+      kind: 'video',
+      status: row.status,
+      createdAt: row.created_at,
+      clipSeconds: clipSecondsFromOptions(row.options),
+    }) ? { stuck: true } : {}),
   })
 }
 
 async function loadVoice(supabase: ServiceClient, publisherId: string, id: string): Promise<GenerationViewItem | null> {
   const { data, error } = await supabase
     .from('ai_voice_generations')
-    .select('id,publisher_id,status,input_text,audio_url,storage_path')
+    .select('id,publisher_id,status,input_text,audio_url,storage_path,created_at,char_count')
     .eq('id', id)
     .eq('publisher_id', publisherId)
     .maybeSingle()
@@ -102,6 +110,12 @@ async function loadVoice(supabase: ServiceClient, publisherId: string, id: strin
     status: data.status,
     title: titleFrom(data.input_text, 'Voice'),
     ...(raw ? { src: await openable(raw) } : {}),
+    ...(isGenerationStuck({
+      kind: 'voice',
+      status: data.status,
+      createdAt: data.created_at,
+      charCount: typeof data.char_count === 'number' ? data.char_count : 0,
+    }) ? { stuck: true } : {}),
   })
 }
 
@@ -120,6 +134,12 @@ async function loadSoundScene(supabase: ServiceClient, publisherId: string, id: 
     status: scene.status,
     title: 'Sound scene',
     ...(scene.outputUrl ? { src: scene.outputUrl } : {}),
+    ...(isGenerationStuck({
+      kind: 'sound',
+      status: data.status,
+      createdAt: data.created_at,
+      clipSeconds: typeof data.requested_duration_sec === 'number' ? data.requested_duration_sec : 0,
+    }) ? { stuck: true } : {}),
   })
 }
 

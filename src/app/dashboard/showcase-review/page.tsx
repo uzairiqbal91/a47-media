@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/server'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
-import { loadStaffShowcaseQueue } from '@/lib/dashboard/showcase-intake-store'
+import { loadStaffShowcaseQueue, type StaffShowcaseRow } from '@/lib/dashboard/showcase-intake-store'
 import { showcaseCardResolution, showcaseCreateDuration, showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
 import { loadStaffCompletedGenerations } from '@/lib/dashboard/showcase-manual-promote'
 import { ShowcaseReviewTabsContainer } from '@/components/dashboard/ShowcaseReviewTabsContainer'
@@ -12,7 +12,7 @@ import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainD
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
 import { openShowcaseCanvas } from './actions'
 
-function reviewLength(row: Awaited<ReturnType<typeof loadStaffShowcaseQueue>>[number]): string {
+function reviewLength(row: StaffShowcaseRow): string {
   const source = row.settings.duration
   if (row.runnable && typeof row.settings.prefillDuration === 'number') {
     const create = showcaseCreateDuration(row.settings, row.model_key)
@@ -38,15 +38,24 @@ export const metadata = { title: 'Showcase review | A47' }
 /** The logo burn runs in the showcase-logo route. This action waits for that 1080p pass. */
 export const maxDuration = 300
 
-export default async function ShowcaseReviewPage() {
+export default async function ShowcaseReviewPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ pages?: string }>
+}) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
   const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
   if (!canOpenShowcaseReview({ email: user.email, isStaff: isStaff === true })) redirect('/dashboard')
 
-  const [queue, staffGenerations] = await Promise.all([
-    loadStaffShowcaseQueue(),
+  // ENG-1522: ?pages=N loads N pages of new/rejected posts. Decision posts always load in full.
+  const backlogPages = Math.max(1, Math.floor(Number((await searchParams).pages)) || 1)
+  const [
+    { rows: queue, waitingCount, backlogTotal, backlogFrom, backlogShown, hasMoreBacklog },
+    staffGenerations,
+  ] = await Promise.all([
+    loadStaffShowcaseQueue(backlogPages),
     loadStaffCompletedGenerations(user.id),
   ])
 
@@ -68,7 +77,7 @@ export default async function ShowcaseReviewPage() {
 
       <ShowcaseReviewTabsContainer
         generations={staffGenerations}
-        queueCount={queue.length}
+        queueCount={waitingCount}
         hasActiveWork={hasActiveWork}
         childrenQueue={
           <div>
@@ -79,7 +88,7 @@ export default async function ShowcaseReviewPage() {
                   Inspect preview drafts, render 1080p HD files, and burn logos to publish.
                 </p>
               </div>
-              <span className="text-xs text-muted-foreground">{queue.length} waiting</span>
+              <span className="text-xs text-muted-foreground">{waitingCount} waiting</span>
             </div>
 
             {queue.length === 0 ? (
@@ -287,6 +296,28 @@ export default async function ShowcaseReviewPage() {
                 })}
               </ul>
             )}
+
+            {backlogTotal > 0 ? (
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground">
+                <span>
+                  Showing new and taken-down posts {backlogShown > 0 ? backlogFrom + 1 : 0}–{backlogFrom + backlogShown} of {backlogTotal}
+                </span>
+                {backlogFrom > 0 ? (
+                  <Link className="underline hover:text-foreground" href="/dashboard/showcase-review">
+                    Back to newest
+                  </Link>
+                ) : null}
+                {hasMoreBacklog ? (
+                  <Link
+                    className="rounded-full bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+                    href={`/dashboard/showcase-review?pages=${backlogPages + 1}`}
+                    scroll={false}
+                  >
+                    Load more
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         }
       />

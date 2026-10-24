@@ -56,6 +56,7 @@ vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
 
+import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { HUNT_CONTENDERS, NOTHING_FOUND_NOTE, NO_FIT_NOTE, NOT_CHOSEN_REASON, OUT_OF_TIME_REASON, advanceVideoHunt, startVideoHunt } from '../video-hunt'
 
 const NOW = new Date('2026-10-09T05:00:00.000Z')
@@ -488,5 +489,18 @@ describe('ENG-1503 — sweepSpareClipFiles', () => {
     expect(db.row('editorial_video_candidates', 'old')).toMatchObject({ source_storage_path: null })
     expect(db.row('editorial_video_candidates', 'today')).toMatchObject({ source_storage_path: 'u/today.mp4' })
     expect(db.row('editorial_video_candidates', 'picked')).toMatchObject({ source_storage_path: 'u/picked.mp4' })
+  })
+})
+
+describe('ENG-1627 — the hunt\'s own AI calls carry its client and the morning run', () => {
+  it('the choice is made inside a scope naming the workspace, the morning run and the owner', async () => {
+    m.candidates = [candidate('a', 'fit')]
+    m.hunt = { ...m.hunt, brief: { ...(m.hunt as { brief: Record<string, unknown> }).brief, runId: 'routine-run-1', ownerUserId: 'owner-1' } }
+    let seen: ReturnType<typeof currentCostAttribution> = null
+    const reply = answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] }))
+    const callModel = vi.fn(async (...a: unknown[]) => { seen = currentCostAttribution(); return (reply as (...x: unknown[]) => unknown)(...a) })
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })
+    expect(callModel).toHaveBeenCalled()
+    expect(seen).toMatchObject({ workspaceId: (m.hunt as { client_workspace_id: string }).client_workspace_id, runId: 'routine-run-1', publisherId: 'owner-1' })
   })
 })

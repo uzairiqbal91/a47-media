@@ -121,21 +121,22 @@ const HAPPYHORSE_11_PER_SECOND: PerSecond = {
 }
 
 /**
- * MiniMax H3 Max on fal. The 8 Oct 2026 account bill lists $0.05 a second at every resolution
- * for text, image, and reference, with no tax line. Written as list / tax so {@link withTax}
- * records $0.05, not $0.054. The 40% sale on text and image ($0.03 through 15 Oct 2026) is
- * not in this rate. That bill had no reference-token line.
+ * MiniMax H3 Max on fal (ENG-1390): fal lists $0.05 / $0.08 / $0.16 a second at 480p / 768p /
+ * 1080p for text, image, and reference. The 35% sale on text and image (through 31 Oct 2026) is
+ * not in this rate, nor are reference tokens over 4,096.
  */
 const MINIMAX_H3_MAX_PER_SECOND: PerSecond = {
-  '480p': listFromOurCost(0.05, FAL_TAX_MULTIPLIER),
-  '768p': listFromOurCost(0.05, FAL_TAX_MULTIPLIER),
-  '1080p': listFromOurCost(0.05, FAL_TAX_MULTIPLIER),
+  '480p': listFromOurCost(0.054, FAL_TAX_MULTIPLIER),
+  '768p': listFromOurCost(0.0864, FAL_TAX_MULTIPLIER),
+  '1080p': listFromOurCost(0.1728, FAL_TAX_MULTIPLIER),
 }
 
 const GEMINI_OMNI_FLASH_PER_SECOND: PerSecond = { '720p': listFromOurCost(0.109, GOOGLE_TAX_MULTIPLIER) }
 
 /** Genjutsu (Higgsfield), per SOURCE second. Higgsfield adds no tax. */
 const GENJUTSU_PER_SOURCE_SECOND: PerSecond = { '480p': 0.318, '720p': 0.681, '1080p': 1.63 }
+/** Genjutsu Light: $0.05 / $0.10 / $0.20 per output + input second, so twice that per source second. */
+const GENJUTSU_LIGHT_PER_SOURCE_SECOND: PerSecond = { '480p': 0.10, '720p': 0.20, '1080p': 0.40 }
 
 /** Seedance on Higgsfield when our BytePlus face slots are full. */
 const HIGGSFIELD_SEEDANCE_PER_SECOND: PerSecond = { '720p': 0.499, '1080p': 1.23 }
@@ -209,7 +210,8 @@ export function priceVideo(input: VideoCostInput): PricedCost | null {
   }
   if (vendor === 'higgsfield') {
     if (input.model.startsWith('genjutsu')) {
-      const perSecond = GENJUTSU_PER_SOURCE_SECOND[res]
+      const table = input.model.startsWith('genjutsu-light') ? GENJUTSU_LIGHT_PER_SOURCE_SECOND : GENJUTSU_PER_SOURCE_SECOND
+      const perSecond = table[res]
       return perSecond === undefined ? null : priced(perSecond * (clip > 0 ? clip : out))
     }
     const perSecond = HIGGSFIELD_SEEDANCE_PER_SECOND[res]

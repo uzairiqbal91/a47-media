@@ -244,7 +244,7 @@ function FoldItem({
       <div ref={ref}>
         <AccordionTrigger className="px-5 hover:no-underline">
           <span className="flex items-baseline gap-2">
-            <span className="font-display text-sm font-semibold text-foreground">{title}</span>
+            <span className="type-title-md text-foreground">{title}</span>
             {count !== null && (
               <span
                 className={cn(

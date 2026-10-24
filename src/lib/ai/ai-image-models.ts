@@ -124,6 +124,8 @@ export type ImageModelDisplay = { label: string; provider: string }
 
 export function imageModelDisplay(model: string | null | undefined): ImageModelDisplay | null {
   if (!model) return null
+  // ENG-1495 — a transparent cut-out from Power Studio, not a generation model.
+  if (model === 'birefnet-v2') return { label: 'Background removed', provider: 'fal' }
   const id = imageModelIdFromStored(model)
   if (!id) return { label: model, provider: 'Image model' }
   const display = AI_IMAGE_MODELS[id]

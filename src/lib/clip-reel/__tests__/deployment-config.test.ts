@@ -84,7 +84,14 @@ describe('next.config.js — the clip compositor\'s deployment contract', () => 
     const includes = config.outputFileTracingIncludes ?? {}
     expect(includes['/api/internal/showcase-logo']).toEqual(['./node_modules/showcase-ffmpeg/ffmpeg'])
     expect(includes['/dashboard/showcase-review']).toBeUndefined()
-    expect(excludes['/api/internal/showcase-logo']).toEqual(expect.arrayContaining(['./public/**', './src/**']))
+    // ENG-1520 (Ken, 21 Oct) — the repo is dropped by FILE TYPE, not whole folders: a bare `./src/**`
+    // also matched `node_modules/debug/src` and the route 500'd. So public and source files are
+    // excluded, and nothing under node_modules is.
+    const logoExcludes = excludes['/api/internal/showcase-logo'] ?? []
+    expect(logoExcludes.some((glob) => glob.startsWith('./public/**/*.'))).toBe(true)
+    expect(logoExcludes.some((glob) => glob.startsWith('./src/**/*.'))).toBe(true)
+    expect(logoExcludes).not.toContain('./src/**')
+    expect(logoExcludes.some((glob) => glob.includes('node_modules'))).toBe(false)
     expect(excludes['/api/internal/showcase-logo']).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
   })
 

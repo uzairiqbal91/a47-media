@@ -1,0 +1,132 @@
+<canvas id="84:2" name="00 · Screen map" x="0" y="0" width="0" height="0">
+  <frame id="84:3" name="Map kit" x="-800" y="0" width="700" height="400">
+    <frame id="84:34" name="Map card" x="800" y="0" width="954" height="360">
+      <symbol id="84:4" name="Status=Built" x="24" y="24" width="280" height="293" />
+      <symbol id="84:14" name="Status=This pass" x="334" y="24" width="280" height="293" />
+      <symbol id="84:24" name="Status=Later" x="644" y="24" width="280" height="295" />
+    </frame>
+  </frame>
+  <frame id="84:35" name="Screen map" x="0" y="0" width="4036" height="5817">
+    <frame id="84:36" name="Header" x="64" y="64" width="1200" height="120">
+      <text id="84:37" name="title" x="0" y="0" width="318" height="68" />
+      <text id="84:38" name="intro" x="0" y="76" width="1200" height="44" />
+    </frame>
+    <frame id="84:39" name="Desktop 1440" x="64" y="232" width="3908" height="5134">
+      <frame id="84:40" name="Lane · Signed out" x="0" y="0" width="280" height="1009">
+        <text id="84:41" name="lane title" x="0" y="0" width="117" height="30" />
+        <instance id="84:42" name="L0 · Landing" x="0" y="46" width="280" height="325" />
+        <instance id="84:52" name="EX1 · Explore" x="0" y="387" width="280" height="295" />
+        <instance id="84:62" name="MC · Mission Control band + waitlist" x="0" y="698" width="280" height="311" />
+      </frame>
+      <frame id="84:72" name="Lane · Auth" x="328" y="0" width="280" height="1964">
+        <text id="84:73" name="lane title" x="0" y="0" width="55" height="30" />
+        <instance id="84:74" name="A1 · Sign up" x="0" y="46" width="280" height="309" />
+        <instance id="84:84" name="A2 · Log in" x="0" y="371" width="280" height="309" />
+        <instance id="84:94" name="A3 · Check your email" x="0" y="696" width="280" height="309" />
+        <instance id="84:104" name="A4 · Forgot password" x="0" y="1021" width="280" height="293" />
+        <instance id="84:114" name="A5 · Set a new password" x="0" y="1330" width="280" height="309" />
+        <instance id="84:124" name="A6 · Auth errors" x="0" y="1655" width="280" height="309" />
+      </frame>
+      <frame id="84:134" name="Lane · Onboarding" x="656" y="0" width="280" height="680">
+        <text id="84:135" name="lane title" x="0" y="0" width="134" height="30" />
+        <instance id="84:136" name="O1 · Welcome · what first?" x="0" y="46" width="280" height="309" />
+        <instance id="84:146" name="O2 · Starting point" x="0" y="371" width="280" height="309" />
+      </frame>
+      <frame id="84:156" name="Lane · Home" x="984" y="0" width="280" height="339">
+        <text id="84:157" name="lane title" x="0" y="0" width="68" height="30" />
+        <instance id="84:158" name="01 · Home" x="0" y="46" width="280" height="293" />
+      </frame>
+      <frame id="84:168" name="Lane · Create · Image" x="1312" y="0" width="280" height="1575">
+        <text id="84:169" name="lane title" x="0" y="0" width="159" height="30" />
+        <instance id="84:170" name="05 · Image · starters" x="0" y="46" width="280" height="293" />
+        <instance id="84:180" name="06 · Image · template library" x="0" y="355" width="280" height="293" />
+        <instance id="84:190" name="07a · Image · generating" x="0" y="664" width="280" height="293" />
+        <instance id="84:200" name="07 · Image · creations" x="0" y="973" width="280" height="293" />
+        <instance id="84:210" name="08 · Image · preview" x="0" y="1282" width="280" height="293" />
+      </frame>
+      <frame id="84:220" name="Lane · Create · Video" x="1640" y="0" width="280" height="1884">
+        <text id="84:221" name="lane title" x="0" y="0" width="153" height="30" />
+        <instance id="84:222" name="V01 · Video · starters" x="0" y="46" width="280" height="293" />
+        <instance id="84:232" name="V02 · Video · template library" x="0" y="355" width="280" height="293" />
+        <instance id="84:242" name="V03 · Video · template preview" x="0" y="664" width="280" height="293" />
+        <instance id="84:252" name="V04 · Video · template applied" x="0" y="973" width="280" height="293" />
+        <instance id="84:262" name="V04a · Video · generating" x="0" y="1282" width="280" height="293" />
+        <instance id="607:12593" name="V05 · Video · camera movement" x="0" y="1591" width="280" height="293" />
+      </frame>
+      <frame id="84:272" name="Lane · Create · Audio" x="1968" y="0" width="280" height="1900">
+        <text id="84:273" name="lane title" x="0" y="0" width="156" height="30" />
+        <instance id="84:274" name="AU07 · Audio · sound scene" x="0" y="46" width="280" height="293" />
+        <instance id="84:284" name="AU08 · Audio · voiceover" x="0" y="355" width="280" height="293" />
+        <instance id="84:294" name="AU09 · Audio · sound-scene creations" x="0" y="664" width="280" height="293" />
+        <instance id="84:304" name="AU10 · Audio · voiceover creations" x="0" y="973" width="280" height="293" />
+        <instance id="84:314" name="AU11 · Audio · voiceover preview" x="0" y="1282" width="280" height="293" />
+        <instance id="607:12573" name="AU12 · Audio · music" x="0" y="1591" width="280" height="309" />
+      </frame>
+      <frame id="84:324" name="Lane · Power Studio" x="2296" y="0" width="300" height="5134">
+        <text id="84:325" name="lane title" x="0" y="0" width="221" height="30" />
+        <text id="422:2835" name="Release status" x="0" y="46" width="300" height="32" />
+        <instance id="194:9113" name="PS-01 · Landing" x="0" y="94" width="280" height="309" />
+        <instance id="194:9123" name="PS-02 · Template preview" x="0" y="419" width="280" height="309" />
+        <instance id="194:9133" name="PS-03 · UGC template · Fill in" x="0" y="744" width="280" height="309" />
+        <instance id="194:9143" name="PS-04 · UGC · Ready" x="0" y="1069" width="280" height="309" />
+        <instance id="194:9153" name="PS-05 · UGC · Running" x="0" y="1394" width="280" height="293" />
+        <instance id="194:9163" name="PS-06 · UGC · Done, takes" x="0" y="1703" width="280" height="293" />
+        <instance id="194:9173" name="PS-07 · Blank canvas · Add a block" x="0" y="2012" width="280" height="309" />
+        <instance id="607:12583" name="PS-07b · Model card + port names" x="0" y="2337" width="280" height="309" />
+        <instance id="194:9183" name="PS-08 · UGC clip · Camera move" x="0" y="2662" width="280" height="293" />
+        <instance id="194:9193" name="PS-10 · Extend template" x="0" y="2971" width="280" height="293" />
+        <instance id="194:9203" name="PS-09 · States" x="0" y="3280" width="280" height="293" />
+        <instance id="423:542" name="PS-02b · UGC shared recipe" x="0" y="3589" width="280" height="293" />
+        <instance id="423:552" name="PS-11 · Product hero template" x="0" y="3898" width="280" height="293" />
+        <instance id="423:562" name="PS-11b · Product hero recipe" x="0" y="4207" width="280" height="293" />
+        <instance id="671:1908" name="PS-12 · Reframe block + shapes" x="0" y="4516" width="280" height="293" />
+        <instance id="671:1918" name="PS-13 · Topaz upscale" x="0" y="4825" width="280" height="309" />
+      </frame>
+      <frame id="84:336" name="Lane · Library" x="2644" y="0" width="280" height="664">
+        <text id="84:337" name="lane title" x="0" y="0" width="83" height="30" />
+        <instance id="84:338" name="L12 · Library · list" x="0" y="46" width="280" height="309" />
+        <instance id="84:348" name="L12b · Library · grid" x="0" y="371" width="280" height="293" />
+      </frame>
+      <frame id="84:358" name="Lane · Settings" x="2972" y="0" width="280" height="2534">
+        <text id="84:359" name="lane title" x="0" y="0" width="89" height="30" />
+        <instance id="84:360" name="S1 · Profile" x="0" y="46" width="280" height="293" />
+        <instance id="84:370" name="S2 · Account &amp; security" x="0" y="355" width="280" height="309" />
+        <instance id="84:380" name="S3 · Preferences" x="0" y="680" width="280" height="293" />
+        <instance id="84:390" name="S4 · Plan &amp; usage" x="0" y="989" width="280" height="293" />
+        <instance id="84:400" name="S5 · Review purchase" x="0" y="1298" width="280" height="293" />
+        <instance id="84:410" name="S6 · Purchase success" x="0" y="1607" width="280" height="293" />
+        <instance id="84:420" name="S7 · Usage" x="0" y="1916" width="280" height="293" />
+        <instance id="84:430" name="S8 · Out of credit" x="0" y="2225" width="280" height="309" />
+        <instance id="607:12563" name="S9 · API &amp; MCP" x="0" y="2550" width="280" height="309" />
+      </frame>
+      <frame id="84:440" name="Lane · Help" x="3300" y="0" width="280" height="339">
+        <text id="84:441" name="lane title" x="0" y="0" width="54" height="30" />
+        <instance id="84:442" name="H1 · Help centre" x="0" y="46" width="280" height="293" />
+      </frame>
+      <frame id="84:452" name="Lane · System" x="3628" y="0" width="280" height="975">
+        <text id="84:453" name="lane title" x="0" y="0" width="81" height="30" />
+        <instance id="84:454" name="X1 · Generation failed" x="0" y="46" width="280" height="293" />
+        <instance id="84:464" name="X2 · Page not found" x="0" y="355" width="280" height="309" />
+        <instance id="84:474" name="X3 · Something went wrong" x="0" y="680" width="280" height="295" />
+      </frame>
+    </frame>
+    <frame id="84:484" name="Phone 390" x="64" y="5414" width="3832" height="339">
+      <text id="84:485" name="lane title" x="0" y="0" width="317" height="30" />
+      <frame id="84:486" name="row" x="0" y="46" width="3832" height="293">
+        <instance id="84:487" name="M-A1 · Sign up · phone" x="0" y="0" width="280" height="293" />
+        <instance id="84:497" name="M-A2 · Log in · phone" x="296" y="0" width="280" height="293" />
+        <instance id="84:507" name="M-O1 · Welcome · phone" x="592" y="0" width="280" height="293" />
+        <instance id="84:517" name="M-O2 · Starting point · phone" x="888" y="0" width="280" height="293" />
+        <instance id="84:527" name="M-01 · Home · phone" x="1184" y="0" width="280" height="293" />
+        <instance id="84:537" name="M-S1 · Profile · phone" x="1480" y="0" width="280" height="293" />
+        <instance id="84:547" name="M-S4 · Plan &amp; usage · phone" x="1776" y="0" width="280" height="293" />
+        <instance id="84:557" name="M-H1 · Help · phone" x="2072" y="0" width="280" height="293" />
+        <instance id="623:13985" name="M-05 · Image · phone" x="2368" y="0" width="280" height="293" />
+        <instance id="623:13995" name="M-V01 · Video · phone" x="2664" y="0" width="280" height="293" />
+        <instance id="623:14005" name="M-AU07 · Sound scene · phone" x="2960" y="0" width="280" height="293" />
+        <instance id="623:14015" name="M-AU08 · Voiceover · phone" x="3256" y="0" width="280" height="293" />
+        <instance id="623:14025" name="M-AU12 · Music · phone" x="3552" y="0" width="280" height="293" />
+      </frame>
+    </frame>
+  </frame>
+</canvas>

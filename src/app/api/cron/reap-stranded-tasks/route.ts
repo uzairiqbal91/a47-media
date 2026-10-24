@@ -553,6 +553,10 @@ export async function GET(request: NextRequest) {
    * the route no longer asserts it: `refundVoiceCredits` returns false on an RPC
    * error, a missing credits row, and the balance ceiling, and it has already
    * raised an alert in those cases.
+   *
+   * A person can cancel a stuck reading without a refund. This sweep does not
+   * read cancelled rows, so that cancel is not refunded here. A stuck reading
+   * that is still pending or processing is marked failed and refunded once.
    */
   let voiceRefunded = 0
   let voiceRefundFailed = 0
@@ -609,7 +613,9 @@ export async function GET(request: NextRequest) {
 
   /**
    * AI Images: refund first, THEN mark failed — the same order, and load-bearing for the
-   * same reason as the voice sweep above. `refund_image_credits` is made idempotent by
+   * same reason as the voice sweep above. A cancelled picture is not selected, so a
+   * stuck picture a person already stopped is not refunded here. A stuck picture that
+   * is still pending or processing is marked failed and refunded once. `refund_image_credits` is made idempotent by
    * flipping `credits_refunded` on the row itself, so the row must still exist and still
    * be unrefunded when the refund runs. Marking failed first would not double-refund, but
    * it would move the row out of this sweep's own selection, so a refund that then failed

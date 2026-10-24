@@ -386,6 +386,16 @@ async function preparePhotoRequests(
   return { kind: operatorPhoto ? 'operator_photo' : 'search_again', requests, renderCopy: copyWithSlidePhotoRequests(context.copy, byPosition) }
 }
 
+/**
+ * ENG-1635 review — slide `position` of a render shows a real photo, also one the image matcher placed
+ * off the photo desk (it has no desk record, only its `content_asset`).
+ */
+function slideShowsRealPhoto(renderMetadata: unknown, position: number): boolean {
+  const slides = (renderMetadata as { slides?: unknown } | null)?.slides
+  const slide = (Array.isArray(slides) ? slides : []).find((entry) => (entry as { position?: unknown })?.position === position) as { content_asset?: { asset_type?: unknown } } | undefined
+  return slide?.content_asset?.asset_type === 'real_photo'
+}
+
 /** ENG-1500 — the real photo slide `position` of a render shows (its photo desk's, or a kept one), if any. */
 function slideRealPhoto(renderMetadata: unknown, position: number): Extract<SlidePhotoRequest, { kind: 'keep_photo' }> | undefined {
   const slides = (renderMetadata as { slides?: unknown } | null)?.slides
@@ -903,8 +913,16 @@ async function paintAndApply(
       : target.artworkPositions?.length && target.action === 'redo' && target.photo === undefined && target.artworkPositions.length === target.positions.length
         ? ` ${named[0].toUpperCase()}${named.slice(1)} ${one ? 'is' : 'are'} now artwork in the deck's own style.`
         : ''
+  // ENG-1635 (production, 24 Oct) — with no kept photo, the new render's slide says what it shows: a real
+  // photo (matched again, or newly found), or a picture painted again with the new words. Said either way:
+  // with nothing said, the chat told the operator "picture unchanged" over a new AI picture.
+  const repaintedPicture = target.differentPicture || target.rewritten?.renderCopy || textOnly.length === target.positions.length
+    ? ''
+    : target.positions.every((position) => slideShowsRealPhoto(variant.renderMetadata, position))
+      ? ', with a real photo matched to its new words (it may differ from the one it showed before)'
+      : '; its picture was painted again with the new words and looks different (never tell the operator its picture is unchanged)'
   const note = target.rewritten
-    ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : target.rewritten.renderCopy ? (slidePhotoResults(variant.renderMetadata, target.positions).some((result) => result.placed) ? ', with the same real photo placed again' : '; its earlier photo could not be placed again, so its picture is new') : ''}; every other slide is exactly as it was.${target.rewritten.photoSetAside ? ' The photo arguments sent with the new words were not used: a different photo for the slide is its own change (redo with own_photo_path or search_again) if the operator wants one.' : ''} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
+    ? `Changed the words on ${named} and repainted only that slide, in the deck's own style${target.differentPicture ? ' with a different picture' : target.rewritten.renderCopy ? (slidePhotoResults(variant.renderMetadata, target.positions).some((result) => result.placed) ? ', with the same real photo placed again' : '; its earlier photo could not be placed again, so its picture is new') : repaintedPicture}; every other slide is exactly as it was.${target.rewritten.photoSetAside ? ' The photo arguments sent with the new words were not used: a different photo for the slide is its own change (redo with own_photo_path or search_again) if the operator wants one.' : ''} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : target.action === 'add'
     ? `Added ${named} to the carousel, which now has ${total} slides. Only the new ${one ? 'slide was' : 'slides were'} painted, in the deck's own style; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
     : `Redid ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted${target.differentPicture ? ' (the photo it showed is not reused)' : ''}; every other slide is exactly as it was.${photoNote} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`

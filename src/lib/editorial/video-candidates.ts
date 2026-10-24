@@ -32,7 +32,7 @@
  */
 import { parseAIResponse, callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { NO_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import { MINIMAL_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import type { AccountPost } from '@/lib/ingest/instagram-account-posts'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -211,7 +211,7 @@ export async function screenVideoCandidates(
   try {
     completion = await call(system, user, {
       model: SMALL_JOB_MODEL,
-      reasoning: NO_REASONING,
+      reasoning: MINIMAL_REASONING,
       temperature: 0,
       maxTokens: 1_500,
       responseFormat: { type: 'json_object' },

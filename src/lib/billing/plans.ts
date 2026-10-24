@@ -39,6 +39,18 @@ export const PAID_PLANS: readonly PaidPlanInfo[] = [
   plan('publisher', 'Publisher', 300),
 ]
 
+/**
+ * "About 4× the usage of Free" — a plan's weekly usage next to Free's, rounded. Never the weekly
+ * dollar amount (Andre, 24 Oct 2026, ENG-1637): "$3.75 of usage a week" reads as $15 of a $19 plan.
+ */
+export function usageTimesFree(planId: PaidPlan): number {
+  return Math.round(PLAN_WEEKLY_LIMIT_CENTS[planId] / PLAN_WEEKLY_LIMIT_CENTS.free)
+}
+
+export function usageVsFreeLabel(planId: PaidPlan): string {
+  return `About ${usageTimesFree(planId)}× the usage of Free`
+}
+
 export function isPaidPlan(value: unknown): value is PaidPlan {
   return PAID_PLANS.some((p) => p.plan === value)
 }

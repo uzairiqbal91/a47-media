@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, seedance25MeasuredClipHold, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import { completeReferenceImageUpload, uploadVideoReferenceFile } from './VideoReferenceUploader'
@@ -25,11 +25,13 @@ import { ImageDropZone } from './video-form/ImageDropZone'
 import { GenjutsuStyleGrid } from './GenjutsuStyleGrid'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import {
-  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
   genjutsuBillableSeconds,
   genjutsuClipTooLong,
+  genjutsuClipTooLongMessage,
   genjutsuCreditCost,
   genjutsuImageBounds,
+  genjutsuMaxSourceSeconds,
+  genjutsuRateCopy,
   genjutsuToolOf,
 } from '@/lib/ai/genjutsu-rules'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
@@ -52,14 +54,11 @@ import { WanI2vInputSection, type WanInputUploads } from './video-form/WanI2vInp
 import { WanR2vInputSection } from './video-form/WanR2vInputSection'
 import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
-import { formatUsageDollars, GENJUTSU_COST_USD_PER_SECOND, usageCents, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
+import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 /** ENG-1142: Enhance holds a ceiling and keeps only its exact cost. */
 const ENHANCE_COST_LABEL = `up to ${formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)}`
-const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
-  .map(res => formatUsageDollars(usageCents(GENJUTSU_COST_USD_PER_SECOND[res])))
-  .join(', ')
 
 interface VideoGeneratorFormProps {
   /**
@@ -901,8 +900,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         toast.error('The clip must be at least 4 seconds.')
         return
       }
-      if (genjutsuClipTooLong(duration)) {
-        toast.error(GENJUTSU_CLIP_TOO_LONG_MESSAGE)
+      if (genjutsuClipTooLong(selectedModelId, duration)) {
+        toast.error(genjutsuClipTooLongMessage(selectedModelId))
         return
       }
       const url = await uploadVideoViaSignedUrl(file)
@@ -1106,9 +1105,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     if (isGenjutsu) {
-      const billed = genjutsuVideoDurationSec == null ? null : genjutsuBillableSeconds(genjutsuVideoDurationSec)
+      const billed = genjutsuVideoDurationSec == null ? null : genjutsuBillableSeconds(selectedModelId, genjutsuVideoDurationSec)
       if (!genjutsuVideoUrl || billed == null) {
         toast.error('Add a clip of at least 4 seconds.')
+        return
+      }
+      if (genjutsuClipTooLong(selectedModelId, genjutsuVideoDurationSec ?? Number.NaN)) {
+        toast.error(genjutsuClipTooLongMessage(selectedModelId))
         return
       }
       if (genjutsuImageUrls.length < genjutsuPictures.min || genjutsuImageUrls.length > genjutsuPictures.max) {
@@ -1201,6 +1204,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         role: r.role,
         fileName: r.fileName,
         ...(r.durationSec !== undefined && { durationSec: r.durationSec }),
+        ...(r.measuredDurationSec !== undefined && r.durationReceipt !== undefined && {
+          measuredDurationSec: r.measuredDurationSec,
+          durationReceipt: r.durationReceipt,
+        }),
       }))
     }
 
@@ -1324,18 +1331,28 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const seedance25Tier = selectedModelId === 'seedance-2-5'
     ? classifySeedance25InputTier(seedance25References)
     : undefined
-  // The server holds the model's clip cap, not the measured length (ENG-1193); show the same.
+  // The same rule as the server hold (ENG-1334): clips with a server-measured length hold that
+  // length; otherwise the model's clip cap (ENG-1193).
+  const seedance25MeasuredHold = seedance25Tier === 'with-reference-video'
+    ? seedance25MeasuredClipHold(
+      estimateDurationSec,
+      s2References
+        .filter(reference => reference.role === 'reference_video')
+        .map(reference => reference.durationReceipt ? reference.measuredDurationSec : undefined),
+    )
+    : null
   const seedance25ReferenceSeconds = seedance25Tier === 'with-reference-video'
-    ? seedanceReferenceVideoHoldSeconds(selectedModelId)
+    ? seedance25MeasuredHold?.clipSec ?? seedanceReferenceVideoHoldSeconds(selectedModelId)
     : 0
+  const seedance25OutputSeconds = seedance25MeasuredHold?.outputSec ?? estimateDurationSec
   const genjutsuBilled = isGenjutsu && genjutsuVideoDurationSec != null
-    ? genjutsuBillableSeconds(genjutsuVideoDurationSec)
+    ? genjutsuBillableSeconds(selectedModelId, genjutsuVideoDurationSec)
     : null
   const perVideoCost = isGenjutsu
-    ? (genjutsuBilled == null ? 0 : genjutsuCreditCost(resolution, genjutsuBilled))
+    ? (genjutsuBilled == null ? 0 : genjutsuCreditCost(selectedModelId, resolution, genjutsuBilled))
     : seedance25Tier
     ? calculateSeedance25ReservationCredits(
-      estimateDurationSec,
+      seedance25OutputSeconds,
       seedance25Tier,
       seedance25ReferenceSeconds,
       seedance25BillableResolution(resolution),
@@ -1353,7 +1370,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       )
   const totalCreditCost = perVideoCost * quantity
   const previewCreditCost = seedance25Tier
-    ? calculateSeedance25ReservationCredits(estimateDurationSec, seedance25Tier, seedance25ReferenceSeconds, '480p')
+    ? calculateSeedance25ReservationCredits(seedance25OutputSeconds, seedance25Tier, seedance25ReferenceSeconds, '480p')
     : 0
   const generateDisabled =
     hiddenSelectedModel ||
@@ -1856,7 +1873,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   isUploadingGenjutsuVideo && 'opacity-60 pointer-events-none',
                 )}>
                   {isUploadingGenjutsuVideo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                  {isUploadingGenjutsuVideo ? 'Uploading…' : 'Drop a clip (MP4/MOV, 4–30s, under 50 MB)'}
+                  {isUploadingGenjutsuVideo ? 'Uploading…' : `Drop a clip (MP4/MOV, 4–${genjutsuMaxSourceSeconds(selectedModelId)}s, under 50 MB)`}
                   <input
                     type="file" accept="video/mp4,video/quicktime" className="hidden"
                     onChange={e => { const f = e.target.files?.[0]; if (f) void handleGenjutsuVideoUpload(f); e.target.value = '' }}
@@ -1865,8 +1882,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               )}
               <p className="mt-1.5 text-[10px] text-muted-foreground/60 leading-snug">
                 {genjutsuTool === 'object-swap'
-                  ? 'The first frame should be at least about 640×640. A smaller frame is refunded if it is rejected. Clips over 30 seconds use the first 30.'
-                  : `Usage follows the clip: ${GENJUTSU_RATE_COPY} a second at 480p, 720p, and 1080p. Clips over 30 seconds use the first 30.`}
+                  ? `The first frame should be at least about 640×640. A smaller frame is refunded if it is rejected. Clips can be up to ${genjutsuMaxSourceSeconds(selectedModelId)} seconds.`
+                  : `Usage follows the clip: ${genjutsuRateCopy(selectedModelId)} a second at 480p, 720p, and 1080p. Clips can be up to ${genjutsuMaxSourceSeconds(selectedModelId)} seconds.`}
               </p>
             </div>
             <div>
@@ -2239,7 +2256,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           <p className="type-caption mb-2 text-muted-foreground">
             {isDashScopeModel
               ? 'DashScope models use more usage than Seedance'
-              : 'Final usage follows the provider token count; a reference video selects the video-input rate.'}
+              : `Holds up to ${formatUsageDollars(totalCreditCost)} · You'll only pay for the video you get. Anything unused comes back.`}
           </p>
         )}
         {!newDirection && promptLength > 0 && (
@@ -2259,7 +2276,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             )}
             {selectedModelId === 'seedance-2-5' && (
               <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                Final usage follows the provider token count; a reference video selects the video-input rate.
+                You&apos;ll only pay for the video you get. Anything unused comes back.
               </p>
             )}
           </div>

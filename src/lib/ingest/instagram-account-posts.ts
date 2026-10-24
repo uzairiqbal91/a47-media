@@ -353,6 +353,8 @@ export async function readRecentPostsForAccount(
      */
     maxWindowHours?: number
     captionChars?: number
+    /** ENG-1617 — the ledger operation the read is written under (a morning clean-copy trace's counts toward its cap). */
+    operation?: string
   },
   sink?: CostSink,
 ): Promise<AccountPostsOutcome> {
@@ -402,7 +404,7 @@ export async function readRecentPostsForAccount(
     )
 
     // Recorded BEFORE the rows are judged: a run that produced nothing usable still billed.
-    await recordApifyCost(sink, run, 'instagram_account_posts')
+    await recordApifyCost(sink, run, input.operation ?? 'instagram_account_posts')
 
     if (run.indeterminate === true) {
       // AGENTS.md: an unknown external effect is OBSERVED, never reported as a failure. This run

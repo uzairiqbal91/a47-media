@@ -37,7 +37,13 @@ export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/standard/motion-control'
   | 'fal-ai/kling-video/v3/pro/motion-control'
 
-export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId
+/** ENG-1249 — Power Studio Reframe. Not a stored Kling endpoint, so it is not in FAL_ENDPOINTS. */
+export type FalLumaEndpointId = 'luma/agent/ray/v3.2/reframe'
+
+/** ENG-1495 — background removal. Polled under `fal-ai/birefnet` (first two path segments). */
+export type FalBirefnetEndpointId = 'fal-ai/birefnet/v2' | 'fal-ai/birefnet/v2/video'
+
+export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalLumaEndpointId | FalBirefnetEndpointId
 
 const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'minimax/h3-max/text-to-video',
@@ -235,7 +241,7 @@ export function buildFalKlingInput(
   return input
 }
 
-function getFalKey(): string {
+export function getFalKey(): string {
   const key = process.env.FAL_KEY
   if (!key) throw new FalKlingApiError('FAL_KEY not configured', 'config')
   return key
@@ -272,6 +278,8 @@ export async function submitFalQueueInput(
   webhookUrl?: string,
 ): Promise<string> {
   assertLiveVendorCallsAllowed('fal')
+  // A missing key throws before the request. It must not be reported as an unknown submit.
+  const key = getFalKey()
   const url = new URL(`${FAL_QUEUE_BASE}/${endpointId}`)
   if (webhookUrl) url.searchParams.set('fal_webhook', webhookUrl)
 
@@ -279,7 +287,7 @@ export async function submitFalQueueInput(
   try {
     response = await fetch(url, {
       method: 'POST',
-      headers: { Authorization: `Key ${getFalKey()}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
       signal: AbortSignal.timeout(30_000),
     })
@@ -360,6 +368,27 @@ export async function cancelFalKlingJob(
     classifyFalFailure(response.status, raw),
     response.status,
   )
+}
+
+export type FalQueuePhase = 'queued' | 'running' | 'done' | 'missing' | 'unknown'
+
+/** Queue status only. A 202 cancel does not say whether the job was still waiting. */
+export async function readFalQueuePhase(
+  requestId: string,
+  endpointId?: FalEndpointId,
+): Promise<FalQueuePhase> {
+  const queueId = endpointId ? falQueueIdForEndpoint(endpointId) : FAL_KLING_QUEUE_ID
+  const response = await fetch(`${FAL_QUEUE_BASE}/${queueId}/requests/${encodeURIComponent(requestId)}/status`, {
+    headers: { Authorization: `Key ${getFalKey()}` },
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (response.status === 404) return 'missing'
+  const payload = await response.json().catch(() => null) as { status?: string } | null
+  if (!response.ok) return 'unknown'
+  if (payload?.status === 'IN_QUEUE') return 'queued'
+  if (payload?.status === 'IN_PROGRESS') return 'running'
+  if (payload?.status === 'COMPLETED') return 'done'
+  return 'unknown'
 }
 
 export async function pollFalKlingJob(endpointId: FalEndpointId, requestId: string): Promise<KlingTaskState> {

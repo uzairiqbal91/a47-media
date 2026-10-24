@@ -13,6 +13,9 @@ export interface ClientVideoReference {
   fileName: string
   /** Browser observation for routing and estimates; never authoritative for billing. */
   durationSec?: number
+  /** Server-measured clip length and its signature (ENG-1334); the only length the hold trusts. */
+  measuredDurationSec?: number
+  durationReceipt?: string
   width?: number
   height?: number
   routerThumbnail?: string
@@ -59,6 +62,9 @@ export interface UploadedReferenceFile {
   url: string
   width?: number
   height?: number
+  /** Server-measured clip length and its signature (ENG-1334); the only length the hold trusts. */
+  measuredDurationSec?: number
+  durationReceipt?: string
 }
 
 export async function completeReferenceImageUpload(
@@ -165,11 +171,17 @@ export async function uploadVideoReferenceFile(
       const data = await normRes.json().catch(() => ({}))
       throw new Error(data.error || 'Could not prepare this video')
     }
-    const normalized = await normRes.json() as { url?: string; width?: number; height?: number }
+    const normalized = await normRes.json() as {
+      url?: string; width?: number; height?: number; durationSec?: number; durationReceipt?: string
+    }
     return {
       url: normalized.url || publicUrl,
       ...(typeof normalized.width === 'number' && { width: normalized.width }),
       ...(typeof normalized.height === 'number' && { height: normalized.height }),
+      ...(typeof normalized.durationSec === 'number' && typeof normalized.durationReceipt === 'string' && {
+        measuredDurationSec: normalized.durationSec,
+        durationReceipt: normalized.durationReceipt,
+      }),
     }
   }
 
@@ -313,6 +325,10 @@ export function VideoReferenceUploader({
               width: uploaded.width ?? metadata.width,
               height: uploaded.height ?? metadata.height,
               routerThumbnail: metadata.routerThumbnail,
+            }),
+            ...(uploaded.measuredDurationSec !== undefined && uploaded.durationReceipt !== undefined && {
+              measuredDurationSec: uploaded.measuredDurationSec,
+              durationReceipt: uploaded.durationReceipt,
             }),
           })
         } catch (error) {

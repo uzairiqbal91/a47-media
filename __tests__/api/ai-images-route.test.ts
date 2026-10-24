@@ -122,7 +122,17 @@ function serviceFor(state: MockState) {
           state.inserted.push(...withIds)
           return { select: () => Promise.resolve({ data: withIds, error: null }) }
         },
-        update: () => ({ eq: () => Promise.resolve({ error: null }) }),
+        // ENG-1619 — completed / failed writes CAS on the in-flight statuses
+        // (`.eq().in().select('id').maybeSingle()`); a plain status write is awaited off `.eq()`.
+        update: () => {
+          const chain: Record<string, unknown> = {
+            then: (resolve: (value: { error: null }) => void) => resolve({ error: null }),
+            select: () => ({ maybeSingle: async () => ({ data: { id: 'row-0' }, error: null }) }),
+          }
+          chain.eq = () => chain
+          chain.in = () => chain
+          return chain
+        },
       }
     },
   }

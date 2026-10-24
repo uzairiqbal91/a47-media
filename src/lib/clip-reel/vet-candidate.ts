@@ -19,13 +19,14 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 
 import { candidateCostRows, claimCandidate, getHunt, updateCandidate, type CandidateStatus, type VideoCandidateRow } from './candidate-store'
-import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, REPOST_SKIPPED_REASON, cleanCopyNote, creditedHandles, isRepost, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
 import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
@@ -62,7 +63,16 @@ export type VetOutcome =
   | { status: Extract<CandidateStatus, 'fit' | 'unfit' | 'failed' | 'skipped'>; candidateId: string; planId: string; reason: string | null }
   | { status: 'not_claimed'; candidateId: string }
 
+// ENG-1627 — every AI call watching a morning contender (the watch, the overlay check, the clean-copy
+// compares) is recorded against its client and the morning run once the row is claimed: the slot runs
+// in its own invocation, outside the morning's own scope.
 export async function vetCandidate(
+  ...args: Parameters<typeof vetCandidateInScope>
+): ReturnType<typeof vetCandidateInScope> {
+  return withCostAttribution(null, () => vetCandidateInScope(...args), args[1])
+}
+
+async function vetCandidateInScope(
   service: SupabaseClient,
   candidateId: string,
   now = new Date(),
@@ -73,6 +83,7 @@ export async function vetCandidate(
   const timeLeft = () => deadline - Date.now()
   const candidate = await claimCandidate(service, candidateId, now)
   if (!candidate) return { status: 'not_claimed', candidateId }
+  addCostAttribution(candidateId, { workspaceId: candidate.client_workspace_id })
 
   const costRefs: ReelCostRef[] = []
   let kept: KeptSource | null = null
@@ -106,6 +117,7 @@ export async function vetCandidate(
   try {
     const hunt = await getHunt(service, candidate.plan_id)
     if (!hunt || hunt.stage !== 'watching') return await finish('skipped', 'Today\'s videos were already chosen.')
+    addCostAttribution(candidateId, { runId: hunt.brief.runId ?? null, publisherId: hunt.brief.ownerUserId })
     if (overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
       return await finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD.toFixed(2)}) for this client is used up.`)
     }
@@ -218,8 +230,11 @@ export async function vetCandidate(
       : watched.analysis.clutter ?? []
     analysis.clutter = clutter
     let plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
-    const huntCopy = plan.kind !== 'clean' || wantsCleanCopy(clutter, window)
+    // ENG-1617 — and a repost crediting its creator ("via @x"): the original is looked for even when the
+    // repost looks clean, since it is used only through its original.
+    const huntCopy = plan.kind !== 'clean' || wantsCleanCopy(clutter, window) || creditedHandles(acquired.caption ?? candidate.caption ?? '', candidate.account, { markedOnly: true }).length > 0
     let huntReport: CopyHuntReport | null = null
+    let copyAdopted = false
     if (huntCopy && overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
       // No money left to look for a copy: crop or drop as planned.
     } else if (huntCopy) {
@@ -295,12 +310,19 @@ export async function vetCandidate(
           facts = { seconds: copySeconds, width: copyProbe.width, height: copyProbe.height, caption: copy.caption }
           analysis = copyAnalysis
           plan = adopted
-        } else if (copyKept) {
-          await dropKept(copyKept)
+          copyAdopted = true
+        } else {
+          if (copyKept) await dropKept(copyKept)
+          report.not_used = { post_url: copy.postUrl, reason: 'its file could not be stored' }
         }
       }
     }
     if (huntReport) analysis = { ...analysis, copy_hunt: huntReport }
+    // ENG-1617 (Andre, 24 Oct) — a repost (another page's logo or watermark on it, or a caption crediting
+    // someone else) whose clean original was not found is not used at all: no reposting the reposter.
+    if (!copyAdopted && isRepost(clutter, window, acquired.caption ?? candidate.caption ?? '', candidate.account)) {
+      return await finish('unfit', REPOST_SKIPPED_REASON)
+    }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
     if (plan.kind === 'drop') return await finish('unfit', plan.reason)
     // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).

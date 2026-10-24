@@ -172,16 +172,16 @@ export const VIDEO_COST_USD_PER_SECOND: Record<string, Record<string, number>> =
   'kling-sound': { '720p': 0.136, '1080p': 0.181, '4k': 0.454 },
   'kling-3-0-turbo': { '720p': 0.121, '1080p': 0.151 },
   'kling-3-0-motion': { '720p': 0.136, '1080p': 0.181 },
-  // MiniMax H3 Max on fal. LOCKED 8 Oct 2026 (ENG-1135, rule ENG-1139), moved to the
-  // account bill the same day: list_unit_price is $0.05 a second at 480p, 768p, and 1080p
-  // for text, image, and reference. That bill has no tax line. Charge is this × 2.25, rounded up.
-  // The 40% sale ($0.03 on text and image through 15 Oct 2026) is not in this rate.
-  // Reference-input tokens are not in this rate; that bill had no token line.
-  'minimax-h3': { '480p': 0.05, '768p': 0.05, '1080p': 0.05 },
+  // MiniMax H3 Max on fal (ENG-1390): fal's list × 1.08 tax. fal lists $0.05 / $0.08 / $0.16 a
+  // second at 480p / 768p / 1080p for text, image, and reference. The 8 Oct bill's $0.05 unit price
+  // is the 480p base, not every resolution. The 35% sale on text and image (through 31 Oct 2026)
+  // is not in this rate. Reference tokens over 4,096 ($0.02 per 1k) are not either: a quote
+  // cannot count them.
+  'minimax-h3': { '480p': 0.054, '768p': 0.0864, '1080p': 0.1728 },
 }
 
-/** Stamped on each H3 row. Bump this if the locked rate above changes. */
-export const MINIMAX_H3_BILLING_POLICY = 'minimax-h3-fal-v2'
+/** Stamped on each H3 row. Bump this if the rate above changes. */
+export const MINIMAX_H3_BILLING_POLICY = 'minimax-h3-fal-v3'
 
 /** Genjutsu (Higgsfield) per SOURCE second, tax included. */
 export const GENJUTSU_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', number> = {
@@ -190,17 +190,56 @@ export const GENJUTSU_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', num
   '1080p': 1.63,
 }
 
-export function genjutsuCents(resolution: string, billedSeconds: number): number {
-  const key = resolution.toLowerCase() as keyof typeof GENJUTSU_COST_USD_PER_SECOND
-  const rate = GENJUTSU_COST_USD_PER_SECOND[key] ?? GENJUTSU_COST_USD_PER_SECOND['720p']
+/**
+ * Genjutsu Light (ENG-1532) per SOURCE second. Higgsfield lists $0.05 / $0.10 / $0.20 per
+ * billable second and bills output + input video seconds; the output is the source clip,
+ * so each source second is billed twice. Higgsfield adds no tax.
+ */
+export const GENJUTSU_LIGHT_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', number> = {
+  '480p': 0.10,
+  '720p': 0.20,
+  '1080p': 0.40,
+}
+
+export function genjutsuRateTable(model: string): Record<'480p' | '720p' | '1080p', number> {
+  return model.startsWith('genjutsu-light') ? GENJUTSU_LIGHT_COST_USD_PER_SECOND : GENJUTSU_COST_USD_PER_SECOND
+}
+
+export function genjutsuCents(model: string, resolution: string, billedSeconds: number): number {
+  const table = genjutsuRateTable(model)
+  const rate = table[resolution.toLowerCase() as keyof typeof table] ?? table['720p']
   return usageCents(Math.max(0, billedSeconds) * rate)
 }
 
-/** Seedance on Higgsfield / fal when our BytePlus face slots are full, per second, tax included. */
+/**
+ * Seedance on Higgsfield / fal when our BytePlus face slots are full, per second, tax included.
+ * 2.5 is the dearer of Higgsfield's 49.9¢ / $1.23 and fal's per-second estimate × 1.08
+ * ($0.473 / $1.164 → 51.1¢ / $1.258), since one quote covers both (ENG-1390).
+ */
 export const SEEDANCE_OVERFLOW_COST_USD_PER_SECOND: Record<'seedance-2-0' | 'seedance-2-5', Record<string, number>> = {
   'seedance-2-0': { '720p': 0.3266, '1080p': 0.3266 },
-  'seedance-2-5': { '720p': 0.499, '1080p': 1.23 },
+  'seedance-2-5': { '720p': 0.511, '1080p': 1.258 },
 }
+
+/**
+ * ENG-1390 — vendor list prices we have checked, USD per second BEFORE tax. The price-floor test
+ * fails if the matching rate above drops below list × tax, which would charge under 2.25× cost.
+ * Add a row whenever a rate is checked against a vendor's page or bill.
+ */
+export const CHECKED_VENDOR_LIST_PRICES: ReadonlyArray<{
+  table: 'video' | 'seedance-overflow'
+  key: string
+  resolution: string
+  listUsdPerSecond: number
+  tax: number
+  source: string
+}> = [
+  { table: 'video', key: 'minimax-h3', resolution: '480p', listUsdPerSecond: 0.05, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
+  { table: 'video', key: 'minimax-h3', resolution: '768p', listUsdPerSecond: 0.08, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
+  { table: 'video', key: 'minimax-h3', resolution: '1080p', listUsdPerSecond: 0.16, tax: 1.08, source: 'fal.ai/models/minimax/h3-max, 19 Oct 2026' },
+  { table: 'seedance-overflow', key: 'seedance-2-5', resolution: '720p', listUsdPerSecond: 0.473, tax: 1.08, source: 'fal.ai/models/bytedance/seedance-2.5 per-second estimate, 19 Oct 2026' },
+  { table: 'seedance-overflow', key: 'seedance-2-5', resolution: '1080p', listUsdPerSecond: 1.164, tax: 1.08, source: 'fal.ai/models/bytedance/seedance-2.5 per-second estimate, 19 Oct 2026' },
+]
 
 export function seedanceOverflowCents(model: string, durationSec: number, resolution: string): number {
   const table = SEEDANCE_OVERFLOW_COST_USD_PER_SECOND[model === 'seedance-2-5' ? 'seedance-2-5' : 'seedance-2-0']
@@ -251,7 +290,7 @@ export function videoUsageCents(input: VideoUsageInput): number {
     }
     return seedanceTokenCents(model, resolution, duration * tokensPerSecond, false) ?? 0
   }
-  if (model.startsWith('genjutsu')) return genjutsuCents(resolution, duration)
+  if (model.startsWith('genjutsu')) return genjutsuCents(model, resolution, duration)
 
   const key = videoRateKey(model, input.generateAudio)
   const table = key ? VIDEO_COST_USD_PER_SECOND[key] : undefined
@@ -280,6 +319,68 @@ export function topazCostUsd(credits: number): number {
 
 export function topazUpscaleCents(credits: number): number {
   return usageCents(topazCostUsd(credits))
+}
+
+// ── Video reframe (Luma Ray 3.2 Reframe on fal) ─────────────────────────────────────────
+
+/**
+ * ENG-1249 — fal bills Luma Reframe $0.03 a unit per output second: 720p is 4 units, 1080p 12
+ * (fal pricing API, 2026-10-18). The output is as long as the source, and a started second is a
+ * whole one. Crop and follow is our own ffmpeg work and free.
+ */
+export const LUMA_REFRAME_USD_PER_SECOND: Record<'720p' | '1080p', number> = {
+  '720p': 0.12,
+  '1080p': 0.36,
+}
+
+/** Vendor cost of one AI fill reframe of a `seconds`-long clip. */
+export function lumaReframeCostUsd(resolution: '720p' | '1080p', seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0
+  return Math.ceil(seconds - 1e-6) * LUMA_REFRAME_USD_PER_SECOND[resolution]
+}
+
+/** 720p: 10 s = $2.70. 1080p: 10 s = $8.10. */
+export function lumaReframeCents(resolution: '720p' | '1080p', seconds: number): number {
+  return usageCents(lumaReframeCostUsd(resolution, seconds))
+}
+
+// ── Background removal (fal BiRefNet) ───────────────────────────────────────────────────
+
+/**
+ * ENG-1495 — fal bills BiRefNet per compute second (plus fal's 8% tax) and reports no
+ * per-request cost, so a run is priced from this rate table BEFORE it starts and never settled
+ * afterwards. Calibrated from fal's usage API on 21 Oct 2026 (staging runs):
+ *   photo 1024×1024, Standard: 0.75 compute s × $0.000575
+ *   video 8 s 1080p 24 fps (192 frames), Standard: 64 compute s × $0.00111111 (≈ 0.33 s a frame)
+ * High (2048) is not measured yet: ×4 the pixels, priced at ×3.5 the compute until it is.
+ */
+export const BIREFNET_PHOTO_USD_PER_COMPUTE_SECOND = 0.000575
+export const BIREFNET_VIDEO_USD_PER_COMPUTE_SECOND = 0.00111111
+export const BIREFNET_TAX_MULTIPLIER = 1.08
+
+export type BackgroundRemovalQuality = 'standard' | 'high'
+
+export const BIREFNET_PHOTO_COMPUTE_SECONDS: Record<BackgroundRemovalQuality, number> = { standard: 1, high: 3.5 }
+/** Video: compute seconds per frame, plus a small start-up and encode overhead per run. */
+export const BIREFNET_VIDEO_COMPUTE_SECONDS_PER_FRAME: Record<BackgroundRemovalQuality, number> = { standard: 0.34, high: 1.2 }
+export const BIREFNET_VIDEO_OVERHEAD_SECONDS = 2
+
+export type BackgroundRemovalPriceInput =
+  | { kind: 'image'; quality: BackgroundRemovalQuality }
+  | { kind: 'video'; quality: BackgroundRemovalQuality; durationSec: number; frameRate: number }
+
+/** Vendor cost (tax included) of one background removal run. */
+export function backgroundRemovalCostUsd(input: BackgroundRemovalPriceInput): number {
+  if (input.kind === 'image') {
+    return BIREFNET_PHOTO_COMPUTE_SECONDS[input.quality] * BIREFNET_PHOTO_USD_PER_COMPUTE_SECOND * BIREFNET_TAX_MULTIPLIER
+  }
+  const frames = Math.ceil(Math.max(0, input.durationSec) * Math.max(0, input.frameRate))
+  const computeSeconds = frames * BIREFNET_VIDEO_COMPUTE_SECONDS_PER_FRAME[input.quality] + BIREFNET_VIDEO_OVERHEAD_SECONDS
+  return computeSeconds * BIREFNET_VIDEO_USD_PER_COMPUTE_SECOND * BIREFNET_TAX_MULTIPLIER
+}
+
+export function backgroundRemovalCents(input: BackgroundRemovalPriceInput): number {
+  return Math.max(1, usageCents(backgroundRemovalCostUsd(input)))
 }
 
 // ── Images ──────────────────────────────────────────────────────────────────────────────

@@ -29,6 +29,8 @@ export interface MediaLibraryItem {
   socialEligible?: boolean
   social?: MediaSocialState
   seedanceDraftRole?: 'preview' | 'final' | null
+  /** "Charged $3.36. $8.61 of your hold was returned." once a Seedance 2.5 video settles (ENG-1334). */
+  usageChargeLine?: string | null
 }
 export interface MediaLibraryCursor { v: 1; positions: Partial<Record<MediaType, { createdAt: string; id: string }>>; fingerprint: string }
 export interface MediaLibraryFilters { type: MediaType | 'all'; favorite: boolean; query: string; sort: MediaSort; social?: SocialLibraryFilter; limit: number; fingerprint: string }

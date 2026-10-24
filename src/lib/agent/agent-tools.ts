@@ -2390,6 +2390,8 @@ async function executeGenerateFullPipeline(
       // `src/lib/agent/effects/handlers/content.ts`. Setting it on only one of the two leaves the
       // other path's pieces untraceable from the turn that made them.
       agentTaskId: context?.agentTaskId ?? undefined,
+      // ENG-1547 — the second producer of the named style set. The server matches the name.
+      ...(typeof args.style_set === 'string' && args.style_set.trim() ? { requestedStyleSet: args.style_set.trim() } : {}),
       adHocReferences,
       language: pipelineLanguage.language,
       // ENG-893 — read once by the own-copy check; prepare does not read it again.

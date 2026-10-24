@@ -18,14 +18,14 @@ describe('showcase logo dispatch', () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = []
     const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(url), init })
-      return new Response(JSON.stringify({ outcome: 'published' }), { status: 200 })
+      return new Response(JSON.stringify({ success: true, id: 'row-1' }), { status: 200 })
     }) as typeof fetch
-    const payload = await postShowcaseLogoJob({ op: 'publish-auto', id: 'row-1' }, fetchImpl)
+    const payload = await postShowcaseLogoJob({ op: 'publish-held', id: 'row-1', actorId: 'staff-1' }, fetchImpl)
     expect(showcaseLogoWorkerUrl()).toBe('https://stg.a47media.com/api/internal/showcase-logo')
-    expect(payload).toEqual({ outcome: 'published' })
+    expect(payload).toEqual({ success: true, id: 'row-1' })
     expect(calls[0]?.url).toBe('https://stg.a47media.com/api/internal/showcase-logo')
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer cron-secret')
-    expect(calls[0]?.init?.body).toBe(JSON.stringify({ op: 'publish-auto', id: 'row-1' }))
+    expect(calls[0]?.init?.body).toBe(JSON.stringify({ op: 'publish-held', id: 'row-1', actorId: 'staff-1' }))
   })
 
   it('uses the public staging host when PUBLIC_BASE_URL is empty', () => {
@@ -47,6 +47,6 @@ describe('showcase logo dispatch', () => {
     process.env.CRON_SECRET = 'cron-secret'
     process.env.PUBLIC_BASE_URL = 'https://stg.a47media.com'
     const fetchImpl = (async () => new Response(JSON.stringify({ error: 'ffmpeg is not available for the showcase logo' }), { status: 500 })) as typeof fetch
-    await expect(postShowcaseLogoJob({ op: 'publish-auto', id: 'row-1' }, fetchImpl)).rejects.toThrow('ffmpeg is not available for the showcase logo')
+    await expect(postShowcaseLogoJob({ op: 'publish-held', id: 'row-1', actorId: 'staff-1' }, fetchImpl)).rejects.toThrow('ffmpeg is not available for the showcase logo')
   })
 })

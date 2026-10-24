@@ -149,7 +149,7 @@ interface OpenRouterRequest {
  * reasoning tokens against a 2,000 cap. `effort` is the control that actually bound it here.
  */
 export type OpenRouterReasoning = {
-  effort: 'none' | 'low' | 'medium' | 'high'
+  effort: 'none' | 'minimal' | 'low' | 'medium' | 'high'
   exclude?: boolean
 }
 

@@ -14,6 +14,7 @@ import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constr
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
+import { resolveStyleChoiceForRun } from '@/lib/brand/style-choice'
 import { selectArticle } from './article-selector'
 import {
   generateAnglesForRun,
@@ -130,6 +131,11 @@ export interface PrepareRunInput {
    * turns another request into a piece written from the client's idea.
    */
   clientIdeaItemId?: string
+  /**
+   * ENG-1547 — a style set the operator named ("use the Red Signal style"). The server matches
+   * the name against this brand's sets. A name that is not one of them is not stored as that set.
+   */
+  requestedStyleSet?: string
 }
 
 export interface RunGenerationContext {
@@ -319,6 +325,8 @@ export type ArtifactOperationOutput =
 
 export interface SynthesizeAudioOperationInput extends PostContentOperationInput {
   isAudio: boolean
+  /** ENG-1642 — the operation's deadline (epoch ms), when leased. */
+  deadlineAt?: number
 }
 
 export interface ContentPipelineOperationFunctions {
@@ -475,9 +483,9 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         },
       }
     },
-    async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio }) {
+    async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio, deadlineAt }) {
       if (!isAudio) return { runId, contentOutputId, skipped: true }
-      await synthesizeAudioForRun(runId, publisherId, client)
+      await synthesizeAudioForRun(runId, publisherId, client, { deadlineMs: deadlineAt })
       return { runId, contentOutputId, artifactId: contentOutputId }
     },
   }
@@ -611,7 +619,7 @@ export async function prepareRun(
       .from('news')
       // ENG-298 R7: `sources, source_type` join the projection for the sourced-ness refusal below;
       // ENG-1528: `article_detail_json` for an own-copy row's origin (a client idea or the operator's draft).
-      .select('news_id, title, summary, search_keyword, research_posture, sources, source_type, article_detail_json')
+      .select('news_id, title, summary, search_keyword, research_posture, sources, source_type, article_detail_json, topic_tags')
       .eq('news_id', articleNewsId)
       .or(accessibleArticleFilter(publisherId))
       .single()
@@ -822,6 +830,27 @@ export async function prepareRun(
   // Stamped only when there is something to say: "none" for both is what an absent stamp already means.
   if (writerDesk && (writerDesk.instructions !== 'none' || writerDesk.habits !== 'none')) {
     metadata.writer_desk = { instructions: writerDesk.instructions, habits: writerDesk.habits }
+  }
+  // ENG-1547 — which style set this piece uses, and why. Written here, then re-checked wherever
+  // it is read: `runs.metadata` is not a source of truth a request may set.
+  if (clientWorkspaceId) {
+    const articleRow = article as { topic_tags?: string[] | null; source_type?: string | null }
+    try {
+      const styleChoice = await resolveStyleChoiceForRun(client, {
+        workspaceId: clientWorkspaceId,
+        modality: formatIntent?.modality ?? null,
+        article: {
+          title: article.title,
+          summary: article.summary ?? null,
+          topicTags: articleRow.topic_tags ?? null,
+          sourceType: articleRow.source_type ?? null,
+        },
+        requestedName: input.requestedStyleSet ?? null,
+      })
+      if (styleChoice) metadata.style_choice = styleChoice
+    } catch (error) {
+      console.warn('[prepareRun] style set choice skipped:', error instanceof Error ? error.message : error)
+    }
   }
   runInsert.metadata = metadata
 

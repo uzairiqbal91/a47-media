@@ -179,14 +179,23 @@ describe('a stock brand voice, by catalogue', () => {
     expect((client as unknown as { reads: string[] }).reads).not.toContain('voice_samples')
   })
 
-  it('refuses an ILMU voice instead of handing back one that cannot be synthesised', async () => {
-    // getProvider and getProviderName both THROW for ilmu, on purpose, so returning one here would
-    // turn a voice choice into a failed generation rather than a fallback.
-    const client = makeClient({
+  it('ENG-1642 — an ILMU narrator is for audio pieces only: null unless the caller asks for it', async () => {
+    const client = () => makeClient({
       kit: kitWith({ voiceSlug: 'ilmu-female-1', voiceSource: 'voice_samples' }),
       studioVoice: { voice_id: 'voice_1', provider: 'ilmu' },
     })
-    expect(await resolveWorkspaceBrandVoice('ws-1', client)).toBeNull()
+    // A video (or any caller that does not ask) gets the house voice.
+    expect(await resolveWorkspaceBrandVoice('ws-1', client())).toBeNull()
+    // The audio pipeline gets the ILMU voice.
+    expect(await resolveWorkspaceBrandVoice('ws-1', client(), { allowIlmu: true })).toEqual({ type: 'ilmu', voiceId: 'voice_1' })
+  })
+
+  it('ENG-1642 — an ILMU voice id the model does not offer is null, never a guess', async () => {
+    const client = makeClient({
+      kit: kitWith({ voiceSlug: 'ilmu-female-9', voiceSource: 'voice_samples' }),
+      studioVoice: { voice_id: 'voice_9', provider: 'ilmu' },
+    })
+    expect(await resolveWorkspaceBrandVoice('ws-1', client, { allowIlmu: true })).toBeNull()
   })
 
   it('returns null for a slug the named catalogue does not have', async () => {

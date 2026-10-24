@@ -22,6 +22,12 @@ describe('Upscale block (ENG-1250)', () => {
     expect(upscaleSourceForNode('u', nodes, edges)).toEqual({ generationId: 'gen-1' })
   })
 
+  it('sends any other video block\'s result by its library id (ENG-1249)', () => {
+    const nodes = [node('r', 'reframe', { generationId: 'gen-2', previewUrl: 'https://x/library/r.mp4' }), node('u', 'upscale')]
+    const edges = [{ source: 'r', target: 'u', targetHandle: 'video' }]
+    expect(upscaleSourceForNode('u', nodes, edges)).toEqual({ generationId: 'gen-2' })
+  })
+
   it('sends an uploaded clip by its stored link, but not a local preview', () => {
     const edges = [{ source: 'c', target: 'u', targetHandle: 'video' }]
     const stored = [node('c', 'uploadVideo', { previewUrl: 'https://x/clip.mp4' }), node('u', 'upscale')]

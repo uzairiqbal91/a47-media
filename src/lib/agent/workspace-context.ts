@@ -16,6 +16,8 @@ import { beatFromLensPayload } from './workspace-beat'
 import { NO_AI_VIDEO_GUIDANCE } from './no-ai-video'
 import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { styleSetsPromptSection } from '@/lib/brand/style-set-gallery'
+import { listBrandStyleSets } from '@/lib/brand/style-generations'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
@@ -626,6 +628,25 @@ ${facts.block}`)
   // ENG-1528 — the shelf's ideas, with the ids `generate_full_pipeline` takes as `idea_id`.
   const ideas = await shelfIdeasBlock(client, workspaceId)
   if (ideas) sections.push(ideas)
+
+  // ENG-1547 — the sets and their tags, so a request like "use the Red Signal style" has a name to pass.
+  let styleBlock: string | null = null
+  try {
+    styleBlock = styleSetsPromptSection(await listBrandStyleSets(client, workspaceId))
+  } catch (error) {
+    console.warn('[workspace-context] style sets skipped:', error instanceof Error ? error.message : error)
+  }
+  if (styleBlock) {
+    inputs.record({
+      section: 'style_sets',
+      label: 'Style sets',
+      sourceTable: 'brand_style_sets',
+      contentHash: hashPromptBlock(styleBlock),
+    })
+    sections.push(styleBlock)
+  } else {
+    inputs.absent('style_sets', 'Style sets')
+  }
 
   const { data: recentContent } = await client
     .from('content_outputs')

@@ -31,7 +31,7 @@ export function SlideshowButton({ contentId, reviewStatus }: { contentId: string
 
   return (
     <div className="rounded-xl border border-border p-3">
-      <p className="text-[12px] text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         Turn these photos into a short video: slow pans and zooms, each slide&apos;s words in your reel style. It keeps
         this carousel&apos;s sources, and you approve the video before it can post.
       </p>

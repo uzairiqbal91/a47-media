@@ -1,17 +1,40 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
-import { catalogByCategory, defaultOptionsForModel, findCatalogEntry, getPowerStudioCatalog } from './power-studio-catalog'
+import { catalogByCategory, createDataFromCatalogEntry, defaultOptionsForModel, findCatalogEntry, getPowerStudioCatalog } from './power-studio-catalog'
 import { CATALOG_CARD_COPY, CATALOG_FAMILIES } from './power-studio-catalog-copy'
 import { cardChipSets, catalogGroups } from './power-studio-catalog-card'
 
 describe('Power Studio catalog cards (ENG-1147)', () => {
-  // The catalog is built once, so switch on the flagged Upscale block (ENG-1250) before the first read.
+  // The catalog is built once, so switch on the flagged Upscale (ENG-1250), Reframe (ENG-1249)
+  // and Remove background (ENG-1495) blocks before the first read.
   beforeAll(() => {
     vi.stubEnv('NEXT_PUBLIC_VIDEO_UPSCALE_ENABLED', 'true')
+    vi.stubEnv('NEXT_PUBLIC_VIDEO_REFRAME_ENABLED', 'true')
+    vi.stubEnv('NEXT_PUBLIC_VIDEO_SMART_CROP_ENABLED', 'true')
+    vi.stubEnv('NEXT_PUBLIC_BACKGROUND_REMOVAL_ENABLED', 'true')
   })
 
   it('lists Upscale under Tools when video upscale is switched on', () => {
     expect(catalogByCategory('tools').find(entry => entry.id === 'tool-upscale')?.boxKind).toBe('upscale')
+  })
+
+  it('lists Smart crop and Reframe as separate Tools when both switches are on', () => {
+    const tools = catalogByCategory('tools')
+    expect(tools.find(entry => entry.id === 'tool-smart-crop')?.boxKind).toBe('reframe')
+    expect(tools.find(entry => entry.id === 'tool-reframe')?.boxKind).toBe('reframe')
+  })
+
+  it('locks each Reframe tile to its own mode, with Luma only on AI fill', () => {
+    const crop = findCatalogEntry('tool-smart-crop')!
+    const reframe = findCatalogEntry('tool-reframe')!
+    expect(createDataFromCatalogEntry(crop).options.reframeMode).toBe('crop_follow')
+    expect(createDataFromCatalogEntry(reframe).options.reframeMode).toBe('ai_fill')
+    expect(crop.provider).toBeUndefined()
+    expect(reframe.provider).toBe('Luma')
+  })
+
+  it('lists Remove background under Tools when it is switched on, starting as the photo kind', () => {
+    expect(catalogByCategory('tools').find(entry => entry.id === 'tool-remove-background')?.boxKind).toBe('removeBgImage')
   })
 
   // Ken's guard: no block ships without its card.
