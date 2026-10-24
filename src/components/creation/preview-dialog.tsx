@@ -28,7 +28,6 @@ import type * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Heart, Pencil, Trash2, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { a47Button, a47IconButton } from '@/components/creation/button-types'
 import { RecipeDialogFrame } from '@/components/creation/recipe-dialog'
 import { RECIPE_STAGE_SECONDARY, RecipePrompt, RecipeSettings } from '@/components/creation/recipe-panel'
 import { cn } from '@/lib/utils'
@@ -185,7 +184,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
               )}
             </div>
             {onRename && (
-              <Button type="button" size="icon" aria-label="Rename" onClick={onRename} className={a47IconButton({ style: 'ghostStage' })}>
+              <Button type="button" size="icon" aria-label="Rename" onClick={onRename} kind="icon-ghost-stage">
                 <Pencil strokeWidth={1.75} aria-hidden="true" />
               </Button>
             )}
@@ -195,7 +194,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
               aria-label="Favourite"
               aria-pressed={favourite}
               onClick={() => onFavouriteChange(!favourite)}
-              className={cn(a47IconButton({ style: 'ghostStage' }), favourite && 'text-stage-accent hover:text-stage-accent')}
+              kind="icon-ghost-stage" className={cn(favourite && 'text-stage-accent hover:text-stage-accent')}
             >
               <Heart strokeWidth={1.75} aria-hidden="true" className={cn(favourite && 'fill-current')} />
             </Button>
@@ -210,7 +209,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
         {(primaryAction || secondaryActions.length > 0) && (
           <div className="flex flex-col gap-2">
             {primaryAction && (
-              <Button type="button" disabled={primaryAction.disabled} onClick={primaryAction.onSelect} className={cn(a47Button({ type: 'primary' }), 'w-full')}>
+              <Button type="button" disabled={primaryAction.disabled} onClick={primaryAction.onSelect} kind="primary" className={cn('w-full')}>
                 <primaryAction.icon strokeWidth={1.75} aria-hidden="true" />
                 {primaryAction.label}
               </Button>
@@ -221,7 +220,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
                 type="button"
                 disabled={action.disabled}
                 onClick={action.onSelect}
-                className={cn(a47Button({ type: 'outline' }), RECIPE_STAGE_SECONDARY, 'h-11 w-full')}
+                kind="outline" className={cn(RECIPE_STAGE_SECONDARY, 'h-11 w-full')}
               >
                 <action.icon strokeWidth={1.75} aria-hidden="true" />
                 {action.label}
@@ -256,7 +255,7 @@ const STAGE_GHOST = 'justify-start text-stage-foreground hover:bg-transparent ho
 
 function ToolButton({ action }: { action: PreviewAction }) {
   return (
-    <Button type="button" disabled={action.disabled} onClick={action.onSelect} className={cn(a47Button({ type: 'ghost' }), STAGE_GHOST, 'w-full')}>
+    <Button type="button" disabled={action.disabled} onClick={action.onSelect} kind="ghost" className={cn(STAGE_GHOST, 'w-full')}>
       <action.icon strokeWidth={1.75} aria-hidden="true" />
       {action.label}
     </Button>
@@ -295,16 +294,16 @@ function DeleteControl({ noun, onDelete }: { noun: PreviewNoun; onDelete: () => 
         <div className="flex items-center justify-between gap-2">
           <p className="type-label-md text-[#F97066]">Delete {noun}?</p>
           <div className="flex items-center gap-1">
-            <Button type="button" disabled={deleting} onClick={() => setConfirming(false)} className={cn(a47Button({ type: 'ghost' }), STAGE_GHOST)}>
+            <Button type="button" disabled={deleting} onClick={() => setConfirming(false)} kind="ghost" className={cn(STAGE_GHOST)}>
               Cancel
             </Button>
-            <Button type="button" disabled={deleting} onClick={() => void confirm()} className={cn(a47Button({ type: 'destructive' }), STAGE_DESTRUCTIVE)}>
+            <Button type="button" disabled={deleting} onClick={() => void confirm()} kind="destructive" className={cn(STAGE_DESTRUCTIVE)}>
               {deleting ? 'Deleting…' : 'Delete'}
             </Button>
           </div>
         </div>
       ) : (
-        <Button type="button" onClick={() => setConfirming(true)} className={cn(a47Button({ type: 'destructive' }), STAGE_DESTRUCTIVE, 'w-full justify-start px-3')}>
+        <Button type="button" onClick={() => setConfirming(true)} kind="destructive" className={cn(STAGE_DESTRUCTIVE, 'w-full justify-start px-3')}>
           <Trash2 strokeWidth={1.75} aria-hidden="true" />
           Delete
         </Button>
