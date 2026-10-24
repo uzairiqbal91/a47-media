@@ -148,6 +148,7 @@ import {
 } from './power-studio-scale-chart'
 import { CHARACTER_LOCK_CATALOG_ID, SCALE_CHART_CATALOG_ID } from '@/lib/studio/scale-chart'
 import { CHARACTER_LOCK_QUALITY, CHARACTER_LOCK_SIZE, isCharacterLockAnswered } from '@/lib/studio/character-lock'
+import { HISTORY_LIMIT, layoutKey, restoreLayout, type CanvasSnapshot } from './power-studio-history'
 import {
   GRID_STEP,
   UNMEASURED_BLOCK,
@@ -195,6 +196,19 @@ const runVideoNodeContext = createContext<(id: string) => void>(() => {})
 const openPortMenuContext = createContext<
   (args: { nodeId: string; handleId: string; clientX: number; clientY: number }) => void
 >(() => {})
+const unplugPortContext = createContext<(nodeId: string, handleId: string, type: 'source' | 'target') => void>(
+  () => {},
+)
+
+const CANVAS_SHORTCUTS_HINT = [
+  '⌘/Ctrl+Z undo · ⇧⌘Z or Ctrl+Y redo',
+  '⌘/Ctrl+A select every block',
+  '⌘/Ctrl+C copy · ⌘/Ctrl+V paste',
+  '⌘/Ctrl+Enter run the selected block',
+  'Delete removes the selected blocks',
+  'Option/Alt + click a dot unplugs its wires',
+  'Drag from a dot into space to add a block that fits',
+].join('\n')
 
 /** Pixel widths matching NODE_WIDTH, for placing a block before it is measured. */
 const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
@@ -241,6 +255,7 @@ function PortHandle({
   empty,
   connected = false,
   onEmptyClick,
+  onUnplug,
 }: {
   kind: PortKind
   type: 'source' | 'target'
@@ -252,6 +267,8 @@ function PortHandle({
   empty?: boolean
   connected?: boolean
   onEmptyClick?: (event: ReactMouseEvent) => void
+  /** Option/Alt + click removes every wire on this dot (ENG-1494). */
+  onUnplug?: () => void
 }) {
   const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
   const color = PORT_HEX[kind]
@@ -281,7 +298,17 @@ function PortHandle({
         style={style}
         aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
         tabIndex={0}
+        // Option/Alt + press must not start a wire drag or move the block.
+        onMouseDownCapture={event => {
+          if (event.altKey) event.stopPropagation()
+        }}
         onClick={event => {
+          if (event.altKey) {
+            event.stopPropagation()
+            event.preventDefault()
+            onUnplug?.()
+            return
+          }
           if (type !== 'target' || !empty || !onEmptyClick) return
           event.stopPropagation()
           onEmptyClick(event)
@@ -1003,6 +1030,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const runImageNode = useContext(runImageNodeContext)
   const runVideoNode = useContext(runVideoNodeContext)
   const openPortMenu = useContext(openPortMenuContext)
+  const unplugPort = useContext(unplugPortContext)
   const selectNode = useContext(selectNodeContext)
   const edges = useEdges()
   const flowNodes = useNodes<PowerStudioNode>()
@@ -1190,6 +1218,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
                 clientY: event.clientY,
               })
             }
+            onUnplug={() => unplugPort(id, port.id, 'target')}
           />
         )
       })}
@@ -1486,6 +1515,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
         id={output}
         label={OUTPUT_PORT_NAME[output]}
         connected={edges.some(edge => edge.source === id)}
+        onUnplug={() => unplugPort(id, output, 'source')}
       />
     </div>
   )
@@ -2555,12 +2585,39 @@ export function PowerStudioCanvas({
   /** Wide panel stays open after a rail click, even while a block stays selected. */
   const [railPinnedOpen, setRailPinnedOpen] = useState(false)
   const { balance, refresh: refreshBalance } = useCreditBalance()
+  /** ENG-1494 — undo/redo boards. `quiet` marks a change that is not a step of its own. */
+  const historyRef = useRef<{
+    past: CanvasSnapshot[]
+    future: CanvasSnapshot[]
+    last: (CanvasSnapshot & { key: string }) | null
+    quiet: boolean
+  }>({ past: [], future: [], last: null, quiet: false })
+  // Automatic tidy-ups after a block lands are part of the step that added it.
   const moveBlocks = useCallback((positions: Map<string, { x: number; y: number }>) => {
+    historyRef.current.quiet = true
     setNodes(prev => prev.map(node => {
       const position = positions.get(node.id)
       return position ? { ...node, position } : node
     }))
   }, [])
+  // Runs before the tidy-up effect below, so a block's landing move never swallows its own step.
+  useEffect(() => {
+    const history = historyRef.current
+    // A drag is one step, recorded when the block is let go.
+    if (nodes.some(node => node.dragging)) return
+    const last = history.last
+    const key = layoutKey(nodes, edges)
+    history.last = { nodes, edges, key }
+    if (!last || key === last.key) return
+    // `quiet` waits for the layout change it was set for, which may land a render later.
+    if (history.quiet) {
+      history.quiet = false
+      return
+    }
+    history.past = [...history.past.slice(1 - HISTORY_LIMIT), { nodes: last.nodes, edges: last.edges }]
+    history.future = []
+  }, [nodes, edges])
+
   /** Blocks added by hand whose real size is not known yet; once measured, they move clear of others. */
   const unsettledRef = useRef(new Set<string>())
   // ENG-1190 — the Character lock whose questions are open; its panel Run button stays hidden meanwhile.
@@ -2658,6 +2715,40 @@ export function PowerStudioCanvas({
 
   const onEdgesChange = useCallback((changes: EdgeChange[]) => {
     setEdges(prev => applyEdgeChanges(changes, prev))
+  }, [])
+
+  function stepHistory(direction: 'undo' | 'redo') {
+    const history = historyRef.current
+    const from = direction === 'undo' ? history.past : history.future
+    const target = from.at(-1)
+    if (!target) return
+    const current = { nodes, edges }
+    const next = restoreLayout(target, current)
+    if (direction === 'undo') {
+      history.past = from.slice(0, -1)
+      history.future = [...history.future, current]
+    } else {
+      history.future = from.slice(0, -1)
+      history.past = [...history.past, current]
+    }
+    history.quiet = layoutKey(next.nodes, next.edges) !== layoutKey(nodes, edges)
+    setNodes(next.nodes)
+    setEdges(next.edges)
+    if (selectedId && !next.nodes.some(node => node.id === selectedId)) setSelectedId(null)
+    const targetIds = new Set(target.nodes.map(node => node.id))
+    if (next.nodes.some(node => !targetIds.has(node.id))) {
+      toast.message('Blocks with a run or a take stay on the board.')
+    }
+  }
+
+  const unplugPort = useCallback((nodeId: string, handleId: string, type: 'source' | 'target') => {
+    setEdges(prev =>
+      prev.filter(edge =>
+        type === 'source'
+          ? edge.source !== nodeId
+          : !(edge.target === nodeId && edge.targetHandle === handleId),
+      ),
+    )
   }, [])
 
   const onGraphChangeRef = useRef(onGraphChange)
@@ -3080,6 +3171,29 @@ export function PowerStudioCanvas({
     setSelectedId(pastedNodes[0]?.id ?? null)
   }
 
+  function selectAll() {
+    setNodes(prev => prev.map(node => (node.selected ? node : { ...node, selected: true })))
+    setSelectedId(nodes.length === 1 ? nodes[0]!.id : null)
+  }
+
+  /** ⌘/Ctrl+Enter — same gates as the block's Run button; the server still checks credits. */
+  function runSelected() {
+    if (selectedIds.length !== 1) return
+    const node = nodes.find(item => item.id === selectedIds[0])
+    if (!node || (node.data.kind !== 'imageGen' && node.data.kind !== 'videoGen')) return
+    if (node.data.status === 'running' || node.data.runProblem === 'lost') return
+    if (isCharacterLockData(node.data) && !isCharacterLockAnswered(node.data.options)) return
+    if (needsPrompt(node, nodes, edges)) {
+      toast.error('Add a prompt first')
+      return
+    }
+    // Extend has no price until the wired clip's length is known; its Run button waits too.
+    if (node.data.options.extendTask === true && !((wiredVideoDurationSec(node.id, nodes, edges) ?? 0) > 0)) return
+    if (onRequestRun) onRequestRun()
+    else if (node.data.kind === 'imageGen') void runImageNode(node.id)
+    else void runVideoNode(node.id)
+  }
+
   function deleteSelected() {
     const ids = new Set(selectedIds)
     if (ids.size === 0) return
@@ -3417,26 +3531,38 @@ export function PowerStudioCanvas({
     void runVideoNodeRef.current('video-1')
   }, [runRequest])
 
-  const copySelectedRef = useRef(copySelected)
-  copySelectedRef.current = copySelected
-  const pasteClipboardRef = useRef(pasteClipboard)
-  pasteClipboardRef.current = pasteClipboard
+  const shortcutsRef = useRef({ copySelected, pasteClipboard, selectAll, runSelected, stepHistory })
+  shortcutsRef.current = { copySelected, pasteClipboard, selectAll, runSelected, stepHistory }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      // Typing wins: a text box keeps its own select-all, undo, and Enter.
       const target = event.target
       if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable="true"]')) {
         return
       }
       const mod = event.metaKey || event.ctrlKey
       if (!mod) return
+      const shortcuts = shortcutsRef.current
       const key = event.key.toLowerCase()
       if (key === 'c') {
         event.preventDefault()
-        copySelectedRef.current()
+        shortcuts.copySelected()
       } else if (key === 'v') {
         event.preventDefault()
-        pasteClipboardRef.current()
+        shortcuts.pasteClipboard()
+      } else if (key === 'a') {
+        event.preventDefault()
+        shortcuts.selectAll()
+      } else if (key === 'enter') {
+        event.preventDefault()
+        shortcuts.runSelected()
+      } else if (key === 'z') {
+        event.preventDefault()
+        shortcuts.stepHistory(event.shiftKey ? 'redo' : 'undo')
+      } else if (key === 'y' && event.ctrlKey) {
+        event.preventDefault()
+        shortcuts.stepHistory('redo')
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -3621,6 +3747,7 @@ export function PowerStudioCanvas({
               <runImageNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runImageNode(id)}>
               <runVideoNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runVideoNode(id)}>
                 <openPortMenuContext.Provider value={openPortMenuFromHandle}>
+                <unplugPortContext.Provider value={unplugPort}>
                   <ReactFlow
                     nodes={nodes}
                     edges={edges}
@@ -3682,6 +3809,7 @@ export function PowerStudioCanvas({
                     <AlignmentGuides guides={guides} />
                     <TidyOverlapsOnce onMove={moveBlocks} />
                   </ReactFlow>
+                </unplugPortContext.Provider>
                 </openPortMenuContext.Provider>
               </runVideoNodeContext.Provider>
             </runImageNodeContext.Provider>
@@ -3722,7 +3850,7 @@ export function PowerStudioCanvas({
           <button
             type="button"
             aria-label="Canvas shortcuts"
-            title="⌘/Ctrl+C copies a block, ⌘/Ctrl+V pastes it. Drag from a port into space to add a block that fits."
+            title={CANVAS_SHORTCUTS_HINT}
             className="absolute bottom-4 right-4 z-10 hidden h-9 w-9 items-center justify-center rounded-control border border-stage-border bg-stage-card text-stage-muted hover:text-stage-foreground lg:flex"
           >
             <Keyboard className="h-4 w-4" aria-hidden />
