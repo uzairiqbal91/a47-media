@@ -91,23 +91,23 @@ export function OnboardingJourney({
   const back = previousChapter(chapters, current)
 
   return (
-    <div className="min-h-full bg-editorial-bg">
+    <div className="min-h-full bg-background">
       {/*
         No masthead. It said "A47 Media — ONBOARDING — {CLIENT}" above the rail, and every word was
         already known to both people looking at the screen. The rail stays, because it is the one
         thing here carrying information — where you are, and what is left.
       */}
-      <header className="border-t-[3px] border-editorial-rust bg-editorial-bg">
+      <header className="border-t-[3px] border-primary bg-background">
         <div className="mx-auto w-full max-w-5xl px-6">
           <nav aria-label={`Onboarding progress — ${workspaceName}`} className="py-5">
             {/* The bar. One track, one fill, and it only ever moves forward. */}
             <div
               aria-hidden="true"
-              className="h-[3px] w-full rounded-sm bg-editorial-rule"
+              className="h-[3px] w-full rounded-sm bg-border"
               data-testid="journey-track"
             >
               <div
-                className="h-full rounded-sm bg-editorial-rust transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                className="h-full rounded-sm bg-primary transition-[width] duration-500 ease-out motion-reduce:transition-none"
                 style={{ width: `${fillPercent(chapters, current)}%` }}
                 data-testid="journey-fill"
               />
@@ -119,12 +119,12 @@ export function OnboardingJourney({
                 const reachable = chapter.state !== 'pending'
                 const label = (
                   <span
-                    className={`font-sans text-[11px] uppercase leading-tight tracking-[0.14em] ${
+                    className={`font-sans text-xs uppercase leading-tight tracking-wider ${
                       isCurrent
-                        ? 'font-bold text-editorial-ink'
+                        ? 'font-bold text-foreground'
                         : reachable
-                          ? 'font-semibold text-editorial-ink/70'
-                          : 'font-semibold text-editorial-muted'
+                          ? 'font-semibold text-foreground/70'
+                          : 'font-semibold text-muted-foreground'
                     }`}
                   >
                     {chapter.label}
@@ -141,7 +141,7 @@ export function OnboardingJourney({
                       <Link
                         href={chapterHref(chapter.id)}
                         aria-current={isCurrent ? 'step' : undefined}
-                        className="block rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-editorial-rust"
+                        className="block rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                       >
                         {label}
                       </Link>
@@ -160,11 +160,11 @@ export function OnboardingJourney({
 
       {(back || (next && !hideNext)) && (
         <footer className="mx-auto w-full max-w-5xl px-6 pb-16">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-editorial-rule pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-6">
             {back ? (
               <Link
                 href={chapterHref(back)}
-                className="inline-flex items-center gap-2 font-sans text-sm text-editorial-muted hover:text-editorial-ink"
+                className="inline-flex items-center gap-2 font-sans text-sm text-muted-foreground hover:text-foreground"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                 Back
@@ -176,7 +176,7 @@ export function OnboardingJourney({
             {next && !hideNext ? (
               <Link
                 href={chapterHref(next)}
-                className="inline-flex items-center gap-2 bg-editorial-rust px-5 py-2.5 font-sans text-sm font-semibold text-white hover:bg-editorial-rust-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-editorial-rust"
+                className="inline-flex items-center gap-2 rounded-control bg-primary px-5 py-2.5 font-sans text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 {nextLabel(chapters, next)}
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />

@@ -154,14 +154,14 @@ export function OnboardingFirstArticle({
       />
 
       {topics === null && (
-        <p className="flex items-center gap-2.5 font-sans text-sm text-editorial-muted">
+        <p className="flex items-center gap-2.5 font-sans text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
           <span>Looking for a story they could run today…</span>
         </p>
       )}
 
       {topics !== null && candidates.length === 0 && (
-        <p className="max-w-prose font-sans text-sm text-editorial-muted">{quietMessage(topics)}</p>
+        <p className="max-w-prose font-sans text-sm text-muted-foreground">{quietMessage(topics)}</p>
       )}
 
       {candidates.length > 0 && (
@@ -175,16 +175,16 @@ export function OnboardingFirstArticle({
                   aria-pressed={isSelected}
                   disabled={opening}
                   onClick={() => setSelected(candidate.topic)}
-                  className={`flex h-full w-full flex-col gap-2 border p-4 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-editorial-rust ${
+                  className={`flex h-full w-full flex-col gap-2 rounded-card border bg-card p-4 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                     isSelected
-                      ? 'border-2 border-editorial-rust'
-                      : 'border-editorial-rule hover:border-editorial-rust'
+                      ? 'border-2 border-primary'
+                      : 'border-border hover:border-primary'
                   }`}
                 >
-                  <span className="font-display text-base font-medium leading-snug text-editorial-ink">
+                  <span className="type-title-md text-foreground">
                     {candidate.topic}
                   </span>
-                  <span className="font-sans text-[13px] leading-relaxed text-editorial-muted">
+                  <span className="font-sans text-sm leading-relaxed text-muted-foreground">
                     {candidate.reason}
                   </span>
                   {/*
@@ -200,11 +200,11 @@ export function OnboardingFirstArticle({
                   */}
                   <span className="mt-auto flex flex-col gap-0.5">
                     {candidate.sourceCount > 0 && (
-                      <span className="font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
+                      <span className="font-sans text-xs uppercase tracking-wider text-muted-foreground">
                         {candidate.sourceCount} independent {candidate.sourceCount === 1 ? 'source' : 'sources'}
                       </span>
                     )}
-                    <span className="font-sans text-[12px] leading-snug text-editorial-muted">
+                    <span className="font-sans text-xs leading-snug text-muted-foreground">
                       {verified
                         ? 'Counted the way the writer counts; each page is still verified when we write it.'
                         : 'Not checked yet — sourcing is checked when we write it.'}
@@ -217,7 +217,7 @@ export function OnboardingFirstArticle({
         </ul>
       )}
 
-      <div className="border-t border-editorial-rule pt-6">
+      <div className="border-t border-border pt-6">
         <Button
           onClick={() => void goLiveAndHandOff()}
           disabled={!selected || opening}
@@ -228,7 +228,7 @@ export function OnboardingFirstArticle({
           {opening ? 'Opening their workspace…' : live ? 'Write it' : 'Go live and write it'}
         </Button>
 
-        <p className="mt-3 max-w-prose font-sans text-sm text-editorial-muted">
+        <p className="mt-3 max-w-prose font-sans text-sm text-muted-foreground">
           {opening
             ? `Taking ${workspaceName} live, then opening their workspace.`
             : `This opens ${workspaceName} for good and takes you both into their workspace, where the brief is sent and the article is researched and written in front of you.`}
@@ -236,7 +236,7 @@ export function OnboardingFirstArticle({
 
         {phase === 'failed' && error && (
           <div className="mt-4 space-y-3" role="alert">
-            <p className="max-w-prose font-sans text-sm text-editorial-ink">{error}</p>
+            <p className="max-w-prose font-sans text-sm text-foreground">{error}</p>
             {/*
               The workspace link is offered on failure too. Go-live is idempotent and may well have
               landed before whatever failed — leaving an operator with only a button that just

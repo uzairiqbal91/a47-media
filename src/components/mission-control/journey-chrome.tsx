@@ -40,7 +40,7 @@ import type { ReactNode } from 'react'
  */
 export function Eyebrow({ children }: { children: ReactNode }) {
   return (
-    <p className="font-sans text-[11px] font-semibold uppercase tracking-[0.2em] text-editorial-rust">
+    <p className="type-eyebrow text-primary">
       {children}
     </p>
   )
@@ -67,11 +67,11 @@ export function ChapterHeader({ kicker, title, lede, actions }: ChapterHeaderPro
     <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 pb-6">
       <div className="space-y-3">
         {kicker ? <Eyebrow>{kicker}</Eyebrow> : null}
-        <h1 className="max-w-[18ch] font-display text-3xl font-medium leading-[1.15] tracking-[-0.02em] text-editorial-ink lg:text-4xl">
+        <h1 className="max-w-[18ch] type-heading-sm text-foreground lg:type-heading-md">
           {title}
         </h1>
         {lede ? (
-          <div className="max-w-prose font-sans text-[15px] leading-relaxed text-editorial-muted">
+          <div className="max-w-prose type-body-md text-muted-foreground">
             {lede}
           </div>
         ) : null}
@@ -97,13 +97,13 @@ export function JourneySection({
   children: ReactNode
 }) {
   return (
-    <section className="border-t border-editorial-rule pt-6">
+    <section className="border-t border-border pt-6">
       <div className="space-y-1.5 pb-4">
-        <h2 className="font-display text-xl font-medium leading-tight text-editorial-ink">
+        <h2 className="type-title-lg text-foreground">
           {title}
         </h2>
         {hint ? (
-          <p className="max-w-prose font-sans text-sm leading-relaxed text-editorial-muted">
+          <p className="max-w-prose font-sans text-sm leading-relaxed text-muted-foreground">
             {hint}
           </p>
         ) : null}
@@ -124,11 +124,11 @@ export const CHAPTER_BODY_CLASS = 'space-y-10'
  */
 export function FactRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid gap-1 border-b border-editorial-rule/60 py-3 last:border-b-0 sm:grid-cols-[11rem_1fr] sm:gap-6">
-      <dt className="font-sans text-[11px] font-semibold uppercase tracking-[0.16em] text-editorial-muted">
+    <div className="grid gap-1 border-b border-border/60 py-3 last:border-b-0 sm:grid-cols-[11rem_1fr] sm:gap-6">
+      <dt className="font-sans text-xs font-semibold uppercase tracking-wider text-muted-foreground">
         {label}
       </dt>
-      <dd className="font-sans text-[15px] leading-relaxed text-editorial-ink">{children}</dd>
+      <dd className="type-body-md text-foreground">{children}</dd>
     </div>
   )
 }

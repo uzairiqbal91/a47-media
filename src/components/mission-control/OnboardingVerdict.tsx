@@ -97,21 +97,21 @@ export function OnboardingVerdict({
 
       {blockedReason && (
         <div
-          className="flex gap-3 border-l-2 border-editorial-rust bg-white px-4 py-3.5"
+          className="flex gap-3 rounded-r-card border-l-2 border-primary bg-card px-4 py-3.5"
           role="alert"
           data-testid="verdict-blocked"
         >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-editorial-rust" aria-hidden="true" />
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <div>
-            <p className="font-sans text-sm font-semibold text-editorial-ink">
+            <p className="font-sans text-sm font-semibold text-foreground">
               {workspaceName} is not ready to go live.
             </p>
-            <p className="mt-1 max-w-prose font-sans text-sm text-editorial-muted">{blockedReason}</p>
+            <p className="mt-1 max-w-prose font-sans text-sm text-muted-foreground">{blockedReason}</p>
           </div>
         </div>
       )}
 
-      <dl data-testid="verdict-summary" className="border-t border-editorial-rule">
+      <dl data-testid="verdict-summary" className="border-t border-border">
         {summary.map((item) => (
           <FactRow key={item.label} label={item.label}>
             {item.value}
@@ -130,8 +130,8 @@ export function OnboardingVerdict({
           <div className="max-w-prose" data-testid="verdict-voice-summary">
             <GuideRenderer markdown={voice.first} />
             {voice.rest && (
-              <details className="mt-5 border-t border-editorial-rule pt-4">
-                <summary className="cursor-pointer font-sans text-sm text-editorial-rust hover:text-editorial-rust-hover">
+              <details className="mt-5 border-t border-border pt-4">
+                <summary className="cursor-pointer font-sans text-sm text-primary hover:text-primary/80">
                   Read the rest of their voice guide
                 </summary>
                 <div className="mt-5">
@@ -171,7 +171,7 @@ export function OnboardingVerdict({
         {constraintLines.length > 0 ? (
           <ul className="max-w-prose space-y-1.5">
             {constraintLines.map((line) => (
-              <li key={line} className="font-sans text-[15px] leading-relaxed text-editorial-ink">
+              <li key={line} className="type-body-md text-foreground">
                 {line}
               </li>
             ))}
@@ -223,18 +223,18 @@ function VerdictSection({
   children: React.ReactNode
 }) {
   return (
-    <details open={defaultOpen} className="group border-t border-editorial-rule py-4">
+    <details open={defaultOpen} className="group border-t border-border py-4">
       <summary className="cursor-pointer list-none marker:content-none">
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
           <div className="min-w-0">
-            <h2 className="font-display text-xl font-medium leading-tight text-editorial-ink">
+            <h2 className="type-title-lg text-foreground">
               {title}
             </h2>
-            <p className="mt-1 max-w-prose font-sans text-sm leading-relaxed text-editorial-muted">
+            <p className="mt-1 max-w-prose font-sans text-sm leading-relaxed text-muted-foreground">
               {summary}
             </p>
           </div>
-          <span className="shrink-0 font-sans text-sm text-editorial-rust">
+          <span className="shrink-0 font-sans text-sm text-primary">
             <span className="group-open:hidden">Read it</span>
             <span className="hidden group-open:inline">Hide it</span>
           </span>
@@ -248,7 +248,7 @@ function VerdictSection({
         <p className="mt-5">
           <Link
             href={changeHref}
-            className="font-sans text-sm text-editorial-rust hover:text-editorial-rust-hover"
+            className="font-sans text-sm text-primary hover:text-primary/80"
           >
             {changeLabel}
           </Link>
@@ -277,7 +277,7 @@ function summarise(markdown: string | null, fallback: string): string {
  */
 function Missing({ what }: { what: string }) {
   return (
-    <p className="max-w-prose font-sans text-sm text-editorial-muted">
+    <p className="max-w-prose font-sans text-sm text-muted-foreground">
       There is no {what} yet. Go back and finish that step — the writer needs it.
     </p>
   )
