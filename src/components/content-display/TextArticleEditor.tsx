@@ -65,6 +65,10 @@ export function TextArticleEditor({
   // `initialMarkdown` as `baseBody`, because that is the exact string the route stored and will
   // compare against — see the comment there. This one drives the dirty flag and nothing else.
   const baselineRef = useRef<string>('')
+  // ENG-588 — the save concurrency token is the body this editor OPENED with, frozen here. The
+  // parent re-reads the piece in the background (the hourly picture-link refresh), so the prop can
+  // later hold a colleague's newer save; sending that as `baseBody` would silently overwrite it.
+  const baseBodyRef = useRef(initialMarkdown)
 
   const editor = useEditor({
     extensions: createTextArticleExtensions(),
@@ -108,7 +112,7 @@ export function TextArticleEditor({
         // (`initialMarkdown`) — the exact string the route stored and will compare against
         // resolved.body — NOT the normalized editor baseline, since serialize(parse(x)) !== x would
         // then 409 every legitimate first save.
-        body: JSON.stringify({ body: markdown, baseBody: initialMarkdown }),
+        body: JSON.stringify({ body: markdown, baseBody: baseBodyRef.current }),
       })
       const data = await res.json().catch(() => ({}))
       // The component may have unmounted (Back-to-feed) while the request was in flight; a

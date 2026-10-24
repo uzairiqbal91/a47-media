@@ -21,6 +21,8 @@ import { InstagramPreview } from './InstagramPreview'
 import { RequestChangesForm } from './RequestChangesForm'
 import { fetchCalendarEntries, formatSlot, slotFor } from './post-slot'
 import { reviewOutcome, type ReviewAction } from './review-outcome'
+import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 /** The fields of `GET /api/content-feed/[id]/detail` this screen reads. */
 interface PostDetail {
@@ -113,7 +115,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
         setState({ status: 'error', notFound: res.status === 404 || res.status === 403 })
         return
       }
-      const detail = (await res.json()) as PostDetail
+      const detail = keepSignedLinks(await res.json()) as PostDetail
       setState({ status: 'ready', detail })
     } catch {
       setState({ status: 'error', notFound: false })
@@ -124,7 +126,7 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
     try {
       const res = await fetch(`/api/content-feed/${pieceId}/detail`)
       if (!res.ok) return
-      const detail = (await res.json()) as PostDetail
+      const detail = keepSignedLinks(await res.json()) as PostDetail
       setState({ status: 'ready', detail })
     } catch {
       // The run finished. The page they already have stays until the next visit.
@@ -134,6 +136,9 @@ export function ClientPostScreen({ pieceId }: { pieceId: string }) {
   useEffect(() => {
     void load()
   }, [load])
+
+  // ENG-588 — the post's picture links last an hour: read it again, quietly, before they die.
+  useSignedLinkRefresh(state.status === 'ready' ? state.detail : null, refreshSettled)
 
   useEffect(() => {
     let cancelled = false

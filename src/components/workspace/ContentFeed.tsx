@@ -20,6 +20,8 @@ import { RetractDialog } from './RetractDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
 import { IN_FLIGHT_RUN_STATUSES, RUN_STATUSES_WITHOUT_A_ROW_YET } from '@/lib/content/graphics-queue-status'
+import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 interface ContentFeedProps {
   statusFilter: string
@@ -251,6 +253,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * admit.
    */
   const clockSkewMsRef = useRef(0)
+  /** ENG-588 — the latest page 1, whose signed picture links decide when to fetch it again. */
+  const [linkPayload, setLinkPayload] = useState<unknown>(null)
+  const [linkRefreshTick, setLinkRefreshTick] = useState(0)
   /** Server-corrected now. Use this, never `Date.now()`, against anything the database stamped. */
   const serverNow = useCallback(() => Date.now() - clockSkewMsRef.current, [])
 
@@ -273,7 +278,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       }
       const serverDate = Date.parse(res.headers.get('date') ?? '')
       if (Number.isFinite(serverDate)) clockSkewMsRef.current = Date.now() - serverDate
-      return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }>
+      // ENG-588 — one signed link per picture across refreshes, so cards do not re-download.
+      return keepSignedLinks(await res.json(), Date.now() - clockSkewMsRef.current) as { items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }
     },
     [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
   )
@@ -295,6 +301,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       .then((data) => {
         if (cancelled || gen !== fetchGeneration.current) return
         setItems(data.items)
+        setLinkPayload(data.items)
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
         setRegulated(data.regulated ?? false)
@@ -314,17 +321,19 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
   // Refetch from the top when the chat signals it finished a turn (feedRefreshKey bump), so
   // agent-generated content appears without a manual page refresh. Skips the initial 0.
-  // Deps are [feedRefreshKey] ONLY — a filter change is served by the initial-load effect
+  // ENG-588: the same refetch runs when page 1's picture links near expiry (linkRefreshTick).
+  // Deps are [feedRefreshKey, linkRefreshTick] ONLY — a filter change is served by the initial-load effect
   // above; depending on fetchFeed would double-fetch every filter change and let this effect
   // claim the newer generation over the filter's own fetch. The latest fetchFeed is read
   // from the ref instead.
   useEffect(() => {
-    if (feedRefreshKey === 0) return
+    if (feedRefreshKey === 0 && linkRefreshTick === 0) return
     let cancelled = false
     const gen = ++fetchGeneration.current
     fetchFeedRef.current()
       .then((data) => {
         if (cancelled || gen !== fetchGeneration.current) return
+        setLinkPayload(data.items)
         if (paginatedRef.current) {
           // The viewer has loaded pages 2+ — merge instead of replace: refresh page 1 (review
           // statuses move) but keep the already-loaded tail and ITS cursor, or every colleague/
@@ -354,7 +363,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     return () => {
       cancelled = true
     }
-  }, [feedRefreshKey])
+  }, [feedRefreshKey, linkRefreshTick])
+
+  // ENG-588 — page 1's picture links last an hour: fetch it again (the merge above) before they die.
+  // Pages 2+ keep theirs until the next filter change or reload.
+  useSignedLinkRefresh(linkPayload, () => setLinkRefreshTick((tick) => tick + 1), () => clockSkewMsRef.current)
 
   // ENG-121 — close the opened piece whenever the chat this feed is attached to changes.
   // `openId` short-circuits the whole render below, so without this a New Chat or a history
@@ -1024,7 +1037,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
 
         if (!res.ok) reportFailure(`HTTP ${res.status}`, res.status < 500)
         if (res.ok) {
-          const { ready, render } = (await res.json()) as {
+          const { ready, render } = keepSignedLinks(await res.json(), serverNow()) as {
             ready?: Record<string, FeedImageStatus | null>
             render?: Record<string, FeedRenderStatus>
           }

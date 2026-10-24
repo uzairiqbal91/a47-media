@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
 import { recordCarouselRenderEvent } from '@/lib/content/carousel-render-events'
 import { refreshLessonCheckAfterRender } from '@/lib/learning/lesson-check'
@@ -85,12 +86,13 @@ export async function POST(
   if (slideIndex >= result.imageUrls.length) {
     return NextResponse.json({ error: 'Slide index out of range' }, { status: 400 })
   }
-  return NextResponse.json({
+  // ENG-588 — the new slides go back to the panel as 1-hour signed links (never stored).
+  return NextResponse.json(await signDisplayLinks(service, {
     success: true,
     slideIndex,
     url: result.imageUrls[slideIndex],
     imageUrls: result.imageUrls,
     qa: result.qa,
     qaSnapshot: result.qaSnapshot,
-  })
+  }, { runIds: [co.run_id as string] }))
 }

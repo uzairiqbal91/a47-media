@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 
 import { createClient } from '@/lib/supabase/server'
 import {
@@ -327,5 +328,11 @@ export async function GET(req: NextRequest) {
   const entries = Object.values(ready).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
   const signedThumbs = await signAiVideoUrls(actor.client, entries.map((entry) => entry.thumbnailUrl))
   for (const entry of entries) entry.thumbnailUrl = signedOr(signedThumbs, entry.thumbnailUrl)
+  // ENG-588 — and a slide or hero thumbnail of these rows' runs; the browser keeps one link per
+  // picture (keepSignedLinks), so the poll does not re-download it.
+  const thumbs = await signDisplayLinks(actor.client, entries.map((entry) => ({ thumbnailUrl: entry.thumbnailUrl })), {
+    runIds: visibleRows.map((row) => (typeof row.run_id === 'string' ? row.run_id : null)),
+  })
+  entries.forEach((entry, index) => { entry.thumbnailUrl = thumbs[index].thumbnailUrl })
   return NextResponse.json({ ready, render })
 }

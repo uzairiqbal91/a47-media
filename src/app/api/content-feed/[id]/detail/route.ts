@@ -8,6 +8,7 @@ import {
 import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-chat-link'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import { composerDefaultText } from '@/lib/social/post-capabilities'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
@@ -478,6 +479,23 @@ export async function GET(
     agentTaskId: typeof agentTaskId === 'string' ? agentTaskId : null,
   })
 
+  // ENG-588 — the picture fields (slides, render variants, carousel copy pictures, hero) and the
+  // pictures inside the article body go out as 1-hour signed links, after the access check above,
+  // for objects in this piece's own run (and, for a video carousel, its source carousel's run).
+  // Captions, feedback and the composer text are never signed. Stored values are untouched;
+  // edit-text strips signed links back on save.
+  const carouselOf = (row.content as { video_carousel_of?: unknown } | null)?.video_carousel_of
+  const sourceRun = typeof carouselOf === 'string' && row.client_workspace_id
+    ? ((await service.from('content_outputs').select('run_id').eq('id', carouselOf).eq('client_workspace_id', row.client_workspace_id).maybeSingle()).data as { run_id?: string } | null)?.run_id ?? null
+    : null
+  const pictures = await signDisplayLinks(service, {
+    content: playbackContent ?? null,
+    carouselCopy: row.carousel_copy ?? null,
+    generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
+    renderVariants,
+    heroImage: row.hero_image ?? null,
+  }, { runIds: [row.run_id as string | null, sourceRun], articleField: 'content' })
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
@@ -489,8 +507,8 @@ export async function GET(
     reviewStatus: row.review_status ?? 'draft',
     rejectionReason: row.rejection_reason ?? null,
     contentLog,
-    content: playbackContent ?? null,
-    carouselCopy: row.carousel_copy ?? null,
+    content: pictures.content,
+    carouselCopy: pictures.carouselCopy,
     carouselQa,
     // ENG-845 — the "Photo: outlet" lines the publish gate appends to the caption for the web-found
     // photos on the carousel that ships. Same helper, same server-owned record, so the review panel
@@ -516,7 +534,7 @@ export async function GET(
         brandClaimContext.names,
       )
       : null,
-    generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
+    generatedImageUrls: pictures.generatedImageUrls,
     // ENG-1179 — slide 1 is a video: the card plays it, then shows the slides.
     videoCarousel: isVideoCarouselContent(row.content),
     // Its carousel rejected or re-rendered since: the copy is stale and will not post (the publisher refuses too).
@@ -527,10 +545,10 @@ export async function GET(
     videoCarouselApprovesCarousel: isVideoCarouselContent(row.content) && (row.review_status === 'pending_review' || row.review_status === 'draft')
       ? await videoCarouselSourceWaiting(service, row as never)
       : false,
-    renderVariants,
+    renderVariants: pictures.renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],
     renderRun,
-    heroImage: row.hero_image ?? null,
+    heroImage: pictures.heroImage,
     audioFile,
     videoUrl: playbackVideoUrl,
     videoStatus: row.video_status ?? null,

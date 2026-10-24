@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
@@ -356,5 +356,59 @@ describe('loadClientCalendar', () => {
     expect(result.entries).toHaveLength(CLIENT_CALENDAR_ROW_LIMIT - 1)
     expect(result.entries.some((e) => e.contentOutputId === 'out-0')).toBe(false)
     expect(result.truncated).toBe(true)
+  })
+
+  describe('ENG-588 (1a) — thumbnails go out signed', () => {
+    const ORIGIN = 'https://proj.supabase.co'
+    const pub = (bucket: string, path: string) => `${ORIGIN}/storage/v1/object/public/${bucket}/${path}`
+    const sig = (bucket: string, path: string) => `${ORIGIN}/storage/v1/object/sign/${bucket}/${path}?token=t`
+
+    beforeEach(() => vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', ORIGIN))
+    afterEach(() => vi.unstubAllEnvs())
+
+    it('signs a slide, a hero and a clip reel poster, one storage call per bucket', async () => {
+      const calls: string[] = []
+      const { client } = fakeClient((query) => {
+        if (query.table === 'daily_plan_items' && arg(query, 'select') !== 'content_output_id') {
+          return {
+            data: [
+              item({ id: 'a', content_output_id: 'out-1' }),
+              item({ id: 'b', position: 1, content_output_id: 'out-2', slot_at: '2026-10-06T10:00:00.000Z' }),
+              item({ id: 'c', position: 2, content_output_id: 'out-3', slot_at: '2026-10-06T11:00:00.000Z' }),
+            ],
+            error: null,
+          }
+        }
+        if (query.table === 'content_outputs') {
+          return {
+            data: [
+              output({ id: 'out-1', run_id: 'r', generated_image_urls: [pub('A47', 'CarouselVariants/r/v/slide-1.png')] }),
+              output({ id: 'out-2', run_id: 'r', generated_image_urls: [], hero_image: { status: 'completed', image_url: pub('hero-images', 'r/hero-v1.png') } }),
+              output({ id: 'out-3', generated_image_urls: [], content_kind: 'clip_reel', content_thumbnail_url: pub('ai_videos', 'u/poster.jpg') }),
+            ],
+            error: null,
+          }
+        }
+        return { data: [], error: null }
+      })
+      Object.assign(client, {
+        storage: {
+          from: (bucket: string) => ({
+            createSignedUrls: async (paths: string[]) => {
+              calls.push(bucket)
+              return { data: paths.map((path) => ({ path, signedUrl: sig(bucket, path), error: null })), error: null }
+            },
+          }),
+        },
+      })
+
+      const result = await loadClientCalendar(client, WS, FROM, TO)
+      const thumbs = Object.fromEntries(result.entries.map((e) => [e.contentOutputId, e.thumbnailUrl]))
+      expect(thumbs['out-1']).toBe(sig('A47', 'CarouselVariants/r/v/slide-1.png'))
+      expect(thumbs['out-2']).toBe(sig('hero-images', 'r/hero-v1.png'))
+      expect(thumbs['out-3']).toBe(sig('ai_videos', 'u/poster.jpg'))
+      expect(JSON.stringify(result)).not.toMatch(/\/object\/public\//)
+      expect(calls.sort()).toEqual(['A47', 'ai_videos', 'hero-images'])
+    })
   })
 })

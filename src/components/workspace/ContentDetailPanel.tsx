@@ -90,6 +90,8 @@ import {
   type SeedreamTargetedEditJob,
   type SeedreamTargetedEditRequest,
 } from '@/components/image-edit/SeedreamTargetedEditDialog'
+import { currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-links'
+import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -502,8 +504,8 @@ export function ContentDetailPanel({
   // ENG-1271 — a style-matched video's plan was decided or its video made: read the piece again, and
   // tell the feed only what the server says now (a plan approved is still a draft, not "Approved").
   function refreshDetail() {
-    fetch(`/api/content-feed/${contentOutputId}/detail`, { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
+    return fetch(`/api/content-feed/${contentOutputId}/detail`, { cache: 'no-store' })
+      .then(async (res) => (res.ok ? keepSignedLinks(await res.json()) : null))
       .then((data: ContentDetail | null) => {
         if (!data) return
         setDetail((prev) => {
@@ -514,6 +516,10 @@ export function ContentDetailPanel({
       .catch(() => undefined)
   }
 
+  // ENG-588 — the piece's picture links last an hour: read it again before they die. An open editor
+  // read its text once at mount, so this does not disturb it.
+  useSignedLinkRefresh(detail, refreshDetail)
+
   useEffect(() => {
     let cancelled = false
     setLoading(true)
@@ -521,7 +527,8 @@ export function ContentDetailPanel({
     fetch(`/api/content-feed/${contentOutputId}/detail`)
       .then(async (res) => {
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed to load content')
-        return res.json()
+        // ENG-588 — one signed link per picture across this panel's refetches and polls.
+        return keepSignedLinks(await res.json())
       })
       .then((data: ContentDetail) => {
         if (!cancelled) setDetail(data)
@@ -569,7 +576,7 @@ export function ContentDetailPanel({
     let cancelled = false
     const timer = setInterval(() => {
       fetch(`/api/content-feed/${contentOutputId}/detail`)
-        .then((res) => (res.ok ? res.json() : null))
+        .then(async (res) => (res.ok ? keepSignedLinks(await res.json()) : null))
         .then((data: ContentDetail | null) => {
           if (!cancelled && data) setDetail(data)
         })
@@ -1634,6 +1641,14 @@ function CarouselDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentId, previewVariantId])
 
+  // ENG-588 — a refetched piece (the hourly link refresh) re-signs the same pictures: the local
+  // copies above take the renewed link for each picture, or the slides, lightbox and versions on
+  // screen would die with the first hour's links. Unchanged copies keep their identity.
+  useEffect(() => {
+    setItems((prev) => currentSignedLinks(prev))
+    setVariants((prev) => currentSignedLinks(prev))
+  }, [renderVariants, slides, fallbackUrls])
+
   async function renderAll() {
     setRenderingAll(true)
     try {
@@ -1642,7 +1657,7 @@ function CarouselDetail({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ method, imageModel, typographyMode, referenceMode }),
       })
-      const data = await res.json().catch(() => ({}))
+      const data = keepSignedLinks(await res.json().catch(() => ({})))
       if (Array.isArray(data.variants)) {
         setVariants(data.variants as CarouselRenderVariant[])
         const selected = (data.variants as CarouselRenderVariant[]).find((variant) => variant.isSelected)
@@ -1711,7 +1726,7 @@ function CarouselDetail({
           feedback: retryFeedback?.trim() || undefined,
         }),
       })
-      const data = await res.json().catch(() => ({}))
+      const data = keepSignedLinks(await res.json().catch(() => ({})))
       if (res.ok && Array.isArray(data.imageUrls)) {
         setItems((prev) => prev.map((it, index) => ({ ...it, image: data.imageUrls[index] || it.image })))
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
@@ -1733,7 +1748,7 @@ function CarouselDetail({
   const refreshVariantsAfterTargetedEdit = useCallback(async () => {
     const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
     if (!response.ok) throw new Error('The edited slide is ready, but its carousel could not refresh.')
-    const refreshed = await response.json().catch(() => null) as ContentDetail | null
+    const refreshed = keepSignedLinks(await response.json().catch(() => null)) as ContentDetail | null
     if (!refreshed || !Array.isArray(refreshed.renderVariants)) {
       throw new Error('The edited slide is ready, but its carousel returned an invalid response.')
     }

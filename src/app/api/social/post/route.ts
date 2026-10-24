@@ -5,6 +5,7 @@ import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { preparePublish, submitPublish } from '@/lib/social/publish-headless'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 
 export const maxDuration = 120
 
@@ -79,7 +80,8 @@ export async function POST(req: NextRequest) {
       actorUserId: user.id,
       publisherUserId: user.id,
       postType,
-      payload: payload ?? null,
+      // ENG-588 — a signed picture link copied into the composer is posted as its stored pointer.
+      payload: payload ? durableDisplayLinks(payload) : null,
       includeSources,
       reason: { kind: 'operator' },
     })

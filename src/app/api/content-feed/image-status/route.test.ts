@@ -6,7 +6,7 @@
  * one workspace and another's rows. The component tests stub `fetch` wholesale and are structurally
  * blind to all of it (review round 4, finding 5), and every sibling feed route has a test file.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 
 const getUser = vi.fn()
 const resolveWorkspaceActor = vi.fn()
@@ -246,5 +246,29 @@ describe('GET /api/content-feed/image-status', () => {
     const body = await (await GET(req(`workspace_id=${WS}&ids=${ID_A},${ID_B}`))).json()
     expect(ID_A in body.ready).toBe(true)
     expect(ID_B in body.ready).toBe(false)
+  })
+})
+
+describe('ENG-588 (1a) — the poll hands out a signed thumbnail', () => {
+  const ORIGIN = 'https://proj.supabase.co'
+  const slide = `${ORIGIN}/storage/v1/object/public/A47/CarouselVariants/run-1/v-1/slide-1.png`
+
+  beforeEach(() => vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', ORIGIN))
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('signs an A47 slide thumbnail after the workspace check, in one call', async () => {
+    const createSignedUrls = vi.fn(async (paths: string[]) => ({
+      data: paths.map((path) => ({ path, signedUrl: `${ORIGIN}/storage/v1/object/sign/A47/${path}?token=t`, error: null })),
+      error: null,
+    }))
+    resolveWorkspaceActor.mockResolvedValue({ ok: true, client: { ...fakeClient(), storage: { from: () => ({ createSignedUrls }) } }, workspaceId: WS })
+    queryResult = {
+      data: [{ id: ID_A, run_id: 'run-1', generated_image_urls: [slide], hero_image: null, review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null }],
+      error: null,
+    }
+    const body = await (await GET(req(`workspace_id=${WS}&ids=${ID_A}`))).json()
+    expect(body.ready[ID_A].thumbnailUrl).toBe(`${ORIGIN}/storage/v1/object/sign/A47/CarouselVariants/run-1/v-1/slide-1.png?token=t`)
+    expect(JSON.stringify(body)).not.toContain('/object/public/A47/')
+    expect(createSignedUrls).toHaveBeenCalledTimes(1)
   })
 })

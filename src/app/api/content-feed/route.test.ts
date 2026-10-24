@@ -9,7 +9,7 @@
  * `.from` is never touched), the workspace id is the real boundary, and a colleague's
  * content is returned to an authorized co-viewer — hub feed and chat-scoped alike.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 let currentUser: { id: string } | null = { id: 'staff-b' }
 const rlsFrom = vi.fn()
@@ -924,5 +924,75 @@ describe('GET /api/content-feed — image count (ENG-1073)', () => {
 
     const body = await (await GET(req())).json()
     expect(body.items.map((i: { imageCount: number }) => i.imageCount)).toEqual([3, 0, 0])
+  })
+})
+
+describe('ENG-588 (1a) — slide, hero and version pictures go out signed', () => {
+  const ORIGIN = 'https://proj.supabase.co'
+  const pub = (bucket: string, path: string) => `${ORIGIN}/storage/v1/object/public/${bucket}/${path}`
+  const sig = (bucket: string, path: string) => `${ORIGIN}/storage/v1/object/sign/${bucket}/${path}?token=t`
+
+  beforeEach(() => vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', ORIGIN))
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('signs the thumbnail, the hero and each version’s slides in one call per bucket', async () => {
+    const calls: Array<{ bucket: string; paths: string[]; ttl: number }> = []
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({
+        generated_image_urls: [pub('A47', 'CarouselVariants/run-1/v-2/slide-1.png')],
+        hero_image: { status: 'completed', image_url: pub('hero-images', 'run-1/hero-v1.png') },
+        content_log: [
+          { version: 1, generatedAt: '2026-10-15T05:08:00.000Z', createdBy: 'Uzair', createdByKind: 'staff', rejection: null, changed: null, nextVersion: 2, key: 'variant:v-1' },
+          { version: 2, generatedAt: '2026-10-15T05:16:00.000Z', createdBy: 'Uzair', createdByKind: 'staff', rejection: null, changed: 'Redid slide 1.', previousVersion: 1, key: 'variant:v-2' },
+        ],
+      })],
+    })
+    const recorded = { table: 'content_render_variants', eq: [], in: [], lt: [], limit: [], or: [], order: [], range: [], awaited: false, select: null }
+    const variants = [
+      { id: 'v-1', content_output_id: 'co-1', image_urls: [pub('A47', 'CarouselVariants/run-1/v-1/slide-1.png')] },
+      { id: 'v-2', content_output_id: 'co-1', image_urls: [pub('A47', 'CarouselVariants/run-1/v-2/slide-1.png')] },
+    ]
+    const actorClient = {
+      from: (table: string) => (table === 'content_render_variants' ? makeQuery(variants, recorded) : (client as unknown as { from: (t: string) => unknown }).from(table)),
+      storage: {
+        from: (bucket: string) => ({
+          createSignedUrls: async (paths: string[], ttl: number) => {
+            calls.push({ bucket, paths, ttl })
+            return { data: paths.map((path) => ({ path, signedUrl: sig(bucket, path), error: null })), error: null }
+          },
+        }),
+      },
+    }
+    authorize(actorClient as never)
+
+    const body = await (await GET(req())).json()
+    const item = body.items[0]
+    expect(JSON.stringify(body)).not.toMatch(/\/object\/public\/(A47|hero-images)\//)
+    expect(item.thumbnailUrl).toBe(sig('A47', 'CarouselVariants/run-1/v-2/slide-1.png'))
+    expect(item.heroImage.image_url).toBe(sig('hero-images', 'run-1/hero-v1.png'))
+    expect(item.contentLog.map((entry: { imageUrls: string[] }) => entry.imageUrls)).toEqual([
+      [sig('A47', 'CarouselVariants/run-1/v-1/slide-1.png')],
+      [sig('A47', 'CarouselVariants/run-1/v-2/slide-1.png')],
+    ])
+    expect(calls.map((c) => c.bucket).sort()).toEqual(['A47', 'hero-images'])
+    expect(calls.every((c) => c.ttl === 3600)).toBe(true)
+  })
+
+  it("never signs a rejection reason, nor a picture outside this page's runs", async () => {
+    const calls: string[][] = []
+    const own = pub('A47', 'CarouselVariants/run-1/v-1/slide-1.png')
+    const foreign = pub('A47', 'CarouselVariants/run-9/v-1/slide-1.png')
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({ generated_image_urls: [foreign], rejection_reason: `Use ${own}`, review_status: 'rejected' })],
+    })
+    const actorClient = Object.assign(client as object, {
+      storage: { from: () => ({ createSignedUrls: async (paths: string[]) => { calls.push(paths); return { data: [], error: null } } }) },
+    })
+    authorize(actorClient as never)
+
+    const item = (await (await GET(req())).json()).items[0]
+    expect(item.rejectionReason).toBe(`Use ${own}`)
+    expect(item.thumbnailUrl).toBe(foreign)
+    expect(calls).toEqual([])
   })
 })

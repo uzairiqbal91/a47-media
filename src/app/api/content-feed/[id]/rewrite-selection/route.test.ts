@@ -91,6 +91,19 @@ describe('POST content-feed/[id]/rewrite-selection (U6)', () => {
     expect(llmCalls[0].user).toContain('make this punchier')
   })
 
+  it('ENG-588 — a selected picture reaches the model as its stored public pointer, never a token', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    try {
+      const signed = 'https://proj.supabase.co/storage/v1/object/sign/hero-images/run-1/hero-v1.png?token=eyJ.123.456'
+      const res = await POST(req({ ...validBody, selectionText: `A long sentence.\n\n![](${signed})` }), ctx)
+      expect(res.status).toBe(200)
+      expect(llmCalls[0].user).toContain('![](https://proj.supabase.co/storage/v1/object/public/hero-images/run-1/hero-v1.png)')
+      expect(llmCalls[0].user).not.toContain('token=')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('401 when unauthenticated — and no model call', async () => {
     currentUser = null
     expect((await POST(req(validBody), ctx)).status).toBe(401)

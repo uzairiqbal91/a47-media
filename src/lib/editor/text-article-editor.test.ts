@@ -140,6 +140,12 @@ Body copy that follows the image and keeps flowing.`
     expect(out).toMatch(/!\[[^\]]*\]\(https:\/\/cdn\.example\.com\/hero\/body-1\.png\)/)
   })
 
+  it('ENG-588 — keeps a signed picture link byte for byte, so the save path can restore the stored link', () => {
+    const signed = 'https://proj.supabase.co/storage/v1/object/sign/hero-images/run-1/body-0.png?token=eyJhbGciOiJIUzI1NiJ9.eyJ1cmwiOiJoZXJvLWltYWdlcy9ydW4tMSJ9.ab_c-D'
+    const out = roundTrip(`## Section one\n\n![](${signed})\n\nBody copy that follows.`)
+    expect(out).toContain(`](${signed})`)
+  })
+
   it('survives an unrelated prose edit with table and sources intact (AE1 shape)', () => {
     const edited = ARTICLE_WITH_SOURCES.replace('Stocks climbed', 'Stocks soared')
     const out = roundTrip(edited)

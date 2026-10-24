@@ -149,4 +149,38 @@ describe('ClientCalendar', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     expect(screen.getByLabelText('Loading the calendar')).toHaveAttribute('aria-busy', 'true')
   })
+
+  it('ENG-588: renews the thumbnail links quietly — no skeleton, and a failed read keeps the calendar', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://proj.supabase.co')
+    const thumb = (exp: number, salt: string) => {
+      const payload = btoa(JSON.stringify({ exp })).replace(/=+$/, '')
+      return `https://proj.supabase.co/storage/v1/object/sign/A47/CarouselVariants/run-1/v-1/slide-1.png?token=eyJhbGciOiJIUzI1NiJ9.${payload}.${salt}`
+    }
+    const now = Math.floor(NOW.getTime() / 1000)
+    const dying = thumb(now + 240, 'old')
+    const renewed = thumb(now + 3600, 'new')
+    const withThumb = (url: string) => calendar({ entries: [{ ...calendar().entries[0], thumbnailUrl: url }] })
+    const thumbSrcs = (week: HTMLElement) => Array.from(week.querySelectorAll('img')).map((img) => img.getAttribute('src'))
+
+    respond(withThumb(dying))
+    render(<ClientCalendar />)
+    const week = await screen.findByTestId('calendar-week')
+    expect(thumbSrcs(week)).toContain(dying)
+
+    // The link is in its last five minutes: returning to the tab reads the window again. It fails.
+    respond({ error: 'down' }, 500)
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('calendar-week')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Loading the calendar')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // Half a minute later it tries again, and the new link replaces the old one in place.
+    respond(withThumb(renewed))
+    vi.setSystemTime(new Date(NOW.getTime() + 31_000))
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(thumbSrcs(screen.getByTestId('calendar-week'))).toContain(renewed))
+    expect(screen.queryByLabelText('Loading the calendar')).toBeNull()
+    vi.unstubAllEnvs()
+  })
 })
