@@ -467,6 +467,21 @@ describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', ()
     expect(t.content_outputs[0]).toMatchObject({ content_class: 'factual_unverified' })
     expect(((t.content_outputs[0] as Record<string, unknown>).content as { text: string }).text).not.toContain('own footage')
   })
+
+  it('ENG-1633 — the finished reel says whether its line under the headline went on', async () => {
+    const news = highlight({ findVideo: undefined, pastedUrls: [], stories: ['Tesla unveils the Roadster'] })
+    const pagesOf = (t: ReturnType<typeof tables>) => ((t.content_outputs[0] as Record<string, unknown>).content as { pages: Array<Record<string, unknown>> }).pages
+    const on = tables(news)
+    await makeStyledVideo(fakeService(on) as never, 'reel-1', { makePage: (async (c: unknown, i: number) => ({ ...(await madeReel(c, i)), contextShown: true })) as never })
+    expect(pagesOf(on)[0].context).toEqual({ line: 'Elon Musk says flying cars are real.', shown: true })
+    const off = tables(news)
+    await makeStyledVideo(fakeService(off) as never, 'reel-1', { makePage: (async (c: unknown, i: number) => ({ ...(await madeReel(c, i)), contextShown: false })) as never })
+    expect(pagesOf(off)[0].context).toEqual({ line: 'Elon Musk says flying cars are real.', shown: false })
+    // No line was offered (a highlight reel, a page made before ENG-1625): nothing is said.
+    const none = tables(news)
+    await makeStyledVideo(fakeService(none) as never, 'reel-1', { makePage: madeReel as never })
+    expect(pagesOf(none)[0]).not.toHaveProperty('context')
+  })
 })
 
 describe('ENG-1625 — a styled reel\'s line under the headline', () => {

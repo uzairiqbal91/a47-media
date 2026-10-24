@@ -667,6 +667,35 @@ describe('prepareReel', () => {
     }
   })
 
+  it('ENG-1633 — a video-style morning reel keeps our headline off the clip\'s own words; with no room left it goes without, and says so', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    kitRender.mockResolvedValueOnce({ seconds: 24, warnings: ['The headline is not drawn: the clip shows its own words where it would go.'], drawn: { contextDrawn: false } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(((kitRender.mock.calls.at(-1) as unknown[])[0] as Record<string, any>).headlineOffClipWords).toBe(true)
+      // The morning card reads a note as "not on the video".
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', headline_note: 'No headline: the video shows its own words where this style puts it. A shorter headline may fit beside them.' })
+
+      // Review — a reviewer's headline there is refused; a switch into the style goes through with the
+      // note (as a first make in it would); a line under no headline says why, not "try a shorter one".
+      const notDrawn = { seconds: 24, warnings: ['The headline is not drawn: the clip shows its own words where it would go.'], drawn: { contextDrawn: false } }
+      const made = { ...REEL, content_output_id: 'out-1', headline: 'Rain', caption: 'c', window_start: 2, window_end: 30, source_seconds: 60, source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', analysis: okWatch.analysis, kit_ref: 'preset:evolving_reel', template: null }
+      kitRender.mockResolvedValueOnce(notDrawn)
+      mocks.claim.mockResolvedValueOnce({ ...made, edit: { kind: 'headline', headline: 'New words', requested_by: 'u', requested_at: 'now' } })
+      expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/^No headline: the video shows its own words/) })
+      kitRender.mockResolvedValueOnce(notDrawn)
+      mocks.claim.mockResolvedValueOnce({ ...made, kit_ref: null, template: 'headline_top', edit: { kind: 'style', ref: 'preset:evolving_reel', requested_by: 'u', requested_at: 'now' } })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(kitRender).toHaveBeenCalledTimes(3)
+      kitRender.mockResolvedValueOnce(notDrawn)
+      mocks.claim.mockResolvedValueOnce({ ...made, edit: { kind: 'context', context: 'He says nobody else stopped.', requested_by: 'u', requested_at: 'now' } })
+      expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/The line goes under it, so it is not added/) })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
   it('ENG-1288 — with the switch on, a morning reel is drawn in the brand\'s video style (the house reel when none is chosen) and stamped with it', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'

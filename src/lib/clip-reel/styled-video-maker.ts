@@ -688,11 +688,14 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     pages: made.map((m) => {
       const page = pages[m.index]
       const clips = clipsOfPage(pages, m.index)
+      // ENG-1633 — the line under the headline, and whether it went on (the finished card says so).
+      const line = m.contextShown !== undefined ? reelContextLine(page.body) : null
       return {
         kind: m.kind,
         url: m.url,
         ...(m.seconds ? { seconds: m.seconds } : {}),
         headline: page.headline,
+        ...(line ? { context: { line, shown: m.contextShown === true } } : {}),
         credits: clips.map((c) => ({ name: c.account, platform: c.platform, url: c.postUrl })),
         flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan'), promo: clips.some((c) => c.promo), graphics: clips.some((c) => c.graphics), off_limits: clips.find((c) => c.offLimits)?.offLimits ?? null },
       }

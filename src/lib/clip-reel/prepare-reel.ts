@@ -244,11 +244,14 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
     workDir: params.workDir,
     timeoutMs: params.timeoutMs,
     label: 'reel page',
+    // ENG-1633 — our headline never sits on the clip's own words (a name banner, a title card, its own
+    // subtitles): moved clear inside its space, or left off when none is left (as chat reels, ENG-1602).
+    headlineOffClipWords: true,
   })
   return {
     path: params.outPath,
     durationSeconds: seconds,
-    headlineLeftOut: null,
+    headlineLeftOut: warnings.some((w) => w.startsWith('The headline is not drawn')) ? 'own_words' as const : null,
     headlineOverflow: warnings.some((w) => w.startsWith('The headline is longer than its space')),
     contextShown: drawn.contextDrawn,
     // When words are on screen, so the cover is picked between them.
@@ -1096,13 +1099,17 @@ async function prepareReelInScope(
     })
     // A reviewer's headline that cannot be placed is refused, not silently left out.
     // A reviewer's headline (or a style switch that loses it) that cannot be placed is refused.
-    if ((edit?.kind === 'headline' || edit?.kind === 'style') && rendered.headlineLeftOut) {
+    // ENG-1633 review — a switch to a video style that keeps the headline off the clip's own words goes
+    // through with the note, as a first make in that style would; a reviewer's own headline is refused.
+    if ((edit?.kind === 'headline' || (edit?.kind === 'style' && rendered.headlineLeftOut !== 'own_words')) && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
     }
     // ENG-1625 — the line went on the video: under a template's headline, or in a video style's headline space.
     const contextShown = 'contextShown' in rendered ? rendered.contextShown === true : Boolean(rendered.headlineFit?.context)
     // A reviewer's context line that does not go on the video is refused, never silently dropped.
     if (edit?.kind === 'context' && contextLine && !contextShown) {
+      // ENG-1633 review — no headline went on (the clip's own words): a shorter line would not help.
+      if (rendered.headlineLeftOut) return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The line goes under it, so it is not added. The previous video is kept.`)
       return finish('failed', context.kit
         ? 'That line does not fit under the headline in this video\'s style. Try a shorter one. The previous video is kept.'
         : 'That line does not fit under the headline on this video. Try a shorter one. The previous video is kept.')
@@ -1967,7 +1974,8 @@ async function removeStored(service: SupabaseClient, reelId: string, stored: Sto
   })
 }
 
-function headlineNote(leftOut: 'no_clear_spot' | 'no_room' | 'too_long'): string {
+function headlineNote(leftOut: 'no_clear_spot' | 'no_room' | 'too_long' | 'own_words'): string {
+  if (leftOut === 'own_words') return 'No headline: the video shows its own words where this style puts it. A shorter headline may fit beside them.'
   if (leftOut === 'no_clear_spot') return 'No headline: faces or the video\'s own text fill every spot it could go.'
   if (leftOut === 'too_long') return 'No headline: it was too long to fit without cutting it.'
   return 'No headline: there was no room for it.'

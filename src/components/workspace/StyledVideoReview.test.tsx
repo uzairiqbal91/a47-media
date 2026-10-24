@@ -94,6 +94,16 @@ describe('StyledVideoReview — the finished video', () => {
     await waitFor(() => expect(onApproved).toHaveBeenCalled())
     expect(fetchMock).toHaveBeenCalledWith('/api/content-feed/p1/review', expect.objectContaining({ body: JSON.stringify({ action: 'approve', checked: true }) }))
   })
+
+  it('ENG-1633 — says whether the line under the headline went on the video', () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
+    const reel = (shown: boolean) => ({ kind: 'styled_video' as const, format: 'reel' as const, plan_status: 'made', pages: [{ kind: 'video' as const, url: 'https://s/p0.mp4', headline: 'Falcons on a flight', context: { line: 'A passenger flew with nine falcons.', shown } }] })
+    const { unmount } = render(<StyledVideoReview pieceId="p1" reviewStatus="pending_review" canReview={false} onApproved={vi.fn()} onPlanChanged={vi.fn()} content={reel(true)} />)
+    expect(screen.getByTestId('made-context-line').textContent).toBe('Under the headline: “A passenger flew with nine falcons.”')
+    unmount()
+    render(<StyledVideoReview pieceId="p1" reviewStatus="pending_review" canReview={false} onApproved={vi.fn()} onPlanChanged={vi.fn()} content={reel(false)} />)
+    expect(screen.getByTestId('made-context-line').textContent).toMatch(/is not on the video/)
+  })
 })
 
 describe('StyledVideoReview — changing the finished video', () => {

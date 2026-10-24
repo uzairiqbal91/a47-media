@@ -58,7 +58,7 @@ interface Plan {
   pages: PlanPage[]
 }
 
-interface MadePage { kind: 'video' | 'photo' | 'text'; url?: string; posterUrl?: string; seconds?: number; headline?: string; credits?: Array<{ name: string; platform: string; url?: string }>; flags?: { sensitive?: boolean; fan_upload?: boolean; promo?: boolean; graphics?: boolean; off_limits?: string | null } }
+interface MadePage { kind: 'video' | 'photo' | 'text'; url?: string; posterUrl?: string; seconds?: number; headline?: string; context?: { line: string; shown: boolean }; credits?: Array<{ name: string; platform: string; url?: string }>; flags?: { sensitive?: boolean; fan_upload?: boolean; promo?: boolean; graphics?: boolean; off_limits?: string | null } }
 interface StyledContent { kind: 'styled_video'; format?: 'reel' | 'carousel'; plan_status?: string; plan_error?: string; text?: string; pages?: MadePage[]; warnings?: string[]; own_post_source?: boolean }
 
 const OWN_POST_NOTE = 'Only source: the company\'s own post — check before posting'
@@ -521,6 +521,12 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
             <figcaption className="space-y-0.5 text-[11px]">
               <span className="font-semibold">{i + 1}.</span> {page.headline}
               {page.seconds ? <span className="text-muted-foreground"> · {Math.round(page.seconds)} s</span> : null}
+              {/* ENG-1633 — whether the line under the headline went on, not only where it would go. */}
+              {page.context && (
+                <span className="block text-muted-foreground" data-testid="made-context-line">
+                  {page.context.shown ? `Under the headline: “${page.context.line}”` : 'The line under the headline is not on the video: this style had no room for it here.'}
+                </span>
+              )}
               {(page.credits ?? []).map((c) => <span key={`${c.name}-${c.platform}`} className="block text-muted-foreground">Video: {c.name} on {PLATFORM[c.platform] ?? c.platform}</span>)}
               <Flags sensitive={Boolean(page.flags?.sensitive)} fanUpload={Boolean(page.flags?.fan_upload)} promo={Boolean(page.flags?.promo)} graphics={Boolean(page.flags?.graphics)} offLimits={page.flags?.off_limits ?? null} />
               {changeable && plan?.pages?.[i] && <MadePageTools page={plan.pages[i]} busy={busy} change={change} />}
