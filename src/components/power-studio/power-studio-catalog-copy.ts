@@ -67,6 +67,18 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'Wire in a video and get a sharper 1080p or 4K copy from Topaz. Proteus sharpens, Starlight rebuilds detail, Astra adds new detail. It also lands in your library.',
     limits: 'Videos up to 60 seconds. You see the price before it starts.',
   },
+  'tool-smart-crop': {
+    hint: 'Free: make a clip tall, square or wide',
+    sentence:
+      'Wire in a video and pick a new shape. It cuts that shape out of your video and follows the biggest face, or the person you name. Best for going taller. It also lands in your library.',
+    limits: 'Free, 100 a day. Clips up to 10 seconds, one shape per run.',
+  },
+  'tool-reframe': {
+    hint: 'AI fill: keep the whole picture in a new shape',
+    sentence:
+      'Wire in a video and pick a new shape. Luma keeps the whole picture and adds new picture to fill the extra space. Best for going wider. It also lands in your library.',
+    limits: 'Clips up to 10 seconds, one shape per run. $0.27 a second at 720p, $0.81 at 1080p (wide and square only). You see the price first.',
+  },
 
   'image-seedream': {
     hint: 'Quick, many references',

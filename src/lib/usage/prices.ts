@@ -297,6 +297,29 @@ export function topazUpscaleCents(credits: number): number {
   return usageCents(topazCostUsd(credits))
 }
 
+// ── Video reframe (Luma Ray 3.2 Reframe on fal) ─────────────────────────────────────────
+
+/**
+ * ENG-1249 — fal bills Luma Reframe $0.03 a unit per output second: 720p is 4 units, 1080p 12
+ * (fal pricing API, 2026-10-18). The output is as long as the source, and a started second is a
+ * whole one. Crop and follow is our own ffmpeg work and free.
+ */
+export const LUMA_REFRAME_USD_PER_SECOND: Record<'720p' | '1080p', number> = {
+  '720p': 0.12,
+  '1080p': 0.36,
+}
+
+/** Vendor cost of one AI fill reframe of a `seconds`-long clip. */
+export function lumaReframeCostUsd(resolution: '720p' | '1080p', seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0
+  return Math.ceil(seconds - 1e-6) * LUMA_REFRAME_USD_PER_SECOND[resolution]
+}
+
+/** 720p: 10 s = $2.70. 1080p: 10 s = $8.10. */
+export function lumaReframeCents(resolution: '720p' | '1080p', seconds: number): number {
+  return usageCents(lumaReframeCostUsd(resolution, seconds))
+}
+
 // ── Background removal (fal BiRefNet) ───────────────────────────────────────────────────
 
 /**
@@ -310,12 +333,13 @@ export function topazUpscaleCents(credits: number): number {
 export const BIREFNET_PHOTO_USD_PER_COMPUTE_SECOND = 0.000575
 export const BIREFNET_VIDEO_USD_PER_COMPUTE_SECOND = 0.00111111
 export const BIREFNET_TAX_MULTIPLIER = 1.08
+
+export type BackgroundRemovalQuality = 'standard' | 'high'
+
 export const BIREFNET_PHOTO_COMPUTE_SECONDS: Record<BackgroundRemovalQuality, number> = { standard: 1, high: 3.5 }
 /** Video: compute seconds per frame, plus a small start-up and encode overhead per run. */
 export const BIREFNET_VIDEO_COMPUTE_SECONDS_PER_FRAME: Record<BackgroundRemovalQuality, number> = { standard: 0.34, high: 1.2 }
 export const BIREFNET_VIDEO_OVERHEAD_SECONDS = 2
-
-export type BackgroundRemovalQuality = 'standard' | 'high'
 
 export type BackgroundRemovalPriceInput =
   | { kind: 'image'; quality: BackgroundRemovalQuality }

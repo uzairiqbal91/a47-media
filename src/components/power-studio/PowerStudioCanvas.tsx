@@ -174,6 +174,7 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
+import { ReframeBlockFace, ReframeInspectorFields, reframeModeOf, reframeSourceForNode, reframeSummary } from './ReframeBlockControls'
 import {
   RemoveBackgroundBlockControls,
   RemoveBackgroundInspectorFields,
@@ -231,6 +232,7 @@ const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
   imageGen: 288,
   videoGen: 288,
   upscale: 256,
+  reframe: 288,
   removeBgImage: 256,
   removeBgVideo: 256,
 }
@@ -242,6 +244,7 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
   imageGen: 'w-72',
   videoGen: 'w-72',
   upscale: 'w-64',
+  reframe: 'w-72',
   removeBgImage: 'w-64',
   removeBgVideo: 'w-64',
 }
@@ -965,6 +968,8 @@ function UploadVideoWell({
 
 function providerForNode(data: PowerNodeData): string | null {
   if (data.kind === 'upscale') return 'topaz'
+  // Smart crop runs on our own servers; only AI fill goes to Luma.
+  if (data.kind === 'reframe') return reframeModeOf(data) === 'ai_fill' ? 'luma' : null
   if (data.modelId && data.modelId in AI_IMAGE_MODELS) {
     return AI_IMAGE_MODELS[data.modelId as ImageModelId].provider
   }
@@ -997,6 +1002,7 @@ const BLOCK_KIND_LABEL: Record<PowerNodeKind, string> = {
   imageGen: 'Image block',
   videoGen: 'Video block',
   upscale: 'Topaz block',
+  reframe: 'Reframe block',
   removeBgImage: 'Cut-out block',
   removeBgVideo: 'Cut-out block',
 }
@@ -1128,7 +1134,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     : null
   const provider = providerForNode(data)
   const mediaKind =
-    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale' || data.kind === 'removeBgVideo'
+    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale' || data.kind === 'reframe' || data.kind === 'removeBgVideo'
       ? 'video'
       : data.kind === 'prompt'
         ? null
@@ -1163,7 +1169,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       : data.kind === 'imageGen' && data.modelId && imageModelPicksShape(data.modelId)
         ? String(data.options.size ?? '1:1')
         : null
-  const chips = optionChips(data, editing, ratioChip)
+  const chips = data.kind === 'reframe' ? reframeSummary(data) : optionChips(data, editing, ratioChip)
   // ENG-1142 (b): "about X% of your week" for a Run above 2% of it.
   const weekPreview = useCostPreview(creditEstimate?.credits)
   const canRunImage = data.kind === 'imageGen'
@@ -1374,6 +1380,35 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               onPatch={partial => patchNode(id, partial)}
             />
           </>
+        ) : data.kind === 'reframe' ? (
+          (() => {
+            // The new shape (or the result) and one Reframe button; the settings and run are in the side panel.
+            const wired = reframeSourceForNode(id, flowNodes, edges)
+            return (
+              <ReframeBlockFace
+                data={data}
+                source={wired.source}
+                sourceUrl={wired.previewUrl}
+                sourceDurationSec={wired.durationSec}
+                onPatch={partial => patchNode(id, partial)}
+                onOpenSettings={() => selectNode(id)}
+                wait={<GenerationWait kind="video" startedAt={data.runStartedAt} />}
+                well={
+                  <MediaWell
+                    kind="video"
+                    url={data.previewUrl}
+                    versions={data.outputVersions}
+                    runs={data.outputRuns}
+                    activeRunId={data.activeOutputRunId}
+                    onSelectRun={runId => {
+                      const next = selectOutputRunPatch(data.outputRuns, runId)
+                      if (next) patchNode(id, next)
+                    }}
+                  />
+                }
+              />
+            )
+          })()
         ) : isRemoveBgKind(data.kind) ? (
           <>
             {runBusy ? (
@@ -1549,6 +1584,7 @@ const nodeTypes = {
   imageGen: NodeFace,
   videoGen: NodeFace,
   upscale: NodeFace,
+  reframe: NodeFace,
   removeBgImage: NodeFace,
   removeBgVideo: NodeFace,
 }
@@ -3982,13 +4018,13 @@ export function PowerStudioCanvas({
             <div>
               <h2 className="type-heading-sm text-foreground">{faceTitleFor(selected.data)}</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                {BLOCK_KIND_LABEL[selected.data.kind]} · {selected.data.status === 'running' ? 'Running' : selected.data.status === 'done' ? 'Done' : selected.data.status === 'error' ? "Didn't work" : 'Ready'}
+                {selected.data.kind === 'reframe' && reframeModeOf(selected.data) === 'crop_follow' ? 'Smart crop block' : BLOCK_KIND_LABEL[selected.data.kind]} · {selected.data.status === 'running' ? 'Running' : selected.data.status === 'done' ? 'Done' : selected.data.status === 'error' ? "Didn't work" : 'Ready'}
               </p>
             </div>
             {(() => {
               const takes = takesForNode(selected.data)
               if (takes.length === 0) return null
-              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' || selected.data.kind === 'removeBgVideo' ? 'video' : 'image'
+              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' || selected.data.kind === 'reframe' || selected.data.kind === 'removeBgVideo' ? 'video' : 'image'
               return (
                 <div className="grid gap-2" aria-label="Takes">
                   <p className="text-sm text-muted-foreground">Takes</p>
@@ -4423,6 +4459,22 @@ export function PowerStudioCanvas({
                 </div>
               )
             })()}
+            {selected.data.kind === 'reframe' ? (
+              (() => {
+                // Where a video block has its settings, cost line and Run button.
+                const wired = reframeSourceForNode(selected.id, nodes, edges)
+                return (
+                  <ReframeInspectorFields
+                    key={selected.id}
+                    data={selected.data}
+                    source={wired.source}
+                    sourceDurationSec={wired.durationSec}
+                    fieldClassName={fieldClass}
+                    onPatch={partial => patchNode(selected.id, partial)}
+                  />
+                )
+              })()
+            ) : null}
             <details className="group text-sm">
               <summary className="cursor-pointer text-muted-foreground hover:text-foreground">More settings</summary>
               <label className="mt-3 grid gap-1 text-sm">

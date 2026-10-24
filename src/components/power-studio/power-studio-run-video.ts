@@ -452,7 +452,8 @@ export async function copyBoardClipsForReference(
   const copies = new Map<string, { url: string; durationSec: number | null }>()
   for (const source of wiredMediaSources(nodeId, nodes, edges, 'video')) {
     const node = nodes.find(item => item.id === source.sourceId)
-    if (node?.data.kind !== 'videoGen' || !source.generationId || looksLikeAiVideoUploadUrl(source.url)) continue
+    // Any finished library clip on the board: Video gen, Topaz or Reframe (ENG-1249). Uploads are already in place.
+    if (!node || node.data.kind === 'uploadVideo' || !source.generationId || looksLikeAiVideoUploadUrl(source.url)) continue
     try {
       const res = await fetchImpl('/api/v1/ai-videos/upload-video', {
         method: 'POST',

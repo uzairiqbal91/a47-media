@@ -63,8 +63,8 @@ export function topazChoiceOf(data: Pick<PowerNodeData, 'options'>): UpscaleMode
 }
 
 /**
- * What the Upscale block sends to Topaz: the wired AI video by its library id, or an uploaded clip by
- * its stored link. A local blob preview (upload still in progress) cannot be upscaled yet.
+ * What the Upscale block sends to Topaz: any wired block's finished library video by its id, or an
+ * uploaded clip by its stored link. A local blob preview (upload still in progress) cannot be upscaled yet.
  */
 export function upscaleSourceForNode(
   nodeId: string,
@@ -74,7 +74,7 @@ export function upscaleSourceForNode(
   const edge = edges.find(item => item.target === nodeId && item.targetHandle === 'video')
   const source = edge ? nodes.find(node => node.id === edge.source) : undefined
   if (!source) return null
-  if ((source.data.kind === 'videoGen' || source.data.kind === 'upscale') && source.data.generationId) {
+  if (source.data.generationId) {
     return { generationId: source.data.generationId }
   }
   const url = source.data.previewUrl?.trim()

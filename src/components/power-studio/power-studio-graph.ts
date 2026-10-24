@@ -10,6 +10,7 @@ export type PowerNodeKind =
   | 'imageGen'
   | 'videoGen'
   | 'upscale'
+  | 'reframe'
   | 'removeBgImage'
   | 'removeBgVideo'
 
@@ -157,6 +158,7 @@ export const POWER_NODE_KIND_LABEL: Record<PowerNodeKind, string> = {
   imageGen: 'Image gen',
   videoGen: 'Video gen',
   upscale: 'Topaz',
+  reframe: 'Reframe',
   removeBgImage: 'Remove background',
   removeBgVideo: 'Remove background',
 }
@@ -169,6 +171,7 @@ export const NODE_OUTPUT_KIND: Record<PowerNodeKind, PortKind> = {
   imageGen: 'image',
   videoGen: 'video',
   upscale: 'video',
+  reframe: 'video',
   removeBgImage: 'image',
   removeBgVideo: 'video',
 }
@@ -181,6 +184,7 @@ export const NODE_INPUT_KINDS: Record<PowerNodeKind, PortKind[]> = {
   imageGen: ['text', 'image'],
   videoGen: ['text', 'image', 'video'],
   upscale: ['video'],
+  reframe: ['video'],
   // Either media: the block switches kind to match the wire (see onConnect).
   removeBgImage: ['image', 'video'],
   removeBgVideo: ['image', 'video'],

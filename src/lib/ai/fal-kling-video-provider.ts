@@ -37,10 +37,13 @@ export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/standard/motion-control'
   | 'fal-ai/kling-video/v3/pro/motion-control'
 
+/** ENG-1249 — Power Studio Reframe. Not a stored Kling endpoint, so it is not in FAL_ENDPOINTS. */
+export type FalLumaEndpointId = 'luma/agent/ray/v3.2/reframe'
+
 /** ENG-1495 — background removal. Polled under `fal-ai/birefnet` (first two path segments). */
 export type FalBirefnetEndpointId = 'fal-ai/birefnet/v2' | 'fal-ai/birefnet/v2/video'
 
-export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalBirefnetEndpointId
+export type FalEndpointId = FalKlingEndpointId | FalMinimaxEndpointId | FalLumaEndpointId | FalBirefnetEndpointId
 
 const FAL_ENDPOINTS = new Set<FalEndpointId>([
   'minimax/h3-max/text-to-video',

@@ -165,6 +165,13 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
         summary: ['Wire in a video, then pick 1080p or 4K on the block.', 'Output: the sharper video, also saved to your library.'],
         canAddReferenceSlot: false,
       }
+    case 'reframe':
+      return {
+        inputs: [VIDEO],
+        output: 'video',
+        summary: ['Wire in a video up to 10 seconds, then pick a shape on the block.', 'Output: the reframed video, also saved to your library.'],
+        canAddReferenceSlot: false,
+      }
     case 'removeBgImage':
     case 'removeBgVideo':
       return {
@@ -180,8 +187,11 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
       return imageGenRequirements(data)
     case 'videoGen':
       return videoGenRequirements(data)
-    default:
+    default: {
+      const _unhandled: never = data.kind
+      void _unhandled
       return { inputs: [], output: 'text', summary: [], canAddReferenceSlot: false }
+    }
   }
 }
 
