@@ -45,12 +45,12 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
       onClick={() => onSelect(scene.index)}
       disabled={disabled}
       className={cn(
-        'flex-shrink-0 w-[200px] bg-card rounded-xl border overflow-hidden text-left transition-all',
+        'flex-shrink-0 w-[200px] bg-card rounded-xl border overflow-hidden text-left transition-colors',
         isSelected
-          ? 'border-primary ring-2 ring-primary/20 shadow-md'
+          ? 'border-primary ring-2 ring-primary/20'
           : hasLowConfidence
             ? 'border-amber-400'
-            : 'border-black/10 hover:border-black/20',
+            : 'border-border hover:border-foreground/30',
         disabled && 'opacity-60 cursor-not-allowed'
       )}
     >
@@ -79,7 +79,7 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
           <span>Scene {scene.index + 1}</span>
           <span>{formatDuration(scene.duration)}</span>
         </div>
-        <div className="font-semibold text-[12px] mb-1 truncate">{scene.title}</div>
+        <div className="font-semibold text-xs mb-1 truncate">{scene.title}</div>
         <div className="text-[11px] text-muted-foreground truncate">
           🎙 {scene.caption.slice(0, 50)}{scene.caption.length > 50 ? '...' : ''}
         </div>

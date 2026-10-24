@@ -97,10 +97,10 @@ export function GuidelineCoherenceGate({
   }, [workspaceId, guidelineText, onCleared])
 
   return (
-    <section className="space-y-4 border-t border-editorial-rule pt-6">
+    <section className="space-y-4 border-t border-border pt-6">
       <div className="space-y-1.5">
         <Eyebrow>Before this is saved</Eyebrow>
-        <p className="max-w-prose font-sans text-sm leading-relaxed text-editorial-muted">
+        <p className="max-w-prose font-sans text-sm leading-relaxed text-muted-foreground">
           These rules are checked against their voice guide. The writer reads both and cannot choose
           between them, so anywhere they disagree it gets something wrong.
         </p>
@@ -126,7 +126,7 @@ export function GuidelineCoherenceGate({
       )}
 
       {verdict?.status === 'unavailable' && (
-        <p className="font-sans text-sm text-editorial-muted" data-testid="coherence-unavailable">
+        <p className="font-sans text-sm text-muted-foreground" data-testid="coherence-unavailable">
           We could not run the check just now, so these rules were saved unchecked. Worth a second
           look before this client goes live.
         </p>
@@ -139,7 +139,7 @@ export function GuidelineCoherenceGate({
               className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
               aria-hidden="true"
             />
-            <p className="max-w-prose font-sans text-sm leading-relaxed text-editorial-ink">
+            <p className="max-w-prose font-sans text-sm leading-relaxed text-foreground">
               {/* Singular and plural each read correctly. It used to say "One rule here contradict". */}
               Not saved.{' '}
               {verdict.contradictions.length === 1
@@ -159,17 +159,17 @@ export function GuidelineCoherenceGate({
             The way past a check that is wrong. Secondary by design — see the header: fixing the
             conflict is the primary action, and this names what the operator is asserting.
           */}
-          <div className="border-t border-editorial-rule pt-4">
+          <div className="border-t border-border pt-4">
             <button
               type="button"
               onClick={() => void onCleared()}
               disabled={disabled}
-              className="font-sans text-sm font-semibold text-editorial-rust underline underline-offset-4 hover:text-editorial-rust-hover disabled:cursor-not-allowed disabled:text-editorial-muted"
+              className="font-sans text-sm font-semibold text-primary underline underline-offset-4 hover:text-primary/80 disabled:cursor-not-allowed disabled:text-muted-foreground"
               data-testid="coherence-override"
             >
               These do not conflict — save anyway
             </button>
-            <p className="mt-1.5 max-w-prose font-sans text-sm text-editorial-muted">
+            <p className="mt-1.5 max-w-prose font-sans text-sm text-muted-foreground">
               Use this when the check is wrong. The rules save exactly as they are.
             </p>
           </div>
@@ -188,21 +188,21 @@ export function GuidelineCoherenceGate({
 function Contradiction({ contradiction }: { contradiction: GuidelineContradiction }) {
   return (
     <li className="border-l-2 border-amber-700 pl-4">
-      <p className="mb-2 max-w-prose font-sans text-sm text-editorial-ink">{contradiction.why}</p>
+      <p className="mb-2 max-w-prose font-sans text-sm text-foreground">{contradiction.why}</p>
       <dl className="space-y-1.5">
         <div className="grid gap-1 sm:grid-cols-[9rem_1fr] sm:gap-4">
-          <dt className="font-sans text-[11px] font-semibold uppercase tracking-[0.14em] text-editorial-muted">
+          <dt className="font-sans text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Voice guide
           </dt>
-          <dd className="font-sans text-[13px] leading-relaxed text-editorial-ink">
+          <dd className="font-sans text-sm leading-relaxed text-foreground">
             {contradiction.voiceGuideSays}
           </dd>
         </div>
         <div className="grid gap-1 sm:grid-cols-[9rem_1fr] sm:gap-4">
-          <dt className="font-sans text-[11px] font-semibold uppercase tracking-[0.14em] text-editorial-muted">
+          <dt className="font-sans text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             These rules
           </dt>
-          <dd className="font-sans text-[13px] leading-relaxed text-editorial-ink">
+          <dd className="font-sans text-sm leading-relaxed text-foreground">
             {contradiction.guidelineSays}
           </dd>
         </div>

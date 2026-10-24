@@ -87,7 +87,7 @@ describe('the finished video on the card (ENG-1039)', () => {
     const panel = await screen.findByTestId('video-review')
     expect(panel.querySelector('video')?.getAttribute('src')).toBe('https://cdn/v1.mp4')
     expect(screen.getByText(/A rider stops to help a stranded driver\./)).toBeTruthy()
-    expect(screen.getByText(/Uses 0:10–0:34 \(24 s\) of a 1:02 clip/)).toBeTruthy()
+    expect(screen.getByText(/Uses 0:10 to 0:34 \(24 s\) of a 1:02 clip/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Approve video' }))
     await waitFor(() => expect(writes).toHaveLength(1))
     expect(writes[0]).toEqual({ url: `/api/w/${WORKSPACE_ID}/today/items/pick-video/video`, body: { action: 'approve' } })

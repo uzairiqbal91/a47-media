@@ -109,9 +109,9 @@ export function WordPressConnectModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="theme-creator theme-a47 sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 font-display text-lg">
+          <DialogTitle className="flex items-center gap-2 text-lg">
             <Globe className="w-5 h-5 text-[#21759B]" />
             {isEditing ? 'Edit WordPress connection' : 'Connect WordPress'}
           </DialogTitle>
@@ -192,7 +192,7 @@ export function WordPressConnectModal({
           {testResult && (
             <div
               className={`flex items-start gap-2 text-xs rounded-md p-2 ${
-                testResult.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                testResult.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-destructive/10 text-destructive'
               }`}
             >
               {testResult.ok ? (
@@ -209,7 +209,7 @@ export function WordPressConnectModal({
               {testing ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : null}
               Test connection
             </Button>
-            <Button onClick={handleSave} disabled={saving} className="bg-primary text-white">
+            <Button onClick={handleSave} disabled={saving} className="bg-primary text-primary-foreground">
               {saving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : null}
               {isEditing ? 'Save changes' : 'Connect'}
             </Button>

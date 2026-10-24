@@ -148,7 +148,7 @@ export function OnboardingTranscriptStep({
 
   if (!interviewId) {
     return (
-      <p className="font-sans text-sm text-editorial-muted">
+      <p className="font-sans text-sm text-muted-foreground">
         The interview questions are still being written. This opens as soon as they are ready.
       </p>
     )
@@ -167,7 +167,7 @@ export function OnboardingTranscriptStep({
           rows={8}
           placeholder="Paste the whole transcript — we pull their voice straight out of it."
         />
-        <p className="font-sans text-xs text-editorial-muted">
+        <p className="font-sans text-xs text-muted-foreground">
           This builds their voice guide directly. You can change any of it afterwards.
         </p>
       </div>
@@ -186,7 +186,7 @@ export function OnboardingTranscriptStep({
       </Button>
 
       {alreadyCaptured && (
-        <p className="font-sans text-xs text-editorial-muted" data-testid="transcript-already-read">
+        <p className="font-sans text-xs text-muted-foreground" data-testid="transcript-already-read">
           A transcript has already been read for this client. Pasting another replaces what it found.
         </p>
       )}

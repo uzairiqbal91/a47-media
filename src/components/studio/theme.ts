@@ -1,22 +1,27 @@
-/** Studio's warm-paper look (ENG-721), as class fragments so every surface reads the same. */
+/**
+ * Studio's look (ENG-721), as class fragments so every surface reads the same. ENG-1486: the
+ * fragments read the A47 tokens instead of the warm-paper hex, so the Studio follows the shell it
+ * sits in. The six tints stay: they are placeholder washes for media that has not loaded.
+ */
 export const ui = {
-  ink: 'text-[#1A1714]',
-  muted: 'text-[#6F675C]',
-  faint: 'text-[#A39A8D]',
-  rust: 'text-[#B8451E]',
-  card: 'bg-[#FFFDF9] border border-[#E6DFD3] shadow-[0_1px_2px_rgba(26,23,20,0.05)]',
-  cardActive: 'bg-[#FBEAE2] border border-[#B8451E]',
-  line: 'border-[#E6DFD3]',
-  chip: 'inline-flex items-center rounded-full border border-[#E6DFD3] px-2.5 py-1 text-xs text-[#6F675C]',
-  label: 'text-[11px] uppercase tracking-[0.06em] text-[#6F675C]',
-  segment: 'flex gap-1 rounded-lg bg-[#FFFDF9] p-1',
-  segmentOn: 'rounded-md bg-[#E6DFD3] px-3 py-1.5 text-xs font-medium text-[#1A1714]',
-  segmentOff: 'rounded-md px-3 py-1.5 text-xs font-medium text-[#6F675C] hover:text-[#1A1714]',
-  button: 'inline-flex items-center justify-center gap-2 rounded-lg border border-[#E6DFD3] bg-[#FFFDF9] px-3.5 py-2 text-[13px] font-medium text-[#1A1714] hover:bg-[#F6F1E9] disabled:opacity-50 disabled:cursor-not-allowed',
-  buttonPrimary: 'inline-flex items-center justify-center gap-2 rounded-lg bg-[#B8451E] px-4 py-2.5 text-[14px] font-semibold text-white hover:bg-[#9A3818] disabled:opacity-50 disabled:cursor-not-allowed',
-  buttonInk: 'inline-flex items-center justify-center gap-2 rounded-lg bg-[#1A1714] px-3.5 py-2 text-[13px] font-semibold text-[#F6F1E9] hover:bg-black',
+  ink: 'text-foreground',
+  muted: 'text-muted-foreground',
+  faint: 'text-muted-foreground/70',
+  rust: 'text-primary',
+  card: 'bg-card border border-border',
+  cardActive: 'bg-accent border border-primary',
+  line: 'border-border',
+  chip: 'inline-flex items-center rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground',
+  label: 'text-[11px] uppercase tracking-[0.06em] text-muted-foreground',
+  segment: 'flex gap-1 rounded-lg bg-card p-1',
+  segmentOn: 'rounded-md bg-muted px-3 py-1.5 text-xs font-medium text-foreground',
+  segmentOff: 'rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground',
+  button: 'inline-flex items-center justify-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-[13px] font-medium text-foreground hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed',
+  buttonPrimary: 'inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed',
+  buttonInk: 'inline-flex items-center justify-center gap-2 rounded-lg bg-foreground px-3.5 py-2 text-[13px] font-semibold text-background hover:bg-foreground/90',
   tint: ['bg-[#DDD3C4]', 'bg-[#C9D6D2]', 'bg-[#E0CCC7]', 'bg-[#D5DAC5]', 'bg-[#D4CFDE]', 'bg-[#CBD0D7]'],
-  display: 'font-display',
+  /** In-tool titles are Inter (D5); only the page title, the top bar's "Studio", is Fraunces. */
+  display: 'font-sans',
 }
 
 export function tintFor(id: string): string {

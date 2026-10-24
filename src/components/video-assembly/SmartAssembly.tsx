@@ -321,7 +321,7 @@ export function SmartAssembly({
   return (
     <div className="flex flex-col h-full">
       {/* Top bar */}
-      <div className="px-6 py-3 bg-card border-b border-black/10 flex items-center gap-4 flex-shrink-0">
+      <div className="px-6 py-3 bg-card border-b border-border flex items-center gap-4 flex-shrink-0">
         <div className="flex-1 min-w-0">
           <div className="text-[13px] font-semibold truncate">🎬 {title}</div>
           <div className="text-[11px] text-muted-foreground">
@@ -350,30 +350,30 @@ export function SmartAssembly({
           </div>
         </div>
         {isReviewable && (
-          <Button size="sm" className="text-[12px]" onClick={handleApproveRender} disabled={busy || saving}>
+          <Button size="sm" className="text-xs" onClick={handleApproveRender} disabled={busy || saving}>
             {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Clapperboard className="h-3.5 w-3.5 mr-1.5" />}
             Approve &amp; render
           </Button>
         )}
         {isRendering && (
-          <span className="flex items-center text-[12px] text-amber-600 font-semibold">
+          <span className="flex items-center text-xs text-amber-600 font-semibold">
             <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> Rendering scenes…
           </span>
         )}
         {canRetryFailed && (
-          <Button size="sm" variant="outline" className="text-[12px]" onClick={handleRetryFailed} disabled={busy}>
+          <Button size="sm" variant="outline" className="text-xs" onClick={handleRetryFailed} disabled={busy}>
             {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <AlertCircle className="h-3.5 w-3.5 mr-1.5" />}
             Retry {failedCount} failed {failedCount === 1 ? 'scene' : 'scenes'}
           </Button>
         )}
         {canAcceptPartial && (
-          <Button size="sm" className="text-[12px]" onClick={() => setConfirmAcceptOpen(true)} disabled={busy}>
+          <Button size="sm" className="text-xs" onClick={() => setConfirmAcceptOpen(true)} disabled={busy}>
             {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Scissors className="h-3.5 w-3.5 mr-1.5" />}
             Accept &amp; stitch {renderedCount} {renderedCount === 1 ? 'scene' : 'scenes'}
           </Button>
         )}
         {canRetryStitch && (
-          <Button size="sm" variant="outline" className="text-[12px]" onClick={() => void postAcceptPartial('retry_stitch')} disabled={busy}>
+          <Button size="sm" variant="outline" className="text-xs" onClick={() => void postAcceptPartial('retry_stitch')} disabled={busy}>
             {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5 mr-1.5" />}
             Retry stitch
           </Button>
@@ -382,7 +382,7 @@ export function SmartAssembly({
 
       {/* U9 — accepting a partial is irreversible for the dropped scenes; say so before doing it. */}
       <Dialog open={confirmAcceptOpen} onOpenChange={setConfirmAcceptOpen}>
-        <DialogContent>
+        <DialogContent className="theme-creator theme-a47">
           <DialogHeader>
             <DialogTitle>Accept partial video?</DialogTitle>
             <DialogDescription>
@@ -394,10 +394,10 @@ export function SmartAssembly({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" className="text-[12px]" onClick={() => setConfirmAcceptOpen(false)} disabled={busy}>
+            <Button variant="outline" className="text-xs" onClick={() => setConfirmAcceptOpen(false)} disabled={busy}>
               Cancel
             </Button>
-            <Button className="text-[12px]" onClick={() => void handleConfirmAccept()} disabled={busy}>
+            <Button className="text-xs" onClick={() => void handleConfirmAccept()} disabled={busy}>
               {busy ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Scissors className="h-3.5 w-3.5 mr-1.5" />}
               Drop {failedCount} &amp; stitch
             </Button>
@@ -406,7 +406,7 @@ export function SmartAssembly({
       </Dialog>
 
       {/* Scene strip */}
-      <div className="px-6 py-4 bg-background border-b border-black/10 overflow-x-auto flex-shrink-0">
+      <div className="px-6 py-4 bg-background border-b border-border overflow-x-auto flex-shrink-0">
         <div className="flex gap-3">
           {scenes.map((scene) => (
             <div key={scene.index} className="relative">
@@ -442,9 +442,9 @@ export function SmartAssembly({
         </div>
 
         {/* Detail panel */}
-        <div className="w-[340px] bg-card border-l border-black/10 overflow-y-auto p-5 flex-shrink-0">
+        <div className="w-[340px] bg-card border-l border-border overflow-y-auto p-5 flex-shrink-0">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-display font-semibold text-base">
+            <h3 className="font-semibold text-base">
               Scene {(selectedScene?.index ?? 0) + 1}: {selectedScene?.title}
             </h3>
             {selectedScene?.renderStatus && RENDER_BADGE[selectedScene.renderStatus] && (
@@ -468,7 +468,7 @@ export function SmartAssembly({
                 onChange={(e) => setDraftNarration(e.target.value)}
                 readOnly={!isReviewable}
                 placeholder="Spoken narration for this scene"
-                className={cn('w-full border border-black/10 rounded-lg p-3 text-[12px] resize-none h-24', isReviewable ? 'bg-background' : 'bg-muted/30')}
+                className={cn('w-full border border-border rounded-lg p-3 text-xs resize-none h-24', isReviewable ? 'bg-background' : 'bg-muted/30')}
               />
             </div>
 
@@ -479,21 +479,21 @@ export function SmartAssembly({
                 onChange={(e) => setDraftPrompt(e.target.value)}
                 readOnly={!isReviewable}
                 placeholder="The still-frame the scene animates from"
-                className={cn('w-full border border-black/10 rounded-lg p-3 text-[12px] resize-none h-24', isReviewable ? 'bg-background' : 'bg-muted/30')}
+                className={cn('w-full border border-border rounded-lg p-3 text-xs resize-none h-24', isReviewable ? 'bg-background' : 'bg-muted/30')}
               />
             </div>
 
             {isReviewable && (
               <>
-                <Button variant="outline" className="w-full text-[12px]" onClick={handleSaveScene} disabled={saving || busy || !dirty}>
+                <Button variant="outline" className="w-full text-xs" onClick={handleSaveScene} disabled={saving || busy || !dirty}>
                   {saving ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Check className="h-3.5 w-3.5 mr-1.5" />}
                   Save scene
                 </Button>
                 <div className="flex gap-2">
-                   <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || reordering || selectedIndex === 0} onClick={() => void handleReorder(selectedIndex, 'left')}>
+                   <Button variant="outline" className="flex-1 text-xs" disabled={busy || saving || reordering || selectedIndex === 0} onClick={() => void handleReorder(selectedIndex, 'left')}>
                     <ChevronLeft className="h-3.5 w-3.5 mr-1" /> Move left
                   </Button>
-                   <Button variant="outline" className="flex-1 text-[12px]" disabled={busy || saving || reordering || selectedIndex === scenes.length - 1} onClick={() => void handleReorder(selectedIndex, 'right')}>
+                   <Button variant="outline" className="flex-1 text-xs" disabled={busy || saving || reordering || selectedIndex === scenes.length - 1} onClick={() => void handleReorder(selectedIndex, 'right')}>
                     Move right <ChevronRight className="h-3.5 w-3.5 ml-1" />
                   </Button>
                 </div>

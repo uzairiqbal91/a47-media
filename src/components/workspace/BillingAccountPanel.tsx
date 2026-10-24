@@ -87,7 +87,7 @@ export function BillingAccountPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <section className="bg-card border rounded-lg p-5 mb-6" data-testid="billing-account-panel">
-      <h2 className="font-display text-base font-semibold text-foreground mb-1">Who pays</h2>
+      <h2 className="text-base font-semibold text-foreground mb-1">Who pays</h2>
       <p className="font-sans text-xs text-muted-foreground mb-4">
         Everything this workspace does uses this account&apos;s weekly usage, then its extra usage.
         Until you pick one, A47 pays. Picking an account does not give it access to this workspace.

@@ -181,10 +181,10 @@ export function OnboardingInterviewGap({
 
   return (
     <div
-      className="border-t border-editorial-rule pt-6"
+      className="border-t border-border pt-6"
       data-testid="interview-gap"
     >
-      <p className="flex items-start gap-2.5 font-sans text-sm text-editorial-ink">
+      <p className="flex items-start gap-2.5 font-sans text-sm text-foreground">
         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
         <span>
           {total === 1 ? (
@@ -202,7 +202,7 @@ export function OnboardingInterviewGap({
       </p>
 
       {total > 1 && (
-        <ul className="mt-3 grid list-none gap-1 p-0 font-sans text-[13px]">
+        <ul className="mt-3 grid list-none gap-1 p-0 font-sans text-sm">
           {missingSections.map((key) => {
             const done = closed.has(key)
             return (
@@ -211,15 +211,15 @@ export function OnboardingInterviewGap({
                   <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
                 ) : (
                   <span
-                    className="h-3.5 w-3.5 rounded-full border border-editorial-rule"
+                    className="h-3.5 w-3.5 rounded-full border border-border"
                     aria-hidden="true"
                   />
                 )}
-                <span className={done ? 'text-editorial-muted line-through' : 'text-editorial-ink'}>
+                <span className={done ? 'text-muted-foreground line-through' : 'text-foreground'}>
                   {INTERVIEW_SECTION_LABELS[key] ?? key}
                 </span>
                 {key === current && !done && (
-                  <span className="font-sans text-[11px] uppercase tracking-wider text-editorial-muted">
+                  <span className="font-sans text-xs uppercase tracking-wider text-muted-foreground">
                     next
                   </span>
                 )}
@@ -230,7 +230,7 @@ export function OnboardingInterviewGap({
       )}
 
       {closedCount > 0 && phase === 'idle' && (
-        <p className="mt-3 font-sans text-[13px] text-editorial-muted" aria-live="polite">
+        <p className="mt-3 font-sans text-sm text-muted-foreground" aria-live="polite">
           Saved. {remaining.length} to go.
         </p>
       )}
@@ -249,8 +249,8 @@ export function OnboardingInterviewGap({
             <button
               type="button"
               onClick={() => { setError(null); setPhase('typing') }}
-              className="font-sans text-[13px] text-editorial-muted underline
-                decoration-editorial-rule underline-offset-[3px] transition-colors
+              className="font-sans text-sm text-muted-foreground underline
+                decoration-border underline-offset-[3px] transition-colors
                 hover:text-primary"
             >
               Type it in myself
@@ -264,7 +264,7 @@ export function OnboardingInterviewGap({
             surface="interview_section"
             sectionKey={current}
             heading={
-              <p className="font-sans text-[13px] text-editorial-muted">
+              <p className="font-sans text-sm text-muted-foreground">
                 These are the questions we prepared for {currentLabel} before the call.
               </p>
             }
@@ -298,8 +298,8 @@ export function OnboardingInterviewGap({
               <button
                 type="button"
                 onClick={() => setPhase('typing')}
-                className="justify-self-start font-sans text-xs text-editorial-muted underline
-                  decoration-editorial-rule underline-offset-[3px] transition-colors
+                className="justify-self-start font-sans text-xs text-muted-foreground underline
+                  decoration-border underline-offset-[3px] transition-colors
                   hover:text-primary"
               >
                 Write it in my own words instead &rarr;
@@ -312,12 +312,12 @@ export function OnboardingInterviewGap({
           <div className="grid gap-2">
             <label
               htmlFor="gap-answer"
-              className="font-sans text-[13px] font-medium text-editorial-ink"
+              className="font-sans text-sm font-medium text-foreground"
             >
               {currentLabel}
             </label>
             {fromQuestions && (
-              <p className="font-sans text-[13px] text-editorial-muted">
+              <p className="font-sans text-sm text-muted-foreground">
                 This is what your answers say. Read it, change anything that is not right, then save
                 it — it goes into {workspaceName}&apos;s voice guide as their own words.
               </p>
@@ -329,7 +329,7 @@ export function OnboardingInterviewGap({
               disabled={phase === 'saving'}
               rows={5}
               placeholder={`What ${workspaceName} said on the call about ${currentLabel.toLowerCase()}.`}
-              className="w-full resize-y rounded-md border border-editorial-rule bg-card px-3 py-2
+              className="w-full resize-y rounded-md border border-border bg-card px-3 py-2
                 font-sans text-sm outline-none transition-colors focus:border-primary
                 focus:ring-2 focus:ring-primary/20 disabled:opacity-60"
             />
@@ -351,8 +351,8 @@ export function OnboardingInterviewGap({
                 <button
                   type="button"
                   onClick={() => { setError(null); setPhase('idle') }}
-                  className="font-sans text-[13px] text-editorial-muted underline
-                    decoration-editorial-rule underline-offset-[3px] transition-colors
+                  className="font-sans text-sm text-muted-foreground underline
+                    decoration-border underline-offset-[3px] transition-colors
                     hover:text-primary"
                 >
                   Back
@@ -364,7 +364,7 @@ export function OnboardingInterviewGap({
       </div>
 
       {error && (
-        <p className="mt-3 font-sans text-[13px] text-destructive" role="alert">
+        <p className="mt-3 font-sans text-sm text-destructive" role="alert">
           {error}
         </p>
       )}
@@ -423,8 +423,8 @@ export function VoiceGuideRetry({
   }, [onStarted, workspaceId])
 
   return (
-    <div className="border-t border-editorial-rule pt-6" data-testid={testId}>
-      <p className="flex items-start gap-2.5 font-sans text-sm text-editorial-ink">
+    <div className="border-t border-border pt-6" data-testid={testId}>
+      <p className="flex items-start gap-2.5 font-sans text-sm text-foreground">
         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
         <span>{lede}</span>
       </p>
@@ -438,7 +438,7 @@ export function VoiceGuideRetry({
         {retrying && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
         Build {workspaceName}&apos;s voice guide
       </button>
-      {error && <p className="mt-3 font-sans text-[13px] text-destructive" role="alert">{error}</p>}
+      {error && <p className="mt-3 font-sans text-sm text-destructive" role="alert">{error}</p>}
     </div>
   )
 }

@@ -104,7 +104,7 @@ export default function WorkspaceConfigPage() {
 
   return (
     <div className="flex-1 flex flex-col p-6 md:p-8 max-w-2xl">
-      <h1 className="font-display text-2xl font-semibold text-foreground mb-1">
+      <h1 className="type-heading-sm text-foreground mb-1 lg:type-heading-md">
         Agent Config
       </h1>
       <p className="font-sans text-sm text-muted-foreground mb-8">
@@ -119,7 +119,7 @@ export default function WorkspaceConfigPage() {
 
       <section className="bg-card border rounded-lg p-5 mb-6">
         <div className="mb-4">
-          <h2 className="font-display text-base font-semibold text-foreground">
+          <h2 className="text-base font-semibold text-foreground">
             Review
           </h2>
           {/* ENG-267 — the Auto-Approve switch and its threshold slider were here and are gone.
@@ -133,7 +133,7 @@ export default function WorkspaceConfigPage() {
       </section>
 
       <section className="bg-card border rounded-lg p-5 mb-6">
-        <h2 className="font-display text-base font-semibold text-foreground mb-1">
+        <h2 className="text-base font-semibold text-foreground mb-1">
           Preferred Content Formats
         </h2>
         <p className="font-sans text-xs text-muted-foreground mb-4">
@@ -168,7 +168,7 @@ export default function WorkspaceConfigPage() {
       </section>
 
       <section className="bg-card border rounded-lg p-5 mb-6">
-        <h2 className="font-display text-base font-semibold text-foreground mb-1">
+        <h2 className="text-base font-semibold text-foreground mb-1">
           Daily Token Budget
         </h2>
         <p className="font-sans text-xs text-muted-foreground mb-4">
@@ -191,7 +191,7 @@ export default function WorkspaceConfigPage() {
       </section>
 
       <section className="bg-card border rounded-lg p-5 mb-8">
-        <h2 className="font-display text-base font-semibold text-foreground mb-1">
+        <h2 className="text-base font-semibold text-foreground mb-1">
           Custom Instructions
         </h2>
         <p className="font-sans text-xs text-muted-foreground mb-4">
@@ -260,7 +260,7 @@ export default function WorkspaceConfigPage() {
       {isStaffViewer && (
         <div className="mt-10 space-y-6 border-t border-border pt-8" data-testid="engine-room">
           <div>
-            <h2 className="font-display text-lg font-semibold text-foreground">Engine room</h2>
+            <h2 className="text-lg font-semibold text-foreground">Engine room</h2>
             <p className="font-sans text-xs text-muted-foreground mt-0.5">
               What the writer is reading, and what the voice guide used to say.
               None of this is on the client&apos;s Brand Setup page.
@@ -270,7 +270,7 @@ export default function WorkspaceConfigPage() {
             <WriterInputsPanel workspaceId={workspace.id} />
           </section>
           <section className="bg-card border rounded-lg p-5">
-            <h3 className="font-display text-base font-semibold text-foreground mb-3">
+            <h3 className="text-base font-semibold text-foreground mb-3">
               Voice guide history
             </h3>
             <LensVersionHistoryList workspaceId={workspace.id} lensType="master" />

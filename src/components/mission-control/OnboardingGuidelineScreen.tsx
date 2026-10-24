@@ -91,7 +91,7 @@ export function OnboardingGuidelineScreen({
           lede="Built from their voice guide, their interview and their own writing. About a minute."
         />
         <p
-          className="flex items-center gap-2.5 font-sans text-sm text-editorial-muted"
+          className="flex items-center gap-2.5 font-sans text-sm text-muted-foreground"
           aria-live="polite"
           data-testid="guideline-compiling"
         >

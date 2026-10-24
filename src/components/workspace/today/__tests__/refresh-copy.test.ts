@@ -16,7 +16,7 @@ describe('refreshNote', () => {
   it('says nothing new, from when, and that it did not count', () => {
     const context = { last_refresh: { at: '2026-09-07T11:57:00.000Z', outcome: 'nothing_new', since: '2026-09-07T04:30:00.000Z' } }
     expect(refreshNote({ ...base, context }, NOW)).toBe(
-      'Nothing new since 08:30 — your card is unchanged. That refresh did not count towards today’s two.',
+      'Nothing new since 08:30. Your card is unchanged. That refresh did not count towards today’s two.',
     )
   })
   it('says what a refresh brought', () => {
@@ -78,9 +78,9 @@ describe('ENG-1075 — the status line after a refresh', () => {
 
   it('says what is waiting instead of "0 pieces go out"', () => {
     expect(statusLine({ ...base, preview: { willPublish: 0, willHold: 0 }, awaitingRefreshApproval: 2 }))
-      .toBe('2 new stories from your refresh wait for you to approve them — nothing goes out on its own.')
+      .toBe('2 new stories from your refresh wait for you to approve them. Nothing goes out on its own.')
     expect(statusLine({ ...base, preview: { willPublish: 0, willHold: 0 }, awaitingRefreshApproval: 1 }))
-      .toBe('1 new story from your refresh waits for you to approve it — nothing goes out on its own.')
+      .toBe('1 new story from your refresh waits for you to approve it. Nothing goes out on its own.')
   })
 
   it('adds the waiting stories beside what the deadline would send', () => {
@@ -104,15 +104,15 @@ describe('ENG-1075 — production check (6 Oct): a refresh on a held "don\'t pos
       item({ id: 'b', execution_status: 'held', held_reason: 'refresh_awaiting_approval', auto_approved: false }),
     ]
     const line = statusLine({ plan: locked, routine, preview: null, confirmedByName: null, historical: false, heldForNoApproval: countHeldForNoApproval(items), awaitingRefreshApproval: 1 })
-    expect(line).toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval. 1 new story from your refresh waits for you to approve it.')
+    expect(line).toBe('Held: nobody approved by 11:00, and this routine is set not to post without approval. 1 new story from your refresh waits for you to approve it.')
   })
 
   it('ENG-1131 — names a waiting backup that replaces an unreadable story, apart from refreshed ones', () => {
     const items = [item({ id: 'a', execution_status: 'held', held_reason: 'no_approval', auto_approved: false })]
     expect(statusLine({ plan: locked, routine, preview: null, confirmedByName: null, historical: false, heldForNoApproval: countHeldForNoApproval(items), awaitingReplacementApproval: 1 }))
-      .toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval. 1 backup replacing a story we couldn’t open waits for you to approve it.')
+      .toBe('Held: nobody approved by 11:00, and this routine is set not to post without approval. 1 backup replacing a story we couldn’t open waits for you to approve it.')
     expect(statusLine({ plan: locked, routine, preview: null, confirmedByName: null, historical: false, heldForNoApproval: countHeldForNoApproval(items), awaitingRefreshApproval: 2, awaitingReplacementApproval: 2 }))
-      .toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval. 2 new stories from your refresh wait for you to approve them; 2 backups replacing stories we couldn’t open wait for you to approve them.')
+      .toBe('Held: nobody approved by 11:00, and this routine is set not to post without approval. 2 new stories from your refresh wait for you to approve them; 2 backups replacing stories we couldn’t open wait for you to approve them.')
   })
 
   it('a card approved by a person names the waiting refreshed stories too', () => {

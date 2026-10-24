@@ -122,7 +122,7 @@ export function TodayUnreportedStories({
   }
 
   return (
-    <section className="mt-6 border-t border-black/10 pt-5" aria-label="Breaking on your watch list">
+    <section className="mt-6 border-t border-border pt-5" aria-label="Breaking on your watch list">
       <div className="flex items-baseline justify-between gap-3">
         <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
           Breaking on your watch list
@@ -137,7 +137,7 @@ export function TodayUnreportedStories({
       {/* ⚠ Unconditional. See the module docblock — the header alone vouches for a rumour.
           ENG-643: when the web found one of these at an outlet the client does not read, "nobody
           has reported these" would be contradicted two lines down by "Reported by Reuters". */}
-      <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
         {shown.some((story) => story.reportedBy)
           ? 'None of the publications I know has these yet. I can’t make them from a site nobody has verified, but you should know they’re happening.'
           : 'Nobody has reported these yet. I can’t make them, but you should know they’re happening.'}
@@ -193,7 +193,7 @@ export function TodayUnreportedStories({
                 >
                   {story.reportedBy.publisher}
                 </a>
-                {' '}— not a publication I know, so I cannot make it from there.
+                {' '}is not a publication I know, so I cannot make it from there.
               </p>
             )}
           </li>
@@ -204,7 +204,7 @@ export function TodayUnreportedStories({
         <button
           type="button"
           onClick={() => setExpanded(true)}
-          className="mt-3 inline-flex min-h-[44px] items-center text-[12px] font-semibold text-foreground underline underline-offset-4"
+          className="mt-3 inline-flex min-h-[44px] items-center text-xs font-semibold text-foreground underline underline-offset-4"
         >
           and {hidden} more
         </button>

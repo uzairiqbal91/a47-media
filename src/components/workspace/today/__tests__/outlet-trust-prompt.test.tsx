@@ -72,7 +72,7 @@ describe('the trust prompt', () => {
   it('a story with nothing pending shows no prompt', async () => {
     serve(view())
     render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
-    await screen.findByText('UAE banks told to publish fee tables in full')
+    within(await screen.findByRole('region', { name: 'Today’s picks' })).getByText('UAE banks told to publish fee tables in full')
     expect(screen.queryByTestId('outlet-trust-prompt')).toBeNull()
   })
 })

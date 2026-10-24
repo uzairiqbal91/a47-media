@@ -234,23 +234,23 @@ export function OnboardingLearned({
                 <Icon
                   className={`h-4 w-4 shrink-0 ${
                     step.state === 'working'
-                      ? 'animate-spin text-editorial-teal'
+                      ? 'animate-spin text-muted-foreground'
                       : step.state === 'done'
                         ? 'text-emerald-700'
                         : step.state === 'failed'
-                          ? 'text-editorial-rust'
-                          : 'text-editorial-muted'
+                          ? 'text-primary'
+                          : 'text-muted-foreground'
                   }`}
                   aria-hidden="true"
                 />
-                <span className="font-sans text-sm text-editorial-ink">{step.label}</span>
+                <span className="font-sans text-sm text-foreground">{step.label}</span>
                 {/* R18 — the state in words, never colour alone. */}
-                <span className="font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
+                <span className="font-sans text-xs uppercase tracking-wider text-muted-foreground">
                   {STEP_WORD[step.state]}
                 </span>
                 {/* The board's own sentence for WHY, so the operator can tell a retry from a dead end. */}
                 {step.state === 'failed' && step.detail && (
-                  <span className="font-sans text-[13px] text-editorial-muted">{step.detail}</span>
+                  <span className="font-sans text-sm text-muted-foreground">{step.detail}</span>
                 )}
 
                 {/*
@@ -293,7 +293,7 @@ export function OnboardingLearned({
         <div className="space-y-6">
           {summaryHasContent(summary) ? (
             <>
-              <dl className="border-y border-editorial-rule">
+              <dl className="border-y border-border">
                 {summary.voice && <FactRow label="Voice">{summary.voice}</FactRow>}
                 {summary.audience && <FactRow label="Audience">{summary.audience}</FactRow>}
                 {summary.covers.length > 0 && (
@@ -312,16 +312,16 @@ export function OnboardingLearned({
               {summary.sources.length > 0 && (
                 <ul className="flex flex-wrap gap-x-6 gap-y-1" data-testid="learned-sources">
                   {summary.sources.map((source) => (
-                    <li key={source.label} className="font-sans text-[13px] text-editorial-muted">
-                      <span className="text-editorial-ink">{source.label}</span> — {source.detail}
+                    <li key={source.label} className="font-sans text-sm text-muted-foreground">
+                      <span className="text-foreground">{source.label}</span> — {source.detail}
                     </li>
                   ))}
                 </ul>
               )}
 
               {sampleLensMarkdown && (
-                <details className="border-t border-editorial-rule pt-4">
-                  <summary className="cursor-pointer font-sans text-sm font-semibold text-editorial-rust marker:text-editorial-rust hover:text-editorial-rust-hover">
+                <details className="border-t border-border pt-4">
+                  <summary className="cursor-pointer font-sans text-sm font-semibold text-primary marker:text-primary hover:text-primary/80">
                     Read the full analysis
                   </summary>
                   <div className="mt-5 max-w-prose" data-testid="learned-voice">
@@ -331,16 +331,16 @@ export function OnboardingLearned({
               )}
             </>
           ) : (
-            <p className="font-sans text-sm text-editorial-muted">
+            <p className="font-sans text-sm text-muted-foreground">
               Their voice appears here once we have read their writing.
             </p>
           )}
         </div>
 
-        <aside className="h-fit border-t-2 border-editorial-rust pt-5">
+        <aside className="h-fit border-t-2 border-primary pt-5">
           <Eyebrow>What we found</Eyebrow>
           {findings.length === 0 ? (
-            <p className="mt-4 font-sans text-sm leading-relaxed text-editorial-muted">
+            <p className="mt-4 font-sans text-sm leading-relaxed text-muted-foreground">
               Nothing to report yet. Findings appear here as each source comes back.
             </p>
           ) : (
@@ -348,12 +348,12 @@ export function OnboardingLearned({
               {findings.map((finding) => (
                 <li
                   key={finding.id}
-                  className="animate-in fade-in slide-in-from-bottom-1 border-l-2 border-editorial-rule pl-3 duration-300 motion-reduce:animate-none"
+                  className="animate-in fade-in slide-in-from-bottom-1 border-l-2 border-border pl-3 duration-300 motion-reduce:animate-none"
                 >
-                  <p className="font-sans text-[10px] uppercase tracking-[0.14em] text-editorial-muted">
+                  <p className="font-sans text-xs uppercase tracking-wider text-muted-foreground">
                     {SOURCE_LABEL[finding.source] ?? finding.source}
                   </p>
-                  <p className="font-sans text-[13px] leading-relaxed text-editorial-ink">
+                  <p className="font-sans text-sm leading-relaxed text-foreground">
                     {finding.text}
                   </p>
                 </li>

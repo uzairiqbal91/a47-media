@@ -54,7 +54,7 @@ export function ProgressCard({
             {waiting ? (
               <div className={cn(ui.display, 'text-[34px] leading-none')}>{job.queuePosition ? ordinal(job.queuePosition) : '…'}</div>
             ) : (
-              <Loader2 className="h-8 w-8 animate-spin text-[#B8451E]" />
+              <Loader2 className="h-8 w-8 animate-spin text-primary" />
             )}
             <div className={cn('text-xs', ui.muted)}>{waiting ? 'in line' : 'frames arriving'}</div>
           </div>
@@ -62,14 +62,14 @@ export function ProgressCard({
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex items-baseline justify-between gap-3">
-          <div className={cn('truncate font-semibold', large ? 'text-[16px]' : 'text-[14px]')}>
+          <div className={cn('truncate font-semibold', large ? 'text-[16px]' : 'text-sm')}>
             {waiting ? `Waiting for a slot · ${job.modelTitle}` : `Rendering with ${job.modelTitle}`}
           </div>
           <div className={cn('shrink-0 text-[13px]', waiting ? ui.muted : 'text-[#A8721B]')}>{waiting ? formatEta(job.etaSeconds) : statusLine(job)}</div>
         </div>
         <div className={cn('truncate text-[13px]', ui.muted)}>{job.prompt}</div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-[#E6DFD3]">
-          <div className={cn('h-1.5 rounded-full transition-[width] duration-1000', waiting ? 'bg-[#E6DFD3]' : 'bg-[#B8451E]')} style={{ width: `${pct}%` }} />
+        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+          <div className={cn('h-1.5 rounded-full transition-[width] duration-1000', waiting ? 'bg-muted' : 'bg-primary')} style={{ width: `${pct}%` }} />
         </div>
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1.5">
@@ -78,7 +78,7 @@ export function ProgressCard({
             <span className={ui.chip}>{job.creatorName}</span>
           </div>
           {onCancel && (job.status === 'waiting' || job.status === 'rendering') ? (
-            <button type="button" onClick={() => onCancel(job)} className={cn('shrink-0 rounded-lg border px-3 py-1.5 text-xs', ui.line, ui.muted, 'hover:text-[#1A1714]')}>
+            <button type="button" onClick={() => onCancel(job)} className={cn('shrink-0 rounded-lg border px-3 py-1.5 text-xs', ui.line, ui.muted, 'hover:text-foreground')}>
               {waiting ? 'Leave line' : 'Cancel'}
             </button>
           ) : null}

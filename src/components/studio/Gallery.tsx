@@ -82,7 +82,7 @@ export function Gallery({
               </button>
             ))}
           </div>
-          <button type="button" onClick={() => setMine((v) => !v)} className={cn(ui.button, 'px-3 py-1.5 text-xs', mine ? 'border-[#B8451E] bg-[#FBEAE2]' : '')}>
+          <button type="button" onClick={() => setMine((v) => !v)} className={cn(ui.button, 'px-3 py-1.5 text-xs', mine ? 'border-primary bg-accent' : '')}>
             Mine only
           </button>
           <select value={model} onChange={(e) => setModel(e.target.value)} aria-label="Model" className={cn(ui.button, 'px-3 py-1.5 text-xs')}>
@@ -99,7 +99,7 @@ export function Gallery({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search prompts and people"
             aria-label="Search prompts and people"
-            className="w-full rounded-lg border border-[#E6DFD3] bg-[#FFFDF9] px-3 py-2 text-[13px] outline-none focus:border-[#B8451E] sm:w-[260px]"
+            className="w-full rounded-lg border border-border bg-card px-3 py-2 text-[13px] outline-none focus:border-primary sm:w-[260px]"
           />
         </div>
 
@@ -132,26 +132,26 @@ export function Gallery({
             </button>
           </div>
           {selected.status === 'ready' && selected.assets[0] ? (
-            <div className={cn('flex h-[222px] items-center justify-center overflow-hidden rounded-2xl', selected.assets[0].kind === 'video' ? 'bg-black' : 'bg-[#EFE8DD]')}>
+            <div className={cn('flex h-[222px] items-center justify-center overflow-hidden rounded-2xl', selected.assets[0].kind === 'video' ? 'bg-black' : 'bg-muted')}>
               <MediaPreview asset={selected.assets[0]} full className="h-full" />
             </div>
           ) : (
             <div className={cn('flex h-[160px] flex-col items-center justify-center gap-2 rounded-2xl text-center', ui.card)}>
               {selected.status === 'failed' || selected.status === 'unconfirmed' ? (
                 <>
-                  <div className="text-[14px] font-semibold">{selected.status === 'unconfirmed' ? 'Not confirmed by Higgsfield' : 'Could not finish'}</div>
+                  <div className="text-sm font-semibold">{selected.status === 'unconfirmed' ? 'Not confirmed by Higgsfield' : 'Could not finish'}</div>
                   <div className={cn('px-4 text-xs', ui.muted)}>{selected.errorMessage}</div>
                 </>
               ) : (
                 <>
-                  <Loader2 className="h-6 w-6 animate-spin text-[#B8451E]" />
+                  <Loader2 className="h-6 w-6 animate-spin text-primary" />
                   <div className={cn('text-xs', ui.muted)}>{statusLine(selected)}</div>
                 </>
               )}
             </div>
           )}
           {selected.status === 'ready' && selected.errorMessage ? <div className={cn('text-xs', ui.muted)}>{selected.errorMessage}</div> : null}
-          <div className="text-[14px] leading-relaxed">{selected.prompt}</div>
+          <div className="text-sm leading-relaxed">{selected.prompt}</div>
           {selected.promptOriginal ? <div className={cn('text-xs', ui.faint)}>Enhanced from: “{selected.promptOriginal}”</div> : null}
           <div className="flex flex-wrap gap-1.5">
             <span className={cn(ui.chip, ui.ink)}>{selected.modelTitle}</span>
@@ -196,22 +196,22 @@ function GalleryCard({ job, selected, isMine, onClick }: { job: StudioJobView; s
   const active = job.status === 'waiting' || job.status === 'rendering' || job.status === 'saving'
   const isNew = isMine && job.status === 'ready' && !job.viewedAt
   return (
-    <button type="button" onClick={onClick} className={cn('relative aspect-[4/3] overflow-hidden rounded-xl border-2 text-left', selected ? 'border-[#B8451E]' : 'border-transparent')}>
+    <button type="button" onClick={onClick} className={cn('relative aspect-[4/3] overflow-hidden rounded-xl border-2 text-left', selected ? 'border-primary' : 'border-transparent')}>
       {job.status === 'ready' && job.assets[0] ? (
-        <MediaPreview asset={job.assets[0]} hoverPlay className="h-full w-full rounded-[10px]" />
+        <MediaPreview asset={job.assets[0]} hoverPlay className="h-full w-full rounded-card" />
       ) : (
-        <div className={cn('flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-[10px] border border-dashed', ui.line, 'bg-[#FFFDF9]')}>
-          {active ? <Loader2 className="h-5 w-5 animate-spin text-[#B8451E]" /> : null}
+        <div className={cn('flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-card border border-dashed', ui.line, 'bg-card')}>
+          {active ? <Loader2 className="h-5 w-5 animate-spin text-primary" /> : null}
           <span className={cn('px-3 text-center text-xs', ui.muted)}>
             {active ? `${job.creatorName} · ${statusLine(job)}` : statusLine(job)}
           </span>
         </div>
       )}
       <div className="pointer-events-none absolute bottom-2 left-2 flex gap-1.5">
-        <span className="rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px] text-[#1A1714]">{job.modelTitle}</span>
-        {typeof job.options.duration === 'number' ? <span className="rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px] text-[#6F675C]">{job.options.duration} s</span> : null}
+        <span className="rounded-md bg-background px-1.5 py-0.5 text-[10px] text-foreground">{job.modelTitle}</span>
+        {typeof job.options.duration === 'number' ? <span className="rounded-md bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">{job.options.duration} s</span> : null}
       </div>
-      {isNew ? <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-[#1A1714] px-1.5 py-0.5 text-[10px] font-semibold text-[#F6F1E9]">New</span> : null}
+      {isNew ? <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-foreground px-1.5 py-0.5 text-[10px] font-semibold text-background">New</span> : null}
     </button>
   )
 }

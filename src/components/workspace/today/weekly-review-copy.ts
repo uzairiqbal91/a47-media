@@ -73,7 +73,7 @@ export function longDate(planDate: string | null | undefined): string {
 export function weekHeading(weekStart: string | null, weekEnd: string | null): string {
   if (!weekStart) return 'Weekly review'
   if (!weekEnd) return planDateShort(weekStart)
-  return `${planDateShort(weekStart)} – ${planDateShort(weekEnd)}`
+  return `${planDateShort(weekStart)} to ${planDateShort(weekEnd)}`
 }
 
 /** "about 40 minutes" / "about 2 hours" / "about 3 hours 20 minutes". */
@@ -106,7 +106,7 @@ export function unreadLead(week: WeeklyReviewWindow): WeeklyLead {
       value: '0',
       caption:
         week.days_planned === 0
-          ? 'days went out last week — the routine planned nothing at all.'
+          ? 'days went out last week. The routine planned nothing at all.'
           : `days went out last week, out of ${week.days_planned} ${plural(week.days_planned, 'day', 'days')} planned.`,
     }
   }
@@ -138,7 +138,7 @@ export function cumulativeSentence(
   const since = startedOn ? `Since ${longDate(startedOn)}` : 'Since this routine started'
 
   if (wentOut === 0) {
-    return `${since}, nothing has gone out yet. One week on its own is never enough to change anything on — three is the minimum.`
+    return `${since}, nothing has gone out yet. One week on its own is never enough to change anything on. Three is the minimum.`
   }
 
   const unread = cumulative.days_confirmed_by_silence
@@ -149,7 +149,7 @@ export function cumulativeSentence(
       : `${unread} of them went out without anyone looking`
 
   const truncated = cumulative.truncated
-    ? ' (counted from the last two years of cards — anything older is not included).'
+    ? ' (counted from the last two years of cards; anything older is not included).'
     : '.'
 
   return `${since}: ${wentOut} ${plural(wentOut, 'day has', 'days have')} gone out and ${unreadPart}. ${publishedPart}${truncated}`
@@ -189,7 +189,7 @@ export function whatRanSentence(week: WeeklyReviewWindow): string {
 export function answerSpeedSentence(week: WeeklyReviewWindow): string | null {
   const phrase = minutesPhrase(week.median_minutes_to_confirm)
   if (!phrase || week.days_confirmed_by_human === 0) return null
-  return `When someone answered, they took ${phrase} — that is the middle of ${week.days_confirmed_by_human} ${plural(week.days_confirmed_by_human, 'answer', 'answers')}, not the average, so one forgotten tab does not move it.`
+  return `When someone answered, they took ${phrase}. That is the middle of ${week.days_confirmed_by_human} ${plural(week.days_confirmed_by_human, 'answer', 'answers')}, not the average, so one forgotten tab does not move it.`
 }
 
 /** "Twelve pieces were lined up: nine went out, two are held and one failed." */
@@ -261,7 +261,7 @@ export function bucketSentence(week: WeeklyReviewWindow): string | null {
   if (week.by_bucket.length === 1) {
     return `Everything was ${label}.`
   }
-  return `Most of it was ${label} — ${top.planned} of ${week.pieces_planned}.`
+  return `Most of it was ${label}: ${top.planned} of ${week.pieces_planned}.`
 }
 
 /** "The reason we passed over the most stories was “The sourcing is not strong enough” — 7 stories." */
@@ -269,7 +269,7 @@ export function gatesSentence(week: WeeklyReviewWindow): string | null {
   const top = week.rejection_gates[0]
   if (!top) return null
   const label = rejectionGateLabel(top.key) ?? top.key
-  return `The reason we passed over the most stories was “${label}” — ${top.count} ${plural(top.count, 'story', 'stories')}.`
+  return `The reason we passed over the most stories was “${label}”: ${top.count} ${plural(top.count, 'story', 'stories')}.`
 }
 
 /** "Three risky picks: one went out after someone approved it, two were held." */
@@ -308,7 +308,7 @@ export function costSentence(week: WeeklyReviewWindow, cumulative: WeeklyReviewW
   const total = cumulative.cost.vendor_usd + cumulative.cost.ledger_usd
   const totalBit =
     total > 0 || cumulative.cost.credits > 0
-      ? ` Since the routine started: ${formatUsageDollars(Math.round(cumulative.cost.credits))} of usage and about $${round2(total).toFixed(2)}${cumulative.cost.partial ? ', counted from the runs we still hold — the true total is higher' : ''}.`
+      ? ` Since the routine started: ${formatUsageDollars(Math.round(cumulative.cost.credits))} of usage and about $${round2(total).toFixed(2)}${cumulative.cost.partial ? ', counted from the runs we still hold (the true total is higher)' : ''}.`
       : ''
 
   return `Last week cost ${spent}.${totalBit}`
@@ -327,9 +327,9 @@ export function pieceLine(piece: WeeklyReviewPiece): string {
 /** "This routine only started on 3 September, so part of this week is not its fault." */
 export function partialWeekSentence(report: WeeklyReviewReport): string | null {
   if (!report.partial_week || !report.routine_started_on) return null
-  return `This routine started on ${longDate(report.routine_started_on)}, part-way through the week — the days before that were never its to plan.`
+  return `This routine started on ${longDate(report.routine_started_on)}, part-way through the week. The days before that were never its to plan.`
 }
 
 /** What the screen says when a routine exists but no review has been written yet. */
 export const NO_REVIEW_YET =
-  'The first review lands on Sunday morning. It reports everything since this routine started, not just the week — one week on its own is never enough to change anything on.'
+  'The first review lands on Sunday morning. It reports everything since this routine started, not just the week. One week on its own is never enough to change anything on.'

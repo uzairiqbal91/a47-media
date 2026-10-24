@@ -53,7 +53,7 @@ describe('statusLine after the deadline', () => {
       historical: false,
       heldForNoApproval: 0,
     })
-    expect(line).toBe('Approved automatically at 09:45 — nobody confirmed it by the deadline.')
+    expect(line).toBe('Approved automatically at 09:45. Nobody confirmed it by the deadline.')
   })
 
   it('ENG-1007 — says HELD, and why, when a "don\'t post it" routine approved nothing', () => {
@@ -70,7 +70,7 @@ describe('statusLine after the deadline', () => {
       historical: true,
       heldForNoApproval: countHeldForNoApproval(held),
     })
-    expect(line).toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval.')
+    expect(line).toBe('Held: nobody approved by 11:00, and this routine is set not to post without approval.')
     expect(heldSentence('no_approval')).toContain('nobody approved it by the deadline')
     // A day where the deadline ALSO approved a piece automatically is not a held day.
     expect(countHeldForNoApproval([...held, item({ id: 'c', auto_approved: true, execution_status: 'queued' })])).toBe(0)
@@ -85,7 +85,7 @@ describe('statusLine after the deadline', () => {
       historical: false,
       heldForNoApproval: 0,
     })
-    expect(line).toBe('Approve by 11:00 — nothing posts without your approval.')
+    expect(line).toBe('Approve by 11:00. Nothing posts without your approval.')
   })
 
   it('a routine on the default keeps the "do nothing and it goes out" sentence', () => {

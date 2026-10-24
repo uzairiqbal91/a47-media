@@ -356,6 +356,50 @@ async function readPrefetchedSourcePhoto(pageUrl: string): Promise<{ imageUrl: s
 }
 
 /**
+ * ENG-1486 (Today, layout A) — the share picture of each story on the morning card, for the thumbnail
+ * beside a pick and each backup a client might swap in.
+ *
+ * Display only, like a link preview: the publisher's own `og:image`, with no byte check, because the
+ * card shows it as the story's picture and never puts it in a post. Stored under its OWN version, so
+ * the render's validated answers (`og-image-v2`) are never mistaken for these or the other way round.
+ * The store is read first; a page not stored is fetched now, all pages at once, within `budgetMs`.
+ * A page the budget ran out on maps to null and is NOT stored, so the next card load tries again.
+ * Never throws.
+ */
+const STORY_THUMB_VERSION = 'story-thumb-v1'
+const STORY_THUMB_MAX_AGE_MS = 24 * 60 * 60_000
+const STORY_THUMB_MAX_PAGES = 12
+const TIMED_OUT = Symbol('timed-out')
+
+export async function storyThumbnails(pageUrls: readonly string[], budgetMs = 8_000): Promise<Record<string, string | null>> {
+  const urls = Array.from(new Set(pageUrls.filter((url) => /^https?:\/\//i.test(url)))).slice(0, STORY_THUMB_MAX_PAGES)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const budget = new Promise<typeof TIMED_OUT>((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), budgetMs) })
+  try {
+    const entries = await Promise.all(urls.map(async (url): Promise<[string, string | null]> => {
+      try {
+        const stored = await readRenderPrep('source_photo', url, STORY_THUMB_VERSION, { maxAgeMs: STORY_THUMB_MAX_AGE_MS })
+        if (stored && typeof stored === 'object' && 'imageUrl' in stored) {
+          const imageUrl = (stored as { imageUrl: unknown }).imageUrl
+          if (imageUrl === null || (typeof imageUrl === 'string' && /^https:\/\//i.test(imageUrl))) return [url, imageUrl]
+        }
+        const found = await Promise.race([extractSourceImageUrl(url), budget])
+        if (found === TIMED_OUT) return [url, null]
+        // An http:// picture would be blocked as mixed content on the card, so it counts as none.
+        const imageUrl = found && /^https:\/\//i.test(found) ? found : null
+        writeRenderPrep('source_photo', url, STORY_THUMB_VERSION, { imageUrl })
+        return [url, imageUrl]
+      } catch {
+        return [url, null]
+      }
+    }))
+    return Object.fromEntries(entries)
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
  * ENG-848 (A1) — resolve every cited source's photo AHEAD of the render and store the answers.
  *
  * The render's photo search needs the final slide copy for everything except this: which photo (if

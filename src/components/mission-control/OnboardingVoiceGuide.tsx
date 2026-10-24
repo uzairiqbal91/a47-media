@@ -146,7 +146,7 @@ export function OnboardingVoiceGuide({
           lede="Combining the interview with their own writing. This takes about a minute — you can leave this open."
         />
         <p
-          className="flex items-center gap-2.5 font-sans text-sm text-editorial-muted"
+          className="flex items-center gap-2.5 font-sans text-sm text-muted-foreground"
           aria-live="polite"
           data-testid="voice-guide-compiling"
         >
@@ -167,21 +167,21 @@ export function OnboardingVoiceGuide({
 
       {locked && (
         <div
-          className="border border-editorial-rule bg-white px-5 py-4"
+          className="rounded-card border border-border bg-card px-5 py-4"
           data-testid="voice-guide-settled-notice"
         >
-          <p className="flex items-center gap-2 font-sans text-sm font-semibold text-editorial-ink">
-            <Lock className="h-4 w-4 text-editorial-rust" aria-hidden="true" />
+          <p className="flex items-center gap-2 font-sans text-sm font-semibold text-foreground">
+            <Lock className="h-4 w-4 text-primary" aria-hidden="true" />
             This voice guide is settled.
           </p>
-          <p className="mt-1.5 font-sans text-sm text-editorial-muted">
+          <p className="mt-1.5 font-sans text-sm text-muted-foreground">
             It has passed its review, and everything written for {workspaceName} is built from it.
             Changing it now raises a fresh review that has to be cleared before you can move on.
           </p>
           <button
             type="button"
             onClick={() => setEditUnlocked(true)}
-            className="mt-3 font-sans text-sm font-semibold text-editorial-rust underline underline-offset-4 hover:text-editorial-rust-hover"
+            className="mt-3 font-sans text-sm font-semibold text-primary underline underline-offset-4 hover:text-primary/80"
           >
             Change it anyway
           </button>
@@ -216,10 +216,10 @@ export function OnboardingVoiceGuide({
 
       <LensVersionHistoryList workspaceId={workspaceId} lensType="master" />
 
-      <div className="border-t border-editorial-rule pt-6">
+      <div className="border-t border-border pt-6">
         {settleError && (
           <p
-            className="mb-3 font-sans text-sm text-editorial-rust"
+            className="mb-3 font-sans text-sm text-primary"
             role="alert"
             data-testid="voice-guide-settle-error"
           >
@@ -228,14 +228,14 @@ export function OnboardingVoiceGuide({
         )}
 
         {!canAdvance && blockedReason && (
-          <p className="mb-3 font-sans text-sm text-editorial-muted">{blockedReason}</p>
+          <p className="mb-3 font-sans text-sm text-muted-foreground">{blockedReason}</p>
         )}
 
         <button
           type="button"
           onClick={settleAndContinue}
           disabled={!canAdvance || settling}
-          className="inline-flex items-center gap-2 bg-editorial-rust px-5 py-2.5 font-sans text-sm font-semibold text-white hover:bg-editorial-rust-hover disabled:cursor-not-allowed disabled:bg-editorial-rule disabled:text-editorial-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-editorial-rust"
+          className="inline-flex items-center gap-2 rounded-control bg-primary px-5 py-2.5 font-sans text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           data-testid="voice-guide-settle"
         >
           {settling ? (
@@ -251,7 +251,7 @@ export function OnboardingVoiceGuide({
           )}
         </button>
 
-        <p className="mt-2.5 font-sans text-sm text-editorial-muted">
+        <p className="mt-2.5 font-sans text-sm text-muted-foreground">
           This settles their voice guide. {workspaceName} does not go live until the last screen.
         </p>
       </div>

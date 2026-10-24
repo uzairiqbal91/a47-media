@@ -75,7 +75,7 @@ export function KnowledgeSuggestionsPanel({ workspaceId, isStaff }: { workspaceI
     <section className="space-y-3 rounded-lg border border-border bg-card p-4" data-testid="knowledge-suggestions">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-0.5">
-          <h2 className="font-display text-lg font-semibold text-foreground">Suggested updates to Voice and Rules</h2>
+          <h2 className="text-lg font-semibold text-foreground">Suggested updates to Voice and Rules</h2>
           <p className="font-sans text-xs text-muted-foreground">
             {isStaff
               ? 'Where the shelf shows Voice or Rules are wrong or missing something. Nothing changes until you accept it.'

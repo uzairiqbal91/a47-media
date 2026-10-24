@@ -26,7 +26,7 @@ export function TodayVideoHuntNote({
   const [used, setUsed] = useState<string | null>(null)
   if (!hunt.done) {
     return (
-      <p className="rounded-md border border-black/10 bg-muted/40 p-2.5 text-[12px] leading-relaxed text-foreground">
+      <p className="rounded-md border border-border bg-muted/40 p-2.5 text-xs leading-relaxed text-foreground">
         Finding today’s videos: {hunt.watching > 0 ? `watching ${hunt.watching} trending ${hunt.watching === 1 ? 'video' : 'videos'}` : 'choosing'} to check
         {' '}they fit your brand. They appear here in a few minutes.
       </p>
@@ -44,13 +44,13 @@ export function TodayVideoHuntNote({
     else setError(result.error || 'That did not go through.')
   }
   return (
-    <div className="rounded-md border border-black/10 bg-muted/40 p-2.5 text-[12px] leading-relaxed text-foreground">
+    <div className="rounded-md border border-border bg-muted/40 p-2.5 text-xs leading-relaxed text-foreground">
       {hunt.note && <p>{hunt.note}</p>}
       {hunt.passed.length > 0 && (
         <>
           <button
             type="button"
-            className="mt-1 text-[12px] font-semibold text-foreground underline-offset-2 hover:underline"
+            className="mt-1 text-xs font-semibold text-foreground underline-offset-2 hover:underline"
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
           >
@@ -74,7 +74,7 @@ export function TodayVideoHuntNote({
                             type="button"
                             disabled={busy !== null || used !== null}
                             onClick={() => void use(clip.candidateId)}
-                            className="ml-1.5 min-h-[32px] rounded-md border border-black/15 bg-card px-2 text-[11.5px] font-semibold disabled:opacity-50"
+                            className="ml-1.5 min-h-[32px] rounded-md border border-border bg-card px-2 text-[11.5px] font-semibold disabled:opacity-50"
                           >
                             {busy === clip.candidateId ? 'Starting…' : 'Use this for the reel'}
                           </button>
@@ -85,7 +85,7 @@ export function TodayVideoHuntNote({
               })}
             </ul>
           )}
-          {error && <p role="alert" className="mt-1.5 rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-red-700">{error}</p>}
+          {error && <p role="alert" className="mt-1.5 rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-destructive">{error}</p>}
         </>
       )}
     </div>

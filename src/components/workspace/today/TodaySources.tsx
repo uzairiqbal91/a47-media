@@ -98,9 +98,25 @@ export interface TodaySourcesProps {
   label: string
   /** Merged onto the base layout, never replacing it. */
   className?: string
+  /**
+   * ENG-1486 (layout A) — also print the link's address (`vatupdate.com/2026/09/27/…`). Used where a
+   * story is chosen INSTEAD of another (the desk's inline swap), so the client can see where it comes
+   * from before pressing anything: Amna's "the source link doesn't change after a swap" (20 Oct).
+   */
+  showAddress?: boolean
 }
 
-export function TodaySources({ sources, label, className }: TodaySourcesProps) {
+/** `host/path`, without the scheme or `www.`, for reading rather than for clicking. */
+function readableAddress(url: string, host: string): string {
+  try {
+    const { pathname } = new URL(url)
+    return `${host.replace(/^www\./, '')}${pathname === '/' ? '' : pathname}`
+  } catch {
+    return host
+  }
+}
+
+export function TodaySources({ sources, label, className, showAddress = false }: TodaySourcesProps) {
   const parsed = readSources(sources)
   if (parsed.length === 0) return null
 
@@ -121,9 +137,10 @@ export function TodaySources({ sources, label, className }: TodaySourcesProps) {
           target="_blank"
           rel="noopener noreferrer"
           title={source.title || source.url}
-          className="underline underline-offset-2 hover:text-foreground"
+          className={cn('underline underline-offset-2 hover:text-foreground', showAddress && 'max-w-full truncate')}
         >
           {source.publisher || source.host}
+          {showAddress && ` · ${readableAddress(source.url, source.host)} ↗`}
         </a>
       ))}
     </p>

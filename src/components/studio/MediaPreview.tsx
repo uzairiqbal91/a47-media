@@ -9,7 +9,7 @@ import { tintFor } from './theme'
 function ClipLength({ seconds }: { seconds: number | null }) {
   if (!seconds) return null
   return (
-    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-[#1A1714]/75 px-1 py-px text-[10px] font-medium leading-tight text-[#F6F1E9]">
+    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-foreground/75 px-1 py-px text-[10px] font-medium leading-tight text-background">
       {Math.round(seconds)} s
     </span>
   )
@@ -40,7 +40,7 @@ export function MediaPreview({
     // A sound clip (ENG-831) has no picture: a player when shown in full, a labelled tile otherwise.
     if (full) return <audio key={asset.id} src={asset.url} controls preload="metadata" className={cn('w-full', className)} />
     return (
-      <div className={cn('relative flex items-center justify-center rounded-xl text-[#1A1714]/70', tintFor(asset.id), className)}>
+      <div className={cn('relative flex items-center justify-center rounded-xl text-foreground/70', tintFor(asset.id), className)}>
         <AudioLines className="h-5 w-5" />
         <ClipLength seconds={asset.durationSeconds} />
       </div>
@@ -81,7 +81,7 @@ export function MediaPreview({
           // eslint-disable-next-line @next/next/no-img-element
           <img src={asset.thumbnailUrl} alt="" className="h-full w-full object-cover" />
         ) : null}
-        <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#F6F1E9] bg-[#1A1714]/80 text-[#F6F1E9]">
+        <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-background bg-foreground/80 text-background">
           <Play className="h-4 w-4 fill-current" />
         </span>
         {showLength ? <ClipLength seconds={asset.durationSeconds} /> : null}

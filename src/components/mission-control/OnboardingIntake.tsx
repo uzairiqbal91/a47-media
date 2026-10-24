@@ -456,9 +456,9 @@ export function OnboardingIntake({
       */}
       <aside
         aria-hidden="true"
-        className="hidden h-fit border-t-2 border-editorial-rust pt-5 lg:block"
+        className="hidden h-fit border-t-2 border-primary pt-5 lg:block"
       >
-        <p className="font-display text-xl font-medium leading-tight text-editorial-ink">
+        <p className="type-title-lg text-foreground">
           {workspaceName}
         </p>
         <dl className="mt-4">
@@ -479,12 +479,12 @@ export function OnboardingIntake({
 /** One line of the standing panel. An unanswered field shows a rule, never a blank. */
 function PanelFact({ label, value }: { label: string; value: string | null }) {
   return (
-    <div className="border-b border-editorial-rule/60 py-2.5 last:border-b-0">
-      <dt className="font-sans text-[10px] font-semibold uppercase tracking-[0.16em] text-editorial-muted">
+    <div className="border-b border-border/60 py-2.5 last:border-b-0">
+      <dt className="font-sans text-xs font-semibold uppercase tracking-wider text-muted-foreground">
         {label}
       </dt>
       <dd
-        className={`font-sans text-sm ${value ? 'text-editorial-ink' : 'text-editorial-muted'}`}
+        className={`font-sans text-sm ${value ? 'text-foreground' : 'text-muted-foreground'}`}
       >
         {value ?? '—'}
       </dd>

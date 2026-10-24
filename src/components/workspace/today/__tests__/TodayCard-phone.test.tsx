@@ -68,17 +68,21 @@ describe('exactly one primary control, and it is in the sticky bar', () => {
     expect(confirmBar(container).contains(screen.getByRole('button', { name: /Confirm today’s plan/ }))).toBe(true)
   })
 
-  it('no pick card carries a filled primary button of its own', async () => {
+  it('each pick fills at most one button, the answer that is on; Confirm is in the bar', async () => {
     const { container } = await renderPhone()
     await screen.findByRole('button', { name: /Confirm today’s plan/ })
 
-    // `bg-primary` is the filled treatment. The Confirm button is allowed to have it; a pick's
-    // Keep/Swap/Drop segments are not, or a thumb reaching for the day's decision hits a pick's.
-    const filled = [...container.querySelectorAll('button')].filter((button) =>
-      button.className.includes('bg-primary'),
-    )
-    expect(filled).toHaveLength(1)
-    expect(filled[0]).toHaveAccessibleName(/Confirm today’s plan/)
+    // ENG-1486 (Fish, 23 Oct, layout A) — Keep / Swap / Drop are accent buttons now, so a pick card
+    // does fill one: the answer that is on, which is how the card shows what was decided. Never
+    // more than one per card, so the card still reads as one answer, and the day's decision stays
+    // the bar's.
+    const isFilled = (button: Element) => button.className.split(/\s+/).includes('bg-primary')
+    for (const group of screen.getAllByRole('group', { name: /What to do with/ })) {
+      expect([...group.querySelectorAll('button')].filter(isFilled).length).toBeLessThanOrEqual(1)
+    }
+    const confirm = screen.getByRole('button', { name: /Confirm today’s plan/ })
+    expect(isFilled(confirm)).toBe(true)
+    expect(confirmBar(container).contains(confirm)).toBe(true)
   })
 
   it('pins the bar above the tab bar rather than a strip above it', async () => {

@@ -240,7 +240,7 @@ export function VideoStylesSection({ workspaceId, canEdit, layout = 'tile', boar
       action={canEdit ? <TileAction onClick={() => setLearnOpen((v) => !v)}>{learnOpen ? 'Close' : 'Learn a look'}</TileAction> : undefined}
     >
       {canEdit && learnOpen && (layout !== 'board' || learnTarget === 'reel') && learnPanel()}
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!styles && !error && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Drawing your video styles…
@@ -424,8 +424,8 @@ function StyleCard(props: {
             <div className="flex gap-3 text-xs">
               {props.onRename && !renaming && <button type="button" className="underline underline-offset-2" onClick={() => { setDraft(props.name); setRenaming(true) }}>Rename</button>}
               {props.onDelete && (confirmDelete
-                ? <span>Delete it? <button type="button" className="font-semibold text-red-700 underline underline-offset-2" onClick={props.onDelete}>Delete</button> · <button type="button" className="underline underline-offset-2" onClick={() => setConfirmDelete(false)}>Keep</button></span>
-                : <button type="button" className="text-red-700 underline underline-offset-2" onClick={() => setConfirmDelete(true)}>Delete</button>)}
+                ? <span>Delete it? <button type="button" className="font-semibold text-destructive underline underline-offset-2" onClick={props.onDelete}>Delete</button> · <button type="button" className="underline underline-offset-2" onClick={() => setConfirmDelete(false)}>Keep</button></span>
+                : <button type="button" className="text-destructive underline underline-offset-2" onClick={() => setConfirmDelete(true)}>Delete</button>)}
             </div>
           )}
         </div>

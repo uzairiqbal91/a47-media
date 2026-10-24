@@ -241,13 +241,13 @@ export function OnboardingInterview({
       {questionsPending ? (
         <div data-testid="interview-questions-pending">
           <p
-            className="flex items-center gap-2.5 font-sans text-sm text-editorial-ink"
+            className="flex items-center gap-2.5 font-sans text-sm text-foreground"
             aria-live="polite"
           >
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             <span>Writing the questions to ask {workspaceName}…</span>
           </p>
-          <p className="mt-2 font-sans text-sm text-editorial-muted">
+          <p className="mt-2 font-sans text-sm text-muted-foreground">
             They come from what we read in their writing, so they arrive a few seconds after it.
             This page picks them up on its own.
           </p>
@@ -265,7 +265,7 @@ export function OnboardingInterview({
       */}
       {hasVoiceGuide ? (
         <p
-          className="border-t border-editorial-rule pt-6 font-sans text-sm text-editorial-muted"
+          className="border-t border-border pt-6 font-sans text-sm text-muted-foreground"
           data-testid="transcript-already-used"
         >
           Their transcript has been read. Taking you to their voice guide…
@@ -287,21 +287,21 @@ export function OnboardingInterview({
           testId="voice-guide-stalled"
         />
       ) : inFlight ? (
-        <div className="border-t border-editorial-rule pt-6" data-testid="transcript-building">
+        <div className="border-t border-border pt-6" data-testid="transcript-building">
           <p
-            className="flex items-center gap-2.5 font-sans text-sm text-editorial-ink"
+            className="flex items-center gap-2.5 font-sans text-sm text-foreground"
             aria-live="polite"
           >
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             <span>Reading the transcript and building their voice guide…</span>
           </p>
-          <p className="mt-2 font-sans text-sm text-editorial-muted">
+          <p className="mt-2 font-sans text-sm text-muted-foreground">
             About a minute. This carries on if you close the tab, and this page moves on by itself
             when it is ready.
           </p>
         </div>
       ) : (
-        <div className="border-t border-editorial-rule pt-6">
+        <div className="border-t border-border pt-6">
           <OnboardingTranscriptStep
             workspaceId={workspaceId}
             interviewId={interviewId}

@@ -54,7 +54,7 @@ export function InterviewQuestionsCard({ sections, clientName }: InterviewQuesti
 
       {sections.map((section) => (
         <section key={section.section} className="space-y-1.5">
-          <h5 className="font-display text-sm font-semibold text-foreground">{section.section}</h5>
+          <h5 className="type-title-md text-foreground">{section.section}</h5>
           <ol className="list-decimal space-y-1 pl-5">
             {section.questions.map((question) => (
               <li key={question} className="font-sans text-sm text-muted-foreground">

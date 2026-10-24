@@ -201,7 +201,7 @@ export default function WorkspaceAutomationsPage() {
     <div className="max-w-5xl mx-auto">
       <div className="flex items-center justify-between mb-8">
         <div>
-          <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">Automations</h1>
+          <h1 className="type-heading-sm text-foreground mb-1 lg:type-heading-md">Automations</h1>
           <p className="text-sm text-muted-foreground">
             Set up automatic content generation workflows
           </p>
@@ -308,14 +308,14 @@ export default function WorkspaceAutomationsPage() {
       />
 
       <Dialog open={!!deleteTargetId} onOpenChange={(open) => !open && !isDeleting && setDeleteTargetId(null)}>
-        <DialogContent className="sm:max-w-md bg-card border-border">
+        <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
             <div className="flex justify-center mb-2">
               <div className="w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center">
                 <Trash2 className="w-6 h-6 text-destructive" />
               </div>
             </div>
-            <DialogTitle className="text-center font-display text-xl font-bold text-foreground">
+            <DialogTitle className="text-center text-xl font-bold text-foreground">
               Delete this automation?
             </DialogTitle>
             <DialogDescription className="text-center font-sans text-muted-foreground">

@@ -92,7 +92,7 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
             Brand Setup
           </Link>
         </Button>
-        <h1 className="font-display text-2xl font-semibold text-foreground">{meta.title}</h1>
+        <h1 className="type-heading-sm text-foreground lg:type-heading-md">{meta.title}</h1>
         <p className="font-sans text-sm text-muted-foreground">{meta.lede}</p>
         <div className="ml-auto">
           <UsedByChips section={screen} />
@@ -211,7 +211,7 @@ function RulesScreen({
       {/* ENG-1332 — summary first: open only while the limits still need agreeing. */}
       <details id="writer-constraints" className="group scroll-mt-24 rounded-lg border border-border bg-card" open={data.rulesReview.writingRules.kind === 'unconfirmed'}>
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-          <span className="font-display text-lg font-semibold text-foreground">Writing limits</span>
+          <span className="text-lg font-semibold text-foreground">Writing limits</span>
           <span className="font-sans text-xs text-muted-foreground">
             {data.rulesReview.writingRules.kind === 'unconfirmed' ? 'Not agreed yet' : data.rulesReview.writingRules.kind === 'unknown' ? 'Could not check' : 'Agreed'} · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span>
           </span>
@@ -235,7 +235,7 @@ function RulesScreen({
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
           <span className="flex flex-col">
             <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Advanced</span>
-            <span className="font-display text-lg font-semibold text-foreground">What we can say about ourselves</span>
+            <span className="text-lg font-semibold text-foreground">What we can say about ourselves</span>
           </span>
           <span className="font-sans text-xs text-muted-foreground">For regulated clients · <span className="font-semibold text-primary group-open:hidden">Open</span><span className="hidden font-semibold text-primary group-open:inline">Close</span></span>
         </summary>

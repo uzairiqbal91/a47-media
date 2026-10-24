@@ -166,7 +166,7 @@ export function TodayWeeklyReview({
       onClick={() => void generate()}
       disabled={generating}
       data-testid="weekly-review-run-now"
-      className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold disabled:opacity-50"
+      className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border bg-card px-4 text-[13px] font-semibold disabled:opacity-50"
     >
       {generating && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
       Generate this week’s review now
@@ -196,14 +196,14 @@ export function TodayWeeklyReview({
   return (
     <Section heading={weekHeading(report.week_start ?? null, report.week_end ?? null)}>
       {/* The one number. Everything below is context for it. */}
-      <div className="rounded-xl border border-black/10 bg-card p-5">
+      <div className="rounded-xl border border-border bg-card p-5">
         <p
           data-testid="weekly-review-lead-number"
-          className="font-display text-[52px] font-bold leading-none text-foreground lg:text-[64px]"
+          className="text-[52px] font-bold leading-none text-foreground lg:text-[64px]"
         >
           {lead.value}
         </p>
-        <p className="mt-2 text-[14px] leading-relaxed text-foreground">{lead.caption}</p>
+        <p className="mt-2 text-sm leading-relaxed text-foreground">{lead.caption}</p>
         <p className="mt-3 text-[12.5px] leading-relaxed text-muted-foreground">
           {cumulativeSentence(report.cumulative, report.routine_started_on ?? null)}
         </p>
@@ -240,7 +240,7 @@ export function TodayWeeklyReview({
           <h3 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
             What went out
           </h3>
-          <ul className="mt-2 divide-y divide-black/5 rounded-lg border border-black/10 bg-card">
+          <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-card">
             {report.published_pieces.map((piece, index) => (
               <li key={`${piece.plan_date}-${index}`} className="px-3 py-2.5">
                 <p className="text-[13px] font-semibold leading-snug text-foreground">
@@ -252,7 +252,7 @@ export function TodayWeeklyReview({
                     href={piece.published_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="mt-1 inline-flex min-h-[32px] items-center text-[12px] font-semibold text-foreground underline underline-offset-2"
+                    className="mt-1 inline-flex min-h-[32px] items-center text-xs font-semibold text-foreground underline underline-offset-2"
                   >
                     Open the post
                   </a>
@@ -286,7 +286,7 @@ export function TodayWeeklyReview({
               <li key={value}>
                 <Link
                   href={todayReviewHref(workspaceId, value)}
-                  className="inline-flex min-h-[36px] items-center rounded-lg border border-black/15 bg-card px-3 text-[12.5px] font-semibold"
+                  className="inline-flex min-h-[36px] items-center rounded-lg border border-border bg-card px-3 text-[12.5px] font-semibold"
                 >
                   {weekHeading(value, null)}
                 </Link>
@@ -313,7 +313,7 @@ function Section({ heading, children }: { heading?: string; children: React.Reac
         Weekly review
       </h2>
       {heading && (
-        <p className="mt-0.5 mb-2 font-display text-[18px] font-bold leading-snug text-foreground">
+        <p className="mt-0.5 mb-2 text-[18px] font-bold leading-snug text-foreground">
           {heading}
         </p>
       )}

@@ -16,10 +16,10 @@ describe('pauseOutcomeMessage', () => {
       'Paused. Nothing was waiting to go out.',
     )
     expect(pauseOutcomeMessage({ paused: true, cancelledItems: 1, stillPublishing: 0 })).toBe(
-      'Paused — 1 piece stopped.',
+      'Paused. 1 piece stopped.',
     )
     expect(pauseOutcomeMessage({ paused: true, cancelledItems: 3, stillPublishing: 0 })).toBe(
-      'Paused — 3 pieces stopped.',
+      'Paused. 3 pieces stopped.',
     )
   })
 
@@ -27,7 +27,7 @@ describe('pauseOutcomeMessage', () => {
     // Mutation that kills this: dropping the second sentence. The client would read "2 pieces
     // stopped" and then watch a third appear on their account.
     expect(pauseOutcomeMessage({ paused: true, cancelledItems: 2, stillPublishing: 1 })).toBe(
-      'Paused — 2 pieces stopped. 1 piece was already being posted and will finish.',
+      'Paused. 2 pieces stopped. 1 piece was already being posted and will finish.',
     )
     expect(pauseOutcomeMessage({ paused: true, cancelledItems: 0, stillPublishing: 2 })).toBe(
       'Paused. Nothing was waiting to go out. 2 pieces were already being posted and will finish.',
