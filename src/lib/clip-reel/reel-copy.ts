@@ -141,6 +141,9 @@ const NOT_NAMES = new Set([
   'before', 'one', 'two', 'three', 'people', 'crowds', 'crowd', 'residents', 'fans', 'viewers', 'shoppers',
   'drivers', 'driver', 'locals', 'staff', 'workers', 'families', 'children', 'kids', 'motorists', 'visitors',
   'tourists', 'officials', 'police', 'authorities', 'a', 'some', 'many', 'every', 'each', 'no', 'not',
+  // ENG-1628 — "Guests can choose…" voided a production caption.
+  'guests', 'guest', 'diners', 'moviegoers', 'audiences', 'audience', 'attendees', 'customers', 'customer',
+  'passengers', 'commuters', 'students', 'student', 'parents', 'buyers', 'owners',
   'once', 'now', 'today', 'tonight', 'later', 'then', 'still', 'even', 'just', 'only', 'also', 'more',
   'most', 'new', 'big', 'small', 'local', 'online', 'social', 'media', 'users', 'shows', 'appears', 'seen',
 ])
@@ -397,8 +400,19 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
     const parsed = parseAIResponse<{ headline?: unknown; context?: unknown; summary?: unknown }>(completion.content)
     const headline = typeof parsed?.headline === 'string' ? sanitizeReelHeadline(parsed.headline) : ''
     const summary = typeof parsed?.summary === 'string' ? withoutCreditLines(parsed.summary) : ''
-    if (!headline || !summary || completion.finishReason === 'length') {
+    // A clip with its own title is told to leave the headline empty, so an empty one is no fault there.
+    if ((!headline && !facts.showsTitle) || !summary || completion.finishReason === 'length') {
       error = REEL_HEADLINE_NOTES.unusable
+      continue
+    }
+    // ENG-1504 — a clip with its own title takes no headline: only the summary is judged, so no second
+    // call is paid for a headline that would be thrown away. (ENG-1628 — while the empty headline it is
+    // told to leave still voided the answer above, 9 of 10 such reels fell back to the neutral caption.)
+    if (facts.showsTitle) {
+      const summaryGuard = checkReelCopy(summary, evidence, params.brand.brandName)
+      lastGuard = summaryGuard
+      if (summaryGuard.ok) return result(null, summary, summaryGuard, attempts)
+      feedback = `the summary named things the clip does not: ${[...summaryGuard.unsupportedNames, ...summaryGuard.unsupportedNumbers].join(', ')}.`
       continue
     }
     // Judged against this answer's own headline; a line that passes is kept for any later headline too.
@@ -417,13 +431,6 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
     }
     lastGuard = guard
     if (summaryGuard.ok) keptSummary = summary
-    // ENG-1504 — a clip with its own title takes no headline: only the summary is judged, so no second
-    // call is paid for a headline that would be thrown away.
-    if (facts.showsTitle) {
-      if (summaryGuard.ok) return result(null, summary, summaryGuard, attempts)
-      feedback = `the summary named things the clip does not: ${[...summaryGuard.unsupportedNames, ...summaryGuard.unsupportedNumbers].join(', ')}.`
-      continue
-    }
     const problems: string[] = []
     const tooLong = words > REEL_HEADLINE_MAX_WORDS || headline.length > REEL_HEADLINE_MAX_CHARS
     if (tooLong) {
