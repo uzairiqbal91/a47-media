@@ -193,7 +193,7 @@ export function TodayUnreportedStories({
                 >
                   {story.reportedBy.publisher}
                 </a>
-                {' '}— not a publication I know, so I cannot make it from there.
+                {' '}is not a publication I know, so I cannot make it from there.
               </p>
             )}
           </li>

@@ -546,6 +546,28 @@
   container-name: chat;
 }
 
+/* ENG-1486 (Today, layout A) — a pick card lays out by its OWN width. Three columns (picture, story,
+   Keep / Swap / Drop) only when the card has room for a readable story column; below that, the
+   phone's stack. A viewport breakpoint got this wrong on laptops, where the sidebar and the
+   decision rail leave the card far narrower than the window. */
+.today-pick {
+  container: today-pick / inline-size;
+}
+
+@container today-pick (min-width: 720px) {
+  .today-pick-grid {
+    display: grid;
+    align-items: start;
+    column-gap: 1.25rem;
+    padding: 1.25rem;
+  }
+  .today-pick-grid[data-picture='true'][data-actions='true'] { grid-template-columns: 16rem minmax(0, 1fr) 9rem; }
+  .today-pick-grid[data-picture='true'][data-actions='false'] { grid-template-columns: 16rem minmax(0, 1fr); }
+  .today-pick-grid[data-picture='false'][data-actions='true'] { grid-template-columns: minmax(0, 1fr) 9rem; }
+  .today-pick-picture { margin-bottom: 0; }
+  .today-pick-actions { margin-top: 0; display: flex; flex-direction: column; }
+}
+
 @container chat (max-width: 480px) {
   /* 44px, matching the `min-h-[44px] lg:min-h-0` pattern used across ChatPanel. */
   .cq-tap-target {

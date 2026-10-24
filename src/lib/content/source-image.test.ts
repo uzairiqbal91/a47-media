@@ -16,6 +16,7 @@ import {
   resolveSourceImageUrl,
   resolveSourceImageUrls,
   looksLikeLogoUrl,
+  storyThumbnails,
 } from './source-image'
 import type { Source } from './sources'
 
@@ -281,5 +282,32 @@ describe('resolveSourceImageUrls carousel set', () => {
       'https://cdn/shared.jpg',
       'https://cdn/last.jpg',
     ])
+  })
+})
+
+describe('ENG-1486 — storyThumbnails, the morning card\'s story pictures', () => {
+  it('maps each page to its https share picture, once per page', async () => {
+    mockedFetch.mockResolvedValue(htmlResponse(`<head><meta property="og:image" content="https://cdn.news/pic.jpg"></head>`))
+    const pictures = await storyThumbnails(['https://news.com/a', 'https://news.com/a', 'ftp://news.com/b'])
+    expect(pictures).toEqual({ 'https://news.com/a': 'https://cdn.news/pic.jpg' })
+    expect(mockedFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts an http:// picture as none (the card would block it as mixed content)', async () => {
+    mockedFetch.mockResolvedValueOnce(htmlResponse(`<head><meta property="og:image" content="http://cdn.news/pic.jpg"></head>`))
+    expect(await storyThumbnails(['https://news.com/a'])).toEqual({ 'https://news.com/a': null })
+  })
+
+  it('never downloads the picture: it is shown as a link preview, not put in a post', async () => {
+    mockedFetch.mockResolvedValueOnce(htmlResponse(`<head><meta property="og:image" content="https://cdn.news/pic.jpg"></head>`))
+    await storyThumbnails(['https://news.com/a'])
+    expect(mockedUsable).not.toHaveBeenCalled()
+  })
+
+  it('gives up on a slow page at the budget instead of holding the card', async () => {
+    mockedFetch.mockImplementationOnce(() => new Promise(() => {}))
+    const started = Date.now()
+    expect(await storyThumbnails(['https://slow.com/a'], 50)).toEqual({ 'https://slow.com/a': null })
+    expect(Date.now() - started).toBeLessThan(1_000)
   })
 })

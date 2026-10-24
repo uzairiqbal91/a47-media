@@ -2,7 +2,7 @@
 
 import { useRef, useState, type ReactNode } from 'react'
 import type { AudienceRegion } from '@/lib/editorial/brand-audience'
-import { Loader2 } from 'lucide-react'
+import { Ban, Flag, Loader2 } from 'lucide-react'
 
 import type { DailyPlanItemRow } from '@/types/database'
 import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
@@ -40,11 +40,13 @@ import { alsoTrendingLine, headStartLine, postedByLine, reelCarouselLine, storyF
  *
  * ─── The grouped-card pattern ───
  *
- * Apple Fitness's grouped cards: everything about one thing in one bordered block, with the day's
- * single primary action pinned elsewhere. So this card has NO primary button. Keep / Swap / Drop is
- * a segmented control (three states, one of which is always on), and the only filled button on the
- * whole screen is Confirm, in the sticky bar. Two filled buttons on a phone is how a client taps
- * the wrong one.
+ * Apple Fitness's grouped cards: everything about one thing in one bordered block. Keep / Swap / Drop
+ * are three buttons, one of which is always on. ENG-1486 (Fish, 23 Oct, layout A): they are accent
+ * buttons now, because the old grey segmented control did not read as something to press. The one
+ * that is ON is the only filled one on the card (Keep by default), the others are a rust outline
+ * (Swap) and a quiet text button (Drop), so a card still shows exactly one answer. On a desk they
+ * stand in a column beside the story, with its picture on the other side, once the card is wide
+ * enough for three columns (720 px, a container query); narrower, a row under the story.
  *
  * ─── The risk chip stays visible ALWAYS ───
  *
@@ -63,6 +65,22 @@ export type PickDecision = 'keep' | 'swap' | 'drop'
 
 /** ENG-1006 — the button a person actually pressed, in the past tense. */
 const DECIDED_LABEL: Record<PickDecision, string> = { keep: 'kept', swap: 'swapped', drop: 'dropped' }
+
+/**
+ * ENG-1486 — the decision buttons' look. The answer that is ON is the one filled button (rust; a Drop
+ * that is on reads as the warning it is). Off, Keep and Swap are rust outlines, so both read as
+ * something to press, and Drop stays quiet: it is the one a client should not press by accident.
+ */
+function decisionButtonClass(option: PickDecision, on: boolean, swapOpen: boolean): string {
+  if (on) {
+    return option === 'drop'
+      ? 'border border-destructive/40 bg-destructive/10 text-destructive'
+      : 'border border-primary bg-primary text-primary-foreground hover:bg-primary/90'
+  }
+  if (option === 'drop') return 'text-muted-foreground hover:bg-muted hover:text-destructive'
+  if (option === 'swap' && swapOpen) return 'border-[1.5px] border-primary bg-primary/10 text-primary'
+  return 'border-[1.5px] border-primary bg-card text-primary hover:bg-primary/10'
+}
 
 /** The footage half of `material`, parsed through U1's own schema so the statuses cannot drift. */
 export /**
@@ -150,6 +168,9 @@ export function TodayPickCard({
   onAcceptSlideshow,
   videoCarouselOffer = null,
   onAcceptVideoCarousel,
+  picture = null,
+  swapOpen = false,
+  swapPanel = null,
 }: {
   workspaceId: string
   item: DailyPlanItemRow
@@ -207,6 +228,11 @@ export function TodayPickCard({
   /** ENG-1373 — `slides` set: a reel's offer, a video carousel of its own clip instead of the reel. */
   videoCarouselOffer?: { account: string; postUrl: string; slides?: number } | null
   onAcceptVideoCarousel?: () => Promise<{ ok: boolean; error?: string; note?: string }>
+  /** ENG-1486 — the story's picture (its first source's share image), or null to lay out without one. */
+  picture?: string | null
+  /** ENG-1486 — the desk's inline swap is open under this card (`TodaySwapInline`). */
+  swapOpen?: boolean
+  swapPanel?: React.ReactNode
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
@@ -295,8 +321,24 @@ export function TodayPickCard({
     setFootageOpen(false)
   }
 
+  // ENG-1486 — laid out by the CARD's width (`.today-pick` container query in globals.css), not the
+  // screen's: on a laptop the sidebar and the decision rail leave the card far narrower than the
+  // window, and three columns there squeezed the headline to one word a line.
   return (
-    <article className="rounded-xl border border-border bg-card p-4">
+    <article className="today-pick overflow-hidden rounded-xl border border-border bg-card">
+      <div className="today-pick-grid p-4" data-picture={picture ? 'true' : 'false'} data-actions={answerable ? 'true' : 'false'}>
+      {picture && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={picture}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          data-testid="pick-picture"
+          className="today-pick-picture mb-3 aspect-video max-h-56 w-full rounded-lg bg-muted object-cover"
+        />
+      )}
+      <div className="min-w-0">
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <h3 className="text-[17px] font-bold leading-snug text-foreground">
           {item.headline}
@@ -346,7 +388,7 @@ export function TodayPickCard({
           <p className="text-[11.5px] leading-relaxed text-foreground">
             <span className="font-semibold">
               {refreshApproval.replaces
-                ? `Replaces “${refreshApproval.replaces}” — its article couldn’t be opened.`
+                ? `Replaces “${refreshApproval.replaces}”, whose article couldn’t be opened.`
                 : refreshApproval.newSince ? `New since ${refreshApproval.newSince}.` : 'New from your refresh.'}
             </span>{' '}
             Nothing is made until you approve it.
@@ -436,19 +478,30 @@ export function TodayPickCard({
       {/* ⚠ NOT gated on `unmakeable`. A story can be both genuinely risky AND have nothing to cite
           — pick-2 in the fixtures is exactly that — and hiding its editorial warning because of a
           missing link is how a flagged piece stops looking flagged. */}
+      {/* ENG-1486 — on the A47 wash (rust at 8%) rather than amber: the card's one accent carries the
+          warning, so it reads as part of this screen, not a sticker from another product. The reason
+          is bold; what the flag will DO is its own sentence. */}
       {item.risk_flag && (
-        <p className="mt-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] font-medium leading-relaxed text-amber-700">
-          Flagged: {item.risk_note?.trim() || 'this one needs a person to look at it.'}
-          {pendingOutlets.length > 0
-            ? ' — held until you answer below.'
-            : answerable
-            ? deadlineHoldsUnapproved
-              ? ' — it goes out only if you confirm today’s plan.'
-              : willBeHeldOnSilence
-                ? ' — held unless you keep it.'
-                : ' — you have kept it, so it will go out.'
-            : ''}
-        </p>
+        <div
+          data-testid="risk-flag"
+          className="mt-3 flex gap-2.5 rounded-lg border border-primary/20 bg-accent px-3 py-2.5 text-sm leading-relaxed text-primary"
+        >
+          <Flag className="mt-0.5 size-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+          <p>
+            <span className="font-semibold">
+              Flagged: {(item.risk_note?.trim() || 'this one needs a person to look at it').replace(/[.\s]+$/, '')}.
+            </span>
+            {pendingOutlets.length > 0
+              ? ' It is held until you answer below.'
+              : answerable
+              ? deadlineHoldsUnapproved
+                ? ' It goes out only if you confirm today’s plan.'
+                : willBeHeldOnSilence
+                  ? ' It is held unless you keep it.'
+                  : ' You have kept it, so it will go out.'
+              : ''}
+          </p>
+        </div>
       )}
 
       {/* ENG-1039 — the finished video, to watch, change and approve. */}
@@ -617,14 +670,69 @@ export function TodayPickCard({
         </div>
       )}
 
-      {answerable ? (
+      {!answerable && (
+        <div className="mt-3 space-y-1.5">
+          {approvalLine && (
+            <p className="text-[12.5px] font-semibold leading-relaxed text-foreground">{approvalLine}</p>
+          )}
+          {execution && (
+            <p className="text-[12.5px] font-medium leading-relaxed text-foreground">{execution}</p>
+          )}
+          {mismatch && (
+            <p className="text-[11.5px] leading-relaxed text-muted-foreground">{mismatch}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {/* ENG-1006 — a HELD piece is waiting for this person, so its link is the next action
+                (a button, "Open the piece") rather than a footnote. Its sentence above says why. */}
+            {item.content_output_id && (
+              <a
+                href={workspaceLibraryPieceHref(workspaceId, item.content_output_id)}
+                className={
+                  item.execution_status === 'held'
+                    ? 'flex min-h-[44px] w-full items-center justify-center rounded-lg border-[1.5px] border-primary bg-card px-4 text-sm font-semibold text-primary transition-colors hover:bg-primary/10 sm:inline-flex sm:w-auto'
+                    : 'inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2'
+                }
+              >
+                {item.execution_status === 'held' ? 'Open the piece' : 'See the piece'}
+              </a>
+            )}
+            {item.published_url && (
+              <a
+                href={item.published_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2"
+              >
+                See the post
+              </a>
+            )}
+            {/* ENG-1486 — a red outline the width of its label, not a pale full-width bar: stopping a
+                piece that is already made is the one destructive thing left on a confirmed card, so it
+                should look like it, and look like a button. Next to "Open the piece" when both show. */}
+            {stoppable && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onDropAfterConfirm}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border-[1.5px] border-destructive/70 bg-card px-4 text-sm font-semibold text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50 sm:inline-flex sm:w-auto"
+              >
+                <Ban className="size-4" strokeWidth={2} aria-hidden="true" />
+                Drop this one
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
+
+      {answerable && (
         // Three buttons with `aria-pressed`, not a `tabs` role: these are not tabs, nothing is
         // revealed by pressing one, and a screen reader announcing "tab 2 of 3" would describe a
         // navigation that does not exist.
         <div
           role="group"
           aria-label={`What to do with “${item.headline}”`}
-          className="mt-3 flex gap-1 rounded-lg border border-border bg-background p-0.5"
+          className="today-pick-actions mt-3 grid grid-cols-3 gap-2"
         >
           {(['keep', 'swap', 'drop'] as const).map((option) => {
             const active = decision === option
@@ -650,69 +758,22 @@ export function TodayPickCard({
                 type="button"
                 disabled={busy || blocked}
                 aria-pressed={active && !blocked}
+                aria-expanded={option === 'swap' ? swapOpen : undefined}
                 // ENG-606 — was "Nobody has reported this yet, so there is nothing to cite." That
                 // named the U7b case, which never rendered. `blocked` is the ORDINARY sourceless
                 // pick, and the tooltip has to describe why the button is actually off.
                 title={blocked ? 'There is no source to cite for this one, so it cannot be made.' : undefined}
                 onClick={() => (option === 'swap' ? onOpenSwap() : onDecide(option))}
-                className={`min-h-[44px] flex-1 rounded-md text-[13px] font-semibold capitalize transition-colors disabled:opacity-50 ${
-                  active
-                    ? 'border border-border bg-card text-foreground'
-                    : 'text-muted-foreground'
-                }`}
+                className={`min-h-[44px] rounded-lg text-sm font-semibold capitalize transition-colors disabled:opacity-50 ${decisionButtonClass(option, active && !blocked, swapOpen)}`}
               >
                 {label}
               </button>
             )
           })}
         </div>
-      ) : (
-        <div className="mt-3 space-y-1.5">
-          {approvalLine && (
-            <p className="text-[12.5px] font-semibold leading-relaxed text-foreground">{approvalLine}</p>
-          )}
-          {execution && (
-            <p className="text-[12.5px] font-medium leading-relaxed text-foreground">{execution}</p>
-          )}
-          {mismatch && (
-            <p className="text-[11.5px] leading-relaxed text-muted-foreground">{mismatch}</p>
-          )}
-          {/* ENG-1006 — a HELD piece is waiting for this person, so its link is the next action
-              (a button, "Open the piece") rather than a footnote. Its sentence above says why. */}
-          {item.content_output_id && (
-            <a
-              href={workspaceLibraryPieceHref(workspaceId, item.content_output_id)}
-              className={
-                item.execution_status === 'held'
-                  ? 'flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-card text-[13px] font-semibold text-foreground'
-                  : 'inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2'
-              }
-            >
-              {item.execution_status === 'held' ? 'Open the piece' : 'See the piece'}
-            </a>
-          )}
-          {item.published_url && (
-            <a
-              href={item.published_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2"
-            >
-              See the post
-            </a>
-          )}
-          {stoppable && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onDropAfterConfirm}
-              className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
-            >
-              Drop this one
-            </button>
-          )}
-        </div>
       )}
+      </div>
+      {swapPanel}
     </article>
   )
 }

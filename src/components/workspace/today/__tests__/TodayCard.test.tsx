@@ -18,9 +18,12 @@ import type { TodayView } from '@/lib/editorial/today-view'
 import { MAX_BACKUPS } from '@/lib/editorial/types'
 import type { Json } from '@/types/database'
 
+// ENG-1486 — a desk by default. The swap SHEET and the confirm BAR are the phone's, so the tests
+// about them set `viewport.isPhone`; on a desk the swap opens inline and Confirm sits in the rail.
+let viewport = { isPhone: false, isResolved: true }
 vi.mock('@/hooks/useIsPhoneViewport', () => ({
-  useViewport: () => ({ isPhone: false, isResolved: true }),
-  useIsPhoneViewport: () => false,
+  useViewport: () => viewport,
+  useIsPhoneViewport: () => viewport.isPhone,
 }))
 
 const fetchMock = vi.fn()
@@ -38,9 +41,18 @@ function serve(payload: TodayView, writes: { url: string; body: unknown }[] = []
 }
 
 beforeEach(() => {
+  viewport = { isPhone: false, isResolved: true }
   fetchMock.mockReset()
   vi.stubGlobal('fetch', fetchMock)
 })
+
+/**
+ * A pick's headline, inside the picks. ENG-1486: on a desk the rail lists what goes out by headline
+ * too, so an unscoped lookup would find two.
+ */
+async function findInPicks(text: string) {
+  return within(await screen.findByRole('region', { name: 'Today’s picks' })).getByText(text)
+}
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -57,7 +69,7 @@ describe('a proposed card renders the picks, their reasons and their sources', (
     await renderCard(view())
 
     expect(
-      await screen.findByText('UAE banks told to publish fee tables in full'),
+      await findInPicks('UAE banks told to publish fee tables in full'),
     ).toBeInTheDocument()
     // "Because:" is the product — it is what a client reads and disagrees with, which is why
     // `reason` is NOT NULL on the row.
@@ -81,13 +93,13 @@ describe('a proposed card renders the picks, their reasons and their sources', (
     // only defensible if the client can see in advance exactly what doing nothing does.
     const { container } = await renderCardWith(view())
 
-    // TWICE, on purpose: once under the date and once under the Confirm button. A client who has
-    // scrolled to the bottom to press Confirm cannot see the header, and that sentence is what
-    // they are agreeing to. Asserted as an exact count so a third copy is a failure too.
+    // TWICE, on purpose: once under the date and once under the Confirm button (in the desk's rail,
+    // ENG-1486). A client pressing Confirm may not see the header, and that sentence is what they
+    // are agreeing to. Asserted as an exact count so a third copy is a failure too.
     const lines = screen.getAllByText(/Do nothing by 11:00 and 1 piece goes out; 1 is held for you\./)
     expect(lines).toHaveLength(2)
-    const bar = container.querySelector('[data-testid="today-confirm-bar"]')
-    expect(lines.some((line) => bar!.contains(line))).toBe(true)
+    const rail = container.querySelector('[data-testid="today-decision-rail"]')
+    expect(lines.some((line) => rail!.contains(line))).toBe(true)
   })
 })
 
@@ -97,6 +109,15 @@ describe('the risk chip', () => {
     await renderCard(view())
 
     expect(await screen.findByText(/Flagged: names a private family/)).toBeInTheDocument()
+  })
+
+  it('draws the flag on the A47 wash, never in amber (ENG-1486)', async () => {
+    serve(view())
+    await renderCard(view())
+    const flag = await screen.findByTestId('risk-flag')
+    expect(flag.className).toContain('bg-accent')
+    expect(flag.className).not.toMatch(/amber/)
+    expect(flag).toHaveTextContent(/^Flagged: names a private family\. It is held unless you keep it\.$/)
   })
 
   it('says "held unless you keep it" only while it WOULD be held', async () => {
@@ -114,9 +135,9 @@ describe('the risk chip', () => {
     serve(holding)
     await renderCard(holding)
 
-    expect(await screen.findByText(/it goes out only if you confirm today’s plan/)).toBeInTheDocument()
+    expect(await screen.findByText(/goes out only if you confirm today’s plan/)).toBeInTheDocument()
     expect(screen.queryByText(/held unless you keep it/)).toBeNull()
-    expect(screen.getAllByText('Approve by 11:00 — nothing posts without your approval.').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Approve by 11:00. Nothing posts without your approval.').length).toBeGreaterThan(0)
   })
 
   it('changes its sentence once the client has kept it', async () => {
@@ -128,7 +149,7 @@ describe('the risk chip', () => {
     serve(kept)
     await renderCard(kept)
 
-    expect(await screen.findByText(/you have kept it, so it will go out/)).toBeInTheDocument()
+    expect(await screen.findByText(/have kept it, so it will go out/)).toBeInTheDocument()
     expect(screen.queryByText(/held unless you keep it/)).toBeNull()
   })
 
@@ -276,7 +297,7 @@ describe('Keep / Swap / Drop', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/already locked in/)
     expect(screen.queryByRole('alert')).toBeNull()
     expect(
-      await screen.findByText('Approved automatically at 11:00 — nobody confirmed it by the deadline.'),
+      await screen.findByText('Approved automatically at 11:00. Nobody confirmed it by the deadline.'),
     ).toBeInTheDocument()
     expect(screen.getByText('Approved automatically at 11:00.')).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: /UAE banks told to publish fee tables in full/ })).toBeNull()
@@ -310,10 +331,11 @@ describe('Keep / Swap / Drop', () => {
 
     expect(await screen.findByRole('status')).toHaveTextContent(/already locked in/)
     await waitFor(() => expect(screen.queryByRole('button', { name: /Confirm today’s plan/ })).toBeNull())
-    expect(screen.getByText(/^Approved automatically at 11:00 — nobody confirmed it/)).toBeInTheDocument()
+    expect(screen.getByText(/^Approved automatically at 11:00. Nobody confirmed it/)).toBeInTheDocument()
   })
 
   it('closes the swap sheet when the day locked under it', async () => {
+    viewport = { isPhone: true, isResolved: true }
     let locked = false
     const lockedView = view({
       today: {
@@ -413,7 +435,7 @@ describe('how many swaps the card offers', () => {
     await renderCard(five)
 
     await screen.findByText('Backup number 0')
-    expect(screen.getByText('Already researched — swap any of these in')).toBeInTheDocument()
+    expect(screen.getByText('Already researched: swap any of these in')).toBeInTheDocument()
     expect(screen.queryByText(/swap either in/)).toBeNull()
   })
 
@@ -442,7 +464,7 @@ describe('how many swaps the card offers', () => {
     serve(none)
     await renderCard(none)
 
-    await screen.findByText('The pick')
+    await findInPicks('The pick')
     expect(screen.getByText(/No story cleared the bar for a swap today/)).toBeInTheDocument()
   })
 
@@ -456,7 +478,11 @@ describe('how many swaps the card offers', () => {
   })
 })
 
-describe('the swap sheet', () => {
+describe('the swap sheet (phone)', () => {
+  beforeEach(() => {
+    viewport = { isPhone: true, isResolved: true }
+  })
+
   it('lists ONLY backups — never another pick, and never a rejected story', async () => {
     serve(view())
     await renderCard(view())
@@ -539,15 +565,75 @@ describe('the swap sheet', () => {
   })
 })
 
+describe('the desk’s inline swap (ENG-1486)', () => {
+  it('opens under the pick, lists ONLY backups, and links each one', async () => {
+    serve(view())
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', { name: /UAE banks told to publish fee tables in full/ })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const inline = await screen.findByRole('region', { name: /Swap “UAE banks told to publish fee tables in full”/ })
+    expect(within(group).getByRole('button', { name: 'swap' })).toHaveAttribute('aria-expanded', 'true')
+    expect(within(inline).getByText('A researched backup')).toBeInTheDocument()
+    expect(within(inline).queryByText('A second story about a named family')).toBeNull()
+    expect(within(inline).queryByText('A story only one outlet carries')).toBeNull()
+    // The address is printed too, so the client sees where the story comes from before pressing.
+    expect(within(inline).getByRole('link', { name: 'Gulf News · example.com/backup ↗' })).toHaveAttribute('href', 'https://example.com/backup')
+  })
+
+  it('swaps in with one press of the row’s own button', async () => {
+    const writes: { url: string; body: unknown }[] = []
+    serve(view(), writes)
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', { name: /UAE banks told to publish fee tables in full/ })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+    const inline = await screen.findByRole('region', { name: /Swap “UAE banks/ })
+    fireEvent.click(within(inline).getByRole('button', { name: 'Swap in' }))
+
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0].body).toMatchObject({ decision: 'swap', itemId: 'pick-1', swappedWithItemId: 'backup-1' })
+  })
+
+  it('shows each story’s picture once the pictures route answers, and lays out without one before', async () => {
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).includes('/today/pictures')
+          ? { pictures: { 'https://example.com/a': 'https://cdn.example.com/a.jpg', 'https://example.com/backup': 'https://cdn.example.com/b.jpg' } }
+          : view(),
+    }))
+    const { container } = render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    await findInPicks('UAE banks told to publish fee tables in full')
+
+    await waitFor(() => expect(container.querySelector('[data-testid="pick-picture"]')).toHaveAttribute('src', 'https://cdn.example.com/a.jpg'))
+    // Only pick-1 has a picture; pick-2 is laid out without one.
+    expect(container.querySelectorAll('[data-testid="pick-picture"]')).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/today/pictures'))).toHaveLength(1)
+  })
+})
+
 describe('the Confirm button', () => {
-  it('is the ONLY filled primary control on the screen, and it is inside the sticky bar', async () => {
+  it('is ONE button on the page, in the rail on a desk', async () => {
     const { container } = await renderCardWith(view())
 
-    const bar = container.querySelector('[data-testid="today-confirm-bar"]')
-    expect(bar).toBeTruthy()
+    const rail = container.querySelector('[data-testid="today-decision-rail"]')
+    expect(rail).toBeTruthy()
+    expect(container.querySelector('[data-testid="today-confirm-bar"]')).toBeNull()
     const confirms = screen.getAllByRole('button', { name: /Confirm today’s plan/ })
     expect(confirms).toHaveLength(1)
-    expect(bar!.contains(confirms[0])).toBe(true)
+    expect(rail!.contains(confirms[0])).toBe(true)
+  })
+
+  it('lists what goes out, at what time, in the rail', async () => {
+    const { container } = await renderCardWith(view())
+    const rail = container.querySelector('[data-testid="today-decision-rail"]') as HTMLElement
+    expect(within(rail).getByText('13:00')).toBeInTheDocument()
+    expect(within(rail).getByText('UAE banks told to publish fee tables in full')).toBeInTheDocument()
+    expect(within(rail).getByText(/held if nobody answers/)).toBeInTheDocument()
   })
 
   it('is gone once the plan is confirmed — a locked day has nothing left to confirm', async () => {
@@ -621,7 +707,7 @@ describe('after the deadline, each story says how it was approved', () => {
 
     // 05:45:47 UTC is 09:45 in Dubai — the card's clock is the plan's zone, like every other time on it.
     expect(
-      await screen.findByText('Approved automatically at 09:45 — nobody confirmed it by the deadline.'),
+      await screen.findByText('Approved automatically at 09:45. Nobody confirmed it by the deadline.'),
     ).toBeInTheDocument()
     const story = screen.getByText('Went ahead').closest('article')!
     expect(within(story).getByText('Approved automatically at 09:45.')).toBeInTheDocument()
@@ -1172,7 +1258,7 @@ describe('the three empties are three different screens', () => {
     serve(partly)
     await renderCard(partly)
 
-    await screen.findByText('UAE banks told to publish fee tables in full')
+    await findInPicks('UAE banks told to publish fee tables in full')
     expect(screen.queryByText('Your news feeds could not be read')).toBeNull()
   })
 
@@ -1618,7 +1704,7 @@ describe('the routine settings door', () => {
     serve(view())
     await renderCard(view())
 
-    await screen.findByText('UAE banks told to publish fee tables in full')
+    await findInPicks('UAE banks told to publish fee tables in full')
     expect(screen.getByRole('link', { name: 'Routine settings' })).toHaveAttribute(
       'href',
       `/w/${WORKSPACE_ID}/today/setup`,
@@ -1664,7 +1750,7 @@ describe('a paused routine', () => {
     serve(paused)
     await renderCard(paused)
 
-    expect(await screen.findByText(/Paused — nothing will publish\./)).toBeInTheDocument()
+    expect(await screen.findByText(/Paused. Nothing will publish\./)).toBeInTheDocument()
     expect(screen.getByText(/Reason given: Away until Monday/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Start it again/ })).toBeInTheDocument()
     // A control that does nothing is worse than one that is not there.
@@ -1676,7 +1762,7 @@ describe('a paused routine', () => {
     serve(view(), writes)
     await renderCard(view())
 
-    fireEvent.click(await screen.findByRole('button', { name: /I’m away — pause the routine/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /I’m away, pause the routine/ }))
     const sheet = await screen.findByRole('dialog')
     fireEvent.change(within(sheet).getByLabelText(/Why\?/), { target: { value: 'Boarding' } })
     fireEvent.click(within(sheet).getByRole('button', { name: 'Pause it' }))
@@ -1690,7 +1776,7 @@ describe('a paused routine', () => {
     serve(view())
     await renderCard(view())
 
-    fireEvent.click(await screen.findByRole('button', { name: /I’m away — pause the routine/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /I’m away, pause the routine/ }))
     const sheet = await screen.findByRole('dialog')
     expect(within(sheet).getByText(/Anything already lined up for today is stopped/)).toBeInTheDocument()
   })
@@ -1714,7 +1800,7 @@ describe('no Instagram connected', () => {
   it('says nothing when it IS connected', async () => {
     serve(view())
     await renderCard(view())
-    await screen.findByText('UAE banks told to publish fee tables in full')
+    await findInPicks('UAE banks told to publish fee tables in full')
     expect(screen.queryByText(/No Instagram account is connected/)).toBeNull()
   })
 })
@@ -1725,7 +1811,7 @@ describe('the footage line on a clip reel', () => {
     await renderCard(view())
 
     expect(
-      await screen.findByText(/paste a link or upload one before 11:00, or it becomes a carousel/),
+      await screen.findByText(/Paste a link or upload one before 11:00, or it becomes a carousel/),
     ).toBeInTheDocument()
   })
 
@@ -1861,14 +1947,14 @@ describe('the head start (ENG-606 step 4)', () => {
     serve(v)
     await renderCard(v)
 
-    await screen.findByText('Jenny Slate joins Dylan O’Brien in Hulu comedy pilot')
+    await findInPicks('Jenny Slate joins Dylan O’Brien in Hulu comedy pilot')
     expect(screen.queryByText(/before Gulf News/)).not.toBeInTheDocument()
   })
 
   it('leaves an ordinary pick uncredited', async () => {
     serve(view())
     await renderCard(view())
-    await screen.findByText('UAE banks told to publish fee tables in full')
+    await findInPicks('UAE banks told to publish fee tables in full')
     expect(screen.queryByText(/had this .* before /)).not.toBeInTheDocument()
   })
 })
@@ -1975,7 +2061,7 @@ describe('a pick with nothing to cite (ENG-606)', () => {
      */
     serve(view())
     await renderCard(view())
-    await screen.findByText('UAE banks told to publish fee tables in full')
+    await findInPicks('UAE banks told to publish fee tables in full')
 
     // Once — pick-2's — never the sourced pick's.
     expect(screen.getAllByText(/no source to cite/i)).toHaveLength(1)

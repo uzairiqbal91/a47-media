@@ -157,7 +157,7 @@ export function TodayVideoReview({
       return
     }
     if (swapFile && !handleFromPostUrl(url) && !account) {
-      setError('Say whose video it is (their @handle) — this link does not show it.')
+      setError('Say whose video it is (their @handle). This link does not show it.')
       return
     }
     if (!swapFile) {
@@ -434,7 +434,7 @@ export function TodayVideoReview({
             </p>
           ) : (
             <p className="text-muted-foreground">
-              Uses {clock(reel.windowStart)}–{clock(reel.windowEnd)} ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s) of a {clock(sourceLength)} clip.
+              Uses {clock(reel.windowStart)} to {clock(reel.windowEnd)} ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s) of a {clock(sourceLength)} clip.
             </p>
           )}
           {reel.style && <p className="text-muted-foreground">Style: {reel.style.name}.</p>}
@@ -470,7 +470,7 @@ export function TodayVideoReview({
         </p>
       )}
       {reel.changeError && !changing && (
-        <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] text-amber-700">{reel.changeError}</p>
+        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-[11.5px] text-destructive">{reel.changeError}</p>
       )}
       {error && <p role="alert" className="rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-destructive">{error}</p>}
 

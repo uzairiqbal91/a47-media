@@ -394,7 +394,7 @@ export function RoutineSetupFlow({
         <p className="mt-1 text-sm text-muted-foreground">
           {context.routine
             ? 'Change any of it. Saving updates the routine you already have.'
-            : 'Five short questions. Everything is already answered — change what is wrong.'}
+            : 'Five short questions. Everything is already answered. Change what is wrong.'}
         </p>
       </header>
 
@@ -541,7 +541,7 @@ export function RoutineSetupFlow({
                   <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
                     Every answer goes back to its default and you walk through the five questions
                     from the top. Your Instagram permissions and any publication you added yourself
-                    are kept — you can still remove them on their own steps. Nothing is saved until
+                    are kept. You can still remove them on their own steps. Nothing is saved until
                     you press Save at the end.
                   </p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -747,7 +747,7 @@ function SavedScreen({
               : firstCard.state === 'ready'
                 ? 'Your first card is ready. From tomorrow it arrives at your card time.'
                 : firstCard.state === 'failed'
-                  ? 'Your settings are saved. The first card did not get made — you can try again below.'
+                  ? 'Your settings are saved. The first card did not get made. You can try again below.'
                   : 'Making your first card now. From tomorrow it arrives at your card time.'}
           </p>
         </div>
@@ -764,7 +764,7 @@ function SavedScreen({
             key={change.name}
             className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-destructive"
           >
-            <span className="font-medium">{change.name}</span> could not be added — {change.reason}{' '}
+            <span className="font-medium">{change.name}</span> could not be added: {change.reason}{' '}
             You can add it again from the routine settings.
           </li>
         ))}
@@ -807,7 +807,7 @@ function SavedScreen({
             {/* A real number, because "a dead spinner" is the thing this replaces. The run is
                 measured at 40–90 seconds. */}
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              This takes about a minute. You can leave this page — the card will be on Today either way.
+              This takes about a minute. You can leave this page. The card will be on Today either way.
             </p>
           </div>
         </div>

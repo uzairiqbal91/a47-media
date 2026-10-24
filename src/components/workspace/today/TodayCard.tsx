@@ -10,8 +10,10 @@ import type { DailyPlanItemRow } from '@/types/database'
 
 import { TodayPickCard, type PickDecision } from './TodayPickCard'
 import { TodaySwapSheet } from './TodaySwapSheet'
+import { TodaySwapInline } from './TodaySwapInline'
+import { storyPicture } from './story-picture'
 import { TodayWeeklyReview } from './TodayWeeklyReview'
-import { todayHref, todaySetupHref } from './today-date-param'
+import { TODAY_DATE_PARAM, todayHref, todaySetupHref } from './today-date-param'
 import { TodaySources } from './TodaySources'
 import {
   PASSED_OVER_CAVEAT,
@@ -266,6 +268,21 @@ export function TodayCard({
     [plan, post, showRefusal, workspaceId],
   )
 
+  /** One swap, from the phone's sheet or the desk's inline list (ENG-1486). */
+  const swapIn = useCallback(
+    async (pick: DailyPlanItemRow, backupId: string): Promise<{ ok: boolean; error?: string }> => {
+      const result = await decide(pick, 'swap', backupId)
+      // ENG-1006 — the day locked under the open swap. The card behind has already re-read and
+      // says how; a swap list left open would offer swaps that can only fail again.
+      if (result.conflict) {
+        setSwapFor(null)
+        return { ok: true }
+      }
+      return result
+    },
+    [decide],
+  )
+
   /** ENG-1072 — start a refresh. The card then shows "Refreshing…" from the plan row until it lands. */
   const startRefresh = useCallback(async () => {
     setRefreshBusy(true)
@@ -348,6 +365,31 @@ export function TodayCard({
     // `view` is in the deps because the bar only exists once a proposed plan has loaded, and its
     // height changes with the status sentence underneath the button.
   }, [isPhone, view])
+
+  /**
+   * ENG-1486 (layout A) — each story's picture, asked for once per plan rather than on every poll:
+   * finding one can mean reading a publisher's page, and the card must not wait on that. A story
+   * whose picture has not arrived (or has none) is simply laid out without one.
+   */
+  const [pictures, setPictures] = useState<Record<string, string | null>>({})
+  const pictureKey = view?.today?.plan?.id ?? null
+  useEffect(() => {
+    if (!pictureKey) return
+    const controller = new AbortController()
+    const query = date ? `?${TODAY_DATE_PARAM}=${encodeURIComponent(date)}` : ''
+    fetch(`/api/w/${workspaceId}/today/pictures${query}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : { pictures: {} }))
+      .then((data: { pictures?: Record<string, string | null> }) => setPictures(data.pictures ?? {}))
+      .catch(() => {})
+    return () => controller.abort()
+  }, [workspaceId, date, pictureKey])
+
+  /** ENG-1486 — minutes left to the 11:00 deadline, ticking while the card is open. */
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
 
   const setPaused = useCallback(
     async (paused: boolean) => {
@@ -488,11 +530,30 @@ export function TodayCard({
    */
   const unreportedCount = readUnverifiedSocialCount(plan?.context) ?? 0
 
+  // ENG-1486 (layout A) — on a desk, the decision sits in a rail beside the stories: how long is
+  // left, what goes out when, and Confirm. The phone keeps its confirm bar. One or the other is
+  // mounted, never both hidden by CSS: there is exactly one Confirm on the page.
+  const railed = Boolean(answerable && plan && !isPhone)
+  const silencePosts = resolveDeadlineSilenceAction(routine.deadline_silence_action) !== 'hold'
+  const lineup = picks
+    .filter((item) => item.decision !== 'drop')
+    .map((item) => {
+      const standIn = item.decision === 'swap' && item.swapped_with_item_id ? byId.get(item.swapped_with_item_id) : null
+      return {
+        id: item.id,
+        time: shortTime(item.slot_time),
+        headline: standIn?.headline ?? item.headline,
+        note: heldOnSilence.has(item.id) ? 'held if nobody answers' : null,
+      }
+    })
+
   return (
     <Shell>
-      <header className="mb-4">
+      <div className={railed ? 'lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:gap-8' : undefined}>
+      <div className="min-w-0">
+      <header className="mb-5">
         <div className="flex items-start justify-between gap-3">
-          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+          <p className="type-eyebrow">
             {view.historical ? 'That day' : 'Today'}
           </p>
           {/* ENG-560 — the door. `todaySetupHref` had two callers before this, both inside empty
@@ -508,7 +569,7 @@ export function TodayCard({
                   data-testid="refresh-card"
                   disabled={refreshButton.disabled || refreshBusy}
                   onClick={() => void startRefresh()}
-                  className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
+                  className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-card px-3.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
                 >
                   {refreshBusy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
                   Refresh
@@ -520,7 +581,7 @@ export function TodayCard({
             )}
             <Link
               href={todaySetupHref(workspaceId)}
-              className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-border bg-card px-3 text-[11.5px] font-semibold text-foreground"
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-border bg-card px-3.5 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
             >
               Routine settings
             </Link>
@@ -583,8 +644,8 @@ export function TodayCard({
       )}
 
       {routine.status === 'paused' && (
-        <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-          <p className="text-[12.5px] font-medium leading-relaxed text-amber-700">
+        <div className="mb-3 rounded-lg border border-primary/20 bg-accent p-3">
+          <p className="text-sm font-medium leading-relaxed text-primary">
             This routine is paused. Nothing is being made and nothing will publish.
           </p>
           <button
@@ -604,7 +665,7 @@ export function TodayCard({
       {!view.instagramConnected && (
         <div className="mb-3 rounded-lg border border-border bg-background p-3">
           <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-            No Instagram account is connected, so nothing can publish. Everything else still runs —
+            No Instagram account is connected, so nothing can publish. Everything else still runs:
             the pieces get made and wait for you.
           </p>
           <Link
@@ -660,7 +721,7 @@ export function TodayCard({
             (plainReason(plan.thin_day_reason?.trim() ||
               'The morning run read the feeds and the trending scan and found nothing that clears this client’s own tests. A day off is a real result.'))
             + (unreportedCount > 0
-              ? ` Your accounts are not quiet, though — ${unreportedCount} ${
+              ? ` Your accounts are not quiet, though: ${unreportedCount} ${
                   unreportedCount === 1 ? 'story' : 'stories'
                 } nobody has reported yet.`
               : '')
@@ -691,13 +752,13 @@ export function TodayCard({
         && plan?.status === 'empty'
         && thinRunIsAboutCoverage
         && thinRun >= THIN_RUN_BEFORE_WARNING && (
-        <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-          <p className="text-[13px] font-semibold leading-snug text-amber-800">
+        <div className="mt-4 rounded-lg border border-primary/20 bg-accent p-3">
+          <p className="text-sm font-semibold leading-snug text-primary">
             {thinRun} days running with nothing to post.
           </p>
-          <p className="mt-1 text-xs leading-relaxed text-amber-700">
+          <p className="mt-1 text-sm leading-relaxed text-foreground">
             That is usually a sign the publications this newsroom reads do not cover what it writes
-            about — not that the news has been quiet for {thinRun} days. Opening the settings shows
+            about, not that the news has been quiet for {thinRun} days. Opening the settings shows
             which feeds are switched on, and lets you add one that covers this beat.
           </p>
         </div>
@@ -749,7 +810,21 @@ export function TodayCard({
                 swappedInSources={item.decision === 'swap' ? swappedIn?.sources : undefined}
                 busy={busyItemId === item.id}
                 onDecide={(decision) => void decide(item, decision)}
-                onOpenSwap={() => setSwapFor(item.id)}
+                onOpenSwap={() => setSwapFor((open) => (!isPhone && open === item.id ? null : item.id))}
+                picture={storyPicture(item.sources, pictures)}
+                swapOpen={!isPhone && swapFor === item.id}
+                swapPanel={
+                  !isPhone && swapFor === item.id ? (
+                    <TodaySwapInline
+                      pick={item}
+                      backups={backups}
+                      picksByBackupId={picksByBackupId}
+                      pictures={pictures}
+                      onSwap={(backupId) => swapIn(item, backupId)}
+                      onClose={() => setSwapFor(null)}
+                    />
+                  ) : null
+                }
                 onSupplyFootage={(input) => supplyFootage(item.id, input)}
                 reel={view.today?.reels?.[item.id] ?? null}
                 clips={view.today?.videoHunt?.clips}
@@ -878,7 +953,7 @@ export function TodayCard({
       {backups.length > 0 && (
         <section className="mt-5" aria-label="Backups">
           <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
-            Already researched — swap any of these in
+            Already researched: swap any of these in
           </h2>
           {/* ENG-555. The run aims for MAX_BACKUPS and offers fewer when fewer stories cleared the
               gates, so a short list is a RESULT rather than an omission — and saying so is what
@@ -955,7 +1030,7 @@ export function TodayCard({
           {/* ALWAYS on, exactly as the leads panel's header is. A list under the word "rejected"
               reads as a verdict about those stories; it is not one, and the client is the person
               entitled to disagree with it. */}
-          <p className="mt-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px] font-medium leading-relaxed text-amber-700">
+          <p className="mt-1.5 rounded-md border border-border bg-muted px-3 py-2 text-xs leading-relaxed text-muted-foreground">
             {PASSED_OVER_CAVEAT}
           </p>
           <ul className="mt-2 space-y-2">
@@ -1060,10 +1135,25 @@ export function TodayCard({
             onClick={() => setPauseOpen(true)}
             className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-muted-foreground underline underline-offset-2"
           >
-            I’m away — pause the routine
+            I’m away, pause the routine
           </button>
         </div>
       )}
+
+      </div>
+      {railed && plan && (
+        <DecisionRail
+          deadline={deadline}
+          deadlineAt={plan.deadline_at}
+          now={now}
+          silencePosts={silencePosts}
+          lineup={lineup}
+          status={status}
+          confirming={confirming}
+          onConfirm={() => void confirm()}
+        />
+      )}
+      </div>
 
       {/*
         Clearance for the sticky bar — MEASURED, never a constant.
@@ -1078,18 +1168,18 @@ export function TodayCard({
         `innerHeight - top` is the whole occluded band, the bar plus whatever the tab bar and the
         home indicator hold beneath it, so it stays right when any of those change.
 
-        Phone only: on `lg` the bar is `sticky` and takes its own space in flow, where a spacer
+        Phone only: on a desk there is no bar (ENG-1486: Confirm lives in the rail), and a spacer
         would be a dead gap at the bottom of every card.
       */}
       {answerable && isPhone && (
         <div data-testid="today-confirm-clearance" style={{ height: occludedPx }} aria-hidden />
       )}
 
-      {answerable && plan && (
+      {answerable && plan && isPhone && (
         <div
           ref={barRef}
           data-testid="today-confirm-bar"
-          className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-border bg-card px-4 pb-3 pt-2.5 lg:sticky lg:bottom-0 lg:inset-x-auto"
+          className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-border bg-card px-4 pb-3 pt-2.5"
         >
           <button
             type="button"
@@ -1107,7 +1197,7 @@ export function TodayCard({
       )}
 
       <TodaySwapSheet
-        open={Boolean(swapFor)}
+        open={Boolean(swapFor) && isPhone}
         onOpenChange={(next) => setSwapFor(next ? swapFor : null)}
         pick={swapFor ? byId.get(swapFor) ?? null : null}
         backups={backups}
@@ -1116,14 +1206,7 @@ export function TodayCard({
         onSwap={async (backupId) => {
           const pick = swapFor ? byId.get(swapFor) : null
           if (!pick) return { ok: false, error: DECISIONS_LOCKED }
-          const result = await decide(pick, 'swap', backupId)
-          // ENG-1006 — the day locked under the open sheet. The card behind has already re-read and
-          // says how; a sheet left open would offer swaps that can only fail again.
-          if (result.conflict) {
-            setSwapFor(null)
-            return { ok: true }
-          }
-          return result
+          return swapIn(pick, backupId)
         }}
       />
 
@@ -1145,7 +1228,7 @@ export function TodayCard({
         }
       >
         <label htmlFor="pause-reason" className="block text-[12.5px] text-muted-foreground">
-          Why? (optional — it shows on the card so the team knows)
+          Why? (Optional. It shows on the card so the team knows.)
         </label>
         <input
           id="pause-reason"
@@ -1160,8 +1243,89 @@ export function TodayCard({
   )
 }
 
+/** "2 h 14 min", "40 min", "1 min": time left to the deadline, rounded up to the minute. */
+function timeLeft(minutes: number): string {
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  if (hours === 0) return `${rest} min`
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
+}
+
+/**
+ * ENG-1486 (Fish, 23 Oct, layout A) — the decision, beside the stories on a desk: how long is left,
+ * what goes out when, and the one Confirm. Sticky, so it stays in view down a long card. The phone
+ * keeps its bar at the bottom of the screen, which says the same thing in less room.
+ */
+function DecisionRail({
+  deadline,
+  deadlineAt,
+  now,
+  silencePosts,
+  lineup,
+  status,
+  confirming,
+  onConfirm,
+}: {
+  deadline: string | null
+  deadlineAt: string | null
+  now: number
+  silencePosts: boolean
+  lineup: { id: string; time: string | null; headline: string; note: string | null }[]
+  status: string
+  confirming: boolean
+  onConfirm: () => void
+}) {
+  const minutes = deadlineAt ? Math.ceil((Date.parse(deadlineAt) - now) / 60_000) : null
+  return (
+    <aside
+      aria-label="Decide today’s plan"
+      data-testid="today-decision-rail"
+      className="sticky top-6 flex flex-col gap-4 rounded-xl border border-border bg-card p-5"
+    >
+      <div>
+        <p className="text-sm text-muted-foreground">{deadline ? `Decide by ${deadline}` : 'Decide today’s plan'}</p>
+        {minutes !== null && minutes > 0 && (
+          <p className="type-heading-sm text-foreground" data-testid="rail-time-left">{timeLeft(minutes)}</p>
+        )}
+        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+          {silencePosts
+            ? `If nobody approves${deadline ? ` by ${deadline}` : ''}, today’s plan posts by itself.`
+            : 'Nothing posts until someone approves it.'}
+        </p>
+      </div>
+      {lineup.length > 0 && (
+        <div className="border-t border-border pt-4">
+          <p className="text-sm font-semibold text-foreground">What goes out</p>
+          <ul className="mt-2 space-y-2.5">
+            {lineup.map((row) => (
+              <li key={row.id} className="flex gap-3 text-sm">
+                <span className="w-11 shrink-0 tabular-nums text-muted-foreground">{row.time ?? 'TBC'}</span>
+                <span className="min-w-0 flex-1 leading-snug text-foreground">
+                  {row.headline}
+                  {row.note && <span className="text-muted-foreground"> · {row.note}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={onConfirm}
+        disabled={confirming}
+        className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-primary type-title-md text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+      >
+        {confirming && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+        Confirm today’s plan
+      </button>
+      <p className="text-center text-xs leading-snug text-muted-foreground">{status}</p>
+    </aside>
+  )
+}
+
 function Shell({ children }: { children: React.ReactNode }) {
-  return <div className="mx-auto w-full max-w-2xl px-4 py-5 lg:px-8">{children}</div>
+  // ENG-1486 (layout A) — the whole width of the workspace, not a phone-width column in the middle.
+  return <div className="w-full px-4 py-5 lg:px-10 lg:py-8">{children}</div>
 }
 
 function EmptyState({

@@ -87,7 +87,7 @@ describe('the cumulative sentence, which is never optional', () => {
   })
 
   it('still says the three-week rule when nothing has gone out at all', () => {
-    expect(cumulativeSentence(window(), '2026-09-01')).toMatch(/three is the minimum/)
+    expect(cumulativeSentence(window(), '2026-09-01')).toMatch(/Three is the minimum/)
   })
 })
 
@@ -217,7 +217,7 @@ describe('small formatters', () => {
     // the review heading must stay one date style, and pinning the prose here would let one of them
     // move while this test kept agreeing with the old spelling.
     expect(weekHeading('2026-08-31', '2026-09-06')).toBe(
-      `${planDateShort('2026-08-31')} – ${planDateShort('2026-09-06')}`,
+      `${planDateShort('2026-08-31')} to ${planDateShort('2026-09-06')}`,
     )
     expect(weekHeading('2026-08-31', null)).toBe(planDateShort('2026-08-31'))
     expect(weekHeading(null, null)).toBe('Weekly review')
@@ -237,7 +237,7 @@ describe('bucket labels follow the region the plan was made under (ENG-642)', ()
 
   it('the weekly review labels by the region recorded on its window, not the routine', () => {
     const uk = window({ pieces_planned: 4, by_bucket: [{ key: 'gcc_hustle', planned: 3, published: 2 }, { key: 'daily_brief', planned: 1, published: 1 }], audience_region: 'UK' })
-    expect(bucketSentence(uk)).toBe('Most of it was Business & money — 3 of 4.')
+    expect(bucketSentence(uk)).toBe('Most of it was Business & money: 3 of 4.')
     const older = window({ pieces_planned: 4, by_bucket: [{ key: 'gcc_hustle', planned: 4, published: 2 }] })
     expect(bucketSentence(older)).toBe('Everything was GCC hustle.')
   })
@@ -247,8 +247,8 @@ describe('bucket labels follow the region the plan was made under (ENG-642)', ()
     expect(readAudienceRegion({ audience_region: 'MARS' })).toBeNull()
     expect(readAudienceRegion({})).toBeNull()
     expect(readAudienceLine({ audience_region: 'UK', audience_label: 'Mid-career product and strategy professionals at banks and fintechs', audience_source: 'guideline' }))
-      .toBe('Judged for Mid-career product and strategy professionals at banks and fintechs, in the UK — from your brand book.')
-    expect(readAudienceLine({ audience_region: 'UAE', audience_label: 'UAE residents', audience_source: 'routine' })).toBe('Judged for UAE residents, in the UAE — as you set it on step 1.')
+      .toBe('Judged for Mid-career product and strategy professionals at banks and fintechs, in the UK (from your brand book).')
+    expect(readAudienceLine({ audience_region: 'UAE', audience_label: 'UAE residents', audience_source: 'routine' })).toBe('Judged for UAE residents, in the UAE (as you set it on step 1).')
     expect(readAudienceLine({ audience_region: 'GLOBAL', audience_label: '', audience_source: 'none' })).toBe('Judged for the readers, worldwide.')
     expect(readAudienceLine({})).toBeNull()
   })
@@ -262,7 +262,7 @@ describe('the web line on the receipt, and a story the press has (ENG-643)', () 
     expect(none[0]).not.toMatch(/nothing trending/)
     expect(none[0]).toBe('The web: searched 2 watch-list stories; 0 confirmed by a publication you read.')
     const failed = readScanLines({ scan_summaries: [{ platform: 'web', platform_label: 'The web', status: 'error: the search was unavailable', topics_found: 0, note: '2 watch-list stories could not be searched' }] })
-    expect(failed).toEqual(['The web: could not be searched — 2 watch-list stories could not be searched.'])
+    expect(failed).toEqual(['The web: could not be searched (2 watch-list stories could not be searched).'])
   })
 
   it('a story reported by an outlet the client does not read carries the outlet and a safe link', () => {

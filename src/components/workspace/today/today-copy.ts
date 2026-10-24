@@ -86,10 +86,10 @@ export function readAudienceLine(context: unknown): string | null {
   const who = label || 'the readers'
   const where = region === 'GLOBAL' ? 'worldwide' : `in ${IN_REGION[region]}`
   const from =
-    source === 'routine' ? ' — as you set it on step 1.'
-    : source === 'lens' ? ' — from your brand voice.'
-    : source === 'guideline' ? ' — from your brand book.'
-    : source === 'timezone' ? ' — a guess from your time zone; set it on step 1.'
+    source === 'routine' ? ' (as you set it on step 1).'
+    : source === 'lens' ? ' (from your brand voice).'
+    : source === 'guideline' ? ' (from your brand book).'
+    : source === 'timezone' ? ' (a guess from your time zone; set it on step 1).'
     : '.'
   return `Judged for ${who}, ${where}${from}`
 }
@@ -324,8 +324,8 @@ export function statusLine(input: StatusLineInput): string {
   if (routine.status === 'paused') {
     const why = routine.pause_reason?.trim()
     return why
-      ? `Paused — nothing will publish. Reason given: ${why}`
-      : 'Paused — nothing will publish.'
+      ? `Paused. Nothing will publish. Reason given: ${why}`
+      : 'Paused. Nothing will publish.'
   }
   if (routine.status === 'archived') {
     return 'This newsroom routine has been switched off.'
@@ -333,7 +333,7 @@ export function statusLine(input: StatusLineInput): string {
   if (!plan) {
     return historical
       ? 'No card was made for this day.'
-      : 'No card yet today — the morning run has not written one.'
+      : 'No card yet today. The morning run has not written one.'
   }
 
   switch (plan.status) {
@@ -350,7 +350,7 @@ export function statusLine(input: StatusLineInput): string {
       // on, having watched their own accounts break the story that morning.
       const unreported = readUnverifiedSocialCount(plan.context)
       if (unreported !== null && unreported > 0) {
-        return `Nothing I can make today — ${unreported} ${
+        return `Nothing I can make today, though ${unreported} ${
           unreported === 1 ? 'story' : 'stories'
         } on your watch list nobody has reported.`
       }
@@ -370,21 +370,21 @@ export function statusLine(input: StatusLineInput): string {
     case 'cancelled':
       return plan.failure_reason?.trim()
         ? `Stopped: ${plan.failure_reason.trim()}`
-        : 'This day was stopped — nothing went out.'
+        : 'This day was stopped. Nothing went out.'
     case 'proposed': {
       const deadline = shortTime(routine.deadline_time) ?? shortTime(plan.deadline_at?.slice(11, 16))
       const when = deadline ? `by ${deadline}` : 'by the deadline'
       if (!preview) return `Approve ${when}.`
       // ENG-1007 — "don't post it": silence approves nothing, so there is no "goes out" to promise.
       if (resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold') {
-        return `Approve ${when} — nothing posts without your approval.`
+        return `Approve ${when}. Nothing posts without your approval.`
       }
       const waiting = (input.awaitingRefreshApproval ?? 0) + (input.awaitingReplacementApproval ?? 0)
       const fresh = waitingSentence(input.awaitingRefreshApproval ?? 0, input.awaitingReplacementApproval ?? 0)
       // Nothing would go out on silence and the only stories left are the refresh's: say what is
       // actually waiting, not "0 pieces go out".
       if (waiting > 0 && preview.willPublish === 0 && preview.willHold === 0) {
-        return `${fresh.charAt(0).toUpperCase()}${fresh.slice(1)} — nothing goes out on its own.`
+        return `${fresh.charAt(0).toUpperCase()}${fresh.slice(1)}. Nothing goes out on its own.`
       }
       const going = `${preview.willPublish} ${preview.willPublish === 1 ? 'piece goes' : 'pieces go'} out`
       const also = waiting > 0 ? ` ${fresh.charAt(0).toUpperCase()}${fresh.slice(1)}.` : ''
@@ -410,12 +410,12 @@ export function statusLine(input: StatusLineInput): string {
       const plus = waitingNote ? ` ${waitingNote}.` : ''
       if (plan.confirmation_kind === 'silence' && input.heldForNoApproval > 0) {
         const at = clockAt(plan.deadline_at, plan.timezone)
-        return `Held — nobody approved ${at ? `by ${at}` : 'by the deadline'}, and this routine is set not to post without approval.${plus}`
+        return `Held: nobody approved ${at ? `by ${at}` : 'by the deadline'}, and this routine is set not to post without approval.${plus}`
       }
       const how = approvedHow(plan, confirmedByName)
       // "Nobody confirmed", not "nobody answered": a client may have kept or dropped single stories
       // and still not pressed Confirm, and telling them nobody answered would be false.
-      return plan.confirmation_kind === 'silence' ? `${how} — nobody confirmed it by the deadline.${plus}` : `${how}.${plus}`
+      return plan.confirmation_kind === 'silence' ? `${how}. Nobody confirmed it by the deadline.${plus}` : `${how}.${plus}`
     }
     default:
       return 'This day is not in a state the card knows how to describe.'
@@ -513,7 +513,7 @@ export function pickApprovalLine(
  * `Held: <code>`.
  */
 export function heldSentence(reason: string | null | undefined): string {
-  if (!reason) return 'Held — it needs a person to say yes.'
+  if (!reason) return 'Held: it needs a person to say yes.'
   return heldReasonCopy(reason)?.card ?? `Held: ${reason}`
 }
 
@@ -535,7 +535,7 @@ export function executionSentence(
 ): string | null {
   const slot = shortTime(item.slot_time)
   if (pieceRejected && item.execution_status === 'made') {
-    return 'Rejected — it will not be posted.'
+    return 'Rejected. It will not be posted.'
   }
   switch (item.execution_status) {
     case 'pending':
@@ -545,7 +545,7 @@ export function executionSentence(
       // since your last card", whatever held reason it shares with refreshed stories.
       const replaces = (item.material as { replaces_unreadable?: { headline?: unknown } } | null | undefined)?.replaces_unreadable
       if (item.held_reason === 'refresh_awaiting_approval' && typeof replaces?.headline === 'string') {
-        return `Replaces “${replaces.headline}”, whose article couldn’t be opened — it waits for you to approve it. Nothing is made until you do.`
+        return `Replaces “${replaces.headline}”, whose article couldn’t be opened. It waits for you to approve it. Nothing is made until you do.`
       }
       return heldSentence(item.held_reason)
     }
@@ -556,7 +556,7 @@ export function executionSentence(
     case 'made':
       // ENG-1072 — a piece with no posting time is never posted by itself (`slot_at` null matches no
       // sweep); it waits for a person, so say where it is.
-      return slot ? `Made — going out at ${slot}.` : 'Made — it is in the Content Library for you to post.'
+      return slot ? `Made. Going out at ${slot}.` : 'Made. It is in the Content Library for you to post.'
     case 'scheduled':
       return slot ? `Scheduled for ${slot}.` : 'Scheduled.'
     case 'publishing':
@@ -574,9 +574,9 @@ export function executionSentence(
     }
     case 'cancelled': {
       // ENG-1356 — dropped at its slot because a person rejected it: their decision, not a failure.
-      if (failureCode(item.failure_reason) === FAILURE_REASONS.rejected) return 'Not posted — this piece was rejected.'
+      if (failureCode(item.failure_reason) === FAILURE_REASONS.rejected) return 'Not posted. This piece was rejected.'
       const why = failureDetail(item.failure_reason)
-      return why ? `Dropped: ${why}` : 'Dropped — this one is not being made.'
+      return why ? `Dropped: ${why}` : 'Dropped. This one is not being made.'
     }
     default:
       return null
@@ -626,8 +626,8 @@ export function pauseOutcomeMessage(params: {
     params.cancelledItems === 0
       ? 'Paused. Nothing was waiting to go out.'
       : params.cancelledItems === 1
-        ? 'Paused — 1 piece stopped.'
-        : `Paused — ${params.cancelledItems} pieces stopped.`
+        ? 'Paused. 1 piece stopped.'
+        : `Paused. ${params.cancelledItems} pieces stopped.`
 
   if (params.stillPublishing === 0) return stopped
 
@@ -660,11 +660,11 @@ export function footageSentence(footage: FootageView | null | undefined, deadlin
   const by = deadline ? `before ${deadline}` : 'before the deadline'
   switch (footage.status) {
     case 'none':
-      return `No clip for this one yet — paste a link or upload one ${by}, or it becomes a carousel.`
+      return `No clip for this one yet. Paste a link or upload one ${by}, or it becomes a carousel.`
     case 'candidate':
       return footage.source_account
-        ? `A clip from @${footage.source_account} looks usable — we will fetch it.`
-        : 'A clip has been spotted for this one — we will fetch it.'
+        ? `A clip from @${footage.source_account} looks usable. We will fetch it.`
+        : 'A clip has been spotted for this one. We will fetch it.'
     case 'fetched':
       return footage.source_account
         ? `Clip fetched from @${footage.source_account}, which is on your cleared list.`
@@ -711,7 +711,7 @@ export function footageIsAnswerable(footage: FootageView | null | undefined): bo
  * client is the person entitled to disagree with it.
  */
 export const PASSED_OVER_CAVEAT =
-  'Passed over — the agent’s reasons, not verdicts. Disagree? Tell the chat.'
+  'Passed over: the agent’s reasons, not verdicts. Disagree? Tell the chat.'
 
 
 /**
@@ -982,16 +982,16 @@ export function readScanLines(context: unknown): string[] {
       // stories and confirmed none is the silence-as-calm sentence ENG-599 exists to prevent.
       lines.push(
         status.startsWith('error:')
-          ? `${label}: could not be searched — ${note ?? status.slice(6).trim()}.`
+          ? `${label}: could not be searched (${(note ?? status.slice(6).trim()).replace(/\.$/, '')}).`
           : `${label}: ${note ?? 'searched the watch list'}.`,
       )
     } else if (status.startsWith('error:')) {
       lines.push(`${label}: could not be read (${status.slice(6)}).`)
     } else if (status === 'platform_unreadable') {
-      lines.push(`${label}: not searched — ${note ?? 'this platform cannot be read for stories.'}`)
+      lines.push(`${label}: not searched (${(note ?? 'this platform cannot be read for stories').replace(/\.$/, '')}).`)
     } else if (status === 'no_subject') {
       lines.push(
-        `${label}: nothing was searched for — this newsroom has not said what it covers yet.`,
+        `${label}: nothing was searched for. This newsroom has not said what it covers yet.`,
       )
     } else if (status === 'uncorroborated') {
       lines.push(
@@ -1052,7 +1052,7 @@ export function readCandidateLine(context: unknown): string | null {
   const window = `the last ${CANDIDATE_WINDOW_HOURS} hours`
   const line = ctx.candidates_capped === true
     ? `${stories} from ${window} reached the editor. That read stops at ${MAX_CANDIDATES} stories, `
-      + 'so there may have been older ones — and a busy publication can crowd out a quieter one.'
+      + 'so there may have been older ones, and a busy publication can crowd out a quieter one.'
     : `${stories} from ${window} reached the editor.`
   // ENG-999 — the stories the run read and could not use, said beside the ones it could.
   const leftOut = typeof ctx.unreadable_left_out === 'number' ? ctx.unreadable_left_out : 0
@@ -1225,7 +1225,7 @@ export function refreshNote(
 ): string | null {
   if (!plan) return null
   if (isRefreshing(plan, now)) {
-    return 'Refreshing — about three minutes. Your card stays as it is until the new stories arrive.'
+    return 'Refreshing. It takes about three minutes. Your card stays as it is until the new stories arrive.'
   }
   const last = refreshRecordOf(plan).last_refresh
   if (!last || now.getTime() - Date.parse(last.at) > REFRESH_NOTE_FRESH_MS) return null
@@ -1233,8 +1233,8 @@ export function refreshNote(
   switch (last.outcome) {
     case 'nothing_new':
       return since
-        ? `Nothing new since ${since} — your card is unchanged. That refresh did not count towards today’s two.`
-        : 'Nothing new since the last card — your card is unchanged.'
+        ? `Nothing new since ${since}. Your card is unchanged. That refresh did not count towards today’s two.`
+        : 'Nothing new since the last card. Your card is unchanged.'
     case 'refreshed': {
       const added = last.new ?? 0
       const replaced = last.replaced ?? 0
@@ -1245,7 +1245,7 @@ export function refreshNote(
     }
     case 'failed':
     case 'plan_moved':
-      return 'The last refresh did not finish. Nothing on your card changed — try again.'
+      return 'The last refresh did not finish. Nothing on your card changed. Try again.'
   }
 }
 

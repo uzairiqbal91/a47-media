@@ -85,9 +85,9 @@ describe('ENG-1356 — a rejected piece reads as rejected, never as a failure', 
 
   it('before its slot: says it will not be posted', () => {
     expect(executionSentence({ ...base, execution_status: 'made' as const }, 'Asia/Dubai', true)).toBe(
-      'Rejected — it will not be posted.',
+      'Rejected. It will not be posted.',
     )
-    expect(executionSentence({ ...base, execution_status: 'made' as const }, 'Asia/Dubai')).toBe('Made — going out at 17:00.')
+    expect(executionSentence({ ...base, execution_status: 'made' as const }, 'Asia/Dubai')).toBe('Made. Going out at 17:00.')
   })
 
   it('after its slot dropped it: not posted, rejected', () => {
@@ -96,7 +96,7 @@ describe('ENG-1356 — a rejected piece reads as rejected, never as a failure', 
         { ...base, execution_status: 'cancelled' as const, failure_reason: 'rejected: The piece was rejected, so it was not posted.' },
         'Asia/Dubai',
       ),
-    ).toBe('Not posted — this piece was rejected.')
+    ).toBe('Not posted. This piece was rejected.')
   })
 
   it('a published piece is never relabelled', () => {
