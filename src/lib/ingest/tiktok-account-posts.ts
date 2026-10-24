@@ -213,7 +213,13 @@ export async function listRecentTikTokPostsForAccount(
  * Never throws either.
  */
 export async function readRecentTikTokPostsForAccount(
-  input: { handle: string; limit: number; now?: Date; windowHours?: number; maxPosts?: number; maxChargeUsd?: number },
+  input: {
+    handle: string; limit: number; now?: Date; windowHours?: number; maxPosts?: number; maxChargeUsd?: number
+    /** ENG-1617 — a clean-copy trace looks further back for the original (a repost is days younger). */
+    maxWindowHours?: number
+    /** ENG-1617 — the ledger operation the read is written under (a morning clean-copy trace's counts toward its cap). */
+    operation?: string
+  },
   sink?: CostSink,
 ): Promise<WatchedReadOutcome> {
   const handle = bareHandle(input.handle)
@@ -222,7 +228,7 @@ export async function readRecentTikTokPostsForAccount(
 
   const windowHours = Math.max(
     1,
-    Math.min(Math.round(input.windowHours ?? ACCOUNT_POSTS_WINDOW_HOURS), ACCOUNT_POSTS_WINDOW_HOURS),
+    Math.min(Math.round(input.windowHours ?? ACCOUNT_POSTS_WINDOW_HOURS), input.maxWindowHours ?? ACCOUNT_POSTS_WINDOW_HOURS),
   )
   const limit = Math.max(1, Math.min(Math.round(input.limit), input.maxPosts ?? ACCOUNT_POSTS_MAX))
   const since = new Date((input.now?.getTime() ?? Date.now()) - windowHours * 3_600_000)
@@ -252,7 +258,7 @@ export async function readRecentTikTokPostsForAccount(
     )
 
     // Recorded BEFORE the rows are judged: a run that produced nothing usable still billed.
-    await recordApifyCost(sink, run, 'tiktok_account_posts')
+    await recordApifyCost(sink, run, input.operation ?? 'tiktok_account_posts')
 
     if (run.indeterminate === true) {
       // AGENTS.md: an unknown external effect is OBSERVED, never reported as a failure.

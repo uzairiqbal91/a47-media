@@ -23,7 +23,22 @@ const mocks = vi.hoisted(() => {
       error: null,
     })),
   }))
-  generationQuery.update = vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) }))
+  // ENG-1619 — the completed / failed writes are a CAS on the in-flight statuses
+  // (`.eq().in().select('id').maybeSingle()`); a plain status write is awaited off `.eq()`.
+  // ENG-1644 — each status write's answer, in order (start, then complete or failed); empty = the row.
+  const updateAnswers: Array<{ data: unknown; error: unknown }> = []
+  const updateChain = (): Record<string, unknown> => {
+    const chain: Record<string, unknown> = {
+      then: (resolve: (value: { error: null }) => void) => resolve({ error: null }),
+      select: () => ({ maybeSingle: async () => updateAnswers.shift() ?? { data: { id: 'generation-1' }, error: null } }),
+    }
+    chain.eq = () => chain
+    chain.in = () => chain
+    return chain
+  }
+  generationQuery.update = vi.fn(() => updateChain())
+  // ENG-1644 — the status re-read after a failed write.
+  generationQuery.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
 
   const serviceClient = {
     from: vi.fn((table: string) => table === 'media_generation_requests'
@@ -44,6 +59,7 @@ const mocks = vi.hoisted(() => {
     concurrencyQuery,
     mediaRequestQuery,
     generationQuery,
+    updateAnswers,
     serviceClient,
     getUser: vi.fn(),
     createServiceClient: vi.fn(async () => serviceClient),
@@ -138,6 +154,8 @@ function expectNoPaidSideEffects() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.updateAnswers.length = 0
+  mocks.generationQuery.maybeSingle.mockResolvedValue({ data: null, error: null })
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
   process.env.OPENROUTER_API_KEY = 'openrouter-key'
   process.env.GEMINI_API_KEY = 'gemini-key'
@@ -195,6 +213,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       '16:9',
       undefined,
       { publisherId: USER_ID },
+      'dashboard.ai-image',
     )
     expect(mocks.generateSingleImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -250,7 +269,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       undefined,
       undefined,
       undefined,
-      { attribution: { publisherId: USER_ID } },
+      { tag: 'dashboard.ai-image', attribution: { publisherId: USER_ID } },
     )
     expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -423,6 +442,63 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
   })
 
+  const rpcNames = () => (mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]).map((call) => call[0])
+
+  it('ENG-1644 — a picture cancelled before it started is never made, and its usage comes back once', async () => {
+    mocks.updateAnswers.push({ data: null, error: null })
+    mocks.generationQuery.maybeSingle.mockResolvedValue({ data: { status: 'cancelled' }, error: null })
+    const response = await postBody({ prompt: 'A detailed landscape poster', count: 1, reference_image_urls: [], autoPlan: autoPlan() })
+
+    expect(await response.json()).toEqual({ images: [{ id: 'generation-1', status: 'cancelled' }] })
+    expect(mocks.generateGptImage).not.toHaveBeenCalled()
+    // The cancel only stops a picture and the sweep skips cancelled rows: this request refunds it,
+    // per picture (a flag only one refund can flip), never in the batch.
+    expect(rpcNames().filter((name) => name === 'refund_image_credits')).toHaveLength(1)
+    expect(rpcNames()).not.toContain('refund_credits')
+  })
+
+  it('ENG-1644 — a failed picture whose failed-write errored and still reads in flight is left to the sweep (never refunded twice)', async () => {
+    mocks.generateGptImage.mockRejectedValue(new Error('Provider unavailable'))
+    mocks.updateAnswers.push({ data: { id: 'generation-1' }, error: null }, { data: null, error: { message: 'connection reset' } })
+    mocks.generationQuery.maybeSingle.mockResolvedValueOnce({ data: { status: 'processing' }, error: null })
+    const response = await postBody({ prompt: 'A detailed landscape poster', count: 1, reference_image_urls: [], autoPlan: autoPlan() })
+
+    expect(await response.json()).toEqual({ images: [{ id: 'generation-1', status: 'failed', error_message: 'Provider unavailable' }] })
+    expect(rpcNames()).not.toContain('refund_credits')
+    expect(rpcNames()).not.toContain('refund_image_credits')
+  })
+
+  it('ENG-1644 — a failed-write whose reply was lost (the row reads failed) is refunded with the batch', async () => {
+    mocks.generateGptImage.mockRejectedValue(new Error('Provider unavailable'))
+    mocks.updateAnswers.push({ data: { id: 'generation-1' }, error: null }, { data: null, error: { message: 'connection reset' } })
+    mocks.generationQuery.maybeSingle.mockResolvedValueOnce({ data: { status: 'failed' }, error: null })
+    const response = await postBody({ prompt: 'A detailed landscape poster', count: 1, reference_image_urls: [], autoPlan: autoPlan() })
+
+    expect(await response.json()).toEqual({ images: [{ id: 'generation-1', status: 'failed', error_message: 'Provider unavailable' }] })
+    expect(rpcNames()).toContain('refund_credits')
+  })
+
+  it('ENG-1644 — a picture cancelled while it was being made is refunded once, per picture', async () => {
+    mocks.generateGptImage.mockRejectedValue(new Error('Provider unavailable'))
+    mocks.updateAnswers.push({ data: { id: 'generation-1' }, error: null }, { data: null, error: null })
+    mocks.generationQuery.maybeSingle.mockResolvedValue({ data: { status: 'cancelled' }, error: null })
+    const response = await postBody({ prompt: 'A detailed landscape poster', count: 1, reference_image_urls: [], autoPlan: autoPlan() })
+
+    expect(await response.json()).toEqual({ images: [{ id: 'generation-1', status: 'cancelled' }] })
+    expect(rpcNames().filter((name) => name === 'refund_image_credits')).toHaveLength(1)
+    expect(rpcNames()).not.toContain('refund_credits')
+  })
+
+  it('ENG-1644 review — a picture whose completed write landed (reply lost) is never refunded', async () => {
+    mocks.generateGptImage.mockRejectedValue(new Error('Failed to save the picture: reply lost'))
+    mocks.updateAnswers.push({ data: { id: 'generation-1' }, error: null }, { data: null, error: null })
+    mocks.generationQuery.maybeSingle.mockResolvedValue({ data: { status: 'completed' }, error: null })
+    await postBody({ prompt: 'A detailed landscape poster', count: 1, reference_image_urls: [], autoPlan: autoPlan() })
+
+    expect(rpcNames()).not.toContain('refund_image_credits')
+    expect(rpcNames()).not.toContain('refund_credits')
+  })
+
   it('preserves a valid legacy Manual submission', async () => {
     const response = await postBody({
       prompt: 'A manual square image',
@@ -440,6 +516,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       '1:1',
       undefined,
       { publisherId: USER_ID },
+      'dashboard.ai-image',
     )
   })
 
@@ -461,6 +538,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       '1:1',
       undefined,
       { publisherId: USER_ID },
+      'dashboard.ai-image',
     )
   })
 

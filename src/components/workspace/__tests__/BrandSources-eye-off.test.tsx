@@ -123,7 +123,7 @@ describe('BrandSources — switched off for AI means no style role (ENG-705)', (
       expect(calls.some((c) => c.method === 'PATCH' && JSON.stringify(c.body) === JSON.stringify({ id: 'a-on', is_usable: false }))).toBe(true),
     )
     await waitFor(() =>
-      expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Reference off — its Cover style role was removed'),
+      expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Reference off. Its Cover style role was removed'),
     )
     // The kit the server returned has no selection left, so nothing reads as In use any more.
     await waitFor(() => expect(screen.queryByTestId('style-thumb-loose')).not.toBeInTheDocument())
@@ -137,7 +137,7 @@ describe('BrandSources — switched off for AI means no style role (ENG-705)', (
     await act(async () => { fireEvent.click(screen.getAllByTitle(EXCLUDE)[0]) })
 
     await waitFor(() =>
-      expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Reference off — it was part of your selected style, which is now partial'),
+      expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Reference off. It was part of your selected style, which is now partial'),
     )
   })
 

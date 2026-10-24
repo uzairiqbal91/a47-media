@@ -219,9 +219,8 @@ export const BRAND_SECTION_USED_BY: Record<'voice' | 'rules' | 'identity' | 'sty
   rules: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Chat assistant'],
   identity: ['Carousels', 'Graphics', 'Videos', 'Article images', 'Narration'],
   styles: ['Carousels', 'Graphics', 'Reels', 'Video carousels', 'Slideshows'],
-  // ENG-1525 — nothing reads the shelf yet; ENG-1527 hands its brief to every writer. An empty list
-  // renders "Not used yet", never a chip that would claim a reader that does not exist.
-  knowledge: [],
+  // ENG-1527 — the shelf's brief reaches every writer, reel copy, the morning brief and the chat (ENG-1577).
+  knowledge: ['Articles', 'Graphic copy', 'Captions', 'Audio scripts', 'Video scripts', 'Reels', 'Morning ideas', 'Chat assistant'],
 }
 
 /** The four sections' names and one-line ledes, shared by the overview cards and the screens. */
@@ -234,11 +233,11 @@ export const BRAND_SECTION_META: Record<'voice' | 'rules' | 'identity' | 'styles
 }
 
 /**
- * ENG-1525 — the Knowledge screen's honest status line until the agents read the shelf (ENG-1527).
- * Says what saving does today, so nobody expects a piece to change the moment a file is added.
+ * ENG-1577 — the Knowledge screen's status line, now that the agents read the shelf (ENG-1527).
+ * Says what saving does, so nobody expects the shelf to be quoted as a source.
  */
-export const KNOWLEDGE_NOT_READ_YET =
-  'Everything here is kept for this client only. The writers do not read it yet — that comes in the next update.'
+export const KNOWLEDGE_HOW_IT_IS_USED =
+  'Everything here is kept for this client only. The writers and the chat read its brief as background, and it is never quoted as a source.'
 
 /** ENG-1525 — what a review-only guest sees instead of the shelf (the routes refuse them reading it). */
 export const KNOWLEDGE_PRIVATE_NOTE =

@@ -615,6 +615,8 @@ describe('production agent turn', () => {
     expect(deps.generateConversationTitle).toHaveBeenCalledWith(
       conversationId,
       'Write the story',
+      // ENG-1609 — the title call is recorded against the turn's workspace and task.
+      expect.objectContaining({ workspaceId: expect.any(String), taskId }),
     )
   })
 
@@ -2338,6 +2340,44 @@ describe('ENG-848 unattended finish line', () => {
       status: 'completed',
       output: expect.objectContaining({ nothingNew: true }),
     }))
+  })
+
+  it('ENG-1580 — an unattended turn that stops on purpose records its reason on the task', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async () => ({
+        messages: [
+          { role: 'user' as const, content: 'Write the story' },
+          { role: 'assistant' as const, content: 'I stopped: the **source** is about a homestay cleaning bill, not a fine for alcohol.' },
+        ],
+        inputMessageCount: 1,
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'completed',
+      output: expect.objectContaining({ stopReason: 'I stopped: the source is about a homestay cleaning bill, not a fine for alcohol.' }),
+    }))
+  })
+
+  it('ENG-1580 (review) — a turn cut off mid-tool-call records no stop reason (its narration is not one)', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async () => ({
+        messages: [
+          { role: 'user' as const, content: 'Write the story' },
+          { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Let me make the reel now.' }, { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'make_reel', input: {} }] },
+        ],
+        inputMessageCount: 1,
+      })) as never,
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const output = ((deps.markTaskTerminal as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as { output?: Record<string, unknown> })?.output
+    expect(output).not.toHaveProperty('stopReason')
   })
 
   it('ENG-991 — one "nothing new" then the model stops itself: its reply stands, the task still records it', async () => {

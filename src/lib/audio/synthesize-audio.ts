@@ -10,6 +10,7 @@
 
 import { chunkTextForTTS, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
 import { getProvider, getVoiceIdFromConfig, getProviderName } from '@/lib/ai/tts-provider'
+import { AI_VOICE_MODELS, ILMU_TTS_MODEL, SYNTHESIS_BUDGET_MS, estimateSynthesisMs, ilmuGuestFor } from '@/lib/ai/ai-voice-models'
 import { getTTSInstructions } from '@/lib/ai'
 import { isPodcastScriptOutput, isAudioScriptOutput } from '@/types/audio-content'
 import type { AudioScriptOutput, PodcastScriptOutput } from '@/types/audio-content'
@@ -24,6 +25,8 @@ export interface SynthesizeAudioOptions {
   formatName?: string
   /** ENG-1141 — the run / workspace / user every voiceover chunk is charged to. */
   attribution?: CostAttribution
+  /** ENG-1642 — the caller's deadline (epoch ms). An ILMU voiceover is held to it (default: ILMU's own budget). */
+  deadlineMs?: number
 }
 
 export interface SynthesizeAudioResult {
@@ -32,7 +35,7 @@ export interface SynthesizeAudioResult {
     totalSegments: number
     hostVoiceId: string
     guestVoiceId?: string
-    provider: 'dashscope' | 'elevenlabs'
+    provider: 'dashscope' | 'elevenlabs' | 'ilmu'
     model: string
     formatName: string
   }
@@ -42,6 +45,10 @@ export interface SynthesizeAudioResult {
  * Synthesize audio from an AI-generated script.
  * Handles both single-narrator (AudioScriptOutput) and two-person (PodcastScriptOutput) formats.
  */
+/** ENG-1642 — room an ILMU voiceover leaves before its deadline (each attempt needs 15 s). */
+const ILMU_DEADLINE_MARGIN_MS = 30_000
+const AI_VOICE_REALTIME_ILMU = AI_VOICE_MODELS[ILMU_TTS_MODEL].realtimeFactor
+
 /** Maximum total characters allowed for TTS synthesis (prevents unbounded API calls) */
 const MAX_TTS_TEXT_LENGTH = 50_000
 
@@ -68,15 +75,29 @@ export async function synthesizeAudio(
   const finalInstructions = getTTSInstructions(formatName)
 
 
-  const hostProvider = getProvider(hostVoice)
+  // ENG-1642 — ILMU has a time budget: a piece too long to finish inside it is refused HERE, before
+  // a single chunk is paid for (review: a 20-minute Audio Essay would spend, then time out).
+  const ilmuDeadlineMs = options.deadlineMs ?? Date.now() + SYNTHESIS_BUDGET_MS
+  if (hostVoice.type === 'ilmu' || guestVoice?.type === 'ilmu') {
+    const needMs = estimateSynthesisMs(ILMU_TTS_MODEL, totalText.length)
+    if (Date.now() + needMs + ILMU_DEADLINE_MARGIN_MS > ilmuDeadlineMs) {
+      const minutes = Math.ceil(needMs * AI_VOICE_REALTIME_ILMU / 60_000)
+      throw new Error(`This audio piece is about ${minutes} minutes long, too long for the ILMU voice in one go. Make it shorter, or choose a DashScope brand voice for long pieces.`)
+    }
+  }
+  const providerOptions = { deadlineMs: ilmuDeadlineMs }
+
+  const hostProvider = getProvider(hostVoice, providerOptions)
   const hostVoiceId = getVoiceIdFromConfig(hostVoice)
 
   const allSegmentBuffers: ArrayBuffer[] = []
 
   if (isPodcastScriptOutput(script)) {
     // Two-person podcast format — script is now narrowed to PodcastScriptOutput
-    const guestVoiceConfig: VoiceConfig = guestVoice || { type: 'stock', voiceId: 'Jennifer' }
-    const guestProvider = getProvider(guestVoiceConfig)
+    // ENG-1642 — an ILMU host's default guest is ILMU too (one provider per piece).
+    const guestVoiceConfig: VoiceConfig = guestVoice
+      || (hostVoice.type === 'ilmu' ? { type: 'ilmu', voiceId: ilmuGuestFor(hostVoice.voiceId) } : { type: 'stock', voiceId: 'Jennifer' })
+    const guestProvider = getProvider(guestVoiceConfig, providerOptions)
     const guestVoiceIdResolved = getVoiceIdFromConfig(guestVoiceConfig)
 
     /**
@@ -167,7 +188,9 @@ export async function synthesizeAudio(
     : (script as AudioScriptOutput).script.segments.length
 
   const providerName = getProviderName(hostVoice)
-  const resolvedGuestVoiceId = guestVoice ? getVoiceIdFromConfig(guestVoice) : undefined
+  const resolvedGuestVoiceId = guestVoice
+    ? getVoiceIdFromConfig(guestVoice)
+    : hostVoice.type === 'ilmu' ? ilmuGuestFor(hostVoice.voiceId) : undefined
   const modelUsed = hostProvider.modelName
 
   return {

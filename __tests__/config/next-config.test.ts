@@ -39,6 +39,33 @@ describe('Next.js server package configuration', () => {
     expect(config.outputFileTracingExcludes?.['*']).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
   })
 
+  /**
+   * ENG-1520. Turbopack matches an exclude anywhere in a traced path, so `./src/**` behaves like
+   * `**\/src/**` and stripped `node_modules/debug/src/index.js` from the logo route (every request
+   * then failed with a 500). Model that here: no logo-route exclude may match package runtime code.
+   */
+  it('never lets a logo-route exclude remove package runtime code', async () => {
+    const config = await buildConfig('phase-production-server', { defaultConfig: {} })
+    const picomatch = require('next/dist/compiled/picomatch') as (glob: string[], options: { dot: boolean }) => (path: string) => boolean
+    const excludes = config.outputFileTracingExcludes?.['/api/internal/showcase-logo'] ?? []
+    const matchesAnywhere = picomatch(excludes.map(glob => `**/${glob.replace(/^\.\//, '')}`), { dot: true })
+
+    for (const runtime of [
+      'node_modules/debug/src/index.js',
+      'node_modules/debug/src/node.js',
+      'node_modules/pkg/public/index.cjs',
+      'node_modules/pkg/scripts/run.mjs',
+      'node_modules/pkg/docs/data.json',
+      'node_modules/pkg/dev_resources/addon.node',
+      'node_modules/pkg/src/codec.wasm',
+    ]) {
+      expect(matchesAnywhere(runtime), runtime).toBe(false)
+    }
+    for (const repoFile of ['public/videos/hero.mp4', 'src/lib/dashboard/showcase-recreation.ts', 'scripts/audio-lab.ts', 'docs/README.md', 'CONCEPTS.md']) {
+      expect(matchesAnywhere(repoFile), repoFile).toBe(true)
+    }
+  })
+
   it('keeps the Seed Audio credential out of routes, client entry points, and exposed config', async () => {
     const config = await buildConfig('phase-production-server', { defaultConfig: {} })
     expect(JSON.stringify(config.env)).not.toContain('BYTEPLUS_SEED_AUDIO_API_KEY')

@@ -40,6 +40,8 @@ export type GenerationViewItem = {
   title: string
   src?: string
   poster?: string
+  /** Set when the job has gone on long enough to cancel for a refund. */
+  stuck?: boolean
 }
 
 export type MediaLinkResult = {
@@ -68,6 +70,7 @@ export function generationViewItem(input: GenerationViewItem): GenerationViewIte
     title,
     ...(src ? { src } : {}),
     ...(poster ? { poster } : {}),
+    ...(input.stuck ? { stuck: true } : {}),
   }
 }
 
@@ -86,6 +89,7 @@ export function generationResultMeta(item: GenerationViewItem, headerStore: Head
       ...(src ? { src } : {}),
       ...(poster ? { poster } : {}),
       ...(openUrl ? { openUrl } : {}),
+      ...(item.stuck ? { stuck: true } : {}),
     },
   }
 }

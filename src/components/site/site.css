@@ -4,21 +4,21 @@
    from here. Decisions: ~/A47/04_Design/Landing-Design-Decisions.md.
    Unlike .landing-r5 there is no content-box reset: these pages are drawn on Tailwind's border-box. */
 .site-r5 {
-  --bg: #F7F8F9;
-  --ink: #242424;
-  --accent: #973126;
-  --surface: #FFFFFF;
-  --fill: #EEF0F2;
-  --muted: #5F6368;
-  --soft: #8A8F96;
-  --rule: #E2E5E9;
-  --rule-strong: #CDD1D6;
-  --accent-wash: rgba(151, 49, 38, .08);
-  --ink-deep: #1C1C1C;
-  --accent-hi: #D9735F;
+  /* Colours and --ease-out come from src/styles/tokens.css (tokens/a47.tokens.json, ENG-1459). */
+  --bg: var(--color-paper);
+  --ink: var(--color-charcoal);
+  --accent: var(--color-rust);
+  --surface: var(--color-white);
+  --fill: var(--color-field);
+  --muted: var(--color-muted);
+  --soft: var(--color-soft);
+  --rule: var(--color-rule);
+  --rule-strong: var(--color-rule-strong);
+  --accent-wash: rgb(var(--color-rust-rgb) / .08);
+  --ink-deep: var(--color-charcoal-deep);
+  --accent-hi: var(--color-rust-light);
   --serif: var(--font-fraunces), Georgia, serif;
   --sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   color-scheme: light;
   display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh;
   margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.55 var(--sans);

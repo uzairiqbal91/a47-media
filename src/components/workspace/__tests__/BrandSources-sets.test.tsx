@@ -4,7 +4,7 @@
  * from selected", and a scraped carousel becomes a set on its first edit.
  *
  * ENG-1332 — sets are the Carousel styles gallery: a thumbnail per set opens its card below the
- * gallery, one at a time; sources and loose pictures live in the "Sources & pictures" panel.
+ * gallery, one at a time; sources and loose pictures live in the "References" panel.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
@@ -113,7 +113,7 @@ function mockFetch(initial: { assets?: unknown[]; referenceSets?: unknown[]; car
   return calls
 }
 
-// ENG-1332 — the pictures live in the Sources & pictures panel; #sources opens it.
+// ENG-1332 — the pictures live in the References panel (was "Sources & pictures"); #sources opens it.
 beforeEach(() => { vi.clearAllMocks(); window.location.hash = '#sources' })
 afterEach(() => { vi.restoreAllMocks(); window.location.hash = '' })
 
@@ -164,14 +164,14 @@ describe('carousel styles gallery', () => {
     expect(within(screen.getByTestId(`style-thumb-${SET}`)).queryByText('In use')).toBeNull()
   })
 
-  it('"Sources & pictures" opens the library when the page was not linked to #sources', async () => {
+  it('"References" opens the library when the page was not linked to #sources', async () => {
     mockFetch()
     render(<BrandSources workspaceId={WS} />)
     await screen.findByTestId(`style-thumb-${SET}`)
     expect(screen.queryByTestId('reference-library')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Sources & pictures' }))
+    fireEvent.click(screen.getByRole('button', { name: 'References' }))
     const library = await screen.findByTestId('reference-library')
-    expect(screen.getByRole('dialog', { name: 'Sources & pictures' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'References' })).toBeInTheDocument()
     expect(within(library).getByText('Add a source')).toBeInTheDocument()
     // Not in select mode: that is what "+ New style from pictures" is for.
     expect(within(library).queryByRole('toolbar')).toBeNull()
@@ -206,8 +206,11 @@ describe('set cards', () => {
     expect(within(card).getByTestId(`missing-roles-${SET}`).textContent).toMatch(/No Ending set/)
     // 1 middle slide: B (A is the Cover, C is off).
     expect(within(card).getByText(/1 middle slide/)).toBeInTheDocument()
-    // A set member is not shown again as a loose single in the library.
-    fireEvent.click(screen.getByRole('button', { name: 'Sources & pictures' }))
+    // A set member is not shown again as a loose single in the library. The set's panel is closed
+    // first: an open panel hides the page behind it.
+    fireEvent.click(screen.getByTestId(`style-thumb-${SET}`))
+    await waitFor(() => expect(screen.queryByTestId('open-style')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'References' }))
     await screen.findByTestId('reference-library')
     expect(screen.getAllByTitle('Uploaded')).toHaveLength(3) // L1, L2, L3 only
   })
@@ -241,7 +244,7 @@ describe('set cards', () => {
     fireEvent.change(within(setCard()).getByLabelText('Role for slide 2'), { target: { value: 'closing' } })
     await waitFor(() => expect(calls.find((c) => c.body?.action === 'set_role')?.body).toEqual({ set_id: SET, action: 'set_role', asset_id: B, role: 'closing' }))
     expect(within(setCard()).queryByLabelText('Role for slide 3')).toBeNull()
-    expect(within(setCard()).getByTestId(`set-role-off-${SET}-${C}`).textContent).toMatch(/switch on to give it a role/)
+    expect(within(setCard()).getByTestId(`set-role-off-${SET}-${C}`).textContent).toMatch(/Switch on to give it a role/)
   })
 
   it('the per-slide eye switches a slide off and names the role it lost', async () => {
@@ -270,7 +273,7 @@ describe('set cards', () => {
     fireEvent.click(within(setCard()).getByRole('button', { name: 'Use this style' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/brand-kit/assets'))?.body).toEqual({ style_reference_set_id: SET }))
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/style-analysis'))).toBe(true))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/"Upload 22 Sep", 2 slides: a Cover, 1 middle slide\. No Ending — a brand-safe fallback/)))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/"Upload 22 Sep", 2 slides \(a Cover, 1 middle slide\)\. No Ending, so a brand-safe fallback/)))
     await waitFor(() => expect(within(setCard()).getByRole('button', { name: 'Selected style' })).toBeInTheDocument())
     // The gallery marks it In use, and only it.
     expect(screen.getByTestId(`style-thumb-${SET}`)).toHaveTextContent('In use')
@@ -379,7 +382,7 @@ describe('ENG-885 view-only Look', () => {
     expect(screen.queryByRole('button', { name: '+ New style from pictures' })).toBeNull()
     expect(screen.queryByTestId(`style-thumb-${OTHER}`)).toBeNull()
     // No raw pictures for a client: no library button, and a #sources link does not open it.
-    expect(screen.queryByRole('button', { name: 'Sources & pictures' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'References' })).toBeNull()
     expect(screen.queryByTestId('reference-library')).toBeNull()
   })
 })

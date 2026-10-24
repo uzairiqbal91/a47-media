@@ -54,9 +54,9 @@ describe('overflowCreditReturn', () => {
 describe('falSeedanceOverflowCredits', () => {
   it('prices a 5-second overflow clip in cents from the price list (ENG-1142)', () => {
     expect(falSeedanceOverflowCredits('seedance-2-0', 5, '720p')).toBe(368)
-    // Seedance 2.5 on a full face line: 49.9¢ / $1.23 a second.
-    expect(falSeedanceOverflowCredits('seedance-2-5', 5, '720p')).toBe(562)
-    expect(falSeedanceOverflowCredits('seedance-2-5', 5, '1080p')).toBe(1384)
+    // Seedance 2.5 on a full face line: 51.1¢ / $1.258 a second (ENG-1390).
+    expect(falSeedanceOverflowCredits('seedance-2-5', 5, '720p')).toBe(575)
+    expect(falSeedanceOverflowCredits('seedance-2-5', 5, '1080p')).toBe(1416)
   })
 
   it('names the overflow price in dollars of usage', () => {

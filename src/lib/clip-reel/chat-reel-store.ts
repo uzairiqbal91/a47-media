@@ -126,7 +126,7 @@ export async function refundChatReel(service: SupabaseClient, reel: { id: string
  * The chat's own words for a video that stopped before anything was shown: what went wrong (its
  * first sentence), whether a charge stands, and what to try. PURE.
  */
-export function videoFailedMessage(reason: string, chargeStatus: string | null): string {
+export function videoFailedMessage(reason: string, chargeStatus: string | null, pastedVideo = false): string {
   // Two sentences: what failed, and the clip's own reason (staging, 15 Oct: "No video matching … could be
   // used." alone hid that YouTube had no copy to download).
   const sentences = reason.replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]+(?=\s|$)/g) ?? [reason.trim()]
@@ -135,7 +135,11 @@ export function videoFailedMessage(reason: string, chargeStatus: string | null):
   const charged = chargeStatus === 'refund_unknown'
     ? 'If you were charged for it, the team will give it back.'
     : 'You were not charged for it.'
-  return `I couldn't make that video. ${why} ${charged} To try again, paste the video's link, or tell me the story it should be about.`
+  // ENG-1599 — never "paste the video's link" to an operator who pasted it (production, 22 Oct).
+  const next = pastedVideo
+    ? 'To try again, tell me in a few words what the video is about, or paste a different video.'
+    : 'To try again, paste the video\'s link, or tell me the story it should be about.'
+  return `I couldn't make that video. ${why} ${charged} ${next}`
 }
 
 /**
@@ -151,7 +155,8 @@ export async function tellChatVideoFailed(
   /** ENG-1330 — the whole message, when it is a question rather than a failure (the 4K price). */
   message?: string,
 ): Promise<void> {
-  const taskId = (reel.chat_request as { taskId?: unknown } | null)?.taskId
+  const asked = reel.chat_request as { taskId?: unknown; postUrl?: unknown } | null
+  const taskId = asked?.taskId
   if (!reel.conversation_id || typeof taskId !== 'string') return
   const { data } = await service.from('editorial_reels').select('chat_charge').eq('id', reel.id).maybeSingle()
   const status = ((data as { chat_charge?: { status?: unknown } | null } | null)?.chat_charge?.status as string | undefined) ?? null
@@ -161,7 +166,7 @@ export async function tellChatVideoFailed(
     conversationId: reel.conversation_id,
     eventKey: `video-failed:${reel.id}`,
     role: 'agent',
-    content: message ?? videoFailedMessage(reason, status),
+    content: message ?? videoFailedMessage(reason, status, typeof asked?.postUrl === 'string' && asked.postUrl !== ''),
     metadata: {},
   }).catch((error: unknown) => console.warn('[chat-reel] could not tell the chat the video failed', { reelId: reel.id, error: (error as Error).message }))
 }

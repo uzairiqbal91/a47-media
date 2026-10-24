@@ -19,9 +19,9 @@
 
 import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contract'
 import { type ReactNode } from 'react'
-import { Heart, Search } from 'lucide-react'
+import { Heart } from 'lucide-react'
+import { SearchField } from '@/components/ui/search-field'
 import { Button } from '@/components/ui/button'
-import { a47Button } from '@/components/creation/button-types'
 import { MediaCard, type MediaCardDownload } from '@/components/creation/media-card'
 import { CreationRow, StageList } from '@/components/creation/creation-row'
 import { imageDownloadName, useBlobDownload, videoDownloadName } from '@/components/creation/use-blob-download'
@@ -185,18 +185,14 @@ function Toolbar({ filters, onChange, view, onViewChange }: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-4">
-        <label className="relative block min-w-0 basis-full max-w-[720px] flex-1 sm:basis-0">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" strokeWidth={1.75} />
-          <span className="sr-only">Search creations</span>
-          <input
-            aria-label="Search creations"
-            type="search"
-            value={filters.query}
-            onChange={(event) => onChange({ ...filters, query: event.target.value })}
-            placeholder="Search your creations"
-            className="type-body-md h-12 w-full rounded-control bg-muted pl-12 pr-4 text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage"
-          />
-        </label>
+        <SearchField
+          kind="light"
+          label="Search creations"
+          className="basis-full max-w-[720px] flex-1 sm:basis-0"
+          value={filters.query}
+          onChange={(event) => onChange({ ...filters, query: event.target.value })}
+          placeholder="Search your creations"
+        />
         <div className="ml-auto flex shrink-0 items-center gap-4">
           <StageSortSelect sort={filters.sort} onSortChange={(sort) => onChange({ ...filters, sort })} label="Sort library" />
           <StageViewToggle view={view} onViewChange={onViewChange} />
@@ -305,14 +301,14 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
         {state === 'error' && (
           <div role="alert" className="flex flex-col items-start gap-3">
             <p className="type-body-md text-stage-accent">{error}</p>
-            <Button type="button" onClick={props.onRetry} className={a47Button({ type: 'outline' })}>Retry</Button>
+            <Button type="button" onClick={props.onRetry} kind="outline">Retry</Button>
           </div>
         )}
         {state === 'ready' && items.length === 0 && !hasMore && (
           <div className="flex flex-col items-center gap-4 py-16 text-center">
             <h2 className="type-heading-md text-stage-foreground">{filtered ? 'Nothing matches that' : 'Nothing here yet'}</h2>
             <p className="type-body-md text-stage-muted">{filtered ? 'Try another filter, or clear them all.' : 'Everything you make shows up here, in one place.'}</p>
-            <Button type="button" onClick={filtered ? props.onClearFilters : props.onStartCreating} className={a47Button({ type: 'outlinePill' })}>
+            <Button type="button" onClick={filtered ? props.onClearFilters : props.onStartCreating} kind="outline-pill">
               {filtered ? 'Clear filters' : 'Start creating'}
             </Button>
           </div>
@@ -341,12 +337,12 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
         {state === 'ready' && loadMoreError && hasMore && (
           <div role="alert" className="mt-6 flex flex-wrap items-center gap-3">
             <p className="type-body-sm text-stage-accent">{loadMoreError}</p>
-            <Button type="button" onClick={props.onLoadMore} className={a47Button({ type: 'outline' })}>Retry load more</Button>
+            <Button type="button" onClick={props.onLoadMore} kind="outline">Retry load more</Button>
           </div>
         )}
         {state === 'ready' && hasMore && (
           <div className="mt-8 flex justify-center">
-            <Button type="button" disabled={loadingMore} onClick={props.onLoadMore} className={a47Button({ type: 'outlinePill' })}>
+            <Button type="button" disabled={loadingMore} onClick={props.onLoadMore} kind="outline-pill">
               {loadingMore ? 'Loading…' : 'Load more'}
             </Button>
           </div>

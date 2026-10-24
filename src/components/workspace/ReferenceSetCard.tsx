@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ChevronLeft, ChevronRight, Eye, EyeOff, GripVertical, Loader2, Pencil, X } from 'lucide-react'
@@ -49,13 +49,25 @@ export interface ReferenceSetCardProps {
   onDelete: () => void
   /** Staff may reshape the set. ENG-885 externals see the slides only. */
   canEdit?: boolean
+  /**
+   * ENG-1544 round 3 (Fish, 24 Oct): `dialog` lays the set out as a modal like Save style set:
+   * the name as the title, the slides, then Delete on the left and Done + the use button on the right.
+   */
+  layout?: 'card' | 'dialog'
+  /** Dialog layout: wraps the name in the dialog's title, so the modal is named by the set. */
+  renderTitle?: (name: ReactNode) => ReactNode
+  /** Dialog layout: a line under the title, e.g. the style reading after "Use this style". */
+  status?: ReactNode
+  /** Dialog layout: the Done button (edits save as they happen, so there is nothing to cancel). */
+  onClose?: () => void
 }
 
 const ORIGIN_LABEL = {
   upload: 'uploaded set',
   instagram_post: 'Instagram post',
   instagram_carousel: 'Instagram carousel',
-} as const
+  generated: 'generated set',
+} as const satisfies Record<ReferenceSet['origin'], string>
 
 /** The roles nobody holds among the slides that count (switched on, picture usable). */
 export function missingSetRoles(set: ReferenceSet, tilesById: ReadonlyMap<string, ReferenceSetTile>): ReferenceSetItemRole[] {
@@ -128,17 +140,10 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
         ? hovered ? 'Rescan' : 'Selected style'
         : 'Use this style'
 
-  return (
-    <div
-      className="space-y-2 rounded-md border border-border p-3"
-      data-testid={`reference-set-${set.id}`}
-      aria-busy={busy}
-    >
-      {/* Stacks on a phone (the name row, then the buttons); one row from `sm` up. A single
-          flex-wrap row let the name shrink to nothing under the buttons at 390px. */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          {canEdit && renaming ? (
+  const dialog = props.layout === 'dialog'
+
+  const nameNode = (
+          canEdit && renaming ? (
             <Input
               autoFocus
               aria-label="Set name"
@@ -151,7 +156,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                 if (event.key === 'Enter') commitRename()
                 if (event.key === 'Escape') { setDraft(set.name); setRenaming(false) }
               }}
-              className="h-7 max-w-[260px] font-sans text-xs"
+              className={dialog ? 'h-10 max-w-[360px] font-sans text-base' : 'h-7 max-w-[260px] font-sans text-xs'}
             />
           ) : canEdit ? (
             <button
@@ -159,45 +164,60 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               disabled={busy}
               onClick={() => setRenaming(true)}
               title="Rename this set"
-              className="flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground hover:underline disabled:opacity-60"
+              className={dialog ? 'flex min-w-0 items-center gap-2 text-left font-display text-2xl font-medium text-foreground hover:underline disabled:opacity-60' : 'flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground hover:underline disabled:opacity-60'}
             >
               <span className="truncate">{set.name}</span>
-              <Pencil className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <Pencil className={dialog ? 'h-4 w-4 shrink-0 text-muted-foreground' : 'h-3 w-3 shrink-0 text-muted-foreground'} aria-hidden="true" />
             </button>
           ) : (
-            <span className="truncate font-sans text-xs font-medium text-foreground">{set.name}</span>
-          )}
-          <span className="whitespace-nowrap font-sans text-[11px] text-muted-foreground">
-            {ORIGIN_LABEL[set.origin]} · {items.length} slide{items.length === 1 ? '' : 's'}
-            {liveCount < items.length ? ` · ${items.length - liveCount} off` : ''}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+            <span className={dialog ? 'font-display text-2xl font-medium text-foreground' : 'truncate font-sans text-xs font-medium text-foreground'}>{set.name}</span>
+          )
+  )
+
+  const meta = (
+    <span className={dialog ? 'font-sans text-sm text-muted-foreground' : 'whitespace-nowrap font-sans text-[11px] text-muted-foreground'}>
+      {ORIGIN_LABEL[set.origin]} · {items.length} slide{items.length === 1 ? '' : 's'}
+      {liveCount < items.length ? ` · ${items.length - liveCount} off` : ''}
+    </span>
+  )
+
+  const useButton = (
+    <>
           {canEdit && (
           <Button
             type="button"
-            variant={selected ? 'secondary' : 'outline'}
-            size="sm"
+            variant={selected ? 'secondary' : dialog ? 'default' : 'outline'}
+            size={dialog ? 'default' : 'sm'}
             disabled={selecting || busy || liveCount === 0}
             onClick={props.onUseStyle}
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}
             onFocus={() => setHovered(true)}
             onBlur={() => setHovered(false)}
-            className="h-7 px-2 text-xs"
+            className={dialog ? 'h-11 px-5 font-sans text-sm font-semibold' : 'h-7 px-2 text-xs'}
           >
-            {selectingThis && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+            {selectingThis && <Loader2 className={dialog ? 'mr-2 h-4 w-4 animate-spin' : 'mr-1 h-3 w-3 animate-spin'} />}
             {styleLabel}
           </Button>
           )}
           {selected && !canEdit && (
             <span className="font-sans text-xs font-medium text-muted-foreground">Selected style</span>
           )}
+    </>
+  )
+
+  const viewPost = (
+    <>
           {set.sourcePostUrl && /^https?:/.test(set.sourcePostUrl) && (
             <a href={set.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="font-sans text-xs text-primary hover:underline">
               View post
             </a>
           )}
+    </>
+  )
+
+  const deleteControl = (
+    <>
           {canEdit && (!confirmingDelete ? (
             <button
               type="button"
@@ -214,17 +234,19 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingDelete(false)} className="h-6 px-2 text-[11px]">Keep</Button>
             </span>
           ))}
-        </div>
-      </div>
+    </>
+  )
 
+  const hints = (
+    <>
       {canEdit && (
-      <p className="font-sans text-[11px] text-muted-foreground">
-        Order is the slide order — drag a slide, or use the arrows. {contentCount} middle slide{contentCount === 1 ? '' : 's'}
+      <p className={dialog ? 'font-sans text-xs text-muted-foreground' : 'font-sans text-[11px] text-muted-foreground'}>
+        Order is the slide order. Drag a slide, or use the arrows. {contentCount} middle slide{contentCount === 1 ? '' : 's'}
         {missing.length > 0 && (
           <>
             {' · '}
             <span className="text-amber-700 dark:text-amber-400" role="note" data-testid={`missing-roles-${set.id}`}>
-              No {missing.map((role) => (role === 'cover' ? 'Cover' : 'Ending')).join(' or ')} set — a brand-safe fallback will be used for {missing.length === 1 ? 'that slide' : 'those slides'}
+              No {missing.map((role) => (role === 'cover' ? 'Cover' : 'Ending')).join(' or ')} set, so a brand-safe fallback is used for {missing.length === 1 ? 'that slide' : 'those slides'}.
             </span>
           </>
         )}
@@ -232,13 +254,18 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
       )}
       {restored > 0 && (
         <p className="font-sans text-[11px] text-muted-foreground" role="note">
-          {restored} slide{restored === 1 ? '' : 's'} the grader had switched off {restored === 1 ? 'is' : 'are'} back on — inside a set, only you switch a slide off.
+          {restored} slide{restored === 1 ? '' : 's'} the grader had switched off {restored === 1 ? 'is' : 'are'} back on. Inside a set, only you switch a slide off.
         </p>
       )}
       {selected && props.note && (
         <p role="note" className="font-sans text-[11px] text-amber-700 dark:text-amber-400">{props.note}</p>
       )}
 
+    </>
+  )
+
+  const slides = (
+    <>
       {items.length === 0 ? (
         <p className="font-sans text-[11px] text-muted-foreground">No slides yet.</p>
       ) : (
@@ -326,7 +353,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                 ) : (
                   // ENG-705 — a switched-off slide cannot be the Cover or Ending; the control hides and the hint says why.
                   <p className="text-center font-sans text-[9px] leading-tight text-muted-foreground" data-testid={`set-role-off-${set.id}-${item.assetId}`}>
-                    {pictureOff ? 'Picture off for AI' : 'Off — switch on to give it a role'}
+                    {pictureOff ? 'Picture off for AI' : 'Off. Switch on to give it a role'}
                   </p>
                 ))}
                 {canEdit && otherSets.length > 0 && (
@@ -348,11 +375,69 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
           })}
         </ol>
       )}
-      {busy && (
-        <p className="flex items-center gap-1 font-sans text-[11px] text-muted-foreground" role="status">
-          <Loader2 className="h-3 w-3 animate-spin" /> Saving…
-        </p>
-      )}
+    </>
+  )
+
+  const saving = busy && (
+    <p className="flex items-center gap-1 font-sans text-[11px] text-muted-foreground" role="status">
+      <Loader2 className="h-3 w-3 animate-spin" /> Saving…
+    </p>
+  )
+
+  if (dialog) {
+    // ENG-1544 round 3 (Fish, 24 Oct): the set opens as a modal laid out like Save style set:
+    // the name as the title, the slides, then Delete on the left and Done + the use button on
+    // the right.
+    return (
+      <div className="flex min-w-0 flex-col gap-4" data-testid={`reference-set-${set.id}`} aria-busy={busy}>
+        <div className="flex flex-col gap-1.5 pr-8">
+          {props.renderTitle ? props.renderTitle(nameNode) : nameNode}
+          {meta}
+        </div>
+        {props.status}
+        <div className="space-y-2">{hints}</div>
+        {slides}
+        {saving}
+        <div className="flex flex-col-reverse gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-3">
+            {deleteControl}
+            {viewPost}
+          </div>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+            {props.onClose && (
+              <button type="button" onClick={props.onClose} className="inline-flex h-11 items-center justify-center rounded-md border border-border bg-card px-4 font-sans text-sm font-medium text-foreground hover:border-foreground">
+                Done
+              </button>
+            )}
+            {useButton}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className="space-y-2 rounded-md border border-border p-3"
+      data-testid={`reference-set-${set.id}`}
+      aria-busy={busy}
+    >
+      {/* Stacks on a phone (the name row, then the buttons); one row from `sm` up. A single
+          flex-wrap row let the name shrink to nothing under the buttons at 390px. */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          {nameNode}
+          {meta}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {useButton}
+          {viewPost}
+          {deleteControl}
+        </div>
+      </div>
+      {hints}
+      {slides}
+      {saving}
     </div>
   )
 }

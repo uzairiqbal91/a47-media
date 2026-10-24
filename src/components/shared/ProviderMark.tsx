@@ -13,6 +13,8 @@ const PROVIDER_MARKS = {
   higgsfield: { label: 'Higgsfield', src: '/provider-marks/higgsfield.svg' },
   // LobeHub icons-static-svg 1.95.1 `topazlabs.svg`, same monochrome set as the marks above.
   topaz: { label: 'Topaz Labs', src: '/provider-marks/topaz.svg' },
+  // LobeHub icons-static-svg 1.95.1 `luma.svg` (ENG-1249 Reframe AI fill).
+  luma: { label: 'Luma AI', src: '/provider-marks/luma.svg' },
 } as const
 
 export type ProviderMarkId = keyof typeof PROVIDER_MARKS
@@ -32,6 +34,7 @@ const PROVIDER_ALIASES: Record<string, ProviderMarkId> = {
   higgsfield: 'higgsfield',
   genjutsu: 'higgsfield',
   topaz: 'topaz',
+  luma: 'luma',
 }
 
 interface ProviderMarkProps {

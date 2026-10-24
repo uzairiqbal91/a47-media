@@ -57,8 +57,39 @@ export interface ReelHeadlineFit {
   fontSize: number
   lineHeight: number
   lines: string[]
-  /** Text-block height in pixels, excluding the strip's padding. */
+  /** Text-block height in pixels, excluding the strip's padding (the context line's, when there is one, included). */
   blockHeight: number
+  /** ENG-1625 — the line of context under the headline, in the same box: smaller and lighter. */
+  context?: { fontSize: number; lineHeight: number; lines: string[]; gap: number }
+}
+
+/** ENG-1625 — the context line's size for each headline size: a little over half, never under 30 px. */
+const CONTEXT_SIZE_RATIO = 0.56
+const MIN_CONTEXT_PX = 30
+const MAX_CONTEXT_LINES = 2
+const CONTEXT_WEIGHT = 400
+/** The line never shrinks the headline to its smallest size: at 42 px the headline goes alone (review). */
+const MIN_HEADLINE_PX_WITH_CONTEXT = 48
+
+/**
+ * ENG-1625 — each headline size with the context line under it (every word kept, at most two lines),
+ * offered BEFORE the headline sizes alone: the layout takes the first that has a clear spot, so a box
+ * with no room for both still carries the headline. PURE.
+ */
+export function withContextLine(fits: readonly ReelHeadlineFit[], context: string | null | undefined, maxWidth: number): ReelHeadlineFit[] {
+  const clean = sanitizeReelHeadline(context ?? '')
+  if (!clean || fits.length === 0) return [...fits]
+  const withLine: ReelHeadlineFit[] = []
+  for (const fit of fits) {
+    if (fit.fontSize < MIN_HEADLINE_PX_WITH_CONTEXT) continue
+    const fontSize = Math.max(MIN_CONTEXT_PX, Math.round(fit.fontSize * CONTEXT_SIZE_RATIO))
+    const lines = wrapTextToWidth(clean, maxWidth * WRAP_SAFETY, fontSize, CONTEXT_WEIGHT)
+    if (lines.length === 0 || lines.length > MAX_CONTEXT_LINES || lines.join(' ') !== clean) continue
+    const lineHeight = Math.round(fontSize * LINE_HEIGHT_RATIO)
+    const gap = Math.round(fit.fontSize * 0.3)
+    withLine.push({ ...fit, blockHeight: fit.blockHeight + gap + lines.length * lineHeight, context: { fontSize, lineHeight, lines, gap } })
+  }
+  return [...withLine, ...fits]
 }
 
 /** Every size at which the whole headline fits the width in at most three lines, largest first. */
@@ -205,18 +236,23 @@ export async function renderReelOverlay(params: RenderReelOverlayParams): Promis
     const ink = readableInk(style.ink ?? colors.inkHex, style.opacity < 0.6 ? NEAR_BLACK : style.fill)
     const text = layout.headline.textBox
     const top = text.y + Math.round((text.height - fit.blockHeight) / 2)
-    const items: AbsoluteTextItem[] = fit.lines.map((line, index) => ({
+    const lineItem = (line: string, lineTop: number, size: { fontSize: number; lineHeight: number }, fontWeight: number): AbsoluteTextItem => ({
       text: line,
       x: text.x + text.width / 2,
       boxWidth: text.width,
       align: 'center',
       // Baseline of each line, centred in its line box (0.86 = the house face's baseline ratio).
-      baseline: top + index * fit.lineHeight + Math.round((fit.lineHeight - fit.fontSize) / 2) + Math.round(0.86 * fit.fontSize),
-      fontSize: fit.fontSize,
-      fontWeight: 700,
+      baseline: lineTop + Math.round((size.lineHeight - size.fontSize) / 2) + Math.round(0.86 * size.fontSize),
+      fontSize: size.fontSize,
+      fontWeight,
       color: ink,
       ...(params.fontFamily ? { fontFamily: params.fontFamily } : {}),
-    }))
+    })
+    const items: AbsoluteTextItem[] = fit.lines.map((line, index) => lineItem(line, top + index * fit.lineHeight, fit, 700))
+    if (fit.context) {
+      const contextTop = top + fit.lines.length * fit.lineHeight + fit.context.gap
+      items.push(...fit.context.lines.map((line, index) => lineItem(line, contextTop + index * fit.context!.lineHeight, fit.context!, CONTEXT_WEIGHT)))
+    }
     textLayer = await renderAbsoluteTextLayer(REEL_FRAME.width, REEL_FRAME.height, items)
     if (textLayer) {
       textBounds = await opaqueBounds(textLayer)

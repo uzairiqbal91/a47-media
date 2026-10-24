@@ -29,7 +29,6 @@ import { Segmented } from '@/components/creation/segmented'
 import { AudioCreations, audioDetail, sortAudioCreations, type AudioCreation } from '@/components/creation/audio-creations'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { SoundCard } from '@/components/creation/audio-cards'
-import { a47Button } from '@/components/creation/button-types'
 import { AudioModeSegmented } from './AudioModeSegmented'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
@@ -410,7 +409,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       <div className="flex flex-col gap-2">
         <GenerateButton state={generateState} credits={creditsLabel} label="Generate sound scene" onClick={() => void generate()} />
         <UsageCostHint cents={cost} className="type-caption" />
-        {balance !== null && cost !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance !== null && cost !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
         {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </>
@@ -427,7 +426,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           studio="audio"
           title="Audio Studio"
           subtitle="Start with a sound. Pick a scene, or describe your own."
-          action={<Button type="button" className={a47Button({ type: 'outlinePill' })} onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
+          action={<Button type="button" kind="outline-pill" onClick={() => setLibraryTab('inspirations')}>Browse all sounds</Button>}
         >
           <StarterRow label="Starter sounds">{soundCards(starterSounds)}</StarterRow>
         </StudioEmptyState> : <AudioCreations label="Sound scene library" view={resultView} sort={resultSort} selectedKey={openSceneId ? `voice:sound-scene:${openSceneId}` : null}
@@ -534,7 +533,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       <div className="border-t border-border p-5 sm:p-6">
         <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost === null ? '—' : formatUsageDollars(cost)}</button>
         <UsageCostHint cents={cost} className="mt-2" />
-        {balance !== null && cost !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance !== null && cost !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage, and you don&apos;t have enough left.</p>}
         {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </section>

@@ -55,6 +55,27 @@ describe('applyPlanEdit', () => {
     expect(applyPlanEdit(plan(), { action: 'edit_page', index: 9, headline: 'x' })).toMatchObject({ ok: false })
   })
 
+  it('ENG-1602 — a page whose clip shows its own words may have no headline; others still need one', () => {
+    const own = plan()
+    own.plan.pages[2] = { ...own.plan.pages[2], clip: { ...clip(2), textBands: [{ top: 0, bottom: 0.42 }] } }
+    // The cover borrows page 3's clip, so it shows that clip's own headline card too.
+    own.plan.pages[0] = { ...own.plan.pages[0], useClipOfPage: 3 }
+    const cover = applyPlanEdit(own, { action: 'edit_page', index: 0, headline: '  ' })
+    expect(cover.ok && cover.request.plan.pages[0].headline).toBe('')
+    expect(applyPlanEdit(own, { action: 'edit_page', index: 2, headline: '' })).toMatchObject({ ok: true })
+    // Page 2's clip shows no words of its own: it keeps needing one.
+    expect(applyPlanEdit(own, { action: 'edit_page', index: 1, headline: '' })).toMatchObject({ ok: false, error: 'A page needs a headline.' })
+    const graphics = plan()
+    graphics.plan.pages[1] = { ...graphics.plan.pages[1], clip: { ...clip(1), graphics: true } }
+    expect(applyPlanEdit(graphics, { action: 'edit_page', index: 1, headline: '' })).toMatchObject({ ok: true })
+    // A headline card shown only outside this page's part of the clip (a one-video carousel's other moment) does not count.
+    const timed = plan()
+    timed.plan.pages[1] = { ...timed.plan.pages[1], clip: { ...clip(1), window: { startSeconds: 20, endSeconds: 25 }, textBands: [{ top: 0, bottom: 0.4, from: 0, to: 3 }] } }
+    expect(applyPlanEdit(timed, { action: 'edit_page', index: 1, headline: '' })).toMatchObject({ ok: false })
+    timed.plan.pages[1] = { ...timed.plan.pages[1], clip: { ...timed.plan.pages[1].clip!, window: { startSeconds: 1, endSeconds: 6 } } }
+    expect(applyPlanEdit(timed, { action: 'edit_page', index: 1, headline: '' })).toMatchObject({ ok: true })
+  })
+
   it('removes a story page, frees its clip, and points the cover at the next page with a clip', () => {
     const done = applyPlanEdit(plan(), { action: 'remove_page', index: 1 })
     if (!done.ok) throw new Error(done.error)

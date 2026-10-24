@@ -75,7 +75,7 @@ export const PLANS: Plan[] = [
 // "Every plan includes" block (model logos + voice / sound / camera chips).
 export const ALL_MODELS = 'All models'
 // The Free plan's weekly amount (Fish, 19 Oct): about $1 a week at Andre's per-piece prices, the same
-// "$1 free every week" onboarding shows. The confirmed-email note is gone from the card (Fish).
+// "free usage every week" onboarding shows. The confirmed-email note is gone from the card (Fish).
 export const FREE_WEEKLY = { images: 4, short: 1 }
 
 export function planButton(plan: Plan) {

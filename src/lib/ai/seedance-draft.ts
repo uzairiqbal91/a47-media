@@ -1,4 +1,4 @@
-import { getModelDurationBounds, seedanceReferenceVideoHoldSeconds } from '@/lib/ai/ai-video-models'
+import { getModelDurationBounds, seedance25MeasuredClipHold, seedanceReferenceVideoHoldSeconds } from '@/lib/ai/ai-video-models'
 
 /** BytePlus keeps a Seedance 2.5 draft task id for seven days from its created_at. */
 export const SEEDANCE_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -34,7 +34,16 @@ export function referenceVideoSeconds(options: unknown): number {
   }, 0)
 }
 
-/** Clip seconds the 1080p version holds: the Seedance 2.5 cap, as the draft did (ENG-1193). */
+/**
+ * Clip seconds the 1080p version holds: the clips' server-measured lengths when the draft stored
+ * them for every clip (ENG-1334), otherwise the Seedance 2.5 cap, as the draft did (ENG-1193).
+ */
 export function referenceVideoHoldSeconds(options: unknown): number {
-  return referenceVideoSeconds(options) > 0 ? seedanceReferenceVideoHoldSeconds('seedance-2-5') : 0
+  if (referenceVideoSeconds(options) <= 0) return 0
+  const refs = (options as { references?: unknown }).references as unknown[]
+  const measured = refs
+    .filter((ref): ref is { role: string; measuredDurationSec?: unknown } =>
+      !!ref && typeof ref === 'object' && (ref as { role?: unknown }).role === 'reference_video')
+    .map(ref => typeof ref.measuredDurationSec === 'number' ? ref.measuredDurationSec : undefined)
+  return seedance25MeasuredClipHold(0, measured)?.clipSec ?? seedanceReferenceVideoHoldSeconds('seedance-2-5')
 }

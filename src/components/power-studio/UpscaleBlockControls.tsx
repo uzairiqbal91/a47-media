@@ -63,8 +63,8 @@ export function topazChoiceOf(data: Pick<PowerNodeData, 'options'>): UpscaleMode
 }
 
 /**
- * What the Upscale block sends to Topaz: the wired AI video by its library id, or an uploaded clip by
- * its stored link. A local blob preview (upload still in progress) cannot be upscaled yet.
+ * What the Upscale block sends to Topaz: any wired block's finished library video by its id, or an
+ * uploaded clip by its stored link. A local blob preview (upload still in progress) cannot be upscaled yet.
  */
 export function upscaleSourceForNode(
   nodeId: string,
@@ -74,7 +74,7 @@ export function upscaleSourceForNode(
   const edge = edges.find(item => item.target === nodeId && item.targetHandle === 'video')
   const source = edge ? nodes.find(node => node.id === edge.source) : undefined
   if (!source) return null
-  if ((source.data.kind === 'videoGen' || source.data.kind === 'upscale') && source.data.generationId) {
+  if (source.data.generationId) {
     return { generationId: source.data.generationId }
   }
   const url = source.data.previewUrl?.trim()
@@ -173,9 +173,9 @@ export function UpscaleBlockControls({
         {upscaleTargetLabel(quote?.target ?? target)} · {findTopazModel(quote?.modelId)?.label ?? model.label}
       </p>
       {phase.kind === 'failed' || (data.status === 'error' && phase.kind === 'idle') ? (
-        <p className="text-xs text-destructive">The upscale failed. Your usage was returned.</p>
+        <p className="text-xs text-stage-destructive">The upscale failed. Your usage was returned.</p>
       ) : null}
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? <p className="text-xs text-stage-destructive">{error}</p> : null}
       {phase.kind === 'running' ? (
         <button type="button" disabled aria-label="Upscaling" className={runButtonClass}>
           <span className="inline-flex items-center gap-1.5">
@@ -220,10 +220,7 @@ export function UpscaleBlockControls({
         </button>
       )}
       {quote && phase.kind === 'quoted' ? (
-        <div className="flex items-center justify-between text-xs text-stage-muted">
-          <span>
-            {quote.usageLeftCents != null ? `${formatUsageDollars(quote.usageLeftCents)} left` : null}
-          </span>
+        <div className="flex items-center justify-end text-xs text-stage-muted">
           <button
             type="button"
             className="nodrag nopan hover:text-stage-foreground"

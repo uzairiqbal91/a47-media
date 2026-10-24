@@ -501,6 +501,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       contentOutputId: z.string().nullable(),
       creditedTo: z.string().nullable(),
       sourcePostUrl: z.string().nullable(),
+      // ENG-1617 — optional: a durable replay from before it was added has none.
+      sourceNote: z.string().nullable().optional(),
     })).max(5),
     note: z.string(),
   })),
@@ -1262,6 +1264,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       contentOutputId: safeNullable(safeStatus),
       creditedTo: safeNullable(safeStatus),
       sourcePostUrl: safeNullable(safeUrl),
+      sourceNote: safeOptional(safeNullable(safeText)),
     }), 5),
     note: safeText,
   })),

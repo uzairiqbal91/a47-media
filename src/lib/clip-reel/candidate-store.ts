@@ -68,7 +68,8 @@ export interface VideoCandidateRow {
   plan_date: string
   tier: CandidateTier
   status: CandidateStatus
-  platform: 'instagram' | 'tiktok' | 'x'
+  /** ENG-1617 — YouTube too (the morning's first search tier). */
+  platform: 'instagram' | 'tiktok' | 'x' | 'youtube'
   post_url: string
   account: string
   caption: string | null

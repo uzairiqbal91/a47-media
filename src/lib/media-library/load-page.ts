@@ -65,7 +65,7 @@ export async function loadMediaLibraryPage(searchParams: URLSearchParams): Promi
       .neq('status', 'failed')
       .is('deleted_at', null))
   }
-  const videoSelect = 'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source,client_workspace_id,seedance_draft_role'
+  const videoSelect = 'id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,credit_cost,usage_reconciliation_status,model,source,client_workspace_id,seedance_draft_role'
   const socialRelations = socialEnabled
     ? ',creator_video_social_drafts(generation_id),creator_video_social_posts(platform,status,url)' +
       (socialFilter === 'posted' ? ',social_match:creator_video_social_posts!inner(generation_id)' : socialFilter === 'not-posted' ? ',social_match:creator_video_social_posts(generation_id)' : '')

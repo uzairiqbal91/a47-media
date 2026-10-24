@@ -34,6 +34,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { ledgerLinkColumns } from '@/lib/costs/record-vendor-cost'
 import type { Source } from '@/lib/content/sources'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -143,7 +144,7 @@ export async function resolveReelBrand(
  */
 async function recordComposeCost(
   service: SupabaseClient,
-  row: { workspaceId: string; ownerUserId: string; dedupeId: string; seconds: number },
+  row: { workspaceId: string; ownerUserId: string; dedupeId: string; seconds: number; planItemId?: string | null },
 ): Promise<void> {
   const { error } = await service.from('workspace_cost_ledger').insert({
     client_workspace_id: row.workspaceId,
@@ -152,6 +153,7 @@ async function recordComposeCost(
     operation: 'clip_reel_compose',
     cost_usd: Number((row.seconds * COMPOSE_USD_PER_SECOND).toFixed(6)),
     external_id: `${row.dedupeId}:compose`,
+    ...ledgerLinkColumns({ workspaceId: row.workspaceId, planItemId: row.planItemId }),
   })
   if (error && error.code !== '23505') {
     console.warn('[clip-reel] compose cost ledger write failed:', error.message)
@@ -283,6 +285,7 @@ export async function makeClipReel(
       ownerUserId: params.ownerUserId,
       dedupeId: params.planItemId ?? reelId,
       seconds: (Date.now() - startedAt) / 1000,
+      planItemId: params.planItemId,
     })
 
     /* 4 ─ storage. */

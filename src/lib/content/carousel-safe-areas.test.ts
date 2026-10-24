@@ -4,12 +4,23 @@ import {
   DEFAULT_CAROUSEL_LOGO_BOX,
   DEFAULT_CAROUSEL_SAFE_MARGINS,
   GPT_IMAGE_PROVIDER_ASPECT,
+  INSTAGRAM_CAROUSEL_COUNTER_PX,
+  INSTAGRAM_CAROUSEL_FRAME,
+  INSTAGRAM_CAROUSEL_MARGINS_PX,
+  INSTAGRAM_CAROUSEL_VIDEO_BOTTOM_CLEAR_PX,
+  INSTAGRAM_PROFILE_GRID_SIDE_CROP_PX,
   clampBoxToCarouselSafeArea,
   deriveCarouselCopyBudget,
+  fitBoxInsideInstagramZone,
+  formatInstagramSafeZonePrompt,
+  instagramSafeZoneEnforcement,
   planCarouselSlotFit,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselCopyLanguage,
   resolveCarouselSafeAreaContract,
+  resolveInstagramCarouselSafeZone,
+  resolveStampedLogoBox,
+  withStampedLogoRegion,
 } from '@/lib/content/carousel-safe-areas'
 import {
   carouselSafeAreaReasonCodes,
@@ -25,6 +36,8 @@ import {
 } from '@/lib/content/carousel-style-profile'
 
 const canvas = { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }
+/** The 4:5 frame Instagram's numbers were measured on; video carousels still use it. */
+const FOUR_BY_FIVE = { width: 1080, height: 1350 }
 
 const editorialSlide = { position: 3, kind: 'receipt', styleArchetypeRole: 'text_editorial' as const }
 const coverSlide = { position: 1, kind: 'cover', styleArchetypeRole: 'cover' as const }
@@ -554,6 +567,283 @@ describe('language and long-copy budgets end to end', () => {
     expect(contract.slots.body.presence).toBe('required')
     expect(plan.action).toBe('rewrite')
     expect(plan.truncated).toBe(true)
+  })
+})
+
+describe('ENG-1539 Instagram carousel safe zones', () => {
+  it('locks the image-slide pixels on 1080×1350, including the counter and the grid crop', () => {
+    const zone = resolveInstagramCarouselSafeZone({ canvas: FOUR_BY_FIVE })
+
+    expect(zone.version).toBe(1)
+    expect(zone.enforcement).toBe('advisory')
+    expect(zone.videoSlide).toBe(false)
+    expect(zone.framePx).toEqual({
+      width: INSTAGRAM_CAROUSEL_FRAME.width,
+      height: INSTAGRAM_CAROUSEL_FRAME.height,
+      margins: { ...INSTAGRAM_CAROUSEL_MARGINS_PX },
+      counter: {
+        x: INSTAGRAM_CAROUSEL_FRAME.width - INSTAGRAM_CAROUSEL_COUNTER_PX.width,
+        y: 0,
+        width: INSTAGRAM_CAROUSEL_COUNTER_PX.width,
+        height: INSTAGRAM_CAROUSEL_COUNTER_PX.height,
+      },
+    })
+    expect(zone.framePx.margins).toEqual({ top: 80, right: 64, bottom: 64, left: 64 })
+    expect(zone.framePx.counter).toEqual({ x: 920, y: 0, width: 160, height: 90 })
+    expect(INSTAGRAM_CAROUSEL_MARGINS_PX.left).toBeGreaterThanOrEqual(INSTAGRAM_PROFILE_GRID_SIDE_CROP_PX)
+    expect(INSTAGRAM_PROFILE_GRID_SIDE_CROP_PX).toBe(34)
+    expect(Math.round(zone.margins.left * 1080)).toBe(64)
+    expect(Math.round(zone.margins.right * 1080)).toBe(64)
+    expect(Math.round(zone.margins.top * 1350)).toBe(80)
+    expect(Math.round(zone.margins.bottom * 1350)).toBe(64)
+    expect(Math.round(zone.counter.width * 1080)).toBe(160)
+    expect(Math.round(zone.counter.height * 1350)).toBe(90)
+  })
+
+  it('a video slide inside a carousel keeps the same frame and clears the bottom 120 px', () => {
+    // Video carousels stay 4:5 after ENG-1591.
+    const zone = resolveInstagramCarouselSafeZone({ videoSlide: true, enforcement: 'hard', canvas: FOUR_BY_FIVE })
+
+    expect(zone.framePx.margins).toEqual({
+      top: 80,
+      right: 64,
+      bottom: INSTAGRAM_CAROUSEL_VIDEO_BOTTOM_CLEAR_PX,
+      left: 64,
+    })
+    expect(zone.framePx.margins.bottom).toBe(120)
+    expect(Math.round(zone.margins.bottom * 1350)).toBe(120)
+    expect(zone.framePx.counter).toEqual({ x: 920, y: 0, width: 160, height: 90 })
+    expect(formatInstagramSafeZonePrompt(zone)).toContain('HARD LIMIT')
+    expect(formatInstagramSafeZonePrompt(zone)).toContain('120px')
+  })
+
+  it('an existing set keeps the margins it shipped; the zone is advisory', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: editorialSlide,
+      canvas,
+    })
+
+    expect(contract.instagram.enforcement).toBe('advisory')
+    expect(contract.instagram.framePx.margins).toEqual({ top: 80, right: 64, bottom: 64, left: 64 })
+    expect(contract.margins).toEqual(DEFAULT_CAROUSEL_SAFE_MARGINS)
+    expect(contract.slots.headline.box).toEqual(contract.slots.headline.requestedBox)
+    expect(contract.slots.headline.adjustments).toEqual([])
+    expect(formatInstagramSafeZonePrompt(contract.instagram)).toContain('ADVISORY')
+    expect(formatInstagramSafeZonePrompt(contract.instagram)).toContain('80px clear at the top')
+    expect(formatInstagramSafeZonePrompt(contract.instagram)).toContain('160×90px at x 920, y 0')
+  })
+
+  it('a generated set treats the zone as a hard limit and pulls a wide cover headline inside it', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: coverSlide,
+      canvas,
+      instagramEnforcement: 'hard',
+    })
+
+    expect(contract.instagram.enforcement).toBe('hard')
+    expect(Math.round(contract.margins.left * canvas.width)).toBe(64)
+    expect(Math.round(contract.margins.right * canvas.width)).toBe(64)
+    expect(Math.round(contract.margins.top * canvas.height)).toBe(80)
+    // 5% of the canvas (72 px on 1440, 68 on 1350) is already past Instagram's 64 px bottom, so the house floor stays.
+    expect(Math.round(contract.margins.bottom * canvas.height)).toBe(Math.round(0.05 * canvas.height))
+    expect(inside(contract.slots.headline.box, contract.safeArea)).toBe(true)
+    expect(inside(contract.slots.headline.box, contract.instagram.safeArea)).toBe(true)
+    expect(contract.slots.headline.adjustments).toContain('clamped_to_safe_area')
+  })
+
+  it('a generated video slide uses the 120 px bottom clear', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: { ...DEFAULT_CAROUSEL_STYLE_PROFILE, safeZoneEnforcement: 'hard' },
+      slide: { ...editorialSlide, videoSlide: true },
+      canvas,
+    })
+
+    expect(contract.instagram.videoSlide).toBe(true)
+    expect(contract.instagram.framePx.margins.bottom).toBe(120)
+    expect(Math.round(contract.margins.bottom * canvas.height)).toBe(120)
+    expect(inside(contract.slots.body.box, contract.safeArea)).toBe(true)
+  })
+
+  it('clears the slide counter on a generated set and leaves an existing set where the reference put it', () => {
+    const inTheCounter = { x: 0.7, y: 0.02, width: 0.28, height: 0.08 }
+    const layout = {
+      headlineSlot: {
+        presence: 'required',
+        box: inTheCounter,
+        align: 'left',
+        verticalAlign: 'top',
+        targetLines: 1,
+        minLines: 1,
+        maxLines: 2,
+        minWords: 2,
+        maxWords: 8,
+        overflow: 'rewrite',
+      },
+    }
+    const advisory = resolveCarouselSafeAreaContract({
+      profile: withReferenceLayout(layout),
+      slide: { position: 1, kind: 'news' },
+      canvas,
+    })
+    const generated = resolveCarouselSafeAreaContract({
+      profile: withReferenceLayout(layout),
+      slide: { position: 1, kind: 'news' },
+      canvas,
+      instagramEnforcement: 'hard',
+    })
+
+    expect(advisory.slots.headline.adjustments).not.toContain('cleared_slide_counter')
+    expect(generated.slots.headline.adjustments).toContain('cleared_slide_counter')
+    expect(overlaps(generated.slots.headline.box, generated.instagram.counter)).toBe(false)
+    expect(inside(generated.slots.headline.box, generated.safeArea)).toBe(true)
+  })
+
+  it('reads a generated origin as hard and every other origin as advisory', () => {
+    expect(instagramSafeZoneEnforcement('generated')).toBe('hard')
+    expect(instagramSafeZoneEnforcement('upload')).toBe('advisory')
+    expect(instagramSafeZoneEnforcement('instagram_carousel')).toBe('advisory')
+    expect(instagramSafeZoneEnforcement(null)).toBe('advisory')
+  })
+
+  it('an advisory breach is recorded and does not fail the slide or become a reason code', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: editorialSlide,
+      canvas,
+    })
+    // 56 px from the left: inside the 5% safe area (54 px), outside Instagram's 64 px.
+    const audit = evaluateCarouselSafeAreaFit({
+      contract,
+      placements: [{ slot: 'headline', box: { x: 0.052, y: 0.2, width: 0.2, height: 0.08 }, lines: 1 }],
+    })
+
+    expect(audit.status).toBe('pass')
+    expect(audit.violations).toEqual([])
+    expect(audit.instagram.enforcement).toBe('advisory')
+    expect(audit.instagram.breaches).toEqual([{ subject: 'headline', where: 'margin' }])
+    expect(carouselSafeAreaReasonCodes(audit)).toEqual([])
+  })
+
+  it('a generated set fails when text sits in the slide counter, even inside the margin rectangle', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: editorialSlide,
+      canvas,
+      instagramEnforcement: 'hard',
+    })
+    // Inside the merged safe area (top is 80 px) and inside the 160×90 counter (y just under 80 px).
+    const audit = evaluateCarouselSafeAreaFit({
+      contract,
+      placements: [{ slot: 'headline', box: { x: 0.86, y: 0.06, width: 0.07, height: 0.006 }, lines: 1 }],
+    })
+
+    expect(audit.status).toBe('fail')
+    expect(audit.violations.map((violation) => violation.code)).toContain('text_in_slide_counter')
+    expect(audit.violations.map((violation) => violation.code)).not.toContain('text_outside_safe_area')
+    expect(carouselSafeAreaReasonCodes(audit)).toContain('text_in_slide_counter')
+  })
+
+  it('a generated set fails when the logo is stamped in the counter', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: editorialSlide,
+      canvas,
+      hasBrandMark: true,
+      instagramEnforcement: 'hard',
+    })
+    const inCounter = { box: { x: 0.88, y: 0.01, width: 0.1, height: 0.05 }, alignX: 'center', alignY: 'center', source: 'reference_layout', movedOffText: false } as const
+    const audit = evaluateCarouselSafeAreaFit({
+      contract: withStampedLogoRegion(contract, inCounter),
+      placements: [{ slot: 'body', box: contract.slots.body.box, lines: 2 }],
+    })
+
+    expect(audit.status).toBe('fail')
+    expect(audit.instagram.breaches.some((breach) => breach.subject === 'logo')).toBe(true)
+    expect(carouselSafeAreaReasonCodes(audit)).toContain('logo_outside_instagram_safe_zone')
+  })
+
+  it("a generated set places the logo inside the zone, so a stamped logo does not fail every slide", () => {
+    const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
+    const placements = [{ slot: 'body' as const, box: { x: 0.1, y: 0.5, width: 0.8, height: 0.2 }, lines: 2 }]
+    for (const logoPlacement of [null, { position: 'top-right', size: 'medium' }, { position: 'bottom-left', size: 'large' }, { position: 'top-left', size: 'small' }] as const) {
+      const contract = resolveCarouselSafeAreaContract({
+        profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slide: editorialSlide,
+        canvas,
+        hasBrandMark: true,
+        logoPlacement,
+        instagramEnforcement: 'hard',
+      })
+      const stamped = resolveStampedLogoBox({ logoPlacement, instagram: contract.instagram })
+      expect(inside(stamped.box, zone.safeArea), JSON.stringify(logoPlacement)).toBe(true)
+      expect(overlaps(stamped.box, zone.counter), JSON.stringify(logoPlacement)).toBe(false)
+      const audit = evaluateCarouselSafeAreaFit({ contract: withStampedLogoRegion(contract, stamped), placements })
+      expect(audit.status, JSON.stringify(logoPlacement)).toBe('pass')
+    }
+    // An existing set's logo stays exactly where it always was.
+    expect(resolveStampedLogoBox({ instagram: resolveInstagramCarouselSafeZone() }).box).toEqual(resolveStampedLogoBox({}).box)
+  })
+
+  it('moves a box inside the zone at the same size, below the counter when it starts there', () => {
+    const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
+    const fitted = fitBoxInsideInstagramZone({ x: 0.82, y: 0.04, width: 0.14, height: 0.12 }, zone)
+    expect(fitted.width).toBeCloseTo(0.14, 6)
+    expect(fitted.height).toBeCloseTo(0.12, 6)
+    expect(inside(fitted, zone.safeArea)).toBe(true)
+    expect(overlaps(fitted, zone.counter)).toBe(false)
+  })
+
+  it('keeps the same pixels on a 3:4 slide and divides by its own canvas', () => {
+    const zone = resolveInstagramCarouselSafeZone({ canvas: { width: 1080, height: 1440 } })
+    expect(zone.framePx.width).toBe(1080)
+    expect(zone.framePx.height).toBe(1440)
+    expect(zone.framePx.margins).toEqual({ top: 80, right: 64, bottom: 64, left: 64 })
+    expect(Math.round(zone.margins.top * 1440)).toBe(80)
+    expect(Math.round(zone.counter.height * 1440)).toBe(90)
+    const prompt = formatInstagramSafeZonePrompt(zone)
+    expect(prompt).toContain('On this 1080×1440 carousel slide')
+    expect(prompt).not.toContain('profile grid')
+    expect(formatInstagramSafeZonePrompt(resolveInstagramCarouselSafeZone({ canvas: FOUR_BY_FIVE }))).toContain('profile grid')
+  })
+
+  it('a caller that is not a carousel (a Graphic) keeps the zone advisory even on a generated set', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: { ...DEFAULT_CAROUSEL_STYLE_PROFILE, safeZoneEnforcement: 'hard' },
+      slide: editorialSlide,
+      canvas: { width: 1080, height: 1080 },
+      instagramEnforcement: 'advisory',
+    })
+    expect(contract.instagram.enforcement).toBe('advisory')
+  })
+
+  it('tells a generated set not to paint a counter, and leaves an existing set its own page numbers', () => {
+    expect(formatInstagramSafeZonePrompt(resolveInstagramCarouselSafeZone({ enforcement: 'hard' })))
+      .toContain('do not paint a counter of your own')
+    const advisory = formatInstagramSafeZonePrompt(resolveInstagramCarouselSafeZone())
+    expect(advisory).not.toContain('do not paint a counter')
+    expect(advisory).toContain('a page number the reference itself shows stays as the reference has it')
+  })
+
+  it('drops a wide headline that only grazes the counter below it instead of cutting its right end', () => {
+    const grazing = { x: 0.08, y: 0.062, width: 0.84, height: 0.2 }
+    const layout = {
+      headlineSlot: {
+        presence: 'required', box: grazing, align: 'left', verticalAlign: 'top',
+        targetLines: 2, minLines: 1, maxLines: 3, minWords: 2, maxWords: 12, overflow: 'rewrite',
+      },
+    }
+    const generated = resolveCarouselSafeAreaContract({
+      profile: withReferenceLayout(layout),
+      slide: { position: 1, kind: 'news' },
+      canvas,
+      instagramEnforcement: 'hard',
+    })
+    const box = generated.slots.headline.box
+    expect(generated.slots.headline.adjustments).toContain('cleared_slide_counter')
+    expect(overlaps(box, generated.instagram.counter)).toBe(false)
+    expect(box.width).toBeCloseTo(grazing.width, 6)
   })
 })
 

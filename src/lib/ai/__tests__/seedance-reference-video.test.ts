@@ -8,9 +8,12 @@ import { ffmpegBinaryPath, hdrSource, probeMedia, toneMapSteps } from '@/lib/cli
 import { frameSaturation, makeHlgClip } from '@/lib/clip-reel/__tests__/hdr-fixture'
 import {
   buildReferenceNormalizeArgs,
+  buildStreamWalkArgs,
   normalizedSiblingPath,
+  parseStreamEndSeconds,
   referenceVideoNeedsNormalize,
   seedanceTargetSize,
+  trustedClipSeconds,
 } from '@/lib/ai/seedance-reference-video'
 
 describe('seedance reference normalize', () => {
@@ -61,6 +64,58 @@ describe('an iPhone HDR reference clip reaches Seedance with its colours (ENG-83
       await promisify(execFile)(ffmpeg!, buildReferenceNormalizeArgs(clip, out, 1280, 720, toneMapSteps(hdrSource(probed))), { timeout: 60_000 })
       expect((await probeMedia(out)).colorTransfer).toBe('bt709')
       expect(await frameSaturation(ffmpeg!, out)).toBeGreaterThan(0.85)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+})
+
+describe('a reference clip length the Seedance hold can trust (ENG-1334)', () => {
+  it('reads the last time ffmpeg printed while walking the track', () => {
+    expect(parseStreamEndSeconds('frame=  50 time=00:00:01.00 bitrate=N/A\rframe= 300 time=00:00:12.06 bitrate=N/A')).toBe(12.06)
+    expect(parseStreamEndSeconds('time=00:01:02.50')).toBe(62.5)
+    expect(parseStreamEndSeconds('Invalid data found when processing input')).toBeNull()
+    expect(parseStreamEndSeconds('time=00:00:00.00')).toBeNull()
+  })
+
+  it('trusts the longer length when header and track agree, and nothing when they do not', () => {
+    expect(trustedClipSeconds(12, 11.96)).toBe(12)
+    expect(trustedClipSeconds(11.96, 12.3)).toBe(12.3)
+    expect(trustedClipSeconds(5, 30)).toBeNull()
+    expect(trustedClipSeconds(30, 5)).toBeNull()
+    expect(trustedClipSeconds(null, 8)).toBe(8)
+    expect(trustedClipSeconds(8, null)).toBeNull()
+  })
+
+  const ffmpeg = ffmpegBinaryPath()
+  const run = (args: string[]) => promisify(execFile)(ffmpeg!, args, { timeout: 60_000 }).catch(error => error as { stderr?: string })
+
+  it.skipIf(!ffmpeg)('measures a real clip from its track', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'seedance-ref-len-'))
+    try {
+      const clip = join(dir, 'clip.mp4')
+      await run(['-hide_banner', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x640:rate=24:duration=3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', clip])
+      const walked = await run(buildStreamWalkArgs(clip))
+      const track = parseStreamEndSeconds(walked.stderr ?? '')
+      expect(track).toBeGreaterThan(2.8)
+      expect(trustedClipSeconds((await probeMedia(clip)).durationSeconds, track)).toBeCloseTo(3, 0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it.skipIf(!ffmpeg)('does not trust a clip whose header is longer than its video track', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'seedance-ref-len-'))
+    try {
+      const clip = join(dir, 'clip.mp4')
+      // 3 s of video under 6 s of sound: the header says 6 s, the video track ends at 3 s.
+      await run(['-hide_banner', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x640:rate=24:duration=3', '-f', 'lavfi', '-i', 'sine=duration=6',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', clip])
+      const header = (await probeMedia(clip)).durationSeconds
+      const track = parseStreamEndSeconds((await run(buildStreamWalkArgs(clip))).stderr ?? '')
+      expect(header).toBeGreaterThan(5.5)
+      expect(track).toBeLessThan(3.5)
+      expect(trustedClipSeconds(header, track)).toBeNull()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

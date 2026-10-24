@@ -73,6 +73,7 @@ function makeClient(options: {
       }
       b.in = chain
       b.not = chain
+      b.is = chain
       b.or = chain
       b.order = chain
       b.update = () => {

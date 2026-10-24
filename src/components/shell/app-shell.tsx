@@ -62,6 +62,12 @@ export interface AppShellProps {
   bleed?: boolean
   /** ENG-1486 — `none`: main carries no padding at any width; pages that bring their own (Mission Control) use it. */
   padding?: 'default' | 'none'
+  /**
+   * ENG-1486 — false: main does not reserve the phone tab bar, because the page's own scroll regions
+   * already do (the workspace layout's `<main>` and its phone chat column). Reserving it twice leaves
+   * a dead band one bar tall at the bottom of the screen.
+   */
+  mobileNavClearance?: boolean
   /** ENG-1486 — extra nav rows under the items; see `SidebarProps.renderExtra`. */
   renderExtra?: SidebarProps['renderExtra']
   /** ENG-1486 — see `SidebarProps.product`. */
@@ -124,6 +130,7 @@ export function AppShell({
   banner,
   bleed = false,
   padding = 'default',
+  mobileNavClearance = true,
   renderExtra,
   product,
   productSubtitle,
@@ -181,7 +188,8 @@ export function AppShell({
         <main
           id="main-content"
           className={cn(
-            'mobile-nav-clearance min-h-0 flex-1 overflow-y-auto',
+            'min-h-0 flex-1 overflow-y-auto',
+            mobileNavClearance && 'mobile-nav-clearance',
             padding === 'none' ? null : 'px-3 py-4 sm:px-4',
             padding === 'none' ? null : bleed ? 'lg:p-0' : 'lg:px-6 lg:py-5',
           )}

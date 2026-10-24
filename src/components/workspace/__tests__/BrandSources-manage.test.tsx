@@ -72,7 +72,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mockFetch()
 })
-// ENG-1332 — the pictures live in the Sources & pictures panel; #sources opens it.
+// ENG-1332 — the pictures live in the References panel (was "Sources & pictures"); #sources opens it.
 afterEach(() => { vi.restoreAllMocks(); window.location.hash = '' })
 
 describe('BrandSources management (U6)', () => {
@@ -242,7 +242,7 @@ describe('BrandSources management (U6)', () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText('instagram "https://www.instagram.com/beritaks/" — 13 images saved'),
+        screen.getByText('instagram "https://www.instagram.com/beritaks/": 13 images saved'),
       ).toBeInTheDocument(),
     )
   })
@@ -346,7 +346,7 @@ describe('BrandSources management (U6)', () => {
         { id: 'closer', role: 'close_cta', slots: slots('forbidden', 'forbidden') },
       ],
     })
-    const NOTE = 'Slide 2 of this style carries no text — the matching output slide will be picture-only.'
+    const NOTE = 'Slide 2 of this style carries no text, so the matching output slide will be picture-only.'
     const SELECTED_SET = {
       style_reference_asset_ids: ['slide-1', 'slide-2', 'slide-3'],
       style_reference_kind: 'reference_set',
@@ -384,7 +384,7 @@ describe('BrandSources management (U6)', () => {
       render(<BrandSources workspaceId={WS} />)
       await useSetAsStyle()
 
-      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.'))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready: 1 visual component detected.'))
       // Once, on the open card of the style just chosen — not again under the gallery.
       expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE])
       expect(within(screen.getByTestId('open-style')).getByRole('note')).toHaveTextContent(NOTE)
@@ -395,7 +395,7 @@ describe('BrandSources management (U6)', () => {
       render(<BrandSources workspaceId={WS} />)
       await useSetAsStyle()
 
-      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.'))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready: 1 visual component detected.'))
       expect(screen.queryByRole('note')).not.toBeInTheDocument()
     })
 
@@ -446,14 +446,14 @@ describe('BrandSources management (U6)', () => {
       }), { status: 200 })) as unknown as typeof fetch
       render(<BrandSources workspaceId={WS} />)
 
-      const PICTURE_NOTE = 'Picture 3 of this style carries no text — output slide 2 will be picture-only.'
+      const PICTURE_NOTE = 'Picture 3 of this style carries no text, so output slide 2 will be picture-only.'
       const loose = await screen.findByTestId('style-thumb-loose')
       expect(loose).toHaveTextContent('In use')
       expect(loose).toHaveTextContent('2 slides')
       await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent(PICTURE_NOTE))
 
       // The carousel's own row in the library says the same.
-      fireEvent.click(screen.getByRole('button', { name: 'Sources & pictures' }))
+      fireEvent.click(screen.getByRole('button', { name: 'References' }))
       const library = await screen.findByTestId('reference-library')
       expect(within(library).getByRole('note')).toHaveTextContent(PICTURE_NOTE)
     })
@@ -474,7 +474,7 @@ describe('BrandSources management (U6)', () => {
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('layout analysis failed'))
       expect(screen.queryByRole('note')).not.toBeInTheDocument()
       // Closing the card does not bring the old note back under the gallery.
-      fireEvent.click(within(screen.getByTestId('open-style')).getByRole('button', { name: 'Close' }))
+      fireEvent.click(within(screen.getByTestId('open-style')).getByRole('button', { name: 'Done' }))
       expect(screen.queryByTestId('open-style')).not.toBeInTheDocument()
       expect(screen.queryByRole('note')).not.toBeInTheDocument()
     })
@@ -724,7 +724,7 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     })
     expect(screen.getByText(/Nothing to clear/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
-    // Scoped: the Sources & pictures panel has its own Close (the X).
+    // Scoped: the References panel has its own Close (the X).
     await act(async () => {
       fireEvent.click(within(screen.getByTestId('clear-loose')).getByRole('button', { name: 'Close' }))
     })

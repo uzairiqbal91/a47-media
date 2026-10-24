@@ -28,7 +28,11 @@ export type ShellNavEntry = {
 /** TBC: Explore's route. The thin-Explore call is open (README open question 1); off by default. */
 export const EXPLORE_HREF = '/dashboard/explore'
 
-/** Home, Create, (Explore), Library, Showcase for the named reviewers, and Mission Control for staff or an allowlisted external. */
+/**
+ * Home, Video, Image, Audio, Power, (Explore), Library, Showcase for the named reviewers, and Mission Control for staff or
+ * an allowlisted external. Fish, 23 Oct: no Create row; the four studios are rows of their own, the same size as Home
+ * and Library (navItemsForRole's Create entry is replaced here; the phone tab bar keeps it).
+ */
 export function shellNavItems(
   explore = false,
   role: boolean | { isStaff?: boolean; isExternal?: boolean } = {},
@@ -38,25 +42,26 @@ export function shellNavItems(
   const items: ShellNavEntry[] = navItemsForRole(Boolean(flags.isStaff), Boolean(flags.isExternal)).map(
     ({ label, href, icon }) => ({ label, href, icon }),
   )
+  const createIndex = items.findIndex(isCreateNavItem)
+  if (createIndex >= 0) items.splice(createIndex, 1, ...SHELL_TOOLS)
   if (showcaseReview) {
     const libraryIndex = items.findIndex((item) => item.href === '/dashboard/library')
     items.splice(libraryIndex + 1, 0, { label: 'Showcase', href: SHOWCASE_REVIEW_HREF, icon: Clapperboard })
   }
   if (!explore) return items
-  const createIndex = items.findIndex(isCreateNavItem)
-  items.splice(createIndex + 1, 0, { label: 'Explore', href: EXPLORE_HREF, icon: Compass })
+  const afterTools = items.findIndex((item) => item.href === SHELL_TOOLS[SHELL_TOOLS.length - 1].href) + 1
+  items.splice(afterTools, 0, { label: 'Explore', href: EXPLORE_HREF, icon: Compass })
   return items
 }
 
-/** The Create item: its tools nest under it in the Sidebar and the Rail. */
+/** navItemsForRole's Create item. The shell replaces it with SHELL_TOOLS (see shellNavItems). */
 export function isCreateNavItem(item: ShellNavEntry): boolean {
   return isCreateRoute(item.href)
 }
 
 /**
- * Create's tools: each opens that studio. They sit under Create in the Sidebar (rows) and the Rail
- * (icons, name on hover). Fish, 30 Sep: always open, in the media-tab order Video / Image / Audio /
- * Power (decisions.md, 29 Sep). Power is the only desktop link to Power Studio: the studio pills
+ * The four studios: each opens its studio, as a nav row of its own right after Home (Fish, 23 Oct), in the
+ * media-tab order Video / Image / Audio / Power (decisions.md, 29 Sep). Power is the only desktop link to Power Studio: the studio pills
  * (CreationModeNav) are phone only. TBC (Fish): Power's icon; lucide Workflow stands in for the canvas.
  */
 export const SHELL_TOOLS: readonly ShellNavEntry[] = [
@@ -70,7 +75,7 @@ export function isNavActive(pathname: string | null, href: string): boolean {
   return isDashboardRouteActive(pathname, href)
 }
 
-/** A tool is "current" only on its own studio and its sub-pages (Create stays active on all four). */
+/** A studio row is current only on its own studio and its sub-pages. */
 export function isToolActive(pathname: string | null, href: string): boolean {
   return Boolean(pathname && (pathname === href || pathname.startsWith(`${href}/`)))
 }

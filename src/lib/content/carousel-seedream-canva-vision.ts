@@ -94,6 +94,7 @@ export async function checkCarouselSlideCopyright(params: {
           timeout: 60_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
+          tag: 'canva.slide-copyright-check',
         },
       )
       return parseCopyrightFlags(parseAIResponse(raw))
@@ -237,6 +238,7 @@ export async function analyseSeedreamTextLayers(params: {
           timeout: 90_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
+          tag: 'canva.text-layers',
         },
       )
       const parsed = parseAIResponse(raw)
@@ -338,6 +340,7 @@ export async function analyseSeedreamLayerFonts(params: {
       timeout: 90_000,
       model: params.model ?? FONT_VISION_MODEL,
       responseFormat: { type: 'json_object' },
+      tag: 'canva.layer-fonts',
     },
   )
   return parseSeedreamLayerFonts(parseAIResponse(raw), new Set(params.layers.map((layer) => layer.zIndex)))

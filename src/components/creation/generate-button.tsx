@@ -25,7 +25,6 @@
 import { forwardRef, type ButtonHTMLAttributes, type MouseEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-import { a47Button } from '@/components/creation/button-types'
 import { cn } from '@/lib/utils'
 
 export type GenerateState = 'default' | 'disabled' | 'loading'
@@ -62,8 +61,8 @@ export const GenerateButton = forwardRef<HTMLButtonElement, GenerateButtonProps>
       aria-disabled={loading || undefined}
       aria-busy={loading || undefined}
       onClick={handleClick}
+      kind="primary"
       className={cn(
-        a47Button({ type: 'primary' }),
         'h-12 w-full justify-between px-6',
         'aria-disabled:hover-fine:bg-primary-dark aria-disabled:cursor-progress',
         className,

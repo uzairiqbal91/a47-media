@@ -1112,7 +1112,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
           minRows={8}
           maxRows={24}
           expandLabel="Edit script"
-          className="type-body-md rounded-control border-0 bg-muted placeholder:text-placeholder"
+          kind="filled"
         />
         <div className="type-caption flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>

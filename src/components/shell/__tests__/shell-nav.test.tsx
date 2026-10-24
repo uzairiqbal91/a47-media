@@ -1,6 +1,6 @@
 /**
- * Create's tools in the new-direction shell (Fish, 30 Sep): Video, Image, Audio and Power sit under
- * Create in the Sidebar (rows) and the Rail (icons), in that order, between Create and Library.
+ * The four studios in the new-direction shell (Fish, 23 Oct): Video, Image, Audio and Power are full nav rows
+ * right after Home, in that order, with no Create row above them (open and closed).
  * Power is the only desktop link to Power Studio, so it must stay in the gated-user allowlist
  * (docs/solutions/conventions/new-dashboard-section-must-touch-nav-and-gating-allowlist.md).
  */
@@ -43,7 +43,7 @@ describe('shellNavItems', () => {
   it('appends Mission Control after Library, live for staff and allowlisted, preview for everyone else', () => {
     expect(shellNavItems(false, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Mission Control',
     ])
@@ -57,7 +57,7 @@ describe('shellNavItems', () => {
     })
     expect(shellNavItems().map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Mission Control',
     ])
@@ -65,10 +65,10 @@ describe('shellNavItems', () => {
     expect(shellNavItems(false, false).some((item) => item.href === MISSION_CONTROL_HREF)).toBe(false)
   })
 
-  it('keeps Explore between Create and Library, with Mission Control last for staff', () => {
+  it('keeps Explore between the studios and Library, with Mission Control last for staff', () => {
     expect(shellNavItems(true, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Explore',
       'Library',
       'Mission Control',
@@ -78,7 +78,7 @@ describe('shellNavItems', () => {
   it('inserts Showcase after Library only for named reviewers', () => {
     expect(shellNavItems(false, true, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Showcase',
       'Mission Control',
@@ -88,14 +88,14 @@ describe('shellNavItems', () => {
     })
     expect(shellNavItems(false, false, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Library',
       'Showcase',
       'Mission Control',
     ])
     expect(shellNavItems(true, true, true).map((item) => item.label)).toEqual([
       'Home',
-      'Create',
+      ...TOOL_LABELS,
       'Explore',
       'Library',
       'Showcase',
@@ -137,20 +137,25 @@ describe('SHELL_TOOLS', () => {
 })
 
 describe('Sidebar', () => {
-  it('nests the tools under Create, between Create and Library', () => {
+  it('has no Create row: the four studios are full rows between Home and Library', () => {
     render(<Sidebar usage={WEEK} />)
 
-    const tools = screen.getByRole('list', { name: 'Create tools' })
-    expect(within(tools).getAllByRole('link').map((link) => link.textContent)).toEqual(TOOL_LABELS)
-    expect(tools.closest('li')).toContainElement(screen.getByRole('link', { name: 'Create' }))
+    expect(screen.queryByRole('link', { name: 'Create' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Create tools' })).not.toBeInTheDocument()
+    for (const label of TOOL_LABELS) {
+      const link = screen.getByRole('link', { name: label })
+      expect(link).toHaveClass('shell-nav-row')
+      expect(link.querySelector('.shell-nav-tile')).not.toBeNull()
+      expect(link.querySelector('span.type-nav-md')).toHaveTextContent(label)
+    }
 
     const names = navLinkNames()
-    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual([
-      'Home',
-      'Create',
-      ...TOOL_LABELS,
-      'Library',
-    ])
+    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual(['Home', ...TOOL_LABELS, 'Library'])
+  })
+
+  it('links Library to the Library page', () => {
+    render(<Sidebar usage={WEEK} />)
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAttribute('href', '/dashboard/library')
   })
 
   it('no longer shows a separate Tools heading', () => {
@@ -158,20 +163,20 @@ describe('Sidebar', () => {
     expect(screen.queryByText('Tools')).not.toBeInTheDocument()
   })
 
-  it('marks Create and the current tool on a Power Studio project page', () => {
+  it('marks only the current studio on a Power Studio project page', () => {
     mockPathname = '/dashboard/power-studio/abc123'
     render(<Sidebar usage={WEEK} />)
 
-    expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Power' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
     expect(screen.getByRole('link', { name: 'Video' })).not.toHaveAttribute('aria-current')
   })
 
   it('puts Explore after the tools when it is on', () => {
     render(<Sidebar usage={WEEK} explore />)
     const names = navLinkNames()
-    expect(names.slice(names.indexOf('Create'), names.indexOf('Library') + 1)).toEqual([
-      'Create',
+    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual([
+      'Home',
       ...TOOL_LABELS,
       'Explore',
       'Library',
@@ -225,19 +230,15 @@ describe('Sidebar', () => {
 })
 
 describe('Sidebar, closed (the old Rail)', () => {
-  it('shows the tools as named icon links between Create and Library', () => {
+  it('keeps the four studios as named tile links between Home and Library', () => {
     render(<Sidebar open={false} usage={WEEK} />)
 
-    const tools = screen.getByRole('list', { name: 'Create tools' })
-    expect(within(tools).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(TOOL_LABELS)
+    for (const label of TOOL_LABELS) {
+      expect(screen.getByRole('link', { name: label })).toHaveAttribute('aria-label', label)
+    }
 
     const names = navLinkNames()
-    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual([
-      'Home',
-      'Create',
-      ...TOOL_LABELS,
-      'Library',
-    ])
+    expect(names.slice(names.indexOf('Home'), names.indexOf('Library') + 1)).toEqual(['Home', ...TOOL_LABELS, 'Library'])
   })
 
   it('marks the current tool', () => {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { normalizeOwnedReferenceVideo } from '@/lib/ai/normalize-reference-video'
+import { signClipReceipt } from '@/lib/ai/reference-clip-receipt'
 import { createClient } from '@/lib/supabase/server'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
@@ -22,7 +23,17 @@ export async function POST(request: NextRequest) {
     if (!storagePath) return NextResponse.json({ error: 'Video not found' }, { status: 400 })
 
     const result = await normalizeOwnedReferenceVideo(storagePath)
-    return NextResponse.json({ url: result.url, width: result.width, height: result.height })
+    // ENG-1334: the measured length, signed, so the Seedance hold can use it instead of the cap.
+    const durationSec = result.trustedDurationSec
+    const durationReceipt = durationSec == null
+      ? null
+      : signClipReceipt({ userId: user.id, storagePath: result.storagePath, durationSec })
+    return NextResponse.json({
+      url: result.url,
+      width: result.width,
+      height: result.height,
+      ...(durationSec != null && durationReceipt && { durationSec, durationReceipt }),
+    })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Could not prepare this video'
     console.error('[Normalize Reference]', error)

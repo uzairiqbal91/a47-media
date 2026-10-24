@@ -5,6 +5,7 @@ import {
   isCarouselRenderMethod,
   type CarouselRenderMethod,
 } from '@/lib/content/format-intent'
+import { postgrestErrorText } from '@/lib/supabase/pg-errors'
 
 export { isCarouselRenderMethod }
 export type { CarouselRenderMethod }
@@ -197,12 +198,12 @@ export async function updateCarouselRenderVariantMetadataIf(params: {
 }): Promise<{ variant: CarouselRenderVariant; applied: boolean }> {
   const retries = Math.max(1, params.retries ?? 4)
   for (let attempt = 0; attempt < retries; attempt += 1) {
-    const { data: current, error: loadError } = await params.client
+    const { data: current, error: loadError, status: loadStatus } = await params.client
       .from('content_render_variants')
       .select('*')
       .eq('id', params.variantId)
       .maybeSingle()
-    if (loadError) throw new Error(`render variant metadata load failed: ${loadError.message}`)
+    if (loadError) throw new Error(`render variant metadata load failed: ${postgrestErrorText(loadError, loadStatus)}`)
     if (!current) throw new Error('render variant metadata load failed: missing row')
 
     const row = current as Record<string, unknown>
@@ -212,14 +213,14 @@ export async function updateCarouselRenderVariantMetadataIf(params: {
     const updatedAt = String(row.updated_at)
     const nextMetadata = { ...asRecord(row.render_metadata), ...patch }
     const nextUpdatedAt = new Date().toISOString()
-    const { data: updated, error: updateError } = await params.client
+    const { data: updated, error: updateError, status: updateStatus } = await params.client
       .from('content_render_variants')
       .update({ render_metadata: nextMetadata, updated_at: nextUpdatedAt })
       .eq('id', params.variantId)
       .eq('updated_at', updatedAt)
       .select('*')
       .maybeSingle()
-    if (updateError) throw new Error(`render variant metadata patch failed: ${updateError.message}`)
+    if (updateError) throw new Error(`render variant metadata patch failed: ${postgrestErrorText(updateError, updateStatus)}`)
     if (updated) return { variant: mapCarouselRenderVariant(updated as Record<string, unknown>), applied: true }
   }
   throw new Error('render variant metadata patch conflicted too many times')

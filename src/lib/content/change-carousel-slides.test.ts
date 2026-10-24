@@ -11,12 +11,18 @@ const mocks = vi.hoisted(() => ({
   edited: vi.fn(),
   /** The fake's tables, for the render-metadata compare-and-set below. */
   variants: [] as Array<Record<string, unknown>>,
+  /** ENG-1598 — how many render-metadata loads fail next, the way production's did (an error with no message). */
+  metadataFailures: 0,
 }))
 
 vi.mock('@/lib/content/render-ai-reference-carousel', () => ({ renderAiReferenceCarouselForRun: mocks.render }))
 vi.mock('@/lib/compliance/gate', () => ({ onContentEdited: mocks.edited }))
 vi.mock('@/lib/content/carousel-render-variants', () => ({
   updateCarouselRenderVariantMetadataIf: async (params: { variantId: string; buildPatch: (current: { renderMetadata: Record<string, unknown> }) => Record<string, unknown> | null }) => {
+    if (mocks.metadataFailures > 0) {
+      mocks.metadataFailures -= 1
+      throw new Error('render variant metadata load failed: undefined')
+    }
     const row = mocks.variants.find((variant) => variant.id === params.variantId)!
     const patch = params.buildPatch({ renderMetadata: row.render_metadata as Record<string, unknown> })
     if (patch) row.render_metadata = { ...(row.render_metadata as Record<string, unknown>), ...patch }
@@ -32,6 +38,7 @@ vi.mock('@/lib/learning/lesson-check', async (original) => ({
 
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
+import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
 import { buildNumberPool } from '@/lib/content/source-numbers'
 import {
   applyCarouselSlideChange,
@@ -52,6 +59,11 @@ type Row = Record<string, unknown>
 /** An in-memory service client: `content_outputs` and `content_render_variants`, eq filters, updates. */
 function fakeClient(tables: { content_outputs: Row[]; content_render_variants: Row[]; runs?: Row[] }, files: Record<string, Buffer> = {}) {
   const updates: Array<{ table: string; patch: Row; filters: Array<[string, unknown]> }> = []
+  /** ENG-1598 — how many single-row reads of a table fail next, with an error that carries no message. */
+  const failReads: Partial<Record<string, number>> = {}
+  /** ENG-1598 review — how many updates of a table fail next, the same way. */
+  const failUpdates: Partial<Record<string, number>> = {}
+  const readHooks: { onRead?: (table: string) => void } = {}
   const from = (table: keyof typeof tables) => {
     const filters: Array<[string, unknown]> = []
     let patch: Row | null = null
@@ -60,8 +72,20 @@ function fakeClient(tables: { content_outputs: Row[]; content_render_variants: R
       select: () => query,
       eq: (column: string, value: unknown) => { filters.push([column, value]); return query },
       update: (next: Row) => { patch = next; return query },
-      maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
-      then: (resolve: (value: { error: null }) => void) => {
+      maybeSingle: async () => {
+        readHooks.onRead?.(table)
+        if ((failReads[table] ?? 0) > 0) {
+          failReads[table]! -= 1
+          return { data: null, error: {} }
+        }
+        return { data: rows()[0] ?? null, error: null }
+      },
+      then: (resolve: (value: { error: Row | null }) => void) => {
+        if (patch && (failUpdates[table] ?? 0) > 0) {
+          failUpdates[table]! -= 1
+          resolve({ error: {} })
+          return
+        }
         if (patch) {
           updates.push({ table, patch, filters: [...filters] })
           for (const row of rows()) Object.assign(row, patch)
@@ -87,7 +111,7 @@ function fakeClient(tables: { content_outputs: Row[]; content_render_variants: R
         : { data: null, error: { message: 'Object not found' } }),
     }),
   }
-  return { client: { from, rpc, storage } as unknown as SupabaseClient, updates, tables }
+  return { client: { from, rpc, storage } as unknown as SupabaseClient, updates, tables, failReads, failUpdates, readHooks }
 }
 
 const sources = [{ title: 'Report', excerpt: 'Torchlight shipped 327 pieces this quarter.' }]
@@ -130,6 +154,7 @@ const add = (overrides: Record<string, unknown> = {}) => carouselSlideChangeRequ
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.metadataFailures = 0
   mocks.enforceLessons.mockResolvedValue(null)
   mocks.select.mockResolvedValue(null)
   mocks.render.mockResolvedValue({
@@ -586,7 +611,7 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     ...overrides,
   }, WORKSPACE, OWNER)
 
-  it('paints slide 3 with its new headline, keeps its body, picture and every other slide, then saves the words', async () => {
+  it('paints slide 3 with its new headline, keeps its body and every other slide, then saves the words', async () => {
     const { client, tables } = world({ copy: storedCopy({ number_check: undefined }) })
     const target = await prepareCarouselSlideChange(client, rewrite())
     expect(target).toMatchObject({ action: 'redo', positions: [3], differentPicture: false })
@@ -604,6 +629,8 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect(saved.slides.slice(0, 2)).toEqual(storedCopy().slides.slice(0, 2))
     expect(outcome).toMatchObject({ status: 'rendered', variantId: NEW_VARIANT })
     expect(outcome.note).toContain('Changed the words on slide 3')
+    // ENG-1635 (production, 24 Oct) — no real photo to place again: its AI picture is painted again, and the chat is told so.
+    expect(outcome.note).toContain('its picture was painted again with the new words and looks different')
   })
 
   it('staging 21 Oct — a photo argument sent beside the new words does not refuse the change; it is set aside and named', async () => {
@@ -656,6 +683,46 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect((saved.content as Row).headline).toBe('Costs jumped 6%')
   })
 
+  describe('ENG-1635 (production, 24 Oct) — the note says what slide 3\'s picture became, never "unchanged" over a new one', () => {
+    const NEW_RENDER = (slide: Row) => ({ ok: true, rendered: 1, total: 1, imageUrls: [], variant: { id: NEW_VARIANT, qaSnapshot: null, renderMetadata: { slides: [{ position: 3, ...slide }] } } })
+    const PAINTED = 'its picture was painted again with the new words'
+
+    it('a real photo the matcher placed off the desk (no desk record) is named as a real photo, not as a painted picture', async () => {
+      const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+      const target = await prepareCarouselSlideChange(client, rewrite())
+      mocks.render.mockResolvedValue(NEW_RENDER({ content_asset: { asset_type: 'real_photo' } }))
+      const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+      expect(outcome.note).toContain('with a real photo matched to its new words')
+      expect(outcome.note).not.toContain(PAINTED)
+    })
+
+    it('a kept real photo keeps its own sentence; a different picture and a text-only slide add none', async () => {
+      const kept = world({
+        copy: storedCopy({ number_check: undefined }),
+        variant: { render_metadata: { copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })), slides: [{ position: 3, photo_desk: { outcome: 'placed', image_url: 'https://upload.example/a.jpg' }, content_asset: { asset_type: 'real_photo' } }] } },
+      })
+      const keptTarget = await prepareCarouselSlideChange(kept.client, rewrite())
+      mocks.render.mockResolvedValue(NEW_RENDER({ photo_desk: { outcome: 'placed' }, content_asset: { asset_type: 'real_photo' } }))
+      const keptNote = (await applyCarouselSlideChange(kept.client, keptTarget, { actorUserId: 'user-1' })).note
+      expect(keptNote).toContain('with the same real photo placed again')
+      expect(keptNote).not.toContain(PAINTED)
+
+      const different = world({ copy: storedCopy({ number_check: undefined }) })
+      const differentTarget = await prepareCarouselSlideChange(different.client, rewrite({ different_picture: true }))
+      mocks.render.mockResolvedValue(NEW_RENDER({}))
+      const differentNote = (await applyCarouselSlideChange(different.client, differentTarget, { actorUserId: 'user-1' })).note
+      expect(differentNote).toContain('with a different picture')
+      expect(differentNote).not.toContain(PAINTED)
+
+      const textOnly = world({ copy: storedCopy({ number_check: undefined }) })
+      const textOnlyTarget = await prepareCarouselSlideChange(textOnly.client, rewrite())
+      mocks.render.mockResolvedValue(NEW_RENDER({ reason_codes: [NO_REAL_PHOTO_TEXT_ONLY_CODE] }))
+      const textOnlyNote = (await applyCarouselSlideChange(textOnly.client, textOnlyTarget, { actorUserId: 'user-1' })).note
+      expect(textOnlyNote).toContain('came out text-only')
+      expect(textOnlyNote).not.toContain(PAINTED)
+    })
+  })
+
   it('no photo is pinned when they asked for a different picture', async () => {
     const { client } = world({
       copy: storedCopy({ number_check: undefined }),
@@ -682,5 +749,125 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     const message = await refusal(prepareCarouselSlideChange(client, rewrite({ new_copy: { headline: 'Costs jumped 9%' } })))
     expect(message).toMatch(/figure/)
     expect(mocks.render).not.toHaveBeenCalled()
+  })
+})
+
+// ENG-1598 (production, 22 Oct, carousel 3e2e6e17) — at apply time a Supabase read came back with an
+// error and no message. The failed read was taken for "the carousel changed", the render was retired,
+// and the release of the hold failed the same way, so a retry was refused for 12 minutes.
+describe('ENG-1598 — a failed read before applying is not "the carousel changed", and the hold is always let go', () => {
+  const claimOf = (tables: { content_render_variants: Row[] }) => (tables.content_render_variants[0].render_metadata as Row).slide_change_claim
+
+  it('the piece and selection reads fail once, then succeed: the change is applied', async () => {
+    const { client, tables, failReads } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    failReads.content_outputs = 1
+    failReads.content_render_variants = 1
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome).toMatchObject({ status: 'rendered', variantId: NEW_VARIANT })
+    expect(mocks.select).toHaveBeenCalledWith('select_content_render_variant', { p_variant_id: NEW_VARIANT })
+    expect((tables.content_outputs[0].carousel_copy as { slides: unknown[] }).slides).toHaveLength(4)
+    expect(claimOf(tables)).toBeNull()
+  })
+
+  it('the reads keep failing: an honest "couldn\'t check" note, the render retired, nothing changed, the hold let go', async () => {
+    const { client, tables, updates, failReads } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    failReads.content_render_variants = 99
+    // Production: the release's own read failed in the same second.
+    mocks.metadataFailures = 1
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('failed')
+    expect(outcome.note).toContain("Couldn't check the carousel before applying the change, so nothing was changed")
+    expect(outcome.note).not.toContain('was changed while this was being painted')
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(tables.content_outputs[0].carousel_copy).toEqual(storedCopy())
+    const retired = updates.find((update) => update.table === 'content_render_variants' && update.filters.some(([column, value]) => column === 'id' && value === NEW_VARIANT))
+    expect(retired?.patch).toMatchObject({ status: 'failed', qa_snapshot: { reasonCodes: expect.arrayContaining(['slide_change_not_applied']) } })
+    expect(claimOf(tables)).toBeNull()
+    // The next change is not refused as "still being painted".
+    failReads.content_render_variants = 0
+    const next = carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [2] }, WORKSPACE, 'effect-2')
+    await expect(prepareCarouselSlideChange(client, next)).resolves.toMatchObject({ action: 'redo' })
+  })
+
+  it('the retire is tried again when its own write fails in the same outage', async () => {
+    const { client, updates, failReads, failUpdates } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    failReads.content_render_variants = 99
+    failUpdates.content_render_variants = 1
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.note).toContain("Couldn't check the carousel")
+    const retired = updates.filter((update) => update.table === 'content_render_variants' && update.filters.some(([column, value]) => column === 'id' && value === NEW_VARIANT))
+    expect(retired).toHaveLength(1)
+    expect(retired[0].patch).toMatchObject({ status: 'failed' })
+  })
+
+  it('no retry pauses into the apply reserve: a failed read with no time left is "couldn\'t check"', async () => {
+    const { client, tables, failReads } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    failReads.content_outputs = 1
+    // Enough time for the first read, not for the pause before the retry.
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1', deadlineAt: Date.now() + 10_100 })
+    expect(outcome.note).toContain("Couldn't check the carousel")
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(tables.content_outputs[0].carousel_copy).toEqual(storedCopy())
+  })
+
+  it('a read that answers only once the apply reserve is reached does not start the writes', async () => {
+    const { client, tables, readHooks } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    const start = Date.now()
+    let shift = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => start + shift)
+    try {
+      // The read takes five seconds.
+      readHooks.onRead = () => { shift = 5_000 }
+      const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1', deadlineAt: start + 12_000 })
+      expect(outcome.note).toContain('too close to its time limit')
+      expect(mocks.select).not.toHaveBeenCalled()
+      expect(tables.content_outputs[0].carousel_copy).toEqual(storedCopy())
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('a real edit to the words still refuses the change with the existing message, even after a failed read', async () => {
+    const { client, tables, failReads } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    tables.content_outputs[0].carousel_copy = storedCopy({ slides: storedCopy().slides.map((slide) => ({ ...slide, content: { ...slide.content, body: 'Edited.' } })) })
+    failReads.content_outputs = 1
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('failed')
+    expect(outcome.note).toContain('The carousel was changed while this was being painted')
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(claimOf(tables)).toBeNull()
+  })
+
+  it('another render selected meanwhile still refuses the change with the existing message', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    tables.content_render_variants[0].is_selected = false
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.note).toContain('The carousel was changed while this was being painted')
+    expect(mocks.select).not.toHaveBeenCalled()
+  })
+
+  it('the release tries again after a failed metadata load, so the hold does not linger', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    mocks.metadataFailures = 2
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('rendered')
+    expect(claimOf(tables)).toBeNull()
+  })
+
+  it('the release never lets go of a hold another change owns', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    const theirs = { owner: 'effect-2', expires_at: new Date(Date.now() + 60_000).toISOString() }
+    ;(tables.content_render_variants[0].render_metadata as Row).slide_change_claim = theirs
+    await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(claimOf(tables)).toEqual(theirs)
   })
 })

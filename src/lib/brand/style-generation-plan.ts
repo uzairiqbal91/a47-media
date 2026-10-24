@@ -1,0 +1,541 @@
+/**
+ * ENG-1543 — the pure half of a style round.
+ *
+ * A is the example's look in the brand's colours. E keeps only the example's layout and wears
+ * the brand's own look. The preview's words are an approved piece's words. Nothing here writes
+ * a headline.
+ */
+import {
+  carouselBoxesOverlap,
+  fitBoxInsideInstagramZone,
+  formatInstagramSafeZonePrompt,
+  resolveInstagramCarouselSafeZone,
+  DEFAULT_CAROUSEL_LOGO_BOX,
+} from '@/lib/content/carousel-safe-areas'
+import { carouselNormalizedBoxSchema } from '@/lib/content/carousel-normalized-box'
+import type { CarouselNormalizedBox } from '@/lib/content/carousel-style-profile'
+import {
+  CAROUSEL_ASPECT_RATIO,
+  CAROUSEL_RENDER_HEIGHT,
+  CAROUSEL_RENDER_WIDTH,
+} from '@/lib/content/carousel-render-contract'
+import { logoPlacementBox, safeLogoPlacement } from '@/lib/brand/logo-placement'
+import { brandStyleSpecSchema, type BrandStyleSpec } from '@/lib/brand/style-generations'
+import {
+  STYLE_LETTERS,
+  type StyleGenerationInputs,
+  type StyleLetter,
+  type StyleSlideCheck,
+} from '@/lib/brand/style-generation-contract'
+
+/** Seedream 5.0 Pro refuses a picture above this many pixels. */
+export const SEEDREAM_PRO_MAX_PIXELS = 4_624_220
+/**
+ * 3:4, above Seedream's 3,686,400 px floor, and under its 4,624,220 px cap.
+ * 1728 was the width of the old 4:5 fallback (1728×2160). The height is 1728×4/3 so the paint
+ * matches the carousel ENG-1591 ships (1080×1440) and can be scaled down without cropping.
+ */
+export const SEEDREAM_STYLE_PAINT = { width: 1728, height: 2304 } as const
+
+export const STYLE_PREVIEW_SLIDES = 4
+
+export function seedreamStylePaintSize(): { width: number; height: number; pixels: number; seedreamSize: string } {
+  const { width, height } = SEEDREAM_STYLE_PAINT
+  const pixels = width * height
+  if (pixels > SEEDREAM_PRO_MAX_PIXELS) {
+    throw new Error(`Seedream paint ${width}×${height} is over the ${SEEDREAM_PRO_MAX_PIXELS} px cap`)
+  }
+  if (width * 4 !== height * 3) throw new Error('Seedream paint must be 3:4, the same shape as the carousel')
+  return { width, height, pixels, seedreamSize: `${width}x${height}` }
+}
+
+export function carouselPaintSize(): { width: number; height: number; aspectRatio: typeof CAROUSEL_ASPECT_RATIO } {
+  return { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, aspectRatio: CAROUSEL_ASPECT_RATIO }
+}
+
+/** 0 is the example's look. 1 is the brand's own look. Sets C–E are shown the example in grey. */
+export function styleAxis(letter: StyleLetter): { weight: number; greyReference: boolean; name: string } {
+  const index = STYLE_LETTERS.indexOf(letter)
+  return {
+    weight: index / (STYLE_LETTERS.length - 1),
+    greyReference: index >= 2,
+    name: ['Closest to the example', 'Mostly the example', 'Halfway to your brand', 'Mostly your brand', 'Most your brand'][index],
+  }
+}
+
+export function describeLook(letter: StyleLetter, referenceMood: string, brandLook: string): string {
+  const { weight } = styleAxis(letter)
+  const reference = referenceMood.trim() || 'the example'
+  const brand = brandLook.trim() || 'the brand'
+  if (weight === 0) {
+    return `The example's look (${reference}), painted in the brand's colours.`
+  }
+  if (weight === 1) {
+    return `The brand's own look (${brand}). Keep only the example's layout: where the headline, the photo, and the end line sit.`
+  }
+  return `Between the example (${reference}) and the brand (${brand}). Layout stays. Colour is the brand's.`
+}
+
+const TEXT_ROLES = new Set(['headline', 'body', 'footer', 'pill'])
+
+export interface ReadingPart {
+  role: string
+  box: CarouselNormalizedBox
+  text?: string
+  color?: string
+}
+
+export interface ReadingSlide {
+  position: number
+  slideClass: 'cover' | 'content' | 'closing'
+  parts: ReadingPart[]
+}
+
+function normalizeLine(value: string): string {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function hexChannels(value: string): [number, number, number] | null {
+  const match = value.trim().match(/^#?([0-9a-fA-F]{6})$/)
+  if (!match) return null
+  const hex = match[1]
+  return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)]
+}
+
+function offBrand(color: string, palette: string[]): boolean {
+  const channels = hexChannels(color)
+  if (!channels) return false
+  const known = palette.map(hexChannels).filter((entry): entry is [number, number, number] => entry !== null)
+  if (known.length === 0) return false
+  return known.every((brand) => Math.hypot(channels[0] - brand[0], channels[1] - brand[1], channels[2] - brand[2]) > 80)
+}
+
+function asHex(value: string): string {
+  const channels = hexChannels(value)
+  if (!channels) return value
+  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+}
+
+/**
+ * What the reading screen lists. Layout we keep, and what is off-brand (the example's words,
+ * its logo, colours that are not the brand's).
+ */
+export function readingFromReference(input: { slides: ReadingSlide[]; brandColours: string[] }): {
+  keep: Array<{ id: string; text: string; checked: boolean }>
+  leaveOut: Array<{ id: string; text: string; why: string; checked: boolean }>
+  layout: ReadingSlide[]
+} {
+  const keep: Array<{ id: string; text: string; checked: boolean }> = []
+  const leaveOut: Array<{ id: string; text: string; why: string; checked: boolean }> = []
+  const seenText = new Set<string>()
+  const seenColour = new Set<string>()
+  for (const slide of input.slides) {
+    const textRoles = slide.parts.filter((part) => TEXT_ROLES.has(part.role)).map((part) => part.role)
+    const hasPhoto = slide.parts.some((part) => part.role === 'media' || part.role === 'figure')
+    const bits = [...new Set(textRoles)]
+    if (hasPhoto) bits.push('photo')
+    const label = slide.slideClass === 'cover' ? 'Cover' : slide.slideClass === 'closing' ? 'End' : `Slide ${slide.position}`
+    keep.push({
+      id: `keep:${slide.position}`,
+      text: bits.length > 0 ? `${label}: ${bits.join(', ')}.` : `${label}: the same arrangement of blocks.`,
+      checked: true,
+    })
+    for (const [index, part] of slide.parts.entries()) {
+      const text = part.text?.trim()
+      if (text && text.length > 1) {
+        const key = normalizeLine(text)
+        if (!seenText.has(key)) {
+          seenText.add(key)
+          leaveOut.push({
+            id: `leave:words:${slide.position}:${index}`,
+            text,
+            why: "The example's words. The preview uses an approved piece instead.",
+            checked: true,
+          })
+        }
+      }
+      if (part.role === 'logo' && !leaveOut.some((item) => item.id.startsWith('leave:logo'))) {
+        leaveOut.push({
+          id: 'leave:logo',
+          text: "The example's logo",
+          why: 'Your logo file is placed on top after painting.',
+          checked: true,
+        })
+      }
+      if (part.color && offBrand(part.color, input.brandColours)) {
+        const colour = asHex(part.color)
+        if (!seenColour.has(colour)) {
+          seenColour.add(colour)
+          leaveOut.push({
+            id: `leave:colour:${colour.slice(1)}`,
+            text: colour,
+            why: 'This colour is not in the brand.',
+            checked: true,
+          })
+        }
+      }
+    }
+  }
+  return {
+    keep,
+    leaveOut,
+    layout: input.slides.map((slide) => ({
+      position: slide.position,
+      slideClass: slide.slideClass,
+      parts: slide.parts.map((part) => ({ role: part.role, box: part.box })),
+    })),
+  }
+}
+
+/** Every returned line is one of the approved lines. An empty piece is refused. */
+export function assignPreviewCopy(approved: string[], count: number): string[] {
+  const lines = approved.map((line) => line.trim()).filter(Boolean)
+  if (lines.length === 0) {
+    throw new Error('This brand has no approved piece to preview. Approve a piece first. The generator does not write news.')
+  }
+  return Array.from({ length: count }, (_, index) => lines[index % lines.length]!)
+}
+
+export function plannedCopyIsApproved(planned: string[], approved: string[]): boolean {
+  const allowed = new Set(approved.map(normalizeLine).filter(Boolean))
+  return planned.length > 0 && planned.every((line) => allowed.has(normalizeLine(line)))
+}
+
+/** Refuses a preview that is not word-for-word an approved line. */
+export function guardPreviewCopy(planned: string[], approved: string[]): string[] {
+  if (!plannedCopyIsApproved(planned, approved)) {
+    throw new Error('The preview tried to use words that are not in the approved piece.')
+  }
+  return planned
+}
+
+/** A look line that repeats an approved sentence is the model writing the news. Drop it. */
+export function acceptLookText(text: string | undefined, approved: string[], max: number): string | null {
+  if (!text) return null
+  const trimmed = text.replace(/\s+/g, ' ').trim()
+  if (!trimmed || trimmed.length > max) return null
+  const folded = trimmed.toLowerCase()
+  for (const line of approved) {
+    const approvedLine = line.trim().toLowerCase()
+    if (approvedLine.length > 12 && folded.includes(approvedLine)) return null
+  }
+  return trimmed
+}
+
+export function normalizeWord(word: string): string {
+  return word.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+/** Words read off the slide that the plan did not ask for. The brand mark is allowed. */
+export function unplannedWords(seen: string[], planned: string[], allowed: string[] = []): string[] {
+  const ok = new Set(
+    [...planned, ...allowed].flatMap((line) => line.split(/\s+/).map(normalizeWord)).filter((word) => word.length > 1),
+  )
+  const flagged: string[] = []
+  for (const raw of seen) {
+    const word = normalizeWord(raw)
+    if (word.length < 2) continue
+    if (!ok.has(word)) flagged.push(raw)
+  }
+  return flagged
+}
+
+function fitZone(box: CarouselNormalizedBox): CarouselNormalizedBox {
+  const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
+  const fitted = fitBoxInsideInstagramZone(box, zone)
+  const parsed = carouselNormalizedBoxSchema.safeParse(fitted)
+  return parsed.success ? parsed.data : box
+}
+
+const DEFAULT_ZONES: BrandStyleSpec['roles'] = [
+  { role: 'cover', zones: [{ name: 'headline', box: { x: 0.08, y: 0.16, width: 0.62, height: 0.16 } }] },
+  { role: 'middle', type: 'quote', zones: [{ name: 'headline', box: { x: 0.08, y: 0.22, width: 0.62, height: 0.2 } }] },
+  { role: 'middle', type: 'list', zones: [{ name: 'body', box: { x: 0.08, y: 0.28, width: 0.62, height: 0.28 } }] },
+  { role: 'end', zones: [{ name: 'headline', box: { x: 0.08, y: 0.58, width: 0.62, height: 0.14 } }] },
+]
+
+function zonesFromLayout(layout: ReadingSlide[]): BrandStyleSpec['roles'] {
+  const cover = layout.find((slide) => slide.slideClass === 'cover') ?? layout[0]
+  const end = layout.find((slide) => slide.slideClass === 'closing') ?? layout[layout.length - 1]
+  const textBox = (slide: ReadingSlide | undefined, fallback: CarouselNormalizedBox) => {
+    const part = slide?.parts.find((candidate) => TEXT_ROLES.has(candidate.role))
+    return fitZone(part?.box ?? fallback)
+  }
+  return [
+    { role: 'cover', zones: [{ name: 'headline', box: textBox(cover, DEFAULT_ZONES[0]!.zones[0]!.box) }] },
+    { role: 'middle', type: 'quote', zones: [{ name: 'headline', box: textBox(layout.find((slide) => slide.slideClass === 'content'), DEFAULT_ZONES[1]!.zones[0]!.box) }] },
+    { role: 'middle', type: 'list', zones: [{ name: 'body', box: fitZone(DEFAULT_ZONES[2]!.zones[0]!.box) }] },
+    { role: 'end', zones: [{ name: 'headline', box: textBox(end, DEFAULT_ZONES[3]!.zones[0]!.box) }] },
+  ]
+}
+
+export function logoBoxFor(placement: unknown): CarouselNormalizedBox {
+  const parsed = safeLogoPlacement(placement)
+  const raw = parsed ? logoPlacementBox(parsed).box : DEFAULT_CAROUSEL_LOGO_BOX
+  return fitBoxInsideInstagramZone(raw, resolveInstagramCarouselSafeZone({ enforcement: 'hard' }))
+}
+
+export interface PlannedVariation {
+  letter: StyleLetter
+  name: string
+  description: string
+  lines: string[]
+  greyReference: boolean
+  spec: BrandStyleSpec
+  logoBox: CarouselNormalizedBox
+}
+
+export function buildVariationPlan(input: {
+  letter: StyleLetter
+  approvedLines: string[]
+  referenceMood: string
+  brand: NonNullable<StyleGenerationInputs['brand']>
+  layout: ReadingSlide[]
+  modelReply?: { mood?: string; name?: string; description?: string }
+}): PlannedVariation {
+  const axis = styleAxis(input.letter)
+  const lines = guardPreviewCopy(assignPreviewCopy(input.approvedLines, STYLE_PREVIEW_SLIDES), input.approvedLines)
+  const mood = acceptLookText(input.modelReply?.mood, input.approvedLines, 80)
+    ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords).slice(0, 80)
+  const name = acceptLookText(input.modelReply?.name, input.approvedLines, 40) ?? axis.name
+  const description = acceptLookText(input.modelReply?.description, input.approvedLines, 180)
+    ?? describeLook(input.letter, input.referenceMood, input.brand.lookInWords)
+  const spec = brandStyleSpecSchema.parse({
+    version: 1,
+    safeZoneVersion: 1,
+    roles: input.layout.length > 0 ? zonesFromLayout(input.layout) : DEFAULT_ZONES,
+    palette: input.brand.palette,
+    fonts: { headingCatalogId: input.brand.headingCatalogId, bodyCatalogId: input.brand.bodyCatalogId },
+    mood,
+  })
+  return { letter: input.letter, name, description, lines, greyReference: axis.greyReference, spec, logoBox: logoBoxFor(input.brand.logoPlacement) }
+}
+
+function boxPixels(box: CarouselNormalizedBox): string {
+  const { width, height } = carouselPaintSize()
+  const x0 = Math.round(box.x * width)
+  const y0 = Math.round(box.y * height)
+  const x1 = Math.round((box.x + box.width) * width)
+  const y1 = Math.round((box.y + box.height) * height)
+  return `x ${x0} to ${x1} px and y ${y0} to ${y1} px`
+}
+
+/**
+ * The painter's instructions for one slide. Approved lines are the only words. The example's
+ * sentences are not quoted here, so naming them cannot make the painter copy them.
+ */
+// ─── The example's colours, worn by the brand ───
+
+export interface PaintColours {
+  background: string
+  text: string
+  accent: string
+}
+
+function rgbOf(hex: string): [number, number, number] | null {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+  if (!match) return null
+  const n = parseInt(match[1]!, 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+/** 0 is black, 1 is white (perceived lightness, good enough to sort brand colours). */
+export function lightness(hex: string): number {
+  const rgb = rgbOf(hex)
+  if (!rgb) return 0.5
+  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
+}
+
+function saturation(hex: string): number {
+  const rgb = rgbOf(hex)
+  if (!rgb) return 0
+  const max = Math.max(...rgb)
+  const min = Math.min(...rgb)
+  return max === 0 ? 0 : (max - min) / max
+}
+
+export type BackgroundTone = 'dark' | 'light' | 'strong'
+
+export function toneOf(hex: string): BackgroundTone {
+  const value = lightness(hex)
+  // A vivid colour reads as a colour even when it is dark by lightness (magenta #b90582 is 0.2).
+  const rgb = rgbOf(hex)
+  if (rgb && saturation(hex) >= 0.45 && Math.max(...rgb) > 90) return 'strong'
+  if (value < 0.22) return 'dark'
+  if (value > 0.85 && saturation(hex) < 0.25) return 'light'
+  return 'strong'
+}
+
+/**
+ * The brand colour that plays the part an example colour played: its darkest for a dark page,
+ * its lightest for a pale one, its accent (else its most saturated colour) for a strong one.
+ */
+export function brandColourFor(exampleHex: string, brand: { colours: string[]; palette: { background: string; foreground: string; accent: string } }): string {
+  const colours = [...new Set([...brand.colours, brand.palette.background, brand.palette.foreground, brand.palette.accent].filter((hex) => rgbOf(hex)))]
+  if (colours.length === 0) return exampleHex
+  const byLight = [...colours].sort((a, b) => lightness(a) - lightness(b))
+  const tone = toneOf(exampleHex)
+  if (tone === 'dark') return byLight[0]!
+  if (tone === 'light') return byLight[byLight.length - 1]!
+  if (toneOf(brand.palette.accent) === 'strong') return brand.palette.accent
+  return [...colours].sort((a, b) => saturation(b) - saturation(a))[0]!
+}
+
+/**
+ * The colours one slide is painted in. A and B wear the example's colour pattern in brand colours
+ * (a strong cover stays strong, dark inside pages stay dark). C does that on the cover only. D and
+ * E are the brand's own palette. Without a measured example, every set uses the brand palette.
+ */
+export function paintColours(input: {
+  letter: StyleLetter
+  role: 'cover' | 'middle' | 'end'
+  exampleBackgrounds: string[]
+  brand: { colours: string[]; palette: { background: string; foreground: string; accent: string } }
+}): PaintColours {
+  const own = { background: input.brand.palette.background, text: input.brand.palette.foreground, accent: input.brand.palette.accent }
+  const backgrounds = input.exampleBackgrounds
+  if (backgrounds.length === 0) return own
+  const index = STYLE_LETTERS.indexOf(input.letter)
+  if (index >= 3 || (index === 2 && input.role !== 'cover')) return own
+  const example = input.role === 'cover' ? backgrounds[0]! : input.role === 'end' ? backgrounds[backgrounds.length - 1]! : (backgrounds[1] ?? backgrounds[0]!)
+  const background = brandColourFor(example, input.brand)
+  const colours = [...new Set([...input.brand.colours, ...Object.values(own)].filter((hex) => rgbOf(hex)))]
+  const byLight = [...colours].sort((a, b) => lightness(a) - lightness(b))
+  const candidate = lightness(background) < 0.55 ? byLight[byLight.length - 1]! : byLight[0]!
+  // An all-dark or all-light kit has no colour that reads on this background: fall back to white or ink.
+  const text = Math.abs(lightness(candidate) - lightness(background)) >= 0.4
+    ? candidate
+    : lightness(background) < 0.55 ? '#ffffff' : '#111111'
+  const accent = [own.accent, ...colours].find((hex) => hex !== background && hex !== text) ?? own.accent
+  return { background, text, accent }
+}
+
+/** What the example looks like, in words the painter can follow. Measured, not guessed. */
+export function describeExample(input: { backgrounds: string[]; solid: boolean[] }): string {
+  if (input.backgrounds.length === 0) return 'the example'
+  const word: Record<BackgroundTone, string> = { dark: 'a dark', light: 'a white', strong: 'a strong-colour' }
+  const cover = word[toneOf(input.backgrounds[0]!)]
+  const inside = input.backgrounds[1] ? word[toneOf(input.backgrounds[1])] : null
+  const flat = input.solid.filter(Boolean).length >= Math.ceil(input.solid.length / 2)
+  return [
+    flat ? 'flat, solid-colour pages with type set straight on the colour' : 'full pictures behind the type',
+    `${cover} cover`,
+    inside && inside !== cover ? `${inside.replace(/^a /, '')} inside pages` : null,
+  ].filter(Boolean).join(', ')
+}
+
+export function slidePaintPrompt(input: {
+  letter: StyleLetter
+  plannedLine: string
+  layoutNotes: string[]
+  referenceMood: string
+  brandLook: string
+  palette: { background: string; foreground: string; accent: string }
+  /** This slide's colours (`paintColours`). Without them the brand palette is used. */
+  colours?: PaintColours
+  fonts?: { heading: string; body: string }
+  logoBox: CarouselNormalizedBox
+  sameSeries: boolean
+  greyReference: boolean
+}): string {
+  const size = carouselPaintSize()
+  const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
+  const look = describeLook(input.letter, input.referenceMood, input.brandLook)
+  const notes = input.layoutNotes.filter(Boolean).slice(0, 8).join(' ')
+  const colours = input.colours ?? { background: input.palette.background, text: input.palette.foreground, accent: input.palette.accent }
+  return [
+    `Paint one Instagram carousel slide, ${size.width} by ${size.height} pixels, ${size.aspectRatio}. Fill the whole canvas. Do not add a border that would be cropped off.`,
+    look,
+    `Colours: background ${colours.background}, text ${colours.text}, highlight ${colours.accent}. These are the brand's colours; use no others outside a picture.`,
+    input.fonts?.heading ? `Type: headlines in the style of ${input.fonts.heading}${input.fonts.body ? `, other words in the style of ${input.fonts.body}` : ''}.` : '',
+    input.greyReference
+      ? 'The reference image is greyscale. Its words are replaced by plain bars that show where text sits. Use it for layout only, not for its colours or content. Do not draw bars: put the slide\'s own words where the bars are.'
+      : "In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions only. Do not copy its colours, and do not draw bars: put the slide's own words where the bars are.",
+    input.sameSeries ? 'Match the cover you are shown. This slide is the same series: same type, same margins, same colour blocks.' : 'This is the cover.',
+    notes ? `Layout to keep: ${notes}` : '',
+    `The only words on the slide are: "${input.plannedLine}". Paint those words exactly. Paint no other words, labels, captions, or calls to action.`,
+    formatInstagramSafeZonePrompt(zone),
+    `The brand logo is added AFTER you paint, inside ${boxPixels(input.logoBox)} of your ${size.width} x ${size.height} canvas. Leave that rectangle empty of text.`,
+  ].filter(Boolean).join('\n')
+}
+
+export function checkPlannedBoxes(boxes: CarouselNormalizedBox[], logo: CarouselNormalizedBox): Pick<StyleSlideCheck, 'safeZone' | 'overlaps'> {
+  const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
+  const regions = [...boxes, logo]
+  const outside = regions.some((box) => {
+    const fitted = fitBoxInsideInstagramZone(box, zone)
+    return Math.abs(fitted.x - box.x) > 0.002
+      || Math.abs(fitted.y - box.y) > 0.002
+      || carouselBoxesOverlap(box, zone.counter)
+  })
+  let overlaps = false
+  for (let i = 0; i < regions.length; i += 1) {
+    for (let j = i + 1; j < regions.length; j += 1) {
+      if (carouselBoxesOverlap(regions[i]!, regions[j]!)) overlaps = true
+    }
+  }
+  return { safeZone: outside ? 'flagged' : 'pass', overlaps: overlaps ? 'flagged' : 'pass' }
+}
+
+interface PieceShape {
+  id: string
+  carousel_copy?: unknown
+  hero_image?: unknown
+  content?: unknown
+  generated_image_urls?: unknown
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+}
+
+function pushLine(lines: string[], value: unknown) {
+  const text = textOf(value)
+  if (text && text.length <= 220 && !lines.includes(text)) lines.push(text)
+}
+
+/**
+ * Lines and photo URLs taken from a piece that is already approved. Generated pictures are not
+ * photos. Returns null when the piece has no sentence to reuse.
+ */
+export function approvedPreviewFromPiece(piece: PieceShape): { title: string; lines: string[]; photos: string[] } | null {
+  const lines: string[] = []
+  const generated = new Set(
+    (Array.isArray(piece.generated_image_urls) ? piece.generated_image_urls : []).filter((url): url is string => typeof url === 'string'),
+  )
+  const photos: string[] = []
+  const copy = asRecord(piece.carousel_copy)
+  const slides = Array.isArray(copy?.slides) ? copy.slides : []
+  for (const slide of slides) {
+    const row = asRecord(slide)
+    const content = asRecord(row?.content)
+    if (content) {
+      for (const key of ['headline', 'eyebrow', 'body', 'cta', 'footer']) pushLine(lines, content[key])
+    }
+    const image = textOf(row?.image_url)
+    if (image && !generated.has(image)) photos.push(image)
+  }
+  pushLine(lines, copy?.story_summary)
+  const content = asRecord(piece.content)
+  if (lines.length === 0 && content) {
+    pushLine(lines, content.title)
+    const body = textOf(content.body ?? content.markdown)
+    const sentence = body.match(/^.{1,180}?[.!?]/)?.[0] ?? body.slice(0, 180)
+    pushLine(lines, sentence)
+  }
+  const hero = asRecord(piece.hero_image)
+  const heroUrl = textOf(hero?.image_url)
+  if (heroUrl && !generated.has(heroUrl) && !photos.includes(heroUrl)) photos.push(heroUrl)
+  if (lines.length === 0) return null
+  return { title: lines[0]!, lines, photos }
+}
+
+/** How a round splits a shared cost (reading, planning) across the five sets, then adds the set's own. */
+export function setSettleCostUsd(input: { sharedUsd: number; setCount: number; ownUsd: number }): number {
+  const share = input.setCount > 0 ? input.sharedUsd / input.setCount : 0
+  return Math.max(0, share + input.ownUsd)
+}

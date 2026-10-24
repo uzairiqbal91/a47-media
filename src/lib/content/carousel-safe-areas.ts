@@ -12,7 +12,11 @@
  *     detected mark would fight the reference. They travel to the AI prompt and the audit so an
  *     overlap is visible, and they never move a text slot;
  *  3. per-slot COPY BUDGETS derived from real font advances, so word/character limits are budgets
- *     the copy seam can enforce before render rather than prompt-only suggestions.
+ *     the copy seam can enforce before render rather than prompt-only suggestions;
+ *  4. ENG-1539 — Instagram's carousel safe zone (margins, the top-right "1/N" counter, and the
+ *     extra bottom clear on a video slide). Generated style sets treat it as a hard limit. A set
+ *     that already exists keeps its shipped geometry; the zone is advisory there. Reels do not
+ *     use this — they already have `REEL_SAFE_RECT`.
  *
  * Deliberately PURE: no I/O, no model calls. Slot presence, word ranges and reference geometry
  * still come from `carousel-style-profile`; this module only resolves them against the canvas.
@@ -26,6 +30,7 @@ import {
 import {
   CAROUSEL_RENDER_HEIGHT,
   CAROUSEL_RENDER_WIDTH,
+  LEGACY_CAROUSEL_RENDER_HEIGHT,
 } from '@/lib/content/carousel-render-contract'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -38,7 +43,7 @@ import {
 } from '@/lib/content/carousel-style-profile'
 import { logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
 
-export const CAROUSEL_SAFE_AREA_CONTRACT_VERSION = 1 as const
+export const CAROUSEL_SAFE_AREA_CONTRACT_VERSION = 2 as const
 
 /**
  * Deterministic default when no style reference supplies its own geometry. 5% is the tightest
@@ -61,8 +66,70 @@ export const DEFAULT_CAROUSEL_LOGO_BOX = { x: 0.82, y: 0.04, width: 0.14, height
 const MAX_REFERENCE_MARGIN = 0.15
 
 /** …nor push copy to the bleed edge. A measured reference that sits closer than this is honoured
- *  only down to here, so a scan error cannot delete the margin entirely. */
+ *  only down to here, so a scan error cannot delete the margin entirely. Generated style sets
+ *  raise this further to the Instagram zone below; an existing set does not. */
 const MIN_REFERENCE_MARGIN = 0.025
+
+/**
+ * ENG-1539 — Instagram carousel safe zones, measured on the 1080×1350 frame.
+ *
+ * The side margin is 64 px. That also covers the ~34 px a 3:4 profile-grid crop takes off each
+ * side of a 4:5 slide: (1080 − 1350×3/4) / 2 = 33.75. Top is 80 px, bottom is 64 px. The top-right
+ * "1/N" counter is a separate keep-out (about 160×90), not part of the margin. A video slide inside
+ * the carousel uses the same frame and keeps the bottom 120 px clear for the mute and tag icons.
+ *
+ * The pixel numbers are Instagram's chrome on a 1080-wide slide, so they stay the same on a taller
+ * (3:4, 1080×1440) slide; the fractions are taken against the slide's own canvas.
+ */
+export const INSTAGRAM_CAROUSEL_SAFE_ZONE_VERSION = 1 as const
+
+export const INSTAGRAM_CAROUSEL_FRAME = { width: 1080, height: 1350 } as const
+
+/** About 34 px. The 64 px side margin covers it. */
+export const INSTAGRAM_PROFILE_GRID_SIDE_CROP_PX = 34 as const
+
+export const INSTAGRAM_CAROUSEL_MARGINS_PX = {
+  top: 80,
+  right: 64,
+  bottom: 64,
+  left: 64,
+} as const
+
+/** Top-right "1/N" counter, measured from the top-right corner of the frame. */
+export const INSTAGRAM_CAROUSEL_COUNTER_PX = { width: 160, height: 90 } as const
+
+/** Mute button and tag icons on a video slide inside a carousel. */
+export const INSTAGRAM_CAROUSEL_VIDEO_BOTTOM_CLEAR_PX = 120 as const
+
+export type InstagramSafeZoneEnforcement = 'hard' | 'advisory'
+
+export interface InstagramCarouselFramePx {
+  width: number
+  height: number
+  margins: { top: number; right: number; bottom: number; left: number }
+  /** Top-left of the counter keep-out, in frame pixels. */
+  counter: { x: number; y: number; width: number; height: number }
+}
+
+export interface InstagramCarouselSafeZone {
+  version: typeof INSTAGRAM_CAROUSEL_SAFE_ZONE_VERSION
+  /** `hard` for a generated style set. `advisory` for a set that already shipped. */
+  enforcement: InstagramSafeZoneEnforcement
+  videoSlide: boolean
+  /** The pixel rules on the slide's canvas (the render canvas unless told otherwise). These are the numbers tests lock. */
+  framePx: InstagramCarouselFramePx
+  /** The same rules as fractions of that canvas. */
+  margins: { top: number; right: number; bottom: number; left: number }
+  safeArea: CarouselNormalizedBox
+  counter: CarouselNormalizedBox
+}
+
+/** Generated style sets opt into the hard zone. Every other origin stays advisory. */
+export function instagramSafeZoneEnforcement(
+  origin: string | null | undefined,
+): InstagramSafeZoneEnforcement {
+  return origin === 'generated' ? 'hard' : 'advisory'
+}
 
 /** Anything reaching this far down is no longer a header element. */
 const HEADER_ZONE_BOTTOM = 0.3
@@ -81,7 +148,7 @@ export type CarouselProtectedRegionKind =
   | 'chart'
   | 'document'
 
-export type CarouselSlotAdjustment = 'clamped_to_safe_area'
+export type CarouselSlotAdjustment = 'clamped_to_safe_area' | 'cleared_slide_counter'
 
 export type CarouselCopyLanguage = 'latin' | 'cjk'
 
@@ -133,6 +200,8 @@ export interface CarouselSafeAreaContract {
   source: 'reference_layout' | 'archetype'
   margins: { top: number; right: number; bottom: number; left: number }
   safeArea: CarouselNormalizedBox
+  /** ENG-1539. Always present. Hard limits move text; advisory zones only report. */
+  instagram: InstagramCarouselSafeZone
   /** Union of the top-anchored protected regions, or null when the header carries nothing. */
   headerZone: CarouselNormalizedBox | null
   protectedRegions: CarouselProtectedRegion[]
@@ -265,9 +334,13 @@ export function resolveStampedLogoBox(params: {
   detectedBox?: CarouselNormalizedBox
   endCard?: boolean
   avoid?: readonly CarouselNormalizedBox[]
+  /** ENG-1539 — a generated set's zone: every box the logo may take is moved inside it first. */
+  instagram?: InstagramCarouselSafeZone | null
 }): StampedLogoBox {
+  const zone = params.instagram?.enforcement === 'hard' ? params.instagram : null
+  const inZone = (box: CarouselNormalizedBox): CarouselNormalizedBox => (zone ? fitBoxInsideInstagramZone(box, zone) : box)
   const placed = params.logoPlacement ? logoPlacementBox(params.logoPlacement) : null
-  const first: StampedLogoBox = placed
+  const chosen: StampedLogoBox = placed
     ? { box: placed.box, alignX: placed.alignX, alignY: placed.alignY, source: 'workspace_logo_setting', movedOffText: false }
     : params.detectedBox
       ? { box: params.detectedBox, alignX: 'center', alignY: 'center', source: 'reference_layout', movedOffText: false }
@@ -285,6 +358,7 @@ export function resolveStampedLogoBox(params: {
             movedOffText: false,
           }
         : { box: { ...DEFAULT_CAROUSEL_LOGO_BOX }, alignX: 'center', alignY: 'center', source: 'workspace_logo_default', movedOffText: false }
+  const first: StampedLogoBox = { ...chosen, box: inZone(chosen.box) }
 
   const avoid = (params.avoid ?? []).filter((box) => box.width > 0 && box.height > 0)
   const coversText = (box: CarouselNormalizedBox): boolean =>
@@ -295,12 +369,12 @@ export function resolveStampedLogoBox(params: {
   const centre = { x: first.box.x + width / 2, y: first.box.y + height / 2 }
   const candidates = (['top', 'bottom'] as const).flatMap((vertical) =>
     (['left', 'center', 'right'] as const).map((horizontal) => ({
-      box: {
+      box: inZone({
         x: horizontal === 'left' ? LOGO_EDGE_INSET : horizontal === 'right' ? 1 - LOGO_EDGE_INSET - width : 0.5 - width / 2,
         y: vertical === 'top' ? LOGO_EDGE_INSET : 1 - LOGO_EDGE_INSET - height,
         width,
         height,
-      },
+      }),
       alignX: horizontal,
       alignY: vertical,
     })),
@@ -468,11 +542,13 @@ export function deriveCarouselCopyBudget(params: {
   }
 }
 
+/**
+ * The minimums were set on the 4:5 canvas. ENG-1591 — the 3:4 carousel is the same 1080 wide and is
+ * read at the same size on a phone, so it keeps them; a Graphic of another shape still scales from 4:5.
+ */
 function scaledMinimum(name: CarouselTextSlotName, canvas: { height: number }): number {
-  return Math.max(
-    10,
-    Math.round(MINIMUM_READABLE_FONT_PX[name] * (canvas.height / CAROUSEL_RENDER_HEIGHT)),
-  )
+  const scale = canvas.height === CAROUSEL_RENDER_HEIGHT ? 1 : canvas.height / LEGACY_CAROUSEL_RENDER_HEIGHT
+  return Math.max(10, Math.round(MINIMUM_READABLE_FONT_PX[name] * scale))
 }
 
 function slotTypography(
@@ -492,16 +568,20 @@ function protectedRegionsFor(params: {
   layout: CarouselReferenceLayout | undefined
   hasBrandMark: boolean
   logoPlacement?: LogoPlacement | null
+  /** ENG-1539 — a generated set's logo is placed inside the zone, as `resolveStampedLogoBox` stamps it. */
+  instagram?: InstagramCarouselSafeZone
 }): CarouselProtectedRegion[] {
   const regions: CarouselProtectedRegion[] = []
   const { layout } = params
+  const zone = params.instagram?.enforcement === 'hard' ? params.instagram : null
+  const logoBox = (box: CarouselNormalizedBox): CarouselNormalizedBox => (zone ? fitBoxInsideInstagramZone(box, zone) : box)
 
   // ENG-803 — the brand's own setting wins over the reference's slot: the logo is drawn THERE.
   if (params.hasBrandMark && params.logoPlacement) {
     regions.push({
       id: 'logo',
       kind: 'logo',
-      box: normalizeBox(logoPlacementBox(params.logoPlacement).box),
+      box: logoBox(normalizeBox(logoPlacementBox(params.logoPlacement).box)),
       source: 'workspace_logo_setting',
       confidence: null,
     })
@@ -509,7 +589,7 @@ function protectedRegionsFor(params: {
     regions.push({
       id: 'logo',
       kind: 'logo',
-      box: normalizeBox(layout.logoSlot.box),
+      box: logoBox(normalizeBox(layout.logoSlot.box)),
       source: 'reference_layout',
       confidence: layout.logoSlot.confidence,
     })
@@ -517,7 +597,7 @@ function protectedRegionsFor(params: {
     regions.push({
       id: 'logo',
       kind: 'logo',
-      box: normalizeBox(DEFAULT_CAROUSEL_LOGO_BOX),
+      box: logoBox(normalizeBox(DEFAULT_CAROUSEL_LOGO_BOX)),
       source: 'workspace_logo_default',
       confidence: null,
     })
@@ -572,25 +652,168 @@ function protectedRegionsFor(params: {
   })
 }
 
+/** Fractions of the canvas. `round6` so a prompt's `Math.round(fraction × canvas)` lands on the pixel. */
+function instagramMarginFraction(px: number, span: number): number {
+  return round6(px / span)
+}
+
+/**
+ * The Instagram carousel zone for one slide. Pure. The pixel numbers live here once; the painter
+ * prompt and the layout checks both read this object.
+ */
+export function resolveInstagramCarouselSafeZone(params: {
+  enforcement?: InstagramSafeZoneEnforcement
+  videoSlide?: boolean
+  /** The slide's canvas. Absent: the carousel render canvas (1080×1440 since ENG-1591). Same pixels on any height. */
+  canvas?: { width: number; height: number }
+} = {}): InstagramCarouselSafeZone {
+  const videoSlide = params.videoSlide ?? false
+  const frame = params.canvas && params.canvas.width > 0 && params.canvas.height > 0
+    ? { width: params.canvas.width, height: params.canvas.height }
+    : { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }
+  const marginsPx = {
+    top: INSTAGRAM_CAROUSEL_MARGINS_PX.top,
+    right: INSTAGRAM_CAROUSEL_MARGINS_PX.right,
+    bottom: videoSlide ? INSTAGRAM_CAROUSEL_VIDEO_BOTTOM_CLEAR_PX : INSTAGRAM_CAROUSEL_MARGINS_PX.bottom,
+    left: INSTAGRAM_CAROUSEL_MARGINS_PX.left,
+  }
+  const counter = {
+    x: frame.width - INSTAGRAM_CAROUSEL_COUNTER_PX.width,
+    y: 0,
+    width: INSTAGRAM_CAROUSEL_COUNTER_PX.width,
+    height: INSTAGRAM_CAROUSEL_COUNTER_PX.height,
+  }
+  const margins = {
+    top: instagramMarginFraction(marginsPx.top, frame.height),
+    right: instagramMarginFraction(marginsPx.right, frame.width),
+    bottom: instagramMarginFraction(marginsPx.bottom, frame.height),
+    left: instagramMarginFraction(marginsPx.left, frame.width),
+  }
+  return {
+    version: INSTAGRAM_CAROUSEL_SAFE_ZONE_VERSION,
+    enforcement: params.enforcement ?? 'advisory',
+    videoSlide,
+    framePx: {
+      width: frame.width,
+      height: frame.height,
+      margins: marginsPx,
+      counter,
+    },
+    margins,
+    safeArea: normalizeBox({
+      x: margins.left,
+      y: margins.top,
+      width: 1 - margins.left - margins.right,
+      height: 1 - margins.top - margins.bottom,
+    }),
+    counter: normalizeBox({
+      x: instagramMarginFraction(counter.x, frame.width),
+      y: 0,
+      width: instagramMarginFraction(counter.width, frame.width),
+      height: instagramMarginFraction(counter.height, frame.height),
+    }),
+  }
+}
+
+/**
+ * A logo box moved (same size where it fits) inside the zone and below the slide counter. Only a
+ * generated set asks for this; an existing set keeps its logo where it always was. Pure.
+ */
+export function fitBoxInsideInstagramZone(
+  box: CarouselNormalizedBox,
+  zone: InstagramCarouselSafeZone,
+): CarouselNormalizedBox {
+  const safe = zone.safeArea
+  const width = Math.min(box.width, safe.width)
+  const height = Math.min(box.height, safe.height)
+  let x = Math.min(Math.max(box.x, safe.x), right(safe) - width)
+  let y = Math.min(Math.max(box.y, safe.y), bottom(safe) - height)
+  const moved = { x, y, width, height }
+  if (carouselBoxesOverlap(moved, zone.counter)) {
+    // Below the counter when there is room; else to its left.
+    const below = bottom(zone.counter)
+    if (below + height <= bottom(safe)) y = below
+    else x = Math.max(safe.x, zone.counter.x - width)
+  }
+  return normalizeBox({ x: round6(x), y: round6(y), width: round6(width), height: round6(height) })
+}
+
+/**
+ * What the painter is told, in the frame's own pixels. Advisory sets keep their existing safe-area
+ * sentence; this block is the platform rule beside it. Generated sets are told it is a hard limit.
+ */
+export function formatInstagramSafeZonePrompt(zone: InstagramCarouselSafeZone): string {
+  const { margins, counter, width, height } = zone.framePx
+  // The profile-grid crop is a 4:5 slide's problem; a 3:4 slide is the grid's own shape.
+  const gridCrop = Math.abs(height / width - 1.25) < 0.01
+    ? ` The side margin also covers the ~${INSTAGRAM_PROFILE_GRID_SIDE_CROP_PX}px the 3:4 profile grid cuts from each side.`
+    : ''
+  const video = zone.videoSlide
+    ? `\n- This is a video slide inside the carousel: keep the bottom ${margins.bottom}px clear of text and the logo so the mute button and tag icons do not cover them.`
+    : ''
+  const authority = zone.enforcement === 'hard'
+    ? '- This is a generated style set. These zones are a hard limit: every glyph and the logo stay inside them.'
+    : '- This style set already exists, so these zones are advisory. The TEXT SAFE AREA above is still the limit that fails a slide; keep to these zones when the reference allows it.'
+  return `INSTAGRAM SAFE ZONE — ${zone.enforcement === 'hard' ? 'HARD LIMIT' : 'ADVISORY'} (v${zone.version}):
+- On this ${width}×${height} carousel slide keep at least ${margins.top}px clear at the top, ${margins.right}px on the right, ${margins.bottom}px at the bottom and ${margins.left}px on the left.${gridCrop}
+- Instagram draws its own slide counter in the top-right corner, ${counter.width}×${counter.height}px at x ${counter.x}, y ${counter.y}. ${zone.enforcement === 'hard'
+    ? 'Keep that area clear of text and the logo, and do not paint a counter of your own.'
+    : "Keep text clear of it where the reference allows; a page number the reference itself shows stays as the reference has it."}${video}
+${authority}`
+}
+
+/**
+ * Pull a box off the top-right counter, giving up the smaller share of the box: a wide box that only
+ * grazes the counter's lower edge drops below it (losing a sliver of height); a box that runs deep
+ * beside the counter loses its right end instead; a box that sits in the counter drops below it.
+ */
+function excludeSlideCounter(
+  box: CarouselNormalizedBox,
+  counter: CarouselNormalizedBox,
+): CarouselNormalizedBox {
+  if (!carouselBoxesOverlap(box, counter)) return box
+  const y = round6(Math.max(box.y, bottom(counter)))
+  const lowered = normalizeBox({ x: box.x, y, width: box.width, height: Math.max(0, bottom(box) - y) })
+  const roomOnLeft = round6(counter.x - box.x)
+  if (roomOnLeft < 0.05) return lowered
+  const narrowed = normalizeBox({ ...box, width: roomOnLeft })
+  const heightLost = box.height > 0 ? (box.height - lowered.height) / box.height : 1
+  const widthLost = box.width > 0 ? (box.width - narrowed.width) / box.width : 1
+  return heightLost < widthLost ? lowered : narrowed
+}
+
 /**
  * The safe area is the HARD boundary; protected regions are not.
  *
  * An earlier pass carved text boxes away from the detected logo. That was wrong: the selected
  * reference is what decides where a mark sits, and a carve fought it — narrowing headlines on
  * layouts the reference had already composed. Overlap is reported, never resolved by moving copy.
+ * The slide counter is the exception, and only for a generated set: that keep-out is a platform
+ * limit, not a reference's logo placement.
  */
 function resolveSlotBox(params: {
   requested: CarouselNormalizedBox
   safeArea: CarouselNormalizedBox
+  counter?: CarouselNormalizedBox | null
 }): { box: CarouselNormalizedBox; adjustments: CarouselSlotAdjustment[] } {
   const adjustments: CarouselSlotAdjustment[] = []
   const requested = normalizeBox(params.requested)
-  const box = clampInto(requested, params.safeArea)
+  let box = clampInto(requested, params.safeArea)
   if (
     box.x !== requested.x || box.y !== requested.y ||
     box.width !== requested.width || box.height !== requested.height
   ) {
     adjustments.push('clamped_to_safe_area')
+  }
+  if (params.counter) {
+    const cleared = excludeSlideCounter(box, params.counter)
+    if (
+      cleared.x !== box.x || cleared.y !== box.y ||
+      cleared.width !== box.width || cleared.height !== box.height
+    ) {
+      adjustments.push('cleared_slide_counter')
+      box = cleared
+    }
   }
 
   return { box, adjustments }
@@ -629,6 +852,8 @@ export function resolveCarouselSafeAreaContract(params: {
     resolvedImageUrl?: string
     styleArchetypeId?: string
     styleArchetypeRole?: CarouselArchetypeRole
+    /** ENG-1539 — video page inside a carousel (mute and tag icons). */
+    videoSlide?: boolean
   }
   canvas?: { width: number; height: number }
   hasBrandMark?: boolean
@@ -636,6 +861,13 @@ export function resolveCarouselSafeAreaContract(params: {
   logoPlacement?: LogoPlacement | null
   /** Sample of the copy that will be placed; picks the script the budgets are measured in. */
   copySample?: string
+  /**
+   * ENG-1539 — overrides the profile. Absent: `profile.safeZoneEnforcement`, or advisory.
+   * Advisory does not move a layout that already shipped.
+   */
+  instagramEnforcement?: InstagramSafeZoneEnforcement
+  /** ENG-1539 — a video page inside the carousel. Absent: `slide.videoSlide`. */
+  videoSlide?: boolean
 }): CarouselSafeAreaContract {
   const canvas = params.canvas ?? { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }
   const slots = resolveSlotsWithFallback(params.profile, params.slide)
@@ -666,7 +898,7 @@ export function resolveCarouselSafeAreaContract(params: {
   // are the only things a scan cannot argue with.
   const fromReference = (candidate: number): number =>
     round6(Math.min(MAX_REFERENCE_MARGIN, Math.max(MIN_REFERENCE_MARGIN, candidate)))
-  const margins = referenceUnion
+  const styleMargins = referenceUnion
     ? {
         top: fromReference(referenceUnion.y),
         right: fromReference(1 - right(referenceUnion)),
@@ -674,6 +906,22 @@ export function resolveCarouselSafeAreaContract(params: {
         left: fromReference(referenceUnion.x),
       }
     : { ...DEFAULT_CAROUSEL_SAFE_MARGINS }
+  const videoSlide = params.videoSlide ?? params.slide.videoSlide ?? false
+  const instagram = resolveInstagramCarouselSafeZone({
+    enforcement: params.instagramEnforcement ?? params.profile.safeZoneEnforcement ?? 'advisory',
+    videoSlide,
+    canvas,
+  })
+  // A generated set cannot sit closer to the edge than Instagram allows. An existing set keeps
+  // the margins it already shipped; the zone stays on the contract as advisory.
+  const margins = instagram.enforcement === 'hard'
+    ? {
+        top: round6(Math.max(styleMargins.top, instagram.margins.top)),
+        right: round6(Math.max(styleMargins.right, instagram.margins.right)),
+        bottom: round6(Math.max(styleMargins.bottom, instagram.margins.bottom)),
+        left: round6(Math.max(styleMargins.left, instagram.margins.left)),
+      }
+    : styleMargins
   const safeArea = normalizeBox({
     x: margins.left,
     y: margins.top,
@@ -685,6 +933,7 @@ export function resolveCarouselSafeAreaContract(params: {
     layout,
     hasBrandMark: params.hasBrandMark ?? false,
     logoPlacement: params.logoPlacement,
+    instagram,
   })
   const headerZone = unionBox(
     protectedRegions.filter((region) => bottom(region.box) <= HEADER_ZONE_BOTTOM).map((region) => region.box),
@@ -701,7 +950,11 @@ export function resolveCarouselSafeAreaContract(params: {
     contractMaxLines: number | undefined,
     aliasOf?: CarouselTextSlotName,
   ): CarouselResolvedTextSlot => {
-    const resolved = resolveSlotBox({ requested, safeArea })
+    const resolved = resolveSlotBox({
+      requested,
+      safeArea,
+      counter: instagram.enforcement === 'hard' ? instagram.counter : null,
+    })
     return {
       name,
       presence,
@@ -798,6 +1051,7 @@ export function resolveCarouselSafeAreaContract(params: {
     source,
     margins,
     safeArea,
+    instagram,
     headerZone,
     protectedRegions,
     slots: { headline, eyebrow, body, footer, cta },
@@ -823,6 +1077,9 @@ export function resolveCarouselSafeAreaContract(params: {
  * A provider whose canvas is not taller than the target (Seedream paints 4:5 exactly) gets the
  * contract back unchanged with a zero crop — the projection is the identity, and a prompt built for
  * GPT Image that lands on a Seedream fallback is merely a little conservative, never wrong.
+ *
+ * ENG-1591 — the carousel is now 3:4 itself, so for a carousel this is the identity (zero crop). It
+ * still does the work for a 4:5 Graphic.
  */
 export const GPT_IMAGE_PROVIDER_ASPECT = { width: 3, height: 4 } as const
 

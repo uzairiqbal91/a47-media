@@ -30,6 +30,10 @@ const { state, mockCreateServiceClient } = vi.hoisted(() => {
       tablesTouched: [] as string[],
       staleRows: [] as Array<Record<string, unknown>>,
       updates: [] as Array<Record<string, unknown>>,
+      wanSubmits: 0,
+      claimLost: false,
+      storeLost: false,
+      updateFilters: [] as Array<{ patch: Record<string, unknown>; filters: Array<[string, unknown]> }>,
       rpc: vi.fn(async () => ({ error: null })),
     },
     mockCreateServiceClient: vi.fn(),
@@ -74,12 +78,17 @@ vi.mock('@/lib/ai/submit-indeterminate', async (importOriginal) => ({
   markSubmitIndeterminate: vi.fn(async () => true),
 }))
 
+vi.mock('@/lib/ai/dashscope-video-provider', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/dashscope-video-provider')>()),
+  submitWanJob: vi.fn(async () => { state.wanSubmits++; return 'ds-task-1' }),
+}))
 vi.mock('@/lib/ai/gemini-video-provider', () => ({
   generateGeminiVideo: vi.fn(async () => ({ videoUrl: 'https://gemini.test/out.mp4', outputSeconds: 10 })),
   reconcileGeminiCredit: vi.fn(async () => undefined),
 }))
 
 import { POST } from './route'
+import { submitWanJob } from '@/lib/ai/dashscope-video-provider'
 import { markSubmitIndeterminate, SubmitOutcomeUnknownError } from '@/lib/ai/submit-indeterminate'
 import { submitSeedance2Job } from '@/lib/ai/ai-video-providers'
 import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
@@ -130,9 +139,27 @@ function serviceClient() {
         },
         update(patch: Record<string, unknown>) {
           state.updates.push(patch)
+          const filters: Array<[string, unknown]> = []
           const chain: Record<string, unknown> = {
-            eq: () => chain,
+            eq: (column: string, value: unknown) => {
+              filters.push([column, value])
+              return chain
+            },
+            is: (column: string, value: unknown) => {
+              filters.push([column, value])
+              return chain
+            },
             in: () => chain,
+            select: () => chain,
+            maybeSingle: () => {
+              state.updateFilters.push({ patch, filters: filters.map(pair => [pair[0], pair[1]]) })
+              const claim = patch.status === 'processing' && 'processing_started_at' in patch
+              const store = typeof patch.external_task_id === 'string' && !patch.status
+              if ((state.claimLost && claim) || (state.storeLost && store)) {
+                return Promise.resolve({ data: null, error: null })
+              }
+              return Promise.resolve({ data: { id: 'row-0' }, error: null })
+            },
             then: (resolve: (v: { error: null }) => unknown) => resolve({ error: null }),
           }
           return chain
@@ -190,6 +217,10 @@ describe('POST /api/ai-videos persisted options', () => {
     state.storagePaths.length = 0
     state.tablesTouched.length = 0
     state.staleRows.length = 0
+    state.wanSubmits = 0
+    state.claimLost = false
+    state.storeLost = false
+    state.updateFilters.length = 0
     state.updates.length = 0
     state.rpc.mockClear()
     mockCreateServiceClient.mockReset()
@@ -235,6 +266,48 @@ describe('POST /api/ai-videos persisted options', () => {
     })
     await storedOptions({ model: 'seedance-2-0', options: {} })
     expect(state.updates.filter(patch => patch.error_message === 'Generation timed out')).toHaveLength(1)
+  })
+
+  it('never times out a DashScope task that may still be rendering (ENG-1533)', async () => {
+    const longAgo = new Date(Date.now() - 35 * 60 * 1000).toISOString()
+    state.staleRows.push({
+      id: 'wan-rendering', credit_cost: 1458, status: 'processing', external_task_id: 'ds-task-1', provider: 'dashscope',
+      created_at: longAgo, processing_started_at: longAgo, options: {},
+    })
+    await storedOptions({ model: 'seedance-2-0', options: {} })
+    expect(state.updates.filter(patch => patch.error_message === 'Generation timed out')).toEqual([])
+  })
+
+  it('claims a DashScope row before sending it, and never sends one the queue already took (ENG-1533)', async () => {
+    await storedOptions({ model: 'wan3.0-t2v', options: { duration: 30 } })
+    expect(state.wanSubmits).toBe(1)
+    expect(state.updates).toContainEqual(expect.objectContaining({ status: 'processing', processing_started_at: expect.any(String) }))
+    expect(state.updates).toContainEqual({ external_task_id: 'ds-task-1' })
+
+    state.inserted.length = 0
+    state.updates.length = 0
+    state.wanSubmits = 0
+    state.claimLost = true
+    await storedOptions({ model: 'wan3.0-t2v', options: { duration: 30 } })
+    expect(state.wanSubmits).toBe(0)
+    expect(state.updates).not.toContainEqual(expect.objectContaining({ status: 'failed' }))
+  })
+
+  it('refunds a DashScope submit DashScope refused, after the row was claimed (ENG-1533)', async () => {
+    vi.mocked(submitWanJob).mockRejectedValueOnce(new Error('DashScope submit failed: 400 InvalidParameter'))
+    await storedOptions({ model: 'wan3.0-t2v', options: { duration: 5 } })
+    const failure = state.updateFilters.find(entry => entry.patch.status === 'failed')
+    expect(failure?.filters).toEqual(expect.arrayContaining([['status', 'processing'], ['external_task_id', null]]))
+    expect(state.rpc.mock.calls.some(call => (call as unknown[])[0] === 'refund_credits')).toBe(true)
+  })
+
+  it('does not refund when a cancel wins before the DashScope task id is stored (ENG-1533)', async () => {
+    vi.stubEnv('DASHSCOPE_API_KEY', '')
+    state.storeLost = true
+    await storedOptions({ model: 'wan3.0-t2v', options: { duration: 5 } })
+    expect(state.wanSubmits).toBe(1)
+    expect(state.updates.some(patch => patch.status === 'failed')).toBe(false)
+    expect(state.rpc.mock.calls.some(call => (call as unknown[])[0] === 'refund_credits')).toBe(false)
   })
 
   it('holds a Seedance or Gemini video whose submit got no answer instead of failing and refunding it (ENG-1335)', async () => {

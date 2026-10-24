@@ -1,0 +1,10 @@
+{
+  "note": "The Figma files the design-system plan names (04_Design/design-system/Design-System-Cleanup_Plan_v1_2026-10-14.md, Phase 1). Role is the plan's call; status is Fish's.",
+  "files": [
+    { "name": "A47 New Direction", "key": "EqAXCLtFdZJ3NY6hgVVzaI", "role": "library", "pages": "00 · Screen map (84:2) · 00 · Tokens (15:2) · 01 · Components (15:3) · 02–06 screens · 07 MC Client · 404" },
+    { "name": "Landing hi-fi", "key": "fCPdcdd5bHvi3cAsAP3zPK", "role": "consumer", "pages": "About us · Page A · video studio comparison (239:889) · Components · Styles & notes" },
+    { "name": "Mission Control preview", "key": "r0RLJL7jECkSiWeg4Wf5O1", "role": "consumer", "pages": "MC demo v2 (page 02, frames MC / 08a–08d)" },
+    { "name": "Journey wireframes", "key": "QnsacgbAnrNew6LdHNr20x", "role": "archive", "pages": "9 stage pages + styles page" },
+    { "name": "Old screen drafts", "key": "E7YCNI00VrawIKUPnk9orY", "role": "archive", "pages": "landing hero options (page 05)" }
+  ]
+}
