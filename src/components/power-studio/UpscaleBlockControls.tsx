@@ -221,9 +221,7 @@ export function UpscaleBlockControls({
       )}
       {quote && phase.kind === 'quoted' ? (
         <div className="flex items-center justify-between text-xs text-stage-muted">
-          <span>
-            {quote.usageLeftCents != null ? `${formatUsageDollars(quote.usageLeftCents)} left` : null}
-          </span>
+          <span />
           <button
             type="button"
             className="nodrag nopan hover:text-stage-foreground"

@@ -72,9 +72,6 @@ export function UpscaleVideoPanel({
         <p className="mt-1 text-muted-foreground">
           From {quote.source.width}×{quote.source.height}
         </p>
-        {left != null && (
-          <p className="mt-1 text-muted-foreground">You have {formatUsageDollars(left)} left.</p>
-        )}
         {error && <p className="mt-1 text-destructive">{error}</p>}
         <div className="mt-2 flex gap-2">
           {enough ? (
@@ -90,8 +87,8 @@ export function UpscaleVideoPanel({
             Cancel
           </Button>
         </div>
-        {!enough && left != null && (
-          <p className="mt-1 text-muted-foreground">You need {formatUsageDollars(quote.cents - left)} more.</p>
+        {!enough && (
+          <p className="mt-1 text-muted-foreground">You don&apos;t have enough usage left for this upscale.</p>
         )}
       </div>
     );

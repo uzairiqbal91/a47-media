@@ -11,6 +11,9 @@
  *   ($20 at a time, up to a monthly cap).
  *
  * Usage numbers come from CreditBalanceProvider; plan state from GET /api/billing.
+ *
+ * ENG-1637 (Andre, 24 Oct 2026): the week is a % bar, never a dollar amount — "$3.75 of usage a
+ * week" reads as $15 of a $19 plan. Plans compare with Free instead ("About 4× the usage of Free").
  */
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -19,7 +22,10 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { formatUsageDollars } from '@/lib/usage/prices'
-import { STAFF_UNLIMITED_BALANCE, weeklyLeftCents } from '@/lib/usage/usage-snapshot'
+import { STAFF_UNLIMITED_BALANCE, type UsageSnapshot } from '@/lib/usage/usage-snapshot'
+import { formatResetMoment, usageMeterView } from '@/lib/usage/usage-meter'
+import { UsageBar } from '@/components/usage/UsageMeter'
+import { useMountedNow } from '@/components/usage/use-mounted-now'
 import {
   AUTO_RELOAD_AMOUNT_CENTS,
   AUTO_RELOAD_DEFAULT_CAP_CENTS,
@@ -29,6 +35,8 @@ import {
   EXTRA_USAGE_VALID_MONTHS,
   PAID_PLANS,
   paidPlanInfo,
+  usageTimesFree,
+  usageVsFreeLabel,
   type ExtraUsageAmountUsd,
   type PaidPlan,
 } from '@/lib/billing/plans'
@@ -68,6 +76,38 @@ function Section({ id, title, children, appearance }: { id: string; title: strin
   )
 }
 
+/** Claude-style rows (Andre's pick): "This week" + bar + "40% used", resets under it; extra usage below. */
+function UsageRows({ usage, extraCents }: { usage: UsageSnapshot | null; extraCents: number }) {
+  const now = useMountedNow()
+  const view = usageMeterView(usage)
+  const resets = now === null ? null : formatResetMoment(usage?.resetsAt)
+  return (
+    <div className="flex flex-col divide-y divide-border">
+      <div className="flex flex-col gap-3 pb-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-foreground">This week</p>
+          {view.kind === 'metered' && resets && <p className="text-xs text-muted-foreground">Resets {resets}</p>}
+        </div>
+        {view.kind === 'metered' ? (
+          <div className="flex items-center gap-3 sm:w-1/2">
+            <UsageBar percent={view.percent} className="flex-1" />
+            <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{view.percent}% used</span>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">{view.label}</p>
+        )}
+      </div>
+      <div className="flex items-start justify-between gap-6 pt-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-foreground">Extra usage</p>
+          {view.kind === 'metered' && <p className="text-xs text-muted-foreground">Used only after this week runs out.</p>}
+        </div>
+        <p className="shrink-0 text-sm tabular-nums text-foreground">{formatUsageDollars(extraCents)} left</p>
+      </div>
+    </div>
+  )
+}
+
 export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } = {}) {
   const { balance: liveBalance, usage, refresh } = useCreditBalance()
   const searchParams = useSearchParams()
@@ -83,7 +123,6 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
 
   const isStaff = usage?.isStaff === true || liveBalance === STAFF_UNLIMITED_BALANCE
   const extraCents = billing?.extraCents ?? usage?.extraCents ?? 0
-  const weeklyLeft = usage ? weeklyLeftCents(usage) : null
 
   const loadBilling = useCallback(async () => {
     try {
@@ -159,10 +198,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
         {isStaff ? (
           <p className="text-sm text-muted-foreground">Staff — unlimited. Every charge is still recorded.</p>
         ) : (
-          <p data-testid="usage-breakdown" className="text-sm text-muted-foreground">
-            {weeklyLeft === null ? '' : `${formatUsageDollars(weeklyLeft)} left this week · `}
-            {formatUsageDollars(extraCents)} extra usage left
-          </p>
+          <UsageRows usage={usage} extraCents={extraCents} />
         )}
         {billing?.nextExpiry && (
           <p className="text-sm text-muted-foreground">
@@ -178,7 +214,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
         ) : hasPlan && currentPlan ? (
           <div className="flex flex-col gap-3">
             <p className="text-base text-foreground">
-              <span className="font-semibold">{currentPlan.label}</span> · {usd(currentPlan.monthlyCents)} a month · {formatUsageDollars(currentPlan.weeklyLimitCents)} of usage a week
+              <span className="font-semibold">{currentPlan.label}</span> · {usd(currentPlan.monthlyCents)} a month · about {usageTimesFree(currentPlan.plan)}× the usage of Free
             </p>
             {billing?.planState === 'paused' ? (
               <p role="alert" className="text-sm text-destructive">
@@ -200,6 +236,9 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
           </div>
         ) : (
           <div className="flex flex-col gap-4">
+            {usage?.plan === 'free' && (
+              <p className="text-base text-foreground"><span className="font-semibold">Free</span> · a little usage every week</p>
+            )}
             <p className="text-sm text-muted-foreground">One plan per person, billed monthly. Your week starts the day your plan starts.</p>
             <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {PAID_PLANS.map((p) => (
@@ -217,7 +256,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
                   >
                     <span className="font-semibold text-foreground">{p.label}</span>
                     <span className="font-sans text-2xl font-bold tabular-nums text-foreground">{usd(p.monthlyCents)}<span className="text-sm font-normal text-muted-foreground"> /month</span></span>
-                    <span className="text-sm text-muted-foreground">{formatUsageDollars(p.weeklyLimitCents)} of usage a week</span>
+                    <span className="text-sm text-muted-foreground">{usageVsFreeLabel(p.plan)}</span>
                   </button>
                 </li>
               ))}
