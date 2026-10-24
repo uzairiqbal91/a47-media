@@ -106,7 +106,9 @@ CREATE TABLE IF NOT EXISTS auth.users (
   email_confirmed_at timestamptz,
   -- GoTrue stores the password hash here. The harness only needs the column
   -- so `current_user_has_password` can compile; it never returns the hash.
-  encrypted_password text
+  encrypted_password text,
+  -- ENG-1412: `abuse_watch_accounts` shows whether an account is banned (GoTrue column).
+  banned_until       timestamptz
 );
 
 -- These MUST read the same GUC production reads (`request.jwt.claims`), or every
