@@ -4268,6 +4268,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // and do NOT delete a line because the chat path records the same section.
   writerInputs.absent('brand_kit', 'Brand kit (not read by the article writer)')
   writerInputs.absent('visual_identity', 'Visual identity (not read by the article writer)')
+  // ENG-1547 — style sets choose a carousel's or video's look; the article writer never reads them.
+  writerInputs.absent('style_sets', 'Style sets (not read by the article writer)')
   // ENG-892 — the client's lessons DO reach this writer now: `prepareRun` appends them to
   // `brand_context_cache`, and the run records which ones were taught.
   const runLessons = readRunLessonRefs(run.metadata)

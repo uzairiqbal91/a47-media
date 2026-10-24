@@ -96,11 +96,15 @@ function tableMock(table: string) {
             data: { ...inserted[0], status: patch.status },
             error: null,
           },
+          // ENG-1619 — the processing claim is a CAS on `pending` (`.eq().eq().select('id').maybeSingle()`):
+          // the row is still pending in these tests, so the claim wins.
+          maybeSingle: async () => ({ data: { id: (inserted[0] as { id?: string } | undefined)?.id ?? 'gen-1' }, error: null }),
         }),
         // plain awaited form (no .select())
         then: (resolve: (v: { error: null }) => void) => resolve({ error: null }),
       }
       terminal.in = () => terminal
+      terminal.eq = () => terminal
       return { eq: () => terminal }
     },
     delete: () => ({ eq: (..._args: unknown[]) => { mockDelete(); return Promise.resolve({ error: null }) } }),

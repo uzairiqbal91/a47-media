@@ -23,7 +23,18 @@ const mocks = vi.hoisted(() => {
       error: null,
     })),
   }))
-  generationQuery.update = vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) }))
+  // ENG-1619 — the completed / failed writes are a CAS on the in-flight statuses
+  // (`.eq().in().select('id').maybeSingle()`); a plain status write is awaited off `.eq()`.
+  const updateChain = (): Record<string, unknown> => {
+    const chain: Record<string, unknown> = {
+      then: (resolve: (value: { error: null }) => void) => resolve({ error: null }),
+      select: () => ({ maybeSingle: async () => ({ data: { id: 'generation-1' }, error: null }) }),
+    }
+    chain.eq = () => chain
+    chain.in = () => chain
+    return chain
+  }
+  generationQuery.update = vi.fn(() => updateChain())
 
   const serviceClient = {
     from: vi.fn((table: string) => table === 'media_generation_requests'
