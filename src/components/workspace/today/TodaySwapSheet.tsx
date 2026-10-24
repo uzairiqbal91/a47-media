@@ -95,7 +95,7 @@ export function TodaySwapSheet({
           type="button"
           onClick={commit}
           disabled={!selected || busy}
-          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-[14px] font-semibold text-primary-foreground disabled:opacity-50"
+          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
         >
           {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
           Use this instead
@@ -105,7 +105,7 @@ export function TodaySwapSheet({
       {refusal && (
         <p
           role="alert"
-          className="mb-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12px] leading-snug text-destructive"
+          className="mb-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs leading-snug text-destructive"
         >
           {refusal}
         </p>
@@ -136,21 +136,21 @@ export function TodaySwapSheet({
                   className={`flex min-h-[44px] w-full flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors disabled:opacity-50 ${
                     isSelected
                       ? 'border-primary bg-primary/5'
-                      : 'border-black/10 bg-card hover:bg-black/[0.02]'
+                      : 'border-border bg-card hover:bg-muted'
                   }`}
                 >
-                  <span className="font-display text-[15px] font-semibold leading-snug text-foreground">
+                  <span className="text-[15px] font-semibold leading-snug text-foreground">
                     {backup.headline}
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                     {bucket && (
-                      <span className="rounded border border-black/10 px-1.5 py-0.5">{bucket}</span>
+                      <span className="rounded border border-border px-1.5 py-0.5">{bucket}</span>
                     )}
                     <span>{formatLine(backup)}</span>
                   </span>
                   {/* "Why it is second" — the run's own sentence, not a score. A client has to be
                       able to disagree with a reason; they cannot disagree with a number. */}
-                  <span className="text-[12px] leading-relaxed text-muted-foreground">
+                  <span className="text-xs leading-relaxed text-muted-foreground">
                     Because: {backup.reason}
                   </span>
                   {takenByAnother && (

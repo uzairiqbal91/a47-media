@@ -296,16 +296,16 @@ export function TodayPickCard({
   }
 
   return (
-    <article className="rounded-xl border border-black/10 bg-card p-4">
+    <article className="rounded-xl border border-border bg-card p-4">
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h3 className="font-display text-[17px] font-bold leading-snug text-foreground">
+        <h3 className="text-[17px] font-bold leading-snug text-foreground">
           {item.headline}
         </h3>
       </header>
 
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-        {origin.tag && <span className="rounded border border-black/10 px-1.5 py-0.5">{origin.tag}</span>}
-        {bucket && <span className="rounded border border-black/10 px-1.5 py-0.5">{bucket}</span>}
+        {origin.tag && <span className="rounded border border-border px-1.5 py-0.5">{origin.tag}</span>}
+        {bucket && <span className="rounded border border-border px-1.5 py-0.5">{bucket}</span>}
         <span>{formatLine(item)}</span>
         {slot && <span>· {slot}</span>}
       </div>
@@ -324,15 +324,15 @@ export function TodayPickCard({
           about how this story REACHED the card rather than about what backs it, and a client who
           reads one line reads this one. */}
       {origin.postedBy && (
-        <p className="mt-2 text-[12px] font-medium leading-relaxed text-foreground">{origin.postedBy}</p>
+        <p className="mt-2 text-xs font-medium leading-relaxed text-foreground">{origin.postedBy}</p>
       )}
       {headStart && (
-        <p className="mt-2 text-[12px] font-medium leading-relaxed text-foreground">
+        <p className="mt-2 text-xs font-medium leading-relaxed text-foreground">
           {headStartLine(headStart)}
         </p>
       )}
       {origin.alsoTrending && (
-        <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">{origin.alsoTrending}</p>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{origin.alsoTrending}</p>
       )}
 
       {/* ENG-1504 — a story swapped out is not being made: its links are to read, not its sources. */}
@@ -356,7 +356,7 @@ export function TodayPickCard({
               type="button"
               disabled={busy}
               onClick={refreshApproval.onApprove}
-              className="min-h-[44px] flex-1 rounded-md border border-black/15 bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+              className="min-h-[44px] flex-1 rounded-md border border-border bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
             >
               Approve
             </button>
@@ -364,7 +364,7 @@ export function TodayPickCard({
               type="button"
               disabled={busy}
               onClick={refreshApproval.onSkip}
-              className="min-h-[44px] flex-1 rounded-md border border-black/15 bg-card text-[13px] font-semibold text-muted-foreground disabled:opacity-50"
+              className="min-h-[44px] flex-1 rounded-md border border-border bg-card text-[13px] font-semibold text-muted-foreground disabled:opacity-50"
             >
               Skip
             </button>
@@ -376,7 +376,7 @@ export function TodayPickCard({
           yet answered about is asked here; the story is held, never made or posted, until they do.
           The answer holds for this newsroom from now on. */}
       {refusedOutlets.length > 0 && (
-        <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground">
           You said {refusedOutlets.join(' and ')} cannot be trusted, so this story will not be made.
         </p>
       )}
@@ -395,7 +395,7 @@ export function TodayPickCard({
                 href={outlet.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[12px] font-semibold text-foreground underline underline-offset-2"
+                className="text-xs font-semibold text-foreground underline underline-offset-2"
               >
                 {outlet.publisher}
               </a>
@@ -404,7 +404,7 @@ export function TodayPickCard({
                   type="button"
                   disabled={busy || !onTrustOutlet}
                   onClick={() => onTrustOutlet?.(outlet.host, true)}
-                  className="min-h-[36px] rounded-md border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
+                  className="min-h-[36px] rounded-md border border-border bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
                 >
                   Yes, trust it
                 </button>
@@ -412,7 +412,7 @@ export function TodayPickCard({
                   type="button"
                   disabled={busy || !onTrustOutlet}
                   onClick={() => onTrustOutlet?.(outlet.host, false)}
-                  className="min-h-[36px] rounded-md border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-muted-foreground disabled:opacity-50"
+                  className="min-h-[36px] rounded-md border border-border bg-card px-3 text-[11.5px] font-semibold text-muted-foreground disabled:opacity-50"
                 >
                   No
                 </button>
@@ -428,7 +428,7 @@ export function TodayPickCard({
           It is a different kind of problem: every other flag is about whether the story should go
           out, and this one is about whether we can make it at all. */}
       {unmakeable && (
-        <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] font-medium leading-relaxed text-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-muted/40 p-2 text-[11.5px] font-medium leading-relaxed text-foreground">
           There is no source to cite for this one, so I cannot make it.
         </p>
       )}
@@ -496,7 +496,7 @@ export function TodayPickCard({
         />
       )}
       {repostVideo && !onVideoAction && (
-        <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
           {repostVideoSentence(repostVideo)}{' '}
           <a href={repostVideo.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">
             See the original post
@@ -505,13 +505,13 @@ export function TodayPickCard({
       )}
 
       {slideshowPiece && (
-        <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
           A photo slideshow of one of today&apos;s carousel stories. A person approved it, so it posts by itself in this video slot.
         </p>
       )}
 
       {footageLine && (
-        <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2">
+        <div className="mt-2.5 rounded-md border border-border bg-background p-2">
           <p className="text-[11.5px] leading-relaxed text-muted-foreground">{footageLine}</p>
           {answerable && footageIsAnswerable(footage) && (
             <>
@@ -519,7 +519,7 @@ export function TodayPickCard({
                 type="button"
                 onClick={() => setFootageOpen((open) => !open)}
                 aria-expanded={footageOpen}
-                className="mt-1.5 inline-flex min-h-[44px] items-center text-[12px] font-semibold text-foreground underline underline-offset-2"
+                className="mt-1.5 inline-flex min-h-[44px] items-center text-xs font-semibold text-foreground underline underline-offset-2"
               >
                 {footageOpen ? 'Close' : 'Add a clip'}
               </button>
@@ -542,13 +542,13 @@ export function TodayPickCard({
                       value={clipUrl}
                       onChange={(event) => setClipUrl(event.target.value)}
                       placeholder="https://…"
-                      className="min-h-[44px] flex-1 rounded-lg border border-black/15 bg-card px-3 text-[13px]"
+                      className="min-h-[44px] flex-1 rounded-lg border border-border bg-card px-3 text-[13px]"
                     />
                     <button
                       type="button"
                       disabled={footageBusy || !clipUrl.trim()}
                       onClick={() => supply({ clipUrl: clipUrl.trim() })}
-                      className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-black/15 bg-card px-3 text-[13px] font-semibold disabled:opacity-50"
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-[13px] font-semibold disabled:opacity-50"
                     >
                       {footageBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                       Use
@@ -571,7 +571,7 @@ export function TodayPickCard({
                     value={ownerHandle}
                     onChange={(event) => setOwnerHandle(event.target.value)}
                     placeholder="@handle"
-                    className="min-h-[44px] w-full rounded-lg border border-black/15 bg-card px-3 text-[13px]"
+                    className="min-h-[44px] w-full rounded-lg border border-border bg-card px-3 text-[13px]"
                   />
 
                   {/* The upload arm's ceiling is the PLATFORM's and it is said before the tap, not
@@ -591,7 +591,7 @@ export function TodayPickCard({
                     type="button"
                     disabled={footageBusy}
                     onClick={() => fileRef.current?.click()}
-                    className="inline-flex min-h-[44px] items-center text-[12px] font-semibold text-foreground underline underline-offset-2 disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center text-xs font-semibold text-foreground underline underline-offset-2 disabled:opacity-50"
                   >
                     …or upload one (under 4 MB)
                   </button>
@@ -603,7 +603,7 @@ export function TodayPickCard({
       )}
 
       {swappedInHeadline && (
-        <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[12px] leading-relaxed" data-testid="swapped-for">
+        <div className="mt-2.5 rounded-md border border-border bg-background p-2 text-xs leading-relaxed" data-testid="swapped-for">
           Swapped for: <span className="font-semibold">{swappedInHeadline}</span>{' '}
           <TodaySources sources={swappedInSources} label={SOURCE_LABELS.making} className="mt-1" />
           <button
@@ -624,7 +624,7 @@ export function TodayPickCard({
         <div
           role="group"
           aria-label={`What to do with “${item.headline}”`}
-          className="mt-3 flex gap-1 rounded-lg border border-black/10 bg-background p-0.5"
+          className="mt-3 flex gap-1 rounded-lg border border-border bg-background p-0.5"
         >
           {(['keep', 'swap', 'drop'] as const).map((option) => {
             const active = decision === option
@@ -657,7 +657,7 @@ export function TodayPickCard({
                 onClick={() => (option === 'swap' ? onOpenSwap() : onDecide(option))}
                 className={`min-h-[44px] flex-1 rounded-md text-[13px] font-semibold capitalize transition-colors disabled:opacity-50 ${
                   active
-                    ? 'border border-black/10 bg-card text-foreground'
+                    ? 'border border-border bg-card text-foreground'
                     : 'text-muted-foreground'
                 }`}
               >
@@ -684,7 +684,7 @@ export function TodayPickCard({
               href={workspaceLibraryPieceHref(workspaceId, item.content_output_id)}
               className={
                 item.execution_status === 'held'
-                  ? 'flex min-h-[44px] w-full items-center justify-center rounded-lg border border-black/15 bg-card text-[13px] font-semibold text-foreground'
+                  ? 'flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-card text-[13px] font-semibold text-foreground'
                   : 'inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2'
               }
             >
@@ -706,7 +706,7 @@ export function TodayPickCard({
               type="button"
               disabled={busy}
               onClick={onDropAfterConfirm}
-              className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-black/15 bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+              className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
             >
               Drop this one
             </button>
@@ -725,7 +725,7 @@ function SlideshowOffer({ accepted, onAccept }: { accepted: AcceptedSlideshow | 
     ?? (accepted?.started_at ? 'The photo slideshow is being made. It appears in the feed as a video to watch and approve.'
       : accepted ? 'Photo slideshow accepted: it is made once this carousel is approved.' : null)
   return (
-    <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed">
+    <div className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed">
       {line ? (
         <p className="text-muted-foreground">{line}</p>
       ) : (
@@ -735,7 +735,7 @@ function SlideshowOffer({ accepted, onAccept }: { accepted: AcceptedSlideshow | 
             <button
               type="button"
               disabled={busy}
-              className="mt-1.5 rounded-md border border-black/15 px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
+              className="mt-1.5 rounded-md border border-border px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
               onClick={() => {
                 setBusy(true)
                 setMessage(null)
@@ -767,7 +767,7 @@ function ReelCarouselOffer({ offer, material, progress, pieceHref, onAccept }: {
   if (chosen?.started_at) {
     const line = reelCarouselLine(progress)
     return (
-      <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+      <p className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
         {line.text}
         {line.link && pieceHref && (
           <>
@@ -810,7 +810,7 @@ function MorningOffer({ accepted, offer, button, acceptedLine, startedLine, onAc
   const [message, setMessage] = useState<string | null>(null)
   const line = accepted?.note ?? (accepted?.started_at ? startedLine : accepted ? acceptedLine : null)
   return (
-    <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed">
+    <div className="mt-2.5 rounded-md border border-border bg-background p-2 text-[11.5px] leading-relaxed">
       {line ? (
         <p className="text-muted-foreground">{line}</p>
       ) : (
@@ -820,7 +820,7 @@ function MorningOffer({ accepted, offer, button, acceptedLine, startedLine, onAc
             <button
               type="button"
               disabled={busy}
-              className="mt-1.5 rounded-md border border-black/15 px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
+              className="mt-1.5 rounded-md border border-border px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
               onClick={() => {
                 setBusy(true)
                 setMessage(null)

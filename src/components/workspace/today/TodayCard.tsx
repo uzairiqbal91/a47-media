@@ -397,7 +397,7 @@ export function TodayCard({
             <button
               type="button"
               onClick={() => void refresh()}
-              className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold"
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-card px-4 text-[13px] font-semibold"
             >
               Try again
             </button>
@@ -508,7 +508,7 @@ export function TodayCard({
                   data-testid="refresh-card"
                   disabled={refreshButton.disabled || refreshBusy}
                   onClick={() => void startRefresh()}
-                  className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
+                  className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
                 >
                   {refreshBusy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
                   Refresh
@@ -520,20 +520,20 @@ export function TodayCard({
             )}
             <Link
               href={todaySetupHref(workspaceId)}
-              className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground"
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-border bg-card px-3 text-[11.5px] font-semibold text-foreground"
             >
               Routine settings
             </Link>
           </div>
         </div>
-        <h1 className="font-display text-[24px] font-bold leading-tight text-foreground lg:text-[28px]">
+        <h1 className="type-heading-sm text-foreground lg:type-heading-md">
           {heading}
         </h1>
         <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{status}</p>
         {/* ENG-1498 — Asad: "I want to know exactly which is on." The deadline choice lived only in
             Routine settings, so whether silence posts was guesswork from the card. */}
         {!view.historical && routine.status === 'active' && (
-          <p data-testid="auto-post-line" className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+          <p data-testid="auto-post-line" className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold' ? (
               <>
                 <span className="font-semibold text-foreground">Auto-post is off.</span> Nothing posts until
@@ -551,7 +551,7 @@ export function TodayCard({
           <p
             role="status"
             data-testid="refresh-note"
-            className="mt-2 rounded-md border border-black/10 bg-muted/40 px-3 py-2 text-[12.5px] leading-snug text-foreground"
+            className="mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-[12.5px] leading-snug text-foreground"
           >
             {cardRefreshNote}
           </p>
@@ -576,7 +576,7 @@ export function TodayCard({
       {notice && (
         <p
           role="status"
-          className="mb-3 rounded-md border border-black/10 bg-muted/40 px-3 py-2 text-[12.5px] leading-snug text-foreground"
+          className="mb-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-[12.5px] leading-snug text-foreground"
         >
           {notice}
         </p>
@@ -602,7 +602,7 @@ export function TodayCard({
       {/* Instagram is the only place this routine publishes (D1). Said as a banner rather than as a
           refusal at 13:00, and the destination is named as desktop-only BEFORE the tap — R2's rule. */}
       {!view.instagramConnected && (
-        <div className="mb-3 rounded-lg border border-black/10 bg-background p-3">
+        <div className="mb-3 rounded-lg border border-border bg-background p-3">
           <p className="text-[12.5px] leading-relaxed text-muted-foreground">
             No Instagram account is connected, so nothing can publish. Everything else still runs —
             the pieces get made and wait for you.
@@ -627,7 +627,7 @@ export function TodayCard({
           action={
             <Link
               href={todaySetupHref(workspaceId)}
-              className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold"
+              className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-card px-4 text-[13px] font-semibold"
             >
               Check the feeds
             </Link>
@@ -669,7 +669,7 @@ export function TodayCard({
             thinRun >= THIN_RUN_BEFORE_WARNING ? (
               <Link
                 href={todaySetupHref(workspaceId)}
-                className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-4 text-[13px] font-semibold"
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-card px-4 text-[13px] font-semibold"
               >
                 Check which publications you read
               </Link>
@@ -695,7 +695,7 @@ export function TodayCard({
           <p className="text-[13px] font-semibold leading-snug text-amber-800">
             {thinRun} days running with nothing to post.
           </p>
-          <p className="mt-1 text-[12px] leading-relaxed text-amber-700">
+          <p className="mt-1 text-xs leading-relaxed text-amber-700">
             That is usually a sign the publications this newsroom reads do not cover what it writes
             about — not that the news has been quiet for {thinRun} days. Opening the settings shows
             which feeds are switched on, and lets you add one that covers this beat.
@@ -705,7 +705,7 @@ export function TodayCard({
 
       {/* ENG-1025 — a morning the watch list could not lead says so, above the picks it shaped. */}
       {plan && picks.length > 0 && feedsFallbackNote(plan.context) && (
-        <p className="rounded-md border border-black/10 bg-muted/40 p-2.5 text-[12px] leading-relaxed text-foreground">
+        <p className="rounded-md border border-border bg-muted/40 p-2.5 text-xs leading-relaxed text-foreground">
           {feedsFallbackNote(plan.context)}
         </p>
       )}
@@ -833,7 +833,7 @@ export function TodayCard({
           and no explanation for the missing swap list: exactly the "the agent only bothered"
           reading the sentence was written to prevent. */}
       {answerable && backups.length === 0 && picks.length > 0 && (
-        <p className="mt-5 text-[12px] leading-relaxed text-muted-foreground">
+        <p className="mt-5 text-xs leading-relaxed text-muted-foreground">
           No story cleared the bar for a swap today. The ones that failed a check are in “Passed
           over” below, with the reason.
         </p>
@@ -889,7 +889,7 @@ export function TodayCard({
               so a paused routine offered no swap controls while still saying "today", and a past
               date said "today" about itself. */}
           {backups.length < MAX_BACKUPS && answerable && (
-            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {backups.length === 1
                 ? 'One story cleared the bar for a swap today.'
                 : `${backups.length} stories cleared the bar for a swap today.`}{' '}
@@ -898,11 +898,11 @@ export function TodayCard({
           )}
           <ul className="mt-2 space-y-2">
             {backups.map((backup) => (
-              <li key={backup.id} className="rounded-lg border border-black/10 bg-card p-3">
-                <p className="font-display text-[15px] font-semibold leading-snug text-foreground">
+              <li key={backup.id} className="rounded-lg border border-border bg-card p-3">
+                <p className="text-[15px] font-semibold leading-snug text-foreground">
                   {backup.headline}
                 </p>
-                <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                   Because: {backup.reason}
                 </p>
                 {/* ENG-554 — a backup is a story a client may put out INSTEAD of a pick, so the
@@ -934,9 +934,9 @@ export function TodayCard({
             {replaced.map((item) => {
               const at = clockAt(replacedAt(item), plan?.timezone ?? routine.timezone)
               return (
-                <li key={item.id} className="rounded-lg border border-black/10 bg-background p-3">
+                <li key={item.id} className="rounded-lg border border-border bg-background p-3">
                   <p className="text-[13.5px] font-semibold leading-snug text-foreground">{item.headline}</p>
-                  <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                     {at ? `Replaced by the ${at} refresh.` : 'Replaced by a refresh.'} Nobody had approved it, so it was not made.
                   </p>
                   <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
@@ -962,7 +962,7 @@ export function TodayCard({
             {rejected.map((item) => {
               const gate = rejectionGateLabel(item.rejection_gate)
               return (
-                <li key={item.id} className="rounded-lg border border-black/10 bg-background p-3">
+                <li key={item.id} className="rounded-lg border border-border bg-background p-3">
                   <p className="text-[13.5px] font-semibold leading-snug text-foreground">
                     {item.headline}
                   </p>
@@ -971,7 +971,7 @@ export function TodayCard({
                       {gate}
                     </p>
                   )}
-                  <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                     {plainReason(item.rejection_reason?.trim() || item.reason)}
                   </p>
                   {/* "Read it", not "Sources": the caveat above says this list is a judgement the
@@ -993,11 +993,11 @@ export function TodayCard({
           </h2>
           <ul className="mt-2 space-y-2">
             {parked.map((item) => (
-              <li key={item.id} className="rounded-lg border border-black/10 bg-background p-3">
+              <li key={item.id} className="rounded-lg border border-border bg-background p-3">
                 <p className="text-[13.5px] font-semibold leading-snug text-foreground">
                   {item.headline}
                 </p>
-                <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                   {item.reason}
                 </p>
                 <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
@@ -1014,7 +1014,7 @@ export function TodayCard({
           <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
             The last few days
           </h2>
-          <ul className="mt-2 divide-y divide-black/5 rounded-lg border border-black/10 bg-card">
+          <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-card">
             {view.history.map((entry) => (
               <li key={entry.planDate}>
                 <Link
@@ -1089,13 +1089,13 @@ export function TodayCard({
         <div
           ref={barRef}
           data-testid="today-confirm-bar"
-          className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-black/10 bg-card px-4 pb-3 pt-2.5 lg:sticky lg:bottom-0 lg:inset-x-auto"
+          className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-border bg-card px-4 pb-3 pt-2.5 lg:sticky lg:bottom-0 lg:inset-x-auto"
         >
           <button
             type="button"
             onClick={() => void confirm()}
             disabled={confirming}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-[14px] font-semibold text-primary-foreground disabled:opacity-50"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
           >
             {confirming && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             Confirm today’s plan
@@ -1137,7 +1137,7 @@ export function TodayCard({
             type="button"
             disabled={pauseBusy}
             onClick={() => void setPaused(true)}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-[14px] font-semibold text-primary-foreground disabled:opacity-50"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-semibold text-primary-foreground disabled:opacity-50"
           >
             {pauseBusy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             Pause it
@@ -1153,7 +1153,7 @@ export function TodayCard({
           onChange={(event) => setPauseReason(event.target.value)}
           maxLength={500}
           placeholder="Away until Monday"
-          className="mt-1.5 min-h-[44px] w-full rounded-lg border border-black/15 bg-card px-3 text-[13px]"
+          className="mt-1.5 min-h-[44px] w-full rounded-lg border border-border bg-card px-3 text-[13px]"
         />
       </BottomSheet>
     </Shell>
@@ -1174,8 +1174,8 @@ function EmptyState({
   action?: React.ReactNode
 }) {
   return (
-    <div className="rounded-xl border border-black/10 bg-card p-5">
-      <h2 className="font-display text-[18px] font-bold leading-snug text-foreground">{title}</h2>
+    <div className="rounded-xl border border-border bg-card p-5">
+      <h2 className="text-[18px] font-bold leading-snug text-foreground">{title}</h2>
       <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{body}</p>
       {action && <div className="mt-3">{action}</div>}
     </div>
