@@ -158,7 +158,10 @@ describe('showcase intake', () => {
     }, 'approve-final')).toEqual({ status: 'finalizing', byteplus_task_id: null, generation_error: null })
     expect(showcaseReviewPatch({ status: 'preview', runnable: true, draft_task_id: null, owned_poster_path: 'https://cdn.example/sheet.png' }, 'approve-final')).toBeNull()
     expect(showcaseReviewPatch({ status: 'held', runnable: true }, 'rejected')?.status).toBe('rejected')
-    expect(showcaseReviewPatch({ status: 'finalizing', runnable: true }, 'rejected')).toBeNull()
+    // ENG-1521: a stuck 1080p can be closed; the patch carries no refund and keeps the vendor task id.
+    expect(showcaseReviewPatch({ status: 'finalizing' }, 'rejected')).toEqual({ status: 'rejected', generation_error: null })
+    expect(showcaseReviewPatch({ status: 'rejected' }, 'rejected')).toBeNull()
+    expect(showcaseReviewPatch({ status: 'published' }, 'rejected')).toBeNull()
     const card = publishedShowcaseCard({
       id: 'row-1',
       title: 'yernaz',

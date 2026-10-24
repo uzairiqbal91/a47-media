@@ -472,7 +472,8 @@ export function showcaseReviewPatch(
   decision: ShowcaseReviewDecision,
 ): { status: string; byteplus_task_id?: null; generation_error: null } | null {
   if (decision === 'rejected') {
-    if (!['pending', 'generating', 'failed', 'preview', 'held'].includes(row.status)) return null
+    // A 1080p that never finishes can be closed (ENG-1521). Rejecting never refunds: it may be paid for.
+    if (!['pending', 'generating', 'finalizing', 'failed', 'preview', 'held'].includes(row.status)) return null
     return { status: 'rejected', generation_error: null }
   }
   if (decision === 'approve') {

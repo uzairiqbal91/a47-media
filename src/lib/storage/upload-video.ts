@@ -84,7 +84,11 @@ export async function deleteVideoFromStorage(
   }
 }
 
-const MAX_VIDEO_SIZE = 100 * 1024 * 1024 // 100MB
+// The ai_videos bucket takes 500 MB; a 30 s showcase 1080p already reached 94.4 MB (ENG-1521).
+const MAX_VIDEO_SIZE_MB = 200
+const MAX_VIDEO_SIZE = MAX_VIDEO_SIZE_MB * 1024 * 1024
+/** Why a video over the size limit is not stored. The same file is refused on every retry. */
+export const VIDEO_TOO_LARGE_REASON = `Video file too large (>${MAX_VIDEO_SIZE_MB}MB)`
 
 export interface DownloadAndUploadParams {
   videoUrl: string
@@ -130,14 +134,14 @@ export async function downloadAndUploadVideo(
   // Size guard: reject before buffering if Content-Length is available
   const contentLength = Number(videoResponse.headers.get('content-length') ?? 0)
   if (contentLength > MAX_VIDEO_SIZE) {
-    return { ok: false, reason: 'Video file too large (>100MB)' }
+    return { ok: false, reason: VIDEO_TOO_LARGE_REASON }
   }
 
   const videoBuffer = Buffer.from(await videoResponse.arrayBuffer())
 
   // Fallback size guard: Content-Length may be absent with chunked transfer encoding
   if (videoBuffer.byteLength > MAX_VIDEO_SIZE) {
-    return { ok: false, reason: 'Video file too large (>100MB)' }
+    return { ok: false, reason: VIDEO_TOO_LARGE_REASON }
   }
 
   let result: UploadResult

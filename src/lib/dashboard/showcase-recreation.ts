@@ -7,7 +7,7 @@ import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { registerOwnedVirtualPortrait, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
-import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
+import { downloadAndUploadVideo, VIDEO_TOO_LARGE_REASON } from '@/lib/storage/upload-video'
 import {
   SEEDANCE_RATIOS,
   SHOWCASE_VARIATION_PROMPT,
@@ -429,6 +429,20 @@ async function waitOn(service: SupabaseClient, row: WorkRow, reason: string | nu
 async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome> {
   if (!row.byteplus_task_id) return 'waiting'
   const modelKey = row.model_key || ''
+  const taskId = row.byteplus_task_id
+  // ENG-1521: a file over the size limit is refused again on every run, so the card says why now.
+  // It is never failed or refunded here; waitOn still alerts ops after STUCK_MS.
+  const notStored = async (reason: string): Promise<Outcome> => {
+    if (reason === VIDEO_TOO_LARGE_REASON && !currentTaskWait(row)?.alertedAt) {
+      await service
+        .from('showcase_intake')
+        .update({ generation_error: reason })
+        .eq('id', row.id)
+        .eq('status', row.status)
+        .eq('byteplus_task_id', taskId)
+    }
+    return waitOn(service, row, reason)
+  }
 
   if (isGenjutsuModel(modelKey)) {
     let polled: HiggsfieldStatusResult
@@ -456,7 +470,7 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
       serviceClient: service,
       upsert: true,
     })
-    if (!stored.ok) return waitOn(service, row, stored.reason)
+    if (!stored.ok) return notStored(stored.reason)
     const phase = row.status
     if (phase === 'finalizing') {
       await mirrorShowcaseToLibrary(service, row, stored)
@@ -505,7 +519,7 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
     serviceClient: service,
     upsert: true,
   })
-  if (!stored.ok) return waitOn(service, row, stored.reason)
+  if (!stored.ok) return notStored(stored.reason)
   const phase = row.status
   if (phase === 'finalizing') {
     await mirrorShowcaseToLibrary(service, row, stored)
