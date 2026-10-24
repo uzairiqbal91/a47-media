@@ -22,10 +22,8 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { formatUsageDollars } from '@/lib/usage/prices'
-import { STAFF_UNLIMITED_BALANCE, type UsageSnapshot } from '@/lib/usage/usage-snapshot'
-import { formatResetMoment, usageMeterView } from '@/lib/usage/usage-meter'
-import { UsageBar } from '@/components/usage/UsageMeter'
-import { useMountedNow } from '@/components/usage/use-mounted-now'
+import { STAFF_UNLIMITED_BALANCE } from '@/lib/usage/usage-snapshot'
+import { WeekUsageRows } from '@/components/usage/WeekUsageRows'
 import {
   AUTO_RELOAD_AMOUNT_CENTS,
   AUTO_RELOAD_DEFAULT_CAP_CENTS,
@@ -73,38 +71,6 @@ function Section({ id, title, children, appearance }: { id: string; title: strin
       <h3 id={id} className="font-sans text-xl font-semibold tracking-tight text-foreground">{title}</h3>
       {children}
     </section>
-  )
-}
-
-/** Claude-style rows (Andre's pick): "This week" + bar + "40% used", resets under it; extra usage below. */
-function UsageRows({ usage, extraCents }: { usage: UsageSnapshot | null; extraCents: number }) {
-  const now = useMountedNow()
-  const view = usageMeterView(usage)
-  const resets = now === null ? null : formatResetMoment(usage?.resetsAt)
-  return (
-    <div className="flex flex-col divide-y divide-border">
-      <div className="flex flex-col gap-3 pb-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">This week</p>
-          {view.kind === 'metered' && resets && <p className="text-xs text-muted-foreground">Resets {resets}</p>}
-        </div>
-        {view.kind === 'metered' ? (
-          <div className="flex items-center gap-3 sm:w-1/2">
-            <UsageBar percent={view.percent} className="flex-1" />
-            <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{view.percent}% used</span>
-          </div>
-        ) : (
-          <p className="text-sm text-muted-foreground">{view.label}</p>
-        )}
-      </div>
-      <div className="flex items-start justify-between gap-6 pt-4">
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">Extra usage</p>
-          {view.kind === 'metered' && <p className="text-xs text-muted-foreground">Used only after this week runs out.</p>}
-        </div>
-        <p className="shrink-0 text-sm tabular-nums text-foreground">{formatUsageDollars(extraCents)} left</p>
-      </div>
-    </div>
   )
 }
 
@@ -198,7 +164,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
         {isStaff ? (
           <p className="text-sm text-muted-foreground">Staff — unlimited. Every charge is still recorded.</p>
         ) : (
-          <UsageRows usage={usage} extraCents={extraCents} />
+          <WeekUsageRows usage={usage} extraCents={extraCents} />
         )}
         {billing?.nextExpiry && (
           <p className="text-sm text-muted-foreground">

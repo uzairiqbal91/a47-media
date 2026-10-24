@@ -220,8 +220,7 @@ export function UpscaleBlockControls({
         </button>
       )}
       {quote && phase.kind === 'quoted' ? (
-        <div className="flex items-center justify-between text-xs text-stage-muted">
-          <span />
+        <div className="flex items-center justify-end text-xs text-stage-muted">
           <button
             type="button"
             className="nodrag nopan hover:text-stage-foreground"
