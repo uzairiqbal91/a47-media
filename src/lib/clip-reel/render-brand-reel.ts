@@ -19,7 +19,7 @@ import sharp from 'sharp'
 
 import { composeBrandReel, type ComposeBrandReelResult } from './compose-brand-reel'
 import { ComposeError } from './compose-seventy-thirty'
-import { fitReelHeadline, renderReelOverlay, sanitizeReelHeadline, styledHeadline, type ReelHeadlineFit } from './render-brand-reel-overlay'
+import { fitReelHeadline, renderReelOverlay, sanitizeReelHeadline, styledHeadline, withContextLine, type ReelHeadlineFit } from './render-brand-reel-overlay'
 import type { ReelBranding } from './reel-brand'
 import { REEL_FRAME, REEL_SAFE_RECT } from './reel-safe-zone'
 import { plannerPrefsFor, type ReelStyleRecipe } from './reel-style-recipe'
@@ -36,6 +36,8 @@ export interface RenderBrandReelParams {
   template: ReelTemplateId
   branding: ReelBranding
   headline: string
+  /** ENG-1625 — a line of context drawn under the headline, in its box, when there is room for both. */
+  contextLine?: string | null
   keepClear?: KeepClearBand[]
   ownLogoCorners?: OwnLogoCorner[]
   /** ENG-1154 — ffmpeg's limit for this render (default: `FFMPEG_TIMEOUT_MS`). */
@@ -70,7 +72,9 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
   const recipe = params.recipe ?? null
   // A style with no headline draws none, and that is the style, not a failure to fit one.
   const headlineText = recipe && !recipe.headline.show ? '' : styledHeadline(params.headline, recipe)
-  let fits = fitReelHeadline(headlineText, HEADLINE_TEXT_WIDTH)
+  // ENG-1625 — sizes with the context line come first; the headline alone is the fallback. The line keeps
+  // its own case (an UPPERCASE style shouts the headline only).
+  let fits = withContextLine(fitReelHeadline(headlineText, HEADLINE_TEXT_WIDTH), params.contextLine, HEADLINE_TEXT_WIDTH)
   // A headline that was only emoji has nothing to draw; that is not "too long".
   const offered = sanitizeReelHeadline(headlineText).length > 0
   let leftOut: RenderBrandReelResult['headlineLeftOut'] = offered && fits.length === 0 ? 'too_long' : null

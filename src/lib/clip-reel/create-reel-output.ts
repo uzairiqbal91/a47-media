@@ -82,7 +82,7 @@ export interface CreateReelOutputParams {
   /** ENG-1177 — the poster is a cleaned frame: the publisher sends it as the cover IMAGE. */
   coverCleaned?: boolean
   /** ENG-1033 — where the clip came from. Instagram when not said (every reel before this). */
-  platform?: 'instagram' | 'tiktok' | 'x'
+  platform?: 'instagram' | 'tiktok' | 'x' | 'youtube'
   /** ENG-1178 — a slideshow: its own kind, and its carousel's content class (never recomputed). */
   kind?: MadeVideoKind
   contentClass?: string | null
@@ -137,7 +137,7 @@ export function buildReelContent(params: {
   planItemId?: string | null
   coverSeconds?: number | null
   coverCleaned?: boolean
-  platform?: 'instagram' | 'tiktok' | 'x'
+  platform?: 'instagram' | 'tiktok' | 'x' | 'youtube'
   kind?: MadeVideoKind
   slideshowOf?: string | null
   morningPlanItemId?: string | null

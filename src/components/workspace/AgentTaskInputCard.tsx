@@ -30,7 +30,7 @@ export function DelayedTaskInputCard({ questionsComing = false, ...props }: Dela
   if (questionsComing) {
     return (
       <p
-        className="mx-4 mt-3 text-[12px] leading-snug text-muted-foreground"
+        className="mx-4 mt-3 text-xs leading-snug text-muted-foreground"
         data-testid="questions-ready-hold"
       >
         Getting the questions ready…
@@ -68,7 +68,7 @@ export function AgentTaskInputCard({
   }
 
   return (
-    <div className="mx-4 mt-3 rounded-lg border border-black/10 bg-background px-3 py-3">
+    <div className="mx-4 mt-3 rounded-lg border border-border bg-background px-3 py-3">
       <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
         Reply to continue
       </div>
@@ -81,7 +81,7 @@ export function AgentTaskInputCard({
           expandLabel="Edit reply"
           wrapperClassName="flex-1 min-w-0"
           maxLength={10_000}
-          className="w-full rounded-lg border border-black/10 px-3 py-2 text-[13px] outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-muted/40"
+          className="w-full rounded-lg border border-border px-3 py-2 text-[13px] outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:bg-muted/40"
           placeholder="Reply to continue this task..."
           disabled={submitting}
         />
@@ -90,7 +90,7 @@ export function AgentTaskInputCard({
           onClick={submitInput}
           disabled={!trimmed || submitting}
           title="Send input"
-          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Send className="h-4 w-4" />
         </button>

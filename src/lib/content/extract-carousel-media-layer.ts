@@ -615,6 +615,7 @@ The original headline begins "${params.headline.slice(0, 120)}"; it is removal c
     referenceImageUrls: [params.sourceImageUrl],
     referenceLabels: ['finished_slide_to_media_free_base'],
     budgetMs: 150_000,
+    usageTag: 'carousel.media-free-base',
   })
   return {
     bytes: await sharp(generated.bytes).resize(WIDTH, HEIGHT, { fit: 'cover' }).png().toBuffer(),

@@ -5,7 +5,7 @@ import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { classifySeedance25InputTier, seedance2OptionsFromStored, seedanceReferenceFileName, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
-import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
+import { submitWanJob, storeWanTaskUnlessCancelled, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-video-provider'
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
@@ -1682,10 +1682,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           )
           const wanOpts = buildWanOptions(providerOpts as Record<string, unknown>)
           const taskId = await submitWanJob(model as WanModel, wanInput, wanOpts)
-          await serviceClient
-            .from('ai_video_generations')
-            .update({ status: 'processing', external_task_id: taskId })
-            .eq('id', rowId)
+          await storeWanTaskUnlessCancelled(serviceClient, rowId, taskId, 'pending')
         } catch (err) {
           console.error('[ai-videos] DashScope submission error for row', rowId, ':', err)
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
@@ -1695,11 +1692,15 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           if (codeMatch) {
             userMsg = getDashScopeUserMessage(codeMatch[1])
           }
-          await serviceClient
+          const { data: failed } = await serviceClient
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: userMsg })
             .eq('id', rowId)
-          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, userMsg)
+            .eq('status', 'pending')
+            .is('external_task_id', null)
+            .select('id')
+            .maybeSingle()
+          if (failed) await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, userMsg)
         }
       })
     )

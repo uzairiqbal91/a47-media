@@ -362,6 +362,27 @@ export async function cancelFalKlingJob(
   )
 }
 
+export type FalQueuePhase = 'queued' | 'running' | 'done' | 'missing' | 'unknown'
+
+/** Queue status only. A 202 cancel does not say whether the job was still waiting. */
+export async function readFalQueuePhase(
+  requestId: string,
+  endpointId?: FalEndpointId,
+): Promise<FalQueuePhase> {
+  const queueId = endpointId ? falQueueIdForEndpoint(endpointId) : FAL_KLING_QUEUE_ID
+  const response = await fetch(`${FAL_QUEUE_BASE}/${queueId}/requests/${encodeURIComponent(requestId)}/status`, {
+    headers: { Authorization: `Key ${getFalKey()}` },
+    signal: AbortSignal.timeout(20_000),
+  })
+  if (response.status === 404) return 'missing'
+  const payload = await response.json().catch(() => null) as { status?: string } | null
+  if (!response.ok) return 'unknown'
+  if (payload?.status === 'IN_QUEUE') return 'queued'
+  if (payload?.status === 'IN_PROGRESS') return 'running'
+  if (payload?.status === 'COMPLETED') return 'done'
+  return 'unknown'
+}
+
 export async function pollFalKlingJob(endpointId: FalEndpointId, requestId: string): Promise<KlingTaskState> {
   const base = `${FAL_QUEUE_BASE}/${falQueueIdForEndpoint(endpointId)}/requests/${encodeURIComponent(requestId)}`
   const statusResponse = await fetch(`${base}/status`, {

@@ -39,7 +39,7 @@ export default function WorkspaceChatFeedPage() {
   return (
     <div className="h-full flex flex-col overflow-hidden">
       <div className={`${WORKSPACE_SPLIT_HEADER_CLASS} gap-3 bg-card`}>
-        <h3 className="font-display text-sm font-semibold mr-auto">
+        <h3 className="text-sm font-semibold mr-auto">
           Content Feed
         </h3>
         <ContentFeedFilters

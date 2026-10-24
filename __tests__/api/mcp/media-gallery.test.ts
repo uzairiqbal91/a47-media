@@ -17,6 +17,7 @@ import {
   STATUS_RATE_LIMITED,
 } from '@/lib/mcp/gallery/constants'
 import { fitGalleryResult, loadGalleryPage, type GallerySuccess } from '@/lib/mcp/gallery/page'
+import { CHAT_PHOTO_HTML } from '@/lib/mcp/gallery/upload-html'
 import { MEDIA_ITEM_HTML } from '@/lib/mcp/gallery/item-view-html'
 import { MEDIA_GALLERY_HTML } from '@/lib/mcp/gallery/view-html'
 import { isAllowedMediaPreviewHost, mediaPreviewResourceOrigins } from '@/lib/mcp/preview-fetch'
@@ -209,6 +210,10 @@ describe('gallery view and CSP', () => {
     expect(MEDIA_ITEM_HTML).toContain('generation_status')
     expect(MEDIA_ITEM_HTML).toContain('Processing')
     expect(MEDIA_ITEM_HTML).toContain('File link expired')
+    expect(MEDIA_ITEM_HTML).toContain('Cancel')
+    expect(MEDIA_ITEM_HTML).toContain('This is taking too long. Cancel it?')
+    expect(CHAT_PHOTO_HTML).toContain('Cancel')
+    expect(CHAT_PHOTO_HTML).toContain('This is taking too long. Cancel it?')
     expect(MEDIA_ITEM_HTML).not.toContain('a47_live_')
     expect(MEDIA_ITEM_HTML).not.toContain('SUPABASE_SERVICE')
     expect(MEDIA_ITEM_HTML).not.toContain('service_role')

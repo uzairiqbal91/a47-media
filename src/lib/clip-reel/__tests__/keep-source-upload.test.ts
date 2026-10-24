@@ -20,6 +20,7 @@ vi.mock('../keep-source', async (orig) => ({ ...(await orig<typeof import('../ke
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: async () => ({ durationSeconds: 90, width: 960, height: 720, hasAudio: true }) }))
 
 import { keepSource } from '../prepare-reel'
+import { shrinkLimitMs, shrinkNeedsMs, smallerCopyFrame } from '../keep-source'
 
 let dir = ''
 const service = {} as never
@@ -99,12 +100,27 @@ describe('keepSource (ENG-1230)', () => {
     expect(await keepSource(service, 'owner-1', 'r', path, fit())).toEqual({ kept: null, why: 'too_large' })
   })
 
-  it('ENG-1600 — a copy cut short by the slot (its limit under ffmpeg\'s own) is for want of time; one killed at ffmpeg\'s own limit is not', async () => {
+  it('ENG-1600 — a copy stopped at its slot\'s room is for want of time; one stopped at its own limit, or failed, is not', async () => {
     const path = await file('src.mp4', 62_893_481)
-    m.shrink.mockRejectedValueOnce(new Error('killed'))
-    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 60_000 }))).toEqual({ kept: null, why: 'too_large', noTime: true })
-    m.shrink.mockRejectedValueOnce(new Error('killed'))
-    expect(await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 200_000 }))).toEqual({ kept: null, why: 'too_large' })
+    const killed = () => Object.assign(new Error('Command failed: ffmpeg'), { killed: true, signal: 'SIGKILL' })
+    // Prod, 24 Oct: the 85.7 s full-HD clip's 720p copy (~119 s estimated) killed in a slot with 167 s left.
+    const prod = fit({ durationSeconds: 85.73, window: { startSeconds: 0, endSeconds: 85.73 }, ...smallerCopyFrame(1920, 1080) })
+    m.shrink.mockRejectedValueOnce(killed())
+    expect(await keepSource(service, 'owner-1', 'r', path, { ...prod, budgetMs: () => 167_000 })).toEqual({ kept: null, why: 'too_large', noTime: true })
+    expect(m.shrink.mock.calls[0][3]).toBe(167_000)
+    // A long slot gives it twice its estimate, past ffmpeg's usual 2 minutes; stopped there, it is not put off again.
+    m.shrink.mockRejectedValueOnce(killed())
+    expect(await keepSource(service, 'owner-1', 'r', path, { ...prod, budgetMs: () => 330_000 })).toEqual({ kept: null, why: 'too_large' })
+    expect(m.shrink.mock.calls[1][3]).toBe(shrinkLimitMs(shrinkNeedsMs({ seconds: 85.73 }, smallerCopyFrame(1920, 1080).pixels), 330_000))
+    expect(m.shrink.mock.calls[1][3]).toBeGreaterThan(120_000)
+    m.shrink.mockRejectedValueOnce(new Error('ffmpeg exited 1'))
+    expect(await keepSource(service, 'owner-1', 'r', path, { ...prod, budgetMs: () => 167_000 })).toEqual({ kept: null, why: 'too_large' })
+  })
+
+  it('ENG-1600 — a copy with no frame known still stops near ffmpeg\'s usual 2 minutes, however long the slot', async () => {
+    const path = await file('src.mp4', 62_893_481)
+    await keepSource(service, 'owner-1', 'r', path, fit({ budgetMs: () => 400_000 }))
+    expect(m.shrink.mock.calls[0][3]).toBe(120_000)
   })
 
   it('an upload that fails for another reason is a plain failure', async () => {

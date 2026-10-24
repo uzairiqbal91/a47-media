@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 import { Siren, Check, CheckCheck, Loader2 } from 'lucide-react'
 import type { OpsAlert, OpsAlertList } from '@/lib/mission-control/ops-alerts'
 import { isUrgentAlert } from '@/lib/ops/urgent-alerts'
@@ -83,12 +84,12 @@ export function OpsAlertsPanel({
   const ordered = [...alerts].sort((a, b) => Number(isUrgentUnresolved(b)) - Number(isUrgentUnresolved(a)))
 
   return (
-    <section className="rounded-lg border border-editorial-rule bg-card">
-      <div className="flex items-baseline justify-between px-6 py-4 border-b border-editorial-rule">
-        <h2 className="font-display text-lg font-semibold text-foreground flex items-center gap-2">
+    <section className="rounded-lg border border-border bg-card">
+      <div className="flex items-baseline justify-between px-6 py-4 border-b border-border">
+        <h2 className="type-title-lg text-foreground flex items-center gap-2">
           <Siren className="h-4 w-4 text-destructive" /> Ops alerts
           {initial.environment === 'preview' && (
-            <span className="text-[11px] font-sans font-semibold tracking-wide px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600">
+            <span className="text-xs font-semibold tracking-wide px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600">
               STAGING
             </span>
           )}
@@ -99,7 +100,7 @@ export function OpsAlertsPanel({
             : `${totals.open} open`}
         </span>
       </div>
-      <ul className="divide-y divide-editorial-rule">
+      <ul className="divide-y divide-border">
         {ordered.map((alert) => (
           <li
             key={alert.id}
@@ -112,42 +113,46 @@ export function OpsAlertsPanel({
           >
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
-                <span className={cn('text-[11px] font-semibold px-1.5 py-0.5 rounded', STATUS_META[alert.status].className)}>
+                <span className={cn('text-xs font-semibold px-1.5 py-0.5 rounded', STATUS_META[alert.status].className)}>
                   {STATUS_META[alert.status].label}
                 </span>
                 {isUrgentUnresolved(alert) && (
-                  <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-destructive text-destructive-foreground">
+                  <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-destructive text-destructive-foreground">
                     Urgent
                   </span>
                 )}
-                <span className="text-[11px] font-mono text-muted-foreground">{alert.kind}</span>
+                <span className="text-xs font-mono text-muted-foreground">{alert.kind}</span>
                 {alert.occurrenceCount > 1 && (
-                  <span className="text-[11px] text-muted-foreground tabular-nums">×{alert.occurrenceCount}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums">×{alert.occurrenceCount}</span>
                 )}
               </div>
               <p className="font-sans text-sm text-foreground mt-1 break-words">{alert.message}</p>
-              <p className="font-sans text-[11px] text-muted-foreground mt-0.5">
+              <p className="text-xs text-muted-foreground mt-0.5">
                 first {formatWhen(alert.firstSeenAt)} · last {formatWhen(alert.lastSeenAt)}
               </p>
             </div>
             {alert.status !== 'resolved' && (
               <div className="flex gap-2 flex-shrink-0">
                 {alert.status === 'open' && (
-                  <button
-                    className="inline-flex items-center gap-1 text-[12px] font-semibold border border-editorial-rule rounded px-2 py-1 hover:border-foreground disabled:opacity-50"
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-xs font-semibold"
                     onClick={() => void act(alert, 'ack')}
                     disabled={busyId !== null}
                   >
                     {busyId === alert.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />} Noted
-                  </button>
+                  </Button>
                 )}
-                <button
-                  className="inline-flex items-center gap-1 text-[12px] font-semibold border border-editorial-rule rounded px-2 py-1 hover:border-foreground disabled:opacity-50"
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs font-semibold"
                   onClick={() => void act(alert, 'resolve')}
                   disabled={busyId !== null}
                 >
                   {busyId === alert.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCheck className="h-3 w-3" />} Resolve
-                </button>
+                </Button>
               </div>
             )}
           </li>

@@ -16,9 +16,11 @@ const m = vi.hoisted(() => ({
   refund: vi.fn(async () => undefined),
   tell: vi.fn(async () => undefined),
   blocked: new Set<string>(),
+  copy: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
 }))
+vi.mock('../clean-copy-watch', () => ({ findAndWatchCleanCopy: m.copy }))
 vi.mock('@/lib/ingest/social-post-media', () => ({
-  classifyReelSourceUrl: (url: string) => ({ ok: true, platform: url.includes('tiktok') ? 'tiktok' : url.includes('x.com') ? 'x' : 'instagram', url }),
+  classifyReelSourceUrl: (url: string) => ({ ok: true, platform: url.includes('tiktok') ? 'tiktok' : url.includes('x.com') ? 'x' : url.includes('youtube.com') ? 'youtube' : 'instagram', url }),
   acquireSocialVideo: m.acquire,
 }))
 vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: m.watch }))
@@ -32,7 +34,8 @@ vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
 
 import type { FoundVideo } from '@/lib/ingest/video-search'
-import { chatShortlist, findChatReelClip } from '../chat-reel'
+import { chatShortlist, cleanestSourcesFirst, findChatReelClip, usableYouTube } from '../chat-reel'
+import { currentCostAttribution } from '@/lib/ai/cost-attribution-context'
 
 function service() {
   return {
@@ -71,12 +74,42 @@ beforeEach(() => {
     chat_request: { story: 'Rain floods a Dubai Mall car park' }, chat_charge: { status: 'ok' }, cost_refs: [],
   }
   m.acquire.mockResolvedValue({ ok: true, platform: 'x', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap' })
+  m.copy.mockResolvedValue(null)
 })
 
 describe('chatShortlist', () => {
   it('credible accounts only, never one on the never-repost list, most watched first', () => {
     const list = chatShortlist([found('1', { views: 90_000 }), found('2', { followers: 50 }), found('3', { views: 300_000 }), found('4', { account: '@banned' })], new Set(['x:@banned']))
     expect(list.map((v) => v.account)).toEqual(['@acct3', '@acct1'])
+  })
+})
+
+describe('ENG-1617 — X and YouTube first (Andre, 23 Oct)', () => {
+  it('X and YouTube before Instagram and TikTok, each in the order it came', () => {
+    const order = cleanestSourcesFirst([
+      { platform: 'instagram', id: 1 }, { platform: 'tiktok', id: 2 }, { platform: 'x', id: 3 }, { platform: 'youtube', id: 4 }, { platform: 'x', id: 5 },
+    ])
+    expect(order.map((c) => c.id)).toEqual([3, 4, 5, 1, 2])
+  })
+
+  it('a YouTube clip may be used unless it is long, has no real audience, or its channel is on the never-repost list (by handle, on any platform); most watched first', () => {
+    const yt = (account: string, extra: Record<string, unknown> = {}) => ({ platform: 'youtube' as const, postUrl: `https://www.youtube.com/shorts/${account.slice(1).padEnd(11, 'y')}`, account, channelName: account, caption: 'c', postedAt: null, durationSeconds: 40, views: 20_000, short: true, ...extra })
+    expect(usableYouTube([yt('@ok'), yt('@long', { long: true }), yt('@banned'), yt('@tiny', { views: 200 }), yt('@big', { views: 900_000 })], new Set(['tiktok:@banned'])).map((c) => c.account)).toEqual(['@big', '@ok'])
+  })
+
+  it('a chat reel searches YouTube too, under its own operation, and watches X and YouTube before a watched Instagram account', async () => {
+    m.watch.mockImplementation(async () => fitWatch(8))
+    const searchYouTube = vi.fn(async () => [{ platform: 'youtube' as const, postUrl: 'https://www.youtube.com/shorts/yyyyyyyyyy1', account: '@ytcreator', channelName: 'YT', caption: 'c', postedAt: null, durationSeconds: 40, views: 50_000, short: true }])
+    const watchList = vi.fn(async (_s: unknown, p: { stories: string[] }) => new Map(p.stories.map((st) => [st, [{ postUrl: 'https://www.instagram.com/reel/ig1/', account: '@lovindubai', platform: 'instagram' as const, caption: 'c', views: 9, likes: 1 }]])))
+    await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, searchYouTube: searchYouTube as never, watchList: watchList as never, dispatchMake: vi.fn(async () => undefined) })
+    expect(searchYouTube).toHaveBeenCalledWith(expect.objectContaining({ topic: 'Rain floods a Dubai Mall car park', operation: 'chat_reel_search' }))
+    const watchedAccounts = (m.watch.mock.calls as unknown as Array<[{ account: string }]>).map(([p]) => p.account)
+    expect(watchedAccounts).toEqual(expect.arrayContaining(['@acct1', '@ytcreator']))
+    expect(watchedAccounts).not.toContain('@lovindubai')
+    // The YouTube clip is downloaded (paid): this hunt may, and its slot stretches for the wait (review).
+    expect(m.acquire).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ allowYouTube: true }))
+    const ytCall = (m.acquire.mock.calls as unknown as Array<[{ url: string }, { youtubeWaitMs?: number }]>).find(([, o]) => o.youtubeWaitMs != null)
+    expect(ytCall?.[1].youtubeWaitMs).toBeGreaterThan(200_000)
   })
 })
 
@@ -96,6 +129,17 @@ describe('findChatReelClip', () => {
     expect(kept).toMatchObject({ status: 'queued', chat_stage: 'making', source_post_url: found('2').postUrl, account: '@acct2', platform: 'x', window_start: 2, window_end: 30 })
     expect(dispatchMake).toHaveBeenCalledWith('reel-1')
     expect(m.refund).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1609 — the search and the watches run inside the reel\'s cost attribution (workspace, user, chat task)', async () => {
+    m.row = { ...m.row!, chat_request: { story: 'Rain floods a Dubai Mall car park', taskId: 'task-1' } }
+    const seen: unknown[] = []
+    m.watch.mockImplementation(async () => { seen.push(currentCostAttribution()); return fitWatch(8) })
+    const search = vi.fn(async () => { seen.push(currentCostAttribution()); return { videos: [found('1')], searches: [] } })
+    await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake: vi.fn(async () => undefined) })
+    expect(seen.length).toBeGreaterThanOrEqual(2)
+    for (const attribution of seen) expect(attribution).toEqual({ workspaceId: 'ws-1', publisherId: 'user-1', taskId: 'task-1' })
+    expect(currentCostAttribution()).toBeNull()
   })
 
   it('ENG-1196 — a watched Instagram account\'s video of the story is watched first, beside the search\'s best', async () => {
@@ -176,7 +220,8 @@ describe('findChatReelClip', () => {
     const logoBar = { kind: 'outlet_logo', top: 0.45, bottom: 0.55, from_seconds: null, to_seconds: null }
     m.watch.mockResolvedValue({ ...withBanner(), analysis: { ...withBanner().analysis, clutter: [banner, caption, logoBar] } })
     const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
-    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/another outlet's logo/) })
+    // ENG-1617 (Andre, 24 Oct) — a searched repost with no clean original is not used.
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/repost, and its clean original could not be found/) })
   })
 
   it('ENG-1442 — a searched clip with captions burned in is used as it is, the captions kept for our subtitles to stay off (Andre, 19 Oct)', async () => {
@@ -353,6 +398,93 @@ describe('findChatReelClip', () => {
       m.probe.mockResolvedValue({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
       m.watch.mockReset()
     }
+  })
+
+  describe('ENG-1617 — the cleanest copy first (Andre, 23 Oct)', () => {
+    const logo = { kind: 'outlet_logo', top: 0.02, bottom: 0.1, left: 0.02, right: 0.2, from_seconds: null, to_seconds: null }
+    const captions = { kind: 'captions', top: 0.8, bottom: 0.9, left: 0, right: 1, from_seconds: null, to_seconds: null }
+    const withClutter = (clutter: unknown[]) => ({ ...fitWatch(8), analysis: { ...fitWatch(8).analysis, clutter } })
+    const copied = {
+      copy: { postUrl: 'https://www.youtube.com/shorts/yyyyyyyyyy1', account: '@reup', platform: 'youtube', path: '/tmp/copy.mp4', bytes: 900, caption: 'clean caption', creditAccount: '@creator', creditPostUrl: 'https://www.youtube.com/shorts/yyyyyyyyyy1', creditPlatform: 'youtube' },
+      probed: { durationSeconds: 28, width: 1080, height: 1920 },
+      window: { startSeconds: 1, endSeconds: 26, reason: 'copy', trimChecked: true, adjustments: [] },
+      analysis: { story_point: 's', keepClear: [], clutter: [], sentence_end_seconds: [] },
+      plan: { kind: 'clean' },
+    }
+
+    it('a clip with another outlet\'s logo is searched for; a clean copy replaces it, credited to the original creator, with the plan line', async () => {
+      m.watch.mockResolvedValue(withClutter([logo]))
+      m.copy.mockResolvedValueOnce(copied)
+      const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(out.status).toBe('found')
+      const params = m.copy.mock.calls[0][0] as { searchOperation: string; timeLeft: () => number; original: { postUrl: string; width: number } }
+      expect(params).toMatchObject({ searchOperation: 'chat_reel_search', original: { postUrl: found('1').postUrl, width: 1080 } })
+      // The find slot stretches to 420 s for the hunt (the route allows 450 s).
+      expect(params.timeLeft()).toBeGreaterThan(300_000)
+      // The copy's file is kept, not the cluttered download.
+      expect(m.keep).toHaveBeenCalledWith(expect.anything(), 'user-1', expect.any(String), '/tmp/copy.mp4', expect.objectContaining({ durationSeconds: 28 }))
+      expect(m.updates.at(-1)).toMatchObject({
+        source_post_url: 'https://www.youtube.com/shorts/yyyyyyyyyy1', account: '@creator', platform: 'youtube', source_seconds: 28, window_start: 1, window_end: 26,
+        analysis: { clean_copy: { post_url: 'https://www.youtube.com/shorts/yyyyyyyyyy1', platform: 'youtube', note: "Using a clean copy from YouTube (@reup, credited to @creator). The first copy found had another outlet's logo on it." } },
+      })
+      expect(m.updates.at(-1)!.analysis).not.toHaveProperty('clean_plan')
+    })
+
+    it('a pasted link with a reposter\'s captions: a cleaner copy of the same clip is looked for and used', async () => {
+      m.row = { ...m.row!, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+      m.acquire.mockResolvedValue({ ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap', authorHandle: '@lovindubai' })
+      m.watch.mockResolvedValue(withClutter([captions]))
+      m.copy.mockResolvedValueOnce({ ...copied, copy: { ...copied.copy, platform: 'x', postUrl: 'https://x.com/creator/status/1111111111111111111', account: '@creator', creditPlatform: 'x', creditPostUrl: 'https://x.com/creator/status/1111111111111111111' } })
+      await findChatReelClip(service(), 'reel-1', { dispatchMake: vi.fn(async () => undefined) })
+      expect(m.copy).toHaveBeenCalledTimes(1)
+      expect(m.updates.at(-1)).toMatchObject({
+        account: '@creator', platform: 'x',
+        analysis: { pasted: true, clean_copy: { note: 'Using a clean copy from X (@creator). The copy you sent had captions burned in.' } },
+      })
+    })
+
+    it('ENG-1617 (Andre, 24 Oct) — no clean original of a searched repost: not used; a pasted one keeps today\'s clean-up', async () => {
+      m.watch.mockResolvedValue(withClutter([logo]))
+      const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(m.copy).toHaveBeenCalledTimes(1)
+      expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/repost, and its clean original could not be found/) })
+      vi.clearAllMocks()
+      m.updates = []
+      m.row = { ...m.row!, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+      m.acquire.mockResolvedValue({ ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap', authorHandle: '@lovindubai' })
+      m.watch.mockResolvedValue(withClutter([logo]))
+      expect((await findChatReelClip(service(), 'reel-1', { dispatchMake: vi.fn(async () => undefined) })).status).toBe('found')
+      expect(m.updates.at(-1)).toMatchObject({ analysis: { clean_plan: { kind: 'blur' } } })
+      expect(m.updates.at(-1)!.analysis).not.toHaveProperty('clean_copy')
+    })
+
+    it('review: when the first two are reposts with no clean original, the next two are watched', async () => {
+      m.watch.mockImplementation(async (p: { account: string }) => (['@acct1', '@acct2'].includes(p.account) ? withClutter([logo]) : fitWatch(8)))
+      const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1', { views: 900_000 }), found('2', { views: 800_000 }), found('3', { views: 700_000 }), found('4', { views: 600_000 })], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(out.status).toBe('found')
+      const watchedAccounts = (m.watch.mock.calls as unknown as Array<[{ account: string }]>).map(([p]) => p.account)
+      expect(watchedAccounts).toEqual(expect.arrayContaining(['@acct1', '@acct2', '@acct3', '@acct4']))
+      expect(m.updates.at(-1)).toMatchObject({ account: '@acct3' })
+    })
+
+    it('review: a copy that cannot be kept falls back to the pasted original, cleaned up as before', async () => {
+      m.row = { ...m.row!, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+      m.acquire.mockResolvedValue({ ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap', authorHandle: '@lovindubai' })
+      m.watch.mockResolvedValue(withClutter([logo]))
+      m.copy.mockResolvedValueOnce(copied)
+      m.keep.mockResolvedValueOnce({ kept: null, why: 'failed', cut: null })
+      const out = await findChatReelClip(service(), 'reel-1', { dispatchMake: vi.fn(async () => undefined) })
+      expect(out.status).toBe('found')
+      expect((m.keep.mock.calls as unknown[][]).map((c) => c[3])).toEqual(['/tmp/copy.mp4', '/tmp/x.mp4'])
+      expect(m.updates.at(-1)).toMatchObject({ analysis: { clean_plan: { kind: 'blur' } } })
+      expect(m.updates.at(-1)!.analysis).not.toHaveProperty('clean_copy')
+    })
+
+    it('a clean clip is never searched for', async () => {
+      m.watch.mockResolvedValue(fitWatch(8))
+      await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(m.copy).not.toHaveBeenCalled()
+    })
   })
 
   it('another slot has it: nothing happens', async () => {

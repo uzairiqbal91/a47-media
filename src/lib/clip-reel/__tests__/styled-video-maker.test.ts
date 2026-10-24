@@ -59,7 +59,7 @@ vi.mock('@/lib/net/safe-fetch', () => ({
 }))
 vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn(async () => undefined) }))
 
-import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, rejectStyledPlan, photosLine, styledCaption, styledContentClass, videoCredits, videoPageNeedsMs } from '../styled-video-maker'
+import { approveStyledPlan, clipWindows, clipsOfPage, kitPageOf, makePage, makeStyledVideo, pageText, rejectStyledPlan, photosLine, styledCaption, styledContentClass, videoCredits, videoPageNeedsMs } from '../styled-video-maker'
 import { pastedVideoIsTheSource } from '../styled-video-planner'
 import { readStyledRequest } from '../styled-request'
 import type { StyledClip, StyledPage, StyledRequest } from '../styled-request'
@@ -424,6 +424,9 @@ describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', ()
     const swapped = highlight({}, [reelPage({ clip: searchedClip })])
     expect(styledContentClass(swapped, swapped.plan.pages, [xSource])).toBe('factual_unverified')
     expect(pastedVideoIsTheSource(swapped, swapped.plan.pages)).toBe(false)
+    // ENG-1617 — but a clean copy of the pasted video, credited to an earlier poster, is still that video.
+    const cleanCopy = highlight({}, [reelPage({ clip: { ...searchedClip, picked: { postUrl: X, platform: 'x', account: '@cb_doge' } } })])
+    expect(pastedVideoIsTheSource(cleanCopy, cleanCopy.plan.pages)).toBe(true)
   })
 
   it('ENG-1341 — a highlight reel cut from the pasted video\'s moments is the same case; a one-video carousel is not', () => {
@@ -463,5 +466,41 @@ describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', ()
     await makeStyledVideo(fakeService(t) as never, 'reel-1', { makePage: madeReel as never })
     expect(t.content_outputs[0]).toMatchObject({ content_class: 'factual_unverified' })
     expect(((t.content_outputs[0] as Record<string, unknown>).content as { text: string }).text).not.toContain('own footage')
+  })
+
+  it('ENG-1633 — the finished reel says whether its line under the headline went on', async () => {
+    const news = highlight({ findVideo: undefined, pastedUrls: [], stories: ['Tesla unveils the Roadster'] })
+    const pagesOf = (t: ReturnType<typeof tables>) => ((t.content_outputs[0] as Record<string, unknown>).content as { pages: Array<Record<string, unknown>> }).pages
+    const on = tables(news)
+    await makeStyledVideo(fakeService(on) as never, 'reel-1', { makePage: (async (c: unknown, i: number) => ({ ...(await madeReel(c, i)), contextShown: true })) as never })
+    expect(pagesOf(on)[0].context).toEqual({ line: 'Elon Musk says flying cars are real.', shown: true })
+    const off = tables(news)
+    await makeStyledVideo(fakeService(off) as never, 'reel-1', { makePage: (async (c: unknown, i: number) => ({ ...(await madeReel(c, i)), contextShown: false })) as never })
+    expect(pagesOf(off)[0].context).toEqual({ line: 'Elon Musk says flying cars are real.', shown: false })
+    // No line was offered (a highlight reel, a page made before ENG-1625): nothing is said.
+    const none = tables(news)
+    await makeStyledVideo(fakeService(none) as never, 'reel-1', { makePage: madeReel as never })
+    expect(pagesOf(none)[0]).not.toHaveProperty('context')
+  })
+})
+
+describe('ENG-1625 — a styled reel\'s line under the headline', () => {
+  const page = (role: 'reel' | 'inside', body: string) => ({ role, headline: 'Firefighter does bar tricks on the beach', body, sources: [], clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }) as never
+  it('a reel shows its body\'s first sentence when it is short; a carousel page and a long sentence show none', () => {
+    expect(pageText(page('reel', 'He trains there before his shifts. The beach is in Abu Dhabi.'), 0, 1, 'T10').context).toBe('He trains there before his shifts.')
+    expect(pageText(page('inside', 'He trains there before his shifts.'), 0, 1, 'T10').context).toBeUndefined()
+    expect(pageText(page('reel', 'He has been training on the public bars of the beach every morning before his shift for several years.'), 0, 1, 'T10').context).toBeUndefined()
+    expect(pageText(page('reel', ''), 0, 1, 'T10').context).toBeUndefined()
+  })
+})
+
+describe('ENG-1625 review — which sentence goes on a styled reel', () => {
+  const page = (body: string) => ({ role: 'reel', headline: 'H', body, sources: [], clipMoment: '', kind: 'video', moreClips: [], alternates: [], flags: { sensitive: false, fanUpload: false } }) as never
+  it('never cuts at an abbreviation or initials; a highlight reel shows no line', () => {
+    expect(pageText(page('U.S. forces struck a base. More later.'), 0, 1, 'T10').context).toBe('U.S. forces struck a base.')
+    expect(pageText(page('Mr. Trump met him in Doha. Then he left.'), 0, 1, 'T10').context).toBe('Mr. Trump met him in Doha.')
+    expect(pageText(page('He scored his No. 1 goal. The crowd cheered.'), 0, 1, 'T10').context).toBe('He scored his No. 1 goal.')
+    expect(pageText(page('Short. Then a much longer second sentence.'), 0, 1, 'T10').context).toBeUndefined()
+    expect(pageText(page('He trains there before his shifts.'), 0, 1, 'T10', { highlightReel: true }).context).toBeUndefined()
   })
 })

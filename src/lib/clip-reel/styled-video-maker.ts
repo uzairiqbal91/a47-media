@@ -36,9 +36,11 @@ import { refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { composeKitStill } from './compose-kit-page'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
+import { reelContextLine } from './reel-limits'
 import { fetchKeptSource } from './prepare-reel'
 import { loadReelBranding } from './reel-brand'
-import { costRefRows } from './reel-store'
+import { costRefRows, reelLedgerLink } from './reel-store'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { renderKitPage, type KitPageText } from './render-kit-page'
@@ -82,13 +84,14 @@ const CAROUSEL_PAGE_MAX_SECONDS = 60
 const REEL_MAX_SECONDS = 60
 const STILL_BUCKET = 'ai_videos'
 
-const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at'
+const ROW_COLUMNS = 'id, client_workspace_id, requested_by, conversation_id, status, chat_stage, chat_charge, cost_refs, styled, content_output_id, updated_at, chat_request'
 
 interface MakeRow {
   id: string
   client_workspace_id: string
   requested_by: string
   conversation_id: string | null
+  chat_request: object | null
   status: string
   chat_stage: string | null
   chat_charge: unknown
@@ -238,10 +241,13 @@ export function kitPageOf(kit: VideoKit, page: StyledPage, hasPhoto: boolean): K
   return drawn
 }
 
-export function pageText(page: StyledPage, index: number, total: number, brandName: string): KitPageText {
+export function pageText(page: StyledPage, index: number, total: number, brandName: string, opts: { highlightReel?: boolean } = {}): KitPageText {
   const base = { brandName, page: { index: index + 1, total }, highlight: page.highlight, kicker: page.kicker }
   if (page.role === 'end') return { ...base, cta_title: page.headline, cta_body: page.body }
-  return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat }
+  // ENG-1625 — a reel shows its body's first sentence under the headline, where the style has room. Not a
+  // highlight reel: its words say only what the video shows (review: a description of the picture).
+  const context = page.role === 'reel' && !opts.highlightReel ? reelContextLine(page.body) : null
+  return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat, ...(context ? { context } : {}) }
 }
 
 /** "Sources: a.com, CNN." from the stories' own sources, by name, once each. PURE. */
@@ -378,10 +384,19 @@ function existingCosts(row: MakeRow): ReelCostRef[] {
   return (row.cost_refs ?? []).map((r) => ({ provider: r.provider as ReelCostRef['provider'], externalId: r.external_id, costUsd: r.cost_usd, recorded: r.recorded }))
 }
 
-export async function makeStyledVideo(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
+// ENG-1609 — every vendor call making this styled video's pages is recorded against its workspace, user
+// and chat task once the row is claimed.
+export async function makeStyledVideo(
+  ...args: Parameters<typeof makeStyledVideoInScope>
+): ReturnType<typeof makeStyledVideoInScope> {
+  return withCostAttribution(null, () => makeStyledVideoInScope(...args), args[1])
+}
+
+async function makeStyledVideoInScope(service: SupabaseClient, reelId: string, deps: Deps = {}): Promise<void> {
   const claimed = await claimForMake(service, reelId)
   if (!claimed) return
   const { row } = claimed
+  addCostAttribution(reelId, { workspaceId: row.client_workspace_id, publisherId: row.requested_by, taskId: reelLedgerLink(row).taskId })
   let request = claimed.request
   const deadline = Date.now() + STEP_BUDGET_MS
   const costRefs = existingCosts(row)
@@ -505,7 +520,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const kitPage = kitPageOf(kit, page, Boolean(photo))
   // The A47 News reel's top picture is the story's photo (fetched only where the page has a box for it).
   const still = page.kind === 'video' && kitPage.still ? await photoOf() : null
-  const text = pageText(page, index, pages.length, ctx.brandName)
+  const text = pageText(page, index, pages.length, ctx.brandName, { highlightReel: Boolean(request.moments?.highlight) })
   // V7 — a change makes its pages under new names: the video on screen stays whole until it finishes.
   const name = `${row.id}-p${index + 1}${request.remakeRev ? `-r${request.remakeRev}` : ''}`
 
@@ -546,7 +561,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)
-  const { seconds, warnings } = await renderKitVideoPage({
+  const { seconds, warnings, drawn } = await renderKitVideoPage({
     page: kitPage,
     format: request.format,
     colours: ctx.colours,
@@ -588,7 +603,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
-  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings }
+  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings, ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}) }
 }
 
 async function downloadPhoto(url: string): Promise<Buffer | null> {
@@ -673,11 +688,14 @@ async function finishMake(ctx: MakeContext, request: StyledRequest): Promise<voi
     pages: made.map((m) => {
       const page = pages[m.index]
       const clips = clipsOfPage(pages, m.index)
+      // ENG-1633 — the line under the headline, and whether it went on (the finished card says so).
+      const line = m.contextShown !== undefined ? reelContextLine(page.body) : null
       return {
         kind: m.kind,
         url: m.url,
         ...(m.seconds ? { seconds: m.seconds } : {}),
         headline: page.headline,
+        ...(line ? { context: { line, shown: m.contextShown === true } } : {}),
         credits: clips.map((c) => ({ name: c.account, platform: c.platform, url: c.postUrl })),
         flags: { sensitive: page.flags.sensitive || clips.some((c) => c.sensitive), fan_upload: clips.some((c) => c.sourceKind === 'fan'), promo: clips.some((c) => c.promo), graphics: clips.some((c) => c.graphics), off_limits: clips.find((c) => c.offLimits)?.offLimits ?? null },
       }

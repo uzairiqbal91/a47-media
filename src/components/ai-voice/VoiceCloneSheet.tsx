@@ -777,7 +777,7 @@ export function VoiceCloneSheet({
                 <UsageCostHint cents={VOICE_CLONE_COST} className="mt-1 text-sm" />
                 {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
                   <p className="mt-3 text-destructive">
-                    You have {formatUsageDollars(availableCredits)} of usage left.{' '}
+                    You don&apos;t have enough usage left.{' '}
                     <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
                       Get more usage
                     </Link>

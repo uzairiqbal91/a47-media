@@ -99,7 +99,7 @@ export function MissionControlDashboard({
       )}
       {clientsFailed ? (
         <div className="rounded-lg border border-border bg-card p-8">
-          <h2 className="font-display text-lg font-semibold text-foreground">
+          <h2 className="type-title-lg text-foreground">
             Couldn&rsquo;t load clients
           </h2>
           <p className="mt-2 max-w-prose text-sm text-muted-foreground">

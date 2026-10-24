@@ -180,6 +180,7 @@ import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
@@ -1969,6 +1970,9 @@ export async function loadHtmlCarouselContext(
 
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
+  // ENG-1609 — inside this piece's own render scope, its vendor calls now also name its workspace
+  // and agent task. Outside it (an export, a replay) this changes nothing.
+  addCostAttribution(runId, runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null))
   // ENG-892 — the workspace's CURRENT lessons, read beside everything else below: a lesson learned by
   // rejecting this very piece reaches its re-render and regenerated slides. Read only by a caller that
   // picks new pictures (ENG-981: the photo-only lessons decide that) or paints with a prompt (the
@@ -3652,7 +3656,13 @@ function fieldsOverflowingTheirBox(
 /** A render-time rewrite is not started with less than this left before the render's deadline. */
 const RENDER_REWRITE_MIN_REMAINING_MS = 45_000
 
-export async function renderHtmlCarouselForRun(
+// ENG-1609 — every vendor call rendering this carousel is recorded against its run (its workspace
+// and agent task are added once the row is read).
+export async function renderHtmlCarouselForRun(...args: Parameters<typeof renderHtmlCarouselForRunInScope>): ReturnType<typeof renderHtmlCarouselForRunInScope> {
+  return withCostAttribution({ runId: args[0], workspaceId: args[2] ?? null }, () => renderHtmlCarouselForRunInScope(...args))
+}
+
+async function renderHtmlCarouselForRunInScope(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,

@@ -42,7 +42,7 @@ export function SlopTellsTile({ model }: { model: SlopTellsModel }) {
     // this tile's whole job is to be believed when it says zero.
     return (
       <section aria-labelledby="ai-tells-heading" className="rounded-lg border border-border bg-card p-5">
-        <h2 id="ai-tells-heading" className="font-display text-sm font-semibold text-foreground">
+        <h2 id="ai-tells-heading" className="type-title-md text-foreground">
           AI tells
         </h2>
         <p className="mt-2 max-w-prose text-sm text-muted-foreground">
@@ -60,7 +60,7 @@ export function SlopTellsTile({ model }: { model: SlopTellsModel }) {
 
   return (
     <section aria-labelledby="ai-tells-heading">
-      <h2 id="ai-tells-heading" className="font-display text-sm font-semibold text-foreground">
+      <h2 id="ai-tells-heading" className="type-title-md text-foreground">
         AI tells
       </h2>
       <p className="mt-1 text-xs text-muted-foreground">
@@ -76,13 +76,13 @@ export function SlopTellsTile({ model }: { model: SlopTellsModel }) {
         <>
           <div className="mt-3 grid grid-cols-2 gap-4 lg:grid-cols-4">
             <div className="rounded-lg border border-border bg-card p-5">
-              <div className="font-display text-3xl font-bold tabular-nums text-foreground">
+              <div className="text-3xl font-semibold tabular-nums text-foreground">
                 {formatRate(totals.per1000)}
               </div>
               <div className="mt-1 text-xs text-muted-foreground">Tells per 1,000 words</div>
             </div>
             <div className="rounded-lg border border-border bg-card p-5">
-              <div className="font-display text-3xl font-bold tabular-nums text-foreground">
+              <div className="text-3xl font-semibold tabular-nums text-foreground">
                 {totals.leftIn.toLocaleString()}
               </div>
               {/* Beside the headline rather than inside it, per R17: an unsafe-to-fix tell is still
@@ -91,13 +91,13 @@ export function SlopTellsTile({ model }: { model: SlopTellsModel }) {
               <div className="mt-1 text-xs text-muted-foreground">Left in, unsafe to fix</div>
             </div>
             <div className="rounded-lg border border-border bg-card p-5">
-              <div className="font-display text-3xl font-bold tabular-nums text-foreground">
+              <div className="text-3xl font-semibold tabular-nums text-foreground">
                 {totals.pieces.toLocaleString()}
               </div>
               <div className="mt-1 text-xs text-muted-foreground">Pieces filtered</div>
             </div>
             <div className="rounded-lg border border-border bg-card p-5">
-              <div className="font-display text-3xl font-bold tabular-nums text-foreground">
+              <div className="text-3xl font-semibold tabular-nums text-foreground">
                 {totals.words.toLocaleString()}
               </div>
               <div className="mt-1 text-xs text-muted-foreground">Words measured</div>
@@ -117,7 +117,7 @@ export function SlopTellsTile({ model }: { model: SlopTellsModel }) {
                   <span className="w-16 text-right">{row.pieces}</span>
                   <span className="w-16 text-right">{row.leftIn}</span>
                 </span>
-                <span className="w-16 text-right font-display text-sm font-semibold tabular-nums text-foreground">
+                <span className="w-16 text-right text-sm font-semibold tabular-nums text-foreground">
                   {formatRate(row.per1000)}
                 </span>
               </li>

@@ -96,7 +96,7 @@ export function ExceptionQueue({
   if (exceptions.length === 0) {
     return (
       <section className="rounded-lg border border-editorial-rule bg-card p-6">
-        <h2 className="font-display text-lg font-semibold text-foreground mb-1">
+        <h2 className="type-title-lg text-foreground mb-1">
           Nothing needs you
         </h2>
         <p className="font-sans text-sm text-muted-foreground">
@@ -110,7 +110,7 @@ export function ExceptionQueue({
   return (
     <section className="rounded-lg border border-editorial-rule bg-card">
       <div className="flex items-baseline justify-between px-6 py-4 border-b border-editorial-rule">
-        <h2 className="font-display text-lg font-semibold text-foreground">Needs you</h2>
+        <h2 className="type-title-lg text-foreground">Needs you</h2>
         <span className="font-sans text-sm text-muted-foreground tabular-nums">
           {/* Never report the capped length as the total — that reads as "you are done". */}
           {total > exceptions.length

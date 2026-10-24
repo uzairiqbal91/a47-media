@@ -34,7 +34,7 @@ function ChatLinkRow({
   const pathname = usePathname()
   const chatPath = `/w/${encodeURIComponent(workspaceId)}`
   return (
-    <p className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+    <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
       <MessageSquare aria-hidden className="h-3.5 w-3.5 shrink-0" />
       <span className="shrink-0">{label}</span>
       <Link
@@ -85,7 +85,7 @@ export function PieceChatLinks({
   // Without the workspace context (a bare render) there is no chat panel to hand the request to.
   if (!requestChatOpen || (!chatLinks?.madeIn && !chatLinks?.latestIn)) return null
   return (
-    <div className="space-y-0.5 px-5 py-2 border-b border-black/10 flex-shrink-0" data-testid="piece-chat-links">
+    <div className="space-y-0.5 px-5 py-2 border-b border-border flex-shrink-0" data-testid="piece-chat-links">
       {chatLinks?.madeIn && (
         <ChatLinkRow label="Made in chat:" link={chatLinks.madeIn} workspaceId={workspaceId} confirmLeave={confirmLeave} requestChatOpen={requestChatOpen} pieceId={pieceId} />
       )}
