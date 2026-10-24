@@ -65,7 +65,7 @@ const warning = <AlertTriangle aria-hidden className="h-3 w-3" />
 
 /** Badge text, colours and the progress-bar segment for each slide state. */
 const STATUS_META: Record<SlideStatus | 'idle', { label: string; badge: string; card: string; bar: string; icon: ReactNode }> = {
-  idle: { label: 'Not started', badge: 'bg-white/90 text-foreground', card: 'border-black/5', bar: 'bg-black/10', icon: null },
+  idle: { label: 'Not started', badge: 'bg-white/90 text-foreground', card: 'border-border/60', bar: 'bg-black/10', icon: null },
   checking: { label: 'Checking', badge: 'bg-sky-100 text-sky-800', card: 'border-sky-200', bar: 'bg-sky-400 animate-pulse', icon: spinner },
   layering: { label: 'Layering', badge: 'bg-sky-100 text-sky-800', card: 'border-sky-200', bar: 'bg-sky-400 animate-pulse', icon: spinner },
   scanning: { label: 'Scanning', badge: 'bg-sky-100 text-sky-800', card: 'border-sky-200', bar: 'bg-sky-400 animate-pulse', icon: spinner },
@@ -74,7 +74,7 @@ const STATUS_META: Record<SlideStatus | 'idle', { label: string; badge: string; 
   blocked: { label: 'Blocked', badge: 'bg-amber-100 text-amber-900', card: 'border-amber-300', bar: 'bg-amber-400', icon: warning },
   fix_review: { label: 'Review fix', badge: 'bg-violet-100 text-violet-900', card: 'border-violet-300', bar: 'bg-violet-400', icon: <Wand2 aria-hidden className="h-3 w-3" /> },
   provider_unknown: { label: 'Outcome unknown', badge: 'bg-amber-100 text-amber-900', card: 'border-amber-300', bar: 'bg-amber-400', icon: warning },
-  failed: { label: 'Needs a choice', badge: 'bg-red-100 text-red-800', card: 'border-red-300', bar: 'bg-red-400', icon: warning },
+  failed: { label: 'Needs a choice', badge: 'bg-red-100 text-destructive', card: 'border-destructive/30', bar: 'bg-red-400', icon: warning },
   ready: { label: 'Ready', badge: 'bg-emerald-100 text-emerald-800', card: 'border-emerald-300', bar: 'bg-emerald-500', icon: <CheckCircle2 aria-hidden className="h-3 w-3" /> },
 }
 
@@ -216,7 +216,7 @@ export function CarouselSeedreamCanvaPanel({
 
   return (
     <div className="space-y-3">
-      <div className="rounded-xl border border-black/5 bg-background p-3">
+      <div className="rounded-xl border border-border/60 bg-background p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[13px] font-semibold">Prepare for Canva</p>
@@ -227,18 +227,18 @@ export function CarouselSeedreamCanvaPanel({
           <div className="flex flex-wrap items-center gap-2">
             {onMethodChange && (
               <Select value={method} onValueChange={(value) => onMethodChange(value as 'seedream' | 'gpt_image_2')}>
-                <SelectTrigger aria-label="Prepare for Canva method" className="h-8 w-auto min-w-[11.5rem] gap-2 rounded-md bg-background px-3 text-[12px]">
+                <SelectTrigger aria-label="Prepare for Canva method" className="h-8 w-auto min-w-[11.5rem] gap-2 rounded-md bg-background px-3 text-xs">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end" className="min-w-[15rem]">
-                  <SelectItem value="seedream" className="text-[12px]">Seedream layers (recommended)</SelectItem>
-                  <SelectItem value="gpt_image_2" className="text-[12px]">GPT Image 2.5 Flare 5-step scan</SelectItem>
+                <SelectContent align="end" className="theme-creator theme-a47 min-w-[15rem]">
+                  <SelectItem value="seedream" className="text-xs">Seedream layers (recommended)</SelectItem>
+                  <SelectItem value="gpt_image_2" className="text-xs">GPT Image 2.5 Flare 5-step scan</SelectItem>
                 </SelectContent>
               </Select>
             )}
             <Button
               size="sm"
-              className="h-8 px-3 text-[12px]"
+              className="h-8 px-3 text-xs"
               disabled={disabled || !loaded || startablePositions.length === 0}
               onClick={() => run(prepareAction, startablePositions)}
             >
@@ -248,7 +248,7 @@ export function CarouselSeedreamCanvaPanel({
             <Button
               size="sm"
               variant="outline"
-              className="h-8 bg-background px-3 text-[12px]"
+              className="h-8 bg-background px-3 text-xs"
               disabled={readyPositions.length === 0 || downloading !== null}
               onClick={() => download(readyPositions)}
             >
@@ -279,7 +279,7 @@ export function CarouselSeedreamCanvaPanel({
               Each automatic fix or redraw: {fixPreview}
             </p>
           )}
-          <div role="radiogroup" aria-label="Slide layout" className="flex overflow-hidden rounded-md border border-black/10 text-[11px]">
+          <div role="radiogroup" aria-label="Slide layout" className="flex overflow-hidden rounded-md border border-border text-[11px]">
             {([
               ['grid', 'Grid', <LayoutGrid key="grid" aria-hidden className="h-3 w-3" />],
               ['single', 'One by one', <Square key="single" aria-hidden className="h-3 w-3" />],
@@ -397,7 +397,7 @@ export function CarouselSeedreamCanvaPanel({
                   </span>
                 </div>
 
-                <div className={cn('flex flex-1 flex-col gap-2 p-2.5 text-[11px] leading-snug', reviewing && !single && 'sm:w-1/2', single && 'p-3 text-[12px]')}>
+                <div className={cn('flex flex-1 flex-col gap-2 p-2.5 text-[11px] leading-snug', reviewing && !single && 'sm:w-1/2', single && 'p-3 text-xs')}>
                   {status === 'idle' && (
                     <>
                       <p className="text-muted-foreground">Not prepared yet.</p>
@@ -476,7 +476,7 @@ export function CarouselSeedreamCanvaPanel({
 
                   {status === 'failed' && slide?.errorKind === 'seedream_unprocessable' && (
                     <>
-                      <p className="text-red-700">{slide.error}</p>
+                      <p className="text-destructive">{slide.error}</p>
                       <div className="grid gap-1.5">
                         {explained(
                           button('regenerate', 'Regenerate with Seedream', <Wand2 className="mr-1.5 h-3 w-3" />, 'default'),
@@ -502,7 +502,7 @@ export function CarouselSeedreamCanvaPanel({
 
                   {status === 'failed' && slide?.errorKind !== 'seedream_unprocessable' && (
                     <>
-                      <p className="text-red-700">{slide?.error || 'This slide could not be prepared.'}</p>
+                      <p className="text-destructive">{slide?.error || 'This slide could not be prepared.'}</p>
                       <div className="grid gap-1.5">
                         {explained(button(prepareAction, 'Try again', <RefreshCw className="mr-1.5 h-3 w-3" />, 'default'), retryExplained)}
                         {gpt

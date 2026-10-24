@@ -394,7 +394,7 @@ function CardShell({ children }: { children: React.ReactNode }) {
       <div className="flex items-start gap-3">
         <Ruler className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
         <div className="flex-1 space-y-2">
-          <p className="font-display text-sm font-semibold text-foreground">Writing constraints</p>
+          <p className="text-sm font-semibold text-foreground">Writing constraints</p>
           {children}
         </div>
       </div>

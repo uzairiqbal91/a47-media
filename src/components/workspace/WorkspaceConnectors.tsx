@@ -192,7 +192,7 @@ export function WorkspaceConnectors() {
 
   return (
     <div className="flex-1 flex flex-col p-6 md:p-8 max-w-3xl">
-      <h1 className="font-display text-2xl font-semibold text-foreground mb-1">Connectors</h1>
+      <h1 className="type-heading-sm text-foreground mb-1 lg:type-heading-md">Connectors</h1>
       <p className="font-sans text-sm text-muted-foreground mb-8">
         Connect the destinations {workspace.name} publishes to. Approved content can be pushed to
         any connected platform.
@@ -265,7 +265,7 @@ export function WorkspaceConnectors() {
               size="sm"
               onClick={() => setWpModalOpen(true)}
               disabled={wpLoading}
-              className="bg-primary hover:bg-primary/85 text-white text-xs shrink-0"
+              className="bg-primary hover:bg-primary/85 text-primary-foreground text-xs shrink-0"
               title="Connect WordPress"
             >
               <LinkIcon className="w-3.5 h-3.5 mr-1.5" />
@@ -347,7 +347,7 @@ export function WorkspaceConnectors() {
                 <Button
                   size="sm"
                   onClick={() => setConnectModal({ open: true, platform })}
-                  className="bg-primary hover:bg-primary/85 text-white text-xs shrink-0"
+                  className="bg-primary hover:bg-primary/85 text-primary-foreground text-xs shrink-0"
                   title={`Connect ${platform.name}`}
                 >
                   <LinkIcon className="w-3.5 h-3.5 mr-1.5" />

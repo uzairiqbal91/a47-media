@@ -214,7 +214,7 @@ export function GuidelineRefreshControl({ workspaceId, onCompleted }: GuidelineR
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <Telescope className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <h4 className="font-display text-sm font-semibold text-foreground">Refresh these rules</h4>
+            <h4 className="text-sm font-semibold text-foreground">Refresh these rules</h4>
           </div>
           {/*
             The copy names EVERY leg on purpose, and the list has grown twice for the same reason:

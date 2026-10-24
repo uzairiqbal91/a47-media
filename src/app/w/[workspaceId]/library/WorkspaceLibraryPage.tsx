@@ -14,11 +14,11 @@ export default function WorkspaceLibraryPage() {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <div className="px-5 py-3 lg:py-4 border-b border-black/10 bg-card flex items-center gap-3 flex-shrink-0">
+      <div className="px-5 py-3 lg:py-4 border-b border-border bg-card flex items-center gap-3 flex-shrink-0">
         {/* The pill directly above already names this screen "Feed" on a phone (KTD11 — Feed and
             Content Library are one destination there), so a second heading would be two names for
             one place, stealing a row from a screen that has none to spare. */}
-        <h3 className="hidden lg:block font-display text-sm font-semibold mr-auto">
+        <h3 className="hidden lg:block text-sm font-semibold mr-auto">
           Content Library
         </h3>
         {/* Below `lg` the filters get their own scrolling strip instead of sharing the heading's

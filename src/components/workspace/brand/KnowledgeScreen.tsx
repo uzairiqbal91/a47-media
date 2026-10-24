@@ -201,7 +201,7 @@ function Shelf({ workspaceId, isStaff }: { workspaceId: string; isStaff: boolean
               <ChevronDown className="h-4 w-4" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-64">
+          <DropdownMenuContent align="end" className="theme-creator theme-a47 w-64">
             <DropdownMenuItem onSelect={() => fileInput.current?.click()} data-testid="knowledge-add-file">
               <Upload className="mr-2 h-4 w-4" aria-hidden="true" />
               Upload files
@@ -285,7 +285,7 @@ function Shelf({ workspaceId, isStaff }: { workspaceId: string; isStaff: boolean
 
       {items && items.length === 0 && uploading.length === 0 && (
         <div className="rounded-lg border border-dashed border-border px-5 py-8 text-center" data-testid="knowledge-empty">
-          <p className="font-display text-lg font-semibold text-foreground">Nothing on the shelf yet</p>
+          <p className="text-lg font-semibold text-foreground">Nothing on the shelf yet</p>
           <p className="mx-auto mt-1 max-w-[460px] font-sans text-sm text-muted-foreground">
             Add what this client knows that a writer could not find online: their deck, their notes,
             the ideas they want made, and the posts that show how they write.
@@ -346,7 +346,7 @@ function PasteComposer({
         setSaving(false)
       }}
     >
-      <p className="font-display text-base font-semibold text-foreground">{copy.title}</p>
+      <p className="text-base font-semibold text-foreground">{copy.title}</p>
       {kind === 'note' && (
         <Input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Title (optional)" maxLength={200} aria-label="Title" />
       )}
@@ -395,7 +395,7 @@ function Group({
   return (
     <section className="rounded-lg border border-border bg-card" data-testid={`knowledge-group-${rows[0].kind}`}>
       <header className="flex items-baseline justify-between gap-3 border-b border-border px-4 py-2.5">
-        <h2 className="font-display text-base font-semibold text-foreground">
+        <h2 className="text-base font-semibold text-foreground">
           {title} <span className="font-sans text-sm font-normal text-muted-foreground">{rows.length}</span>
         </h2>
         {off > 0 && <span className="font-sans text-xs text-muted-foreground">{off} switched off</span>}

@@ -35,7 +35,7 @@ export function BrandTile({
     <section className={cn('flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-4 lg:p-5', className)} data-testid={testId} aria-label={title}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
-          <h2 className="font-display text-lg font-semibold text-foreground">{title}</h2>
+          <h2 className="text-lg font-semibold text-foreground">{title}</h2>
           {note && <p className="font-sans text-xs text-muted-foreground">{note}</p>}
         </div>
         {action && <div className="shrink-0">{action}</div>}

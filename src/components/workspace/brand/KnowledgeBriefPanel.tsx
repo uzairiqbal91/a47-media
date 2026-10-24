@@ -184,7 +184,7 @@ export function KnowledgeBriefPanel({
     <section className="space-y-3 rounded-lg border border-border bg-card p-4" data-testid="knowledge-brief">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-0.5">
-          <h2 className="font-display text-lg font-semibold text-foreground">Knowledge brief</h2>
+          <h2 className="text-lg font-semibold text-foreground">Knowledge brief</h2>
           <p className={cn('font-sans text-xs', view.error ? 'text-amber-900' : 'text-muted-foreground')} data-testid="knowledge-brief-status" role="status">
             {(view.building || (view.outOfDate && current?.origin !== 'edited' && !view.error)) && (
               <Loader2 className="mr-1 inline h-3 w-3 animate-spin" aria-hidden="true" />
@@ -245,7 +245,7 @@ export function KnowledgeBriefPanel({
       {current && (openFacts.length > 0 || added > 0) && (
         <div className="space-y-2 border-t border-border pt-3" data-testid="knowledge-facts">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="font-display text-base font-semibold text-foreground">Facts to confirm</h3>
+            <h3 className="text-base font-semibold text-foreground">Facts to confirm</h3>
             <span className="font-sans text-xs text-muted-foreground">
               Background until confirmed — the writers do not state them.{added > 0 ? ` ${added} added to Confirmed facts.` : ''}
             </span>

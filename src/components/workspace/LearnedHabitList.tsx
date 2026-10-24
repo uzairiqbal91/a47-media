@@ -99,12 +99,12 @@ export function LearnedHabitList({
           {removal.pending.map((item) => (
             <li
               key={item.id}
-              className="flex items-center justify-between gap-3 rounded-md border border-editorial-rule px-3 py-2"
+              className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2"
             >
               <p className="min-w-0 truncate font-sans text-sm text-muted-foreground">{item.ruleText}</p>
               <button
                 type="button"
-                className="shrink-0 font-sans text-xs text-foreground underline decoration-black/20 underline-offset-2"
+                className="shrink-0 font-sans text-xs text-foreground underline decoration-border underline-offset-2"
                 onClick={() => removal.undo(item.id)}
               >
                 Undo
@@ -161,7 +161,7 @@ function HabitGroup({
           const open = expanded[habit.id] === true
           const badge = sourceBadge(habit.source)
           return (
-            <li key={habit.id} className="space-y-1.5 rounded-md border border-editorial-rule p-3">
+            <li key={habit.id} className="space-y-1.5 rounded-md border border-border p-3">
               <button
                 type="button"
                 className={`w-full text-left font-sans text-sm text-foreground ${open ? '' : 'line-clamp-2'}`}
@@ -186,7 +186,7 @@ function HabitGroup({
                 {habit.conversation_id && onOpenSource ? (
                   <button
                     type="button"
-                    className="font-sans text-xs text-muted-foreground underline decoration-black/15 underline-offset-2 hover:text-foreground"
+                    className="font-sans text-xs text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground"
                     onClick={() => onOpenSource(habit.conversation_id as string)}
                   >
                     Open source chat

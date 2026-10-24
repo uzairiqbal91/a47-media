@@ -188,7 +188,7 @@ export function ChangeDirectionDialog({
         onOpenChange(next)
       }}
     >
-      <DialogContent className="max-w-lg" role="alertdialog">
+      <DialogContent className="theme-creator theme-a47 max-w-lg" role="alertdialog">
         {step === 'choose' ? (
           <>
             <DialogHeader>

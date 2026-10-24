@@ -136,7 +136,7 @@ export function StatusMarkerPill({
             <span>{spec.label}</span>
           </span>
         </TooltipTrigger>
-        <TooltipContent>{spec.tooltip}</TooltipContent>
+        <TooltipContent className="theme-creator theme-a47">{spec.tooltip}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
   )
