@@ -31,6 +31,7 @@ import {
   STYLE_REDO_COST_USD,
   STYLE_SET_ROUND_SIZE,
   styleRedoHoldCents,
+  styleRoundHoldCents,
   styleSetHoldCents,
 } from '@/lib/usage/prices'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
@@ -120,6 +121,42 @@ async function roundsThisWeek(
   return ((data ?? []) as Array<{ id: string; created_at: string }>)
     .slice()
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
+}
+
+/** What the screen shows beside "Make it mine". A prototype round was about 3 minutes. */
+export const STYLE_ROUND_MINUTES = 3
+
+/**
+ * The quote for a round that has not been inserted yet. `roundsLeftThisWeek` counts rounds already
+ * running or ready. A redo is not quoted here.
+ */
+export async function quoteStyleRound(
+  service: SupabaseClient,
+  input: { workspaceId: string; actorUserId: string; now?: number },
+): Promise<{
+  usageCents: number
+  minutes: number
+  roundsLeftThisWeek: number
+  resetsAt: string
+  blocked: { message: string; resetsAt: string } | null
+  billing: WorkspaceBilling
+}> {
+  const now = input.now ?? Date.now()
+  const billing = await resolveWorkspaceBilling(service, {
+    workspaceId: input.workspaceId,
+    actorUserId: input.actorUserId,
+  })
+  const window = await roundWindowFor(service, billing, now)
+  const count = await countStyleRoundsThisWeek(service, input.workspaceId, window.windowStart, window.resetsAt)
+  const cap = styleRoundCap({ roundsThisWeek: count, resetsAt: window.resetsAt, redo: false })
+  return {
+    usageCents: styleRoundHoldCents(),
+    minutes: STYLE_ROUND_MINUTES,
+    roundsLeftThisWeek: Math.max(0, STYLE_ROUNDS_PER_BRAND_PER_WEEK - count),
+    resetsAt: window.resetsAt,
+    blocked: cap.ok ? null : { message: cap.message, resetsAt: cap.resetsAt },
+    billing,
+  }
 }
 
 /** Rounds this week that count toward the cap. For the screen's "rounds left". */

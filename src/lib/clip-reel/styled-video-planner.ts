@@ -42,7 +42,7 @@ import { chatBrandFitBrief, chatShortlist, cleanestSourcesFirst, watchCandidate,
 import { refundChatReel, tellChatVideoFailed } from './chat-reel-store'
 import { interleave, watchListVideosForStory, type WatchListVideo } from './chat-watch-list'
 import { createClipReelContentOutput } from './create-reel-output'
-import { handleFromPostUrl } from './reel-limits'
+import { REEL_CONTEXT_MAX_CHARS, handleFromPostUrl } from './reel-limits'
 import { costRefRows, reelLedgerLink, type ReelSourcePlatform } from './reel-store'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { REEL_MAX_SOURCE_SECONDS, burnedInWordRows, ownTextShowing, showsBurnedInWords, type ReelCostRef, type TimedBand, type TimedRows } from './reel-watch'
@@ -331,7 +331,8 @@ export function writerSystem(brandInput: string | StyledBrand, format: StyledReq
     'When a story comes with the operator\'s clip post, check the research is about that same moment. If it cannot be tied to it (the research is dated well before or after the post, or a detail the post gives, such as the venue or the match, is not in the research): keep headline, body and stat to what the research and the post both say (no date, score or venue from the research that the post does not share), and say in review_note what could not be tied.',
     format === 'carousel'
       ? 'Also a cover: a headline for the whole set (at most 90 characters), the 2-4 word phrase of it to highlight, and a one-line dek; and an end card: cta_title (at most 30 characters) and cta_body (one line inviting people to follow the brand).'
-      : 'The reel has one page.',
+      // ENG-1625 (Andre, 24 Oct: the brand layer is on-screen text) — the body's first sentence goes on the reel.
+      : `The reel has one page. Its body's FIRST sentence is shown on the video under the headline: make it context the clip itself does not show (what led to it, where, who), at most ${REEL_CONTEXT_MAX_CHARS} characters, never a description of the picture.`,
     format === 'carousel'
       ? 'Reply with JSON only: {"cover": {...}, "pages": [{"headline", "body", "stat", "clip_moment", "review_note"}], "end": {...}} with pages in the order of the stories.'
       : 'Reply with JSON only: {"pages": [{"headline", "body", "stat", "clip_moment", "review_note"}]}.',
@@ -1037,7 +1038,8 @@ async function huntStyledClipsInScope(service: SupabaseClient, reelId: string, d
         // A pick of a link the operator pasted is still theirs (review of #1681): judged and kept as pasted.
         const pastedPick = request.pastedUrls.includes(pick.postUrl)
         const watched = !onAnother && isReelPlatform(pick.platform)
-          ? await watch(pageCtx, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : clipStory ?? null, pastedPick).catch(() => null)
+          // ENG-1617 (review) — a person picked it: a repost with no clean original is still theirs to use.
+          ? await watch({ ...pageCtx, personPicked: true }, { postUrl: pick.postUrl, account: pick.account, platform: pick.platform, caption: pick.caption }, pastedPick ? null : clipStory ?? null, pastedPick).catch(() => null)
           : null
         if (!watched) {
           const why = onAnother ? 'it is already on another page.' : pageCtx.reasons.slice(0, 2).join(' ') || 'it could not be used.'

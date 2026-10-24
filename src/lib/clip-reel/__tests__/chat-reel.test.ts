@@ -220,7 +220,8 @@ describe('findChatReelClip', () => {
     const logoBar = { kind: 'outlet_logo', top: 0.45, bottom: 0.55, from_seconds: null, to_seconds: null }
     m.watch.mockResolvedValue({ ...withBanner(), analysis: { ...withBanner().analysis, clutter: [banner, caption, logoBar] } })
     const out = await findChatReelClip(service(), 'reel-1', { search: vi.fn(async () => ({ videos: [found('1')] })) as never, watchList: vi.fn(async () => new Map()) as never })
-    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/another outlet's logo/) })
+    // ENG-1617 (Andre, 24 Oct) — a searched repost with no clean original is not used.
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/repost, and its clean original could not be found/) })
   })
 
   it('ENG-1442 — a searched clip with captions burned in is used as it is, the captions kept for our subtitles to stay off (Andre, 19 Oct)', async () => {
@@ -442,22 +443,40 @@ describe('findChatReelClip', () => {
       })
     })
 
-    it('no clean copy: today\'s clean-up holds (the logo blurred where it sits), credited as before', async () => {
+    it('ENG-1617 (Andre, 24 Oct) — no clean original of a searched repost: not used; a pasted one keeps today\'s clean-up', async () => {
       m.watch.mockResolvedValue(withClutter([logo]))
-      await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
+      const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
       expect(m.copy).toHaveBeenCalledTimes(1)
-      expect(m.updates.at(-1)).toMatchObject({ account: '@acct1', platform: 'x', analysis: { clean_plan: { kind: 'blur' } } })
+      expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/repost, and its clean original could not be found/) })
+      vi.clearAllMocks()
+      m.updates = []
+      m.row = { ...m.row!, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+      m.acquire.mockResolvedValue({ ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap', authorHandle: '@lovindubai' })
+      m.watch.mockResolvedValue(withClutter([logo]))
+      expect((await findChatReelClip(service(), 'reel-1', { dispatchMake: vi.fn(async () => undefined) })).status).toBe('found')
+      expect(m.updates.at(-1)).toMatchObject({ analysis: { clean_plan: { kind: 'blur' } } })
       expect(m.updates.at(-1)!.analysis).not.toHaveProperty('clean_copy')
     })
 
-    it('review: a copy that cannot be kept falls back to the original, cleaned up as before', async () => {
+    it('review: when the first two are reposts with no clean original, the next two are watched', async () => {
+      m.watch.mockImplementation(async (p: { account: string }) => (['@acct1', '@acct2'].includes(p.account) ? withClutter([logo]) : fitWatch(8)))
+      const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1', { views: 900_000 }), found('2', { views: 800_000 }), found('3', { views: 700_000 }), found('4', { views: 600_000 })], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
+      expect(out.status).toBe('found')
+      const watchedAccounts = (m.watch.mock.calls as unknown as Array<[{ account: string }]>).map(([p]) => p.account)
+      expect(watchedAccounts).toEqual(expect.arrayContaining(['@acct1', '@acct2', '@acct3', '@acct4']))
+      expect(m.updates.at(-1)).toMatchObject({ account: '@acct3' })
+    })
+
+    it('review: a copy that cannot be kept falls back to the pasted original, cleaned up as before', async () => {
+      m.row = { ...m.row!, chat_request: { story: null, postUrl: 'https://www.instagram.com/reel/abc/' } }
+      m.acquire.mockResolvedValue({ ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, caption: 'cap', authorHandle: '@lovindubai' })
       m.watch.mockResolvedValue(withClutter([logo]))
       m.copy.mockResolvedValueOnce(copied)
       m.keep.mockResolvedValueOnce({ kept: null, why: 'failed', cut: null })
-      const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, dispatchMake: vi.fn(async () => undefined) })
+      const out = await findChatReelClip(service(), 'reel-1', { dispatchMake: vi.fn(async () => undefined) })
       expect(out.status).toBe('found')
       expect((m.keep.mock.calls as unknown[][]).map((c) => c[3])).toEqual(['/tmp/copy.mp4', '/tmp/x.mp4'])
-      expect(m.updates.at(-1)).toMatchObject({ account: '@acct1', platform: 'x', analysis: { clean_plan: { kind: 'blur' } } })
+      expect(m.updates.at(-1)).toMatchObject({ analysis: { clean_plan: { kind: 'blur' } } })
       expect(m.updates.at(-1)!.analysis).not.toHaveProperty('clean_copy')
     })
 

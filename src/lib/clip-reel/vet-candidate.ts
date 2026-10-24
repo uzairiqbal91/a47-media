@@ -25,7 +25,7 @@ import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-qu
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 
 import { candidateCostRows, claimCandidate, getHunt, updateCandidate, type CandidateStatus, type VideoCandidateRow } from './candidate-store'
-import { CLEAN_COPY_SLOT_BUDGET_MS, cleanCopyNote, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, REPOST_SKIPPED_REASON, cleanCopyNote, creditedHandles, isRepost, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
 import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
@@ -218,8 +218,11 @@ export async function vetCandidate(
       : watched.analysis.clutter ?? []
     analysis.clutter = clutter
     let plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
-    const huntCopy = plan.kind !== 'clean' || wantsCleanCopy(clutter, window)
+    // ENG-1617 — and a repost crediting its creator ("via @x"): the original is looked for even when the
+    // repost looks clean, since it is used only through its original.
+    const huntCopy = plan.kind !== 'clean' || wantsCleanCopy(clutter, window) || creditedHandles(acquired.caption ?? candidate.caption ?? '', candidate.account, { markedOnly: true }).length > 0
     let huntReport: CopyHuntReport | null = null
+    let copyAdopted = false
     if (huntCopy && overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
       // No money left to look for a copy: crop or drop as planned.
     } else if (huntCopy) {
@@ -295,12 +298,18 @@ export async function vetCandidate(
           facts = { seconds: copySeconds, width: copyProbe.width, height: copyProbe.height, caption: copy.caption }
           analysis = copyAnalysis
           plan = adopted
+          copyAdopted = true
         } else if (copyKept) {
           await dropKept(copyKept)
         }
       }
     }
     if (huntReport) analysis = { ...analysis, copy_hunt: huntReport }
+    // ENG-1617 (Andre, 24 Oct) — a repost (another page's logo or watermark on it, or a caption crediting
+    // someone else) whose clean original was not found is not used at all: no reposting the reposter.
+    if (!copyAdopted && isRepost(clutter, window, acquired.caption ?? candidate.caption ?? '', candidate.account)) {
+      return await finish('unfit', REPOST_SKIPPED_REASON)
+    }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
     if (plan.kind === 'drop') return await finish('unfit', plan.reason)
     // ENG-1317 — the later start lands on a clean break too (never earlier: the clutter must not show).

@@ -3485,7 +3485,7 @@ export function PowerStudioCanvas({
           >
             <p className="font-medium">Not enough usage left</p>
             <p className="text-muted-foreground">
-              {shortfall.name} needs {formatUsageDollars(shortfall.required)}. You have {formatUsageDollars(balance ?? 0)} left.{' '}
+              {shortfall.name} needs {formatUsageDollars(shortfall.required)}.{' '}
               <a href="/dashboard/settings?tab=billing" className="underline">
                 Buy a pack
               </a>

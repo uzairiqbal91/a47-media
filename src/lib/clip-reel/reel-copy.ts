@@ -29,7 +29,7 @@ import { callOpenRouterWithFinishReason, parseAIResponse, type OpenRouterComplet
 import { recordOpenRouterCost, type LedgerLink } from '@/lib/ai/openrouter-cost-ledger'
 import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 
-import { REEL_HEADLINE_MAX_CHARS } from './reel-limits'
+import { REEL_CONTEXT_MAX_CHARS, REEL_HEADLINE_MAX_CHARS } from './reel-limits'
 import { sanitizeReelHeadline } from './render-brand-reel-overlay'
 import type { ReelCostRef } from './reel-watch'
 
@@ -141,6 +141,9 @@ const NOT_NAMES = new Set([
   'before', 'one', 'two', 'three', 'people', 'crowds', 'crowd', 'residents', 'fans', 'viewers', 'shoppers',
   'drivers', 'driver', 'locals', 'staff', 'workers', 'families', 'children', 'kids', 'motorists', 'visitors',
   'tourists', 'officials', 'police', 'authorities', 'a', 'some', 'many', 'every', 'each', 'no', 'not',
+  // ENG-1628 — "Guests can choose…" voided a production caption.
+  'guests', 'guest', 'diners', 'moviegoers', 'audiences', 'audience', 'attendees', 'customers', 'customer',
+  'passengers', 'commuters', 'students', 'student', 'parents', 'buyers', 'owners',
   'once', 'now', 'today', 'tonight', 'later', 'then', 'still', 'even', 'just', 'only', 'also', 'more',
   'most', 'new', 'big', 'small', 'local', 'online', 'social', 'media', 'users', 'shows', 'appears', 'seen',
 ])
@@ -203,7 +206,28 @@ export function checkReelCopy(copy: string, evidence: string, brandName = ''): R
 
 export const REEL_COPY_EXAMPLE = {
   headline: 'An employer surprises his whole office with new phones.',
+  context: 'He tells them it is his thank-you for their best year yet.',
   summary: 'A manager hands out new phones to every member of the team, and the reactions say the rest.',
+}
+
+/** ENG-1625 — the context line's word cap (two short lines at its size). */
+export const REEL_CONTEXT_MAX_WORDS = 14
+
+/**
+ * ENG-1625 — the writer's context line, if it can go on the video: within its length, no handle or
+ * hashtag, not opening on "Video shows…", not a repeat of the headline, and every name and number in
+ * the clip's own words (the headline's guard). Null otherwise: a context line is an extra, so a faulty
+ * one is dropped, never sent back for another paid attempt. PURE.
+ */
+export function usableContextLine(raw: unknown, headline: string | null, evidence: string, brandName = ''): string | null {
+  if (typeof raw !== 'string') return null
+  const line = sanitizeReelHeadline(raw)
+  if (!line) return null
+  if (line.length > REEL_CONTEXT_MAX_CHARS || line.split(/\s+/).length > REEL_CONTEXT_MAX_WORDS) return null
+  if (/[@#]/.test(line) || openingFraming(line)) return null
+  const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  if (headline && plain(line) === plain(headline)) return null
+  return checkReelCopy(line, evidence, brandName).ok ? line : null
 }
 
 export function reelCopySystem(brand: ReelBrandVoice): string {
@@ -220,6 +244,12 @@ export function reelCopySystem(brand: ReelBrandVoice): string {
     '- Name the key person or place only if it is in the material below.',
     '- Write in English even when the clip is in another language.',
     '- No emoji, no hashtags, no @handles, no credit (the credit goes in the caption by itself).',
+    '',
+    `CONTEXT — one short line shown in smaller type UNDER the headline, at most ${REEL_CONTEXT_MAX_WORDS} words and ${REEL_CONTEXT_MAX_CHARS} characters:`,
+    '- One fact from the material below that helps a viewer understand the clip and that the headline does not say: what led',
+    '  to it, where or when it happened, what someone in it says. Same NEUTRAL rules; a claim stays the speaker\'s.',
+    '- Never repeat the headline or the words on screen. No handles, hashtags, emoji or credit.',
+    '- When the material holds nothing more to add, give an empty string: no line is better than a filler one.',
     '',
     'SUMMARY — one or two short sentences for the caption, same rules, in the brand\'s voice.',
     '',
@@ -255,6 +285,8 @@ export function reelCopyUser(facts: ReelClipFacts, feedback?: string): string {
 export interface ReelCopyResult {
   /** Null when no headline could be written without inventing something. */
   headline: string | null
+  /** ENG-1625 — the line of context under the headline; null when none passed (or no headline goes on the video). */
+  context: string | null
   /** The caption body (without the credit). Falls back to a neutral line when none survived. */
   summary: string
   caption: string
@@ -320,10 +352,14 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   /** ENG-1504 — a headline whose only fault was opening on "Video shows…". */
   let framedHeadline: { headline: string; guard: ReelCopyGuardResult } | null = null
   /** ENG-1504 — the clip shows its own headline: the copy is written for the caption, none goes on the video. */
-  const result = (headline: string | null, summary: string, guard: ReelCopyGuardResult | null, attemptsMade: number, failure?: string): ReelCopyResult => {
+  /** ENG-1625 — the first context line that passed, for a headline whose own answer had none. */
+  let keptContext: string | null = null
+  const result = (headline: string | null, summary: string, guard: ReelCopyGuardResult | null, attemptsMade: number, failure?: string, context: string | null = keptContext): ReelCopyResult => {
     const caption = reelCaption(summary, facts.account, facts.platform, facts.alsoBy)
-    if (facts.showsTitle) return { headline: null, summary, caption, guard, costRefs, attempts: attemptsMade, error: REEL_HEADLINE_NOTES.ownHeadline }
-    return { headline, summary, caption, guard, costRefs, attempts: attemptsMade, ...(failure ? { error: failure } : {}) }
+    if (facts.showsTitle) return { headline: null, context: null, summary, caption, guard, costRefs, attempts: attemptsMade, error: REEL_HEADLINE_NOTES.ownHeadline }
+    // No headline on the video: no line under it either.
+    const line = headline && context && usableContextLine(context, headline, evidence, params.brand.brandName)
+    return { headline, context: line || null, summary, caption, guard, costRefs, attempts: attemptsMade, ...(failure ? { error: failure } : {}) }
   }
 
   while (attempts < REEL_COPY_ATTEMPTS) {
@@ -361,13 +397,28 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
     })
     costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
 
-    const parsed = parseAIResponse<{ headline?: unknown; summary?: unknown }>(completion.content)
+    const parsed = parseAIResponse<{ headline?: unknown; context?: unknown; summary?: unknown }>(completion.content)
     const headline = typeof parsed?.headline === 'string' ? sanitizeReelHeadline(parsed.headline) : ''
     const summary = typeof parsed?.summary === 'string' ? withoutCreditLines(parsed.summary) : ''
-    if (!headline || !summary || completion.finishReason === 'length') {
+    // A clip with its own title is told to leave the headline empty, so an empty one is no fault there.
+    if ((!headline && !facts.showsTitle) || !summary || completion.finishReason === 'length') {
       error = REEL_HEADLINE_NOTES.unusable
       continue
     }
+    // ENG-1504 — a clip with its own title takes no headline: only the summary is judged, so no second
+    // call is paid for a headline that would be thrown away. (ENG-1628 — while the empty headline it is
+    // told to leave still voided the answer above, 9 of 10 such reels fell back to the neutral caption.)
+    if (facts.showsTitle) {
+      const summaryGuard = checkReelCopy(summary, evidence, params.brand.brandName)
+      lastGuard = summaryGuard
+      if (summaryGuard.ok) return result(null, summary, summaryGuard, attempts)
+      feedback = `the summary named things the clip does not: ${[...summaryGuard.unsupportedNames, ...summaryGuard.unsupportedNumbers].join(', ')}.`
+      continue
+    }
+    // Judged against this answer's own headline; a line that passes is kept for any later headline too.
+    // (After the cut-off check: a repaired, truncated answer would keep half a sentence — review.)
+    const context = usableContextLine(parsed?.context, headline, evidence, params.brand.brandName)
+    if (context && !keptContext) keptContext = context
     const words = headline.split(/\s+/).length
     // Checked separately: joined, the summary's first word reads as mid-sentence or not depending on
     // whether the headline ended with a full stop.
@@ -380,13 +431,6 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
     }
     lastGuard = guard
     if (summaryGuard.ok) keptSummary = summary
-    // ENG-1504 — a clip with its own title takes no headline: only the summary is judged, so no second
-    // call is paid for a headline that would be thrown away.
-    if (facts.showsTitle) {
-      if (summaryGuard.ok) return result(null, summary, summaryGuard, attempts)
-      feedback = `the summary named things the clip does not: ${[...summaryGuard.unsupportedNames, ...summaryGuard.unsupportedNumbers].join(', ')}.`
-      continue
-    }
     const problems: string[] = []
     const tooLong = words > REEL_HEADLINE_MAX_WORDS || headline.length > REEL_HEADLINE_MAX_CHARS
     if (tooLong) {
@@ -406,7 +450,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
       error = guard.ok ? REEL_HEADLINE_NOTES.tooLong : REEL_HEADLINE_NOTES.invented
       continue
     }
-    return result(headline, summary, guard, attempts)
+    return result(headline, summary, guard, attempts, undefined, context ?? keptContext)
   }
 
   // ENG-1153 — a headline that already passed is used before paying for a shortening call.

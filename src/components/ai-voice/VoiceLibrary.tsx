@@ -499,7 +499,7 @@ export function VoiceLibrary({
           <p className="mt-1 text-xs text-muted-foreground">Creation temporarily reserves {formatUsageDollars(VOICE_CLONE_COST)} of usage and charges it only after provider acceptance. Voiceover generation keeps its normal word price.</p>
           {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
             <p className="mt-2 text-xs text-destructive">
-              Your extra usage left is {formatUsageDollars(availableCredits)}.{' '}
+              You don&apos;t have enough usage left.{' '}
               <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
                 Get more usage
               </Link>

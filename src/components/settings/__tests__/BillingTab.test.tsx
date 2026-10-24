@@ -55,14 +55,25 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); search.value = '' })
 
 describe('BillingTab — no plan yet', () => {
-  it('shows the four monthly plans with their weekly usage', async () => {
+  it('shows the four monthly plans compared with Free, never a weekly dollar amount (ENG-1637)', async () => {
     render(<BillingTab />)
     const plans = await screen.findByRole('list', { name: 'Plans' })
-    for (const [label, price, weekly] of [['Creator', '$19', '$3.75'], ['Editor', '$49', '$10.25'], ['Producer', '$99', '$21.50'], ['Publisher', '$300', '$69.00']]) {
+    for (const [label, price, times] of [['Creator', '$19', 4], ['Editor', '$49', 10], ['Producer', '$99', 22], ['Publisher', '$300', 69]] as const) {
       const card = within(plans).getByText(label).closest('button')!
       expect(card).toHaveTextContent(price)
-      expect(card).toHaveTextContent(`${weekly} of usage a week`)
+      expect(card).toHaveTextContent(`About ${times}× the usage of Free`)
+      expect(card).not.toHaveTextContent(/a week/)
     }
+    expect(screen.getByText('a little usage every week', { exact: false })).toBeInTheDocument()
+  })
+
+  it('shows this week as a % bar and extra usage in dollars, with no weekly dollar amount (ENG-1637)', async () => {
+    const { container } = render(<BillingTab />)
+    await screen.findByRole('list', { name: 'Plans' })
+    expect(screen.getByRole('progressbar', { name: 'Weekly usage' })).toHaveAttribute('aria-valuenow', '40')
+    expect(screen.getByText('40% used')).toBeInTheDocument()
+    expect(screen.getByText('$6.60 left')).toBeInTheDocument()
+    expect(container).not.toHaveTextContent(/left this week|\$0\.60|\$1\.00|of usage a week/)
   })
 
   it('sends the chosen plan to checkout and points promo codes at the payment page', async () => {
@@ -99,6 +110,7 @@ describe('BillingTab — on a plan', () => {
     render(<BillingTab />)
     expect(await screen.findByText(/Renews on/)).toBeInTheDocument()
     expect(screen.getByText('Editor')).toBeInTheDocument()
+    expect(screen.getByText(/about 10× the usage of Free/)).toBeInTheDocument()
     const assign = vi.fn()
     const original = window.location
     Object.defineProperty(window, 'location', { value: { set href(v: string) { assign(v) } }, configurable: true, writable: true })

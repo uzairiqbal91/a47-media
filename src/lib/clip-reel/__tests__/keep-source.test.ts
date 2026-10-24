@@ -12,7 +12,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from '../compose-seventy-thirty'
-import { KEPT_CUT_MARGIN_SECONDS, SHRINK_MIN_MS, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, smallerCopyFrame, smallerCopySize } from '../keep-source'
+import { KEPT_CUT_MARGIN_SECONDS, SHRINK_MIN_MS, planKeptCopy, shrinkLimitMs, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, smallerCopyFrame, smallerCopySize } from '../keep-source'
 
 const MB = 1024 * 1024
 
@@ -39,6 +39,15 @@ describe('planKeptCopy', () => {
 
   it('a span so long that no watchable picture would fit is not planned', () => {
     expect(planKeptCopy({ bytes: 500 * MB, durationSeconds: 3_000 }, null)).toBeNull()
+  })
+})
+
+describe('shrinkLimitMs (ENG-1600)', () => {
+  it('twice the estimate, never under 2 minutes, never over the room', () => {
+    expect(shrinkLimitMs(119_069, 167_000)).toBe(167_000)
+    expect(shrinkLimitMs(119_069, 400_000)).toBe(238_138)
+    expect(shrinkLimitMs(27_000, 400_000)).toBe(120_000)
+    expect(shrinkLimitMs(27_000, 60_000)).toBe(60_000)
   })
 })
 

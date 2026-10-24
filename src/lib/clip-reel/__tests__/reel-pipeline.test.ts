@@ -653,6 +653,49 @@ describe('prepareReel', () => {
     }
   })
 
+  it('ENG-1625 — a video-style reel draws the line in the style\'s headline space, and the row says whether it went on', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.copy.mockResolvedValueOnce({ headline: 'A rider stops to help.', context: 'He pushed the car for ten minutes.', summary: 's', caption: 'c', guard: null, costRefs: [], attempts: 1 })
+    kitRender.mockResolvedValueOnce({ seconds: 24, warnings: [], drawn: { contextDrawn: true } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(((kitRender.mock.calls.at(-1) as unknown[])[0] as Record<string, any>).text).toMatchObject({ headline: 'A rider stops to help.', context: 'He pushed the car for ten minutes.' })
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ context_line: 'He pushed the car for ten minutes.', layout: expect.objectContaining({ mode: 'kit', contextShown: true }) })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
+  it('ENG-1633 — a video-style morning reel keeps our headline off the clip\'s own words; with no room left it goes without, and says so', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    kitRender.mockResolvedValueOnce({ seconds: 24, warnings: ['The headline is not drawn: the clip shows its own words where it would go.'], drawn: { contextDrawn: false } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(((kitRender.mock.calls.at(-1) as unknown[])[0] as Record<string, any>).headlineOffClipWords).toBe(true)
+      // The morning card reads a note as "not on the video".
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', headline_note: 'No headline: the video shows its own words where this style puts it. A shorter headline may fit beside them.' })
+
+      // Review — a reviewer's headline there is refused; a switch into the style goes through with the
+      // note (as a first make in it would); a line under no headline says why, not "try a shorter one".
+      const notDrawn = { seconds: 24, warnings: ['The headline is not drawn: the clip shows its own words where it would go.'], drawn: { contextDrawn: false } }
+      const made = { ...REEL, content_output_id: 'out-1', headline: 'Rain', caption: 'c', window_start: 2, window_end: 30, source_seconds: 60, source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', analysis: okWatch.analysis, kit_ref: 'preset:evolving_reel', template: null }
+      kitRender.mockResolvedValueOnce(notDrawn)
+      mocks.claim.mockResolvedValueOnce({ ...made, edit: { kind: 'headline', headline: 'New words', requested_by: 'u', requested_at: 'now' } })
+      expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/^No headline: the video shows its own words/) })
+      kitRender.mockResolvedValueOnce(notDrawn)
+      mocks.claim.mockResolvedValueOnce({ ...made, kit_ref: null, template: 'headline_top', edit: { kind: 'style', ref: 'preset:evolving_reel', requested_by: 'u', requested_at: 'now' } })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(kitRender).toHaveBeenCalledTimes(3)
+      kitRender.mockResolvedValueOnce(notDrawn)
+      mocks.claim.mockResolvedValueOnce({ ...made, edit: { kind: 'context', context: 'He says nobody else stopped.', requested_by: 'u', requested_at: 'now' } })
+      expect(await prepareReel(service().svc, 'reel-1')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/The line goes under it, so it is not added/) })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
   it('ENG-1288 — with the switch on, a morning reel is drawn in the brand\'s video style (the house reel when none is chosen) and stamped with it', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
@@ -1644,6 +1687,29 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
     expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['apify', 'ffmpeg'])
   })
 
+  it('ENG-1625 — a new line under the headline re-renders the kept clip with it, and the row keeps the line', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, context_line: 'Old line.', edit: { kind: 'context', context: 'He says nobody else stopped.', requested_by: 'u', requested_at: 't' } })
+    mocks.render.mockResolvedValueOnce({ path: '/tmp/reel.mp4', durationSeconds: 24, fileSizeBytes: 1, hasAudio: true, layout: { mode: 'full', shape: 'portrait', headline: { position: 'upper' }, logo: null }, headlineFit: { fontSize: 56, lineHeight: 66, lines: ['Old headline.'], blockHeight: 120, context: { fontSize: 31, lineHeight: 37, lines: ['He says nobody else stopped.'], gap: 17 } }, headlineLeftOut: null, overlayPng: Buffer.from('') })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).toBe('ready')
+    expect(mocks.copy).not.toHaveBeenCalled()
+    expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ headline: 'Old headline.', contextLine: 'He says nobody else stopped.' })
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(ready).toMatchObject({ status: 'ready', context_line: 'He says nobody else stopped.', layout: expect.objectContaining({ contextShown: true }) })
+  })
+
+  it('ENG-1625 — a reviewer\'s line that does not fit is refused; a trim keeps the line it had', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'context', context: 'A line too big for the box.', requested_by: 'u', requested_at: 't' } })
+    const refused = await prepareReel(service().svc, 'reel-1')
+    expect(refused).toMatchObject({ status: 'failed', reason: expect.stringMatching(/does not fit under the headline/) })
+    vi.clearAllMocks()
+    mocks.probe.mockResolvedValue({ durationSeconds: 60, width: 1080, height: 1920, hasAudio: true })
+    mocks.render.mockResolvedValue({ path: '/tmp/reel.mp4', durationSeconds: 20, fileSizeBytes: 1, hasAudio: true, layout: { mode: 'full', shape: 'portrait', headline: { position: 'upper' }, logo: null }, headlineFit: null, headlineLeftOut: null, overlayPng: Buffer.from('') })
+    mocks.claim.mockResolvedValue({ ...FINISHED, context_line: 'Kept line.', edit: { kind: 'trim', start: 5, end: 25, requested_by: 'u', requested_at: 't' } })
+    await prepareReel(service().svc, 'reel-1')
+    expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ contextLine: 'Kept line.' })
+  })
+
   it('reads the kept clip through the storage API, never its public link (a private bucket must not break edits)', async () => {
     mocks.claim.mockResolvedValue({ ...FINISHED, source_storage_provider: 'supabase', source_storage_path: 'owner/src.mp4', edit: { kind: 'trim', start: 5, end: 25, requested_by: 'u', requested_at: 't' } })
     const { svc, downloads } = service()
@@ -1665,6 +1731,19 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
     expect((mocks.copy.mock.calls[0] as unknown[])[0]).toMatchObject({ facts: { account: 'gulfnews' } })
     const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
     expect(ready).toMatchObject({ source_post_url: 'https://www.instagram.com/reel/zzz/', account: '@gulfnews' })
+  })
+
+  it('ENG-1625 — a swap writes a new line with the headline: drawn when it fits, saved either way, an old line replaced', async () => {
+    const swap = { ...FINISHED, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', context_line: 'The old clip\'s line.', edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/11111111-1111-4111-8111-111111111111.mp4', account: '@gulfnews', requested_by: 'u', requested_at: 't' } }
+    mocks.claim.mockResolvedValue(swap)
+    mocks.watch.mockResolvedValue(okWatch)
+    mocks.copy.mockResolvedValue({ headline: 'New.', context: 'Rain fell for six hours.', summary: 's', caption: 'c\n\n🎥 @gulfnews on Instagram', guard: null, costRefs: [], attempts: 1 })
+    mocks.render.mockResolvedValueOnce({ path: '/tmp/reel.mp4', durationSeconds: 24, fileSizeBytes: 1, hasAudio: true, layout: { mode: 'full', shape: 'portrait', headline: { position: 'upper' }, logo: null }, headlineFit: null, headlineLeftOut: null, overlayPng: Buffer.from('') })
+    expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+    expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ headline: 'New.', contextLine: 'Rain fell for six hours.' })
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    // No room on this video: the line is kept for the card ("not on the video"), never drawn.
+    expect(ready).toMatchObject({ context_line: 'Rain fell for six hours.', layout: expect.objectContaining({ contextShown: false }) })
   })
 
   it('ENG-1148 — a FAILED video rescued with an uploaded file: no download, charged like a first video, made and attached', async () => {

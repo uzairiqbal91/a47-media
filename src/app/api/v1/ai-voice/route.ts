@@ -530,11 +530,18 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
     // points at, so nothing can ever find or clean it.
     let uploadedPath: string | null = null
     try {
-      const { error: processingError } = await serviceClient.from('ai_voice_generations')
+      const { data: claimed, error: processingError } = await serviceClient.from('ai_voice_generations')
         .update({ status: 'processing' })
         .eq('id', row.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle()
       if (processingError) {
         console.error(`[ai-voice] failed to mark ${row.id} processing:`, processingError)
+        throw new Error('Could not start the reading.')
+      }
+      if (!claimed) {
+        return NextResponse.json({ error: 'This reading was cancelled. The usage was returned.', refunded: true })
       }
 
       // The provider gets the remaining budget, not a fresh per-attempt timeout.
@@ -639,6 +646,14 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
       // The amount is read back from the ROW, never recomputed: `refund-voice-credits`
       // states that invariant because the per-model rate is config-driven and can
       // drift between the charge and the refund.
+      const { data: currentRow } = await serviceClient.from('ai_voice_generations')
+        .select('status')
+        .eq('id', row.id)
+        .maybeSingle()
+      if (currentRow?.status === 'cancelled') {
+        return NextResponse.json({ error: 'This reading was cancelled. The usage was returned.', refunded: true })
+      }
+
       const refunded = await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, errorCode)
 
       const refundNote = refunded
@@ -656,6 +671,7 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
           error_message: safeError.slice(0, 500),
         })
         .eq('id', row.id)
+        .in('status', ['pending', 'processing'])
       if (failedWriteError) {
         // Loud: the row is now charged-and-refunded (or charged-and-not) while
         // still reading as in-flight, which is exactly what the stranded-row sweep

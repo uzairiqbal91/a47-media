@@ -25,7 +25,7 @@ describe('sample style set provider', () => {
     expect(read.stage).toBe('awaiting_approval')
     expect(read.reading?.keep).toHaveLength(6)
     expect(read.reading?.leaveOut).toHaveLength(6)
-    expect(read.reference.origin).toBe('instagram_post')
+    expect(read.reference?.origin).toBe('instagram_post')
   })
 
   it('paints A to D slide by slide after approval, and E fails refunded', async () => {
@@ -76,9 +76,11 @@ describe('sample style set provider', () => {
     expect(done.variations.find((v) => v.letter === 'E')?.status).toBe('ready')
     expect(done.stage).toBe('done')
 
-    expect(await provider.activeRound()).toBeNull()
+    // A finished round stays on the Styles tile until a set from it is saved.
+    expect(await provider.activeRound()).toMatchObject({ id, stage: 'done', readyCount: 5 })
     const adopted = await provider.adoptVariation(id, 'C', { name: 'Clean Arc', useNow: true })
     expect(adopted.referenceSetId).toBe('sample-set-c')
+    expect(await provider.activeRound()).toBeNull()
     const after = await provider.readRound(id)
     expect(after.variations.find((v) => v.letter === 'C')?.adoptedReferenceSetId).toBe('sample-set-c')
   })

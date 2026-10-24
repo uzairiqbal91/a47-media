@@ -65,6 +65,8 @@ export interface EditorialReelRow {
   trim_adjustments: string[]
   analysis: Record<string, unknown> | null
   headline: string | null
+  /** ENG-1625 — the line of context under the headline (null = none). */
+  context_line?: string | null
   caption: string | null
   headline_note: string | null
   template: string | null
@@ -122,6 +124,8 @@ export interface EditorialReelRow {
 /** ENG-1039 — what a reviewer asked to change. Applied by the next making slot. */
 export type ReelEdit =
   | { kind: 'headline'; headline: string; requested_by: string; requested_at: string }
+  /** ENG-1625 — a new line of context under the headline; empty = take it off. */
+  | { kind: 'context'; context: string; requested_by: string; requested_at: string }
   | { kind: 'trim'; start: number; end: number; requested_by: string; requested_at: string }
   /**
    * `url` is the original post (provenance and the credit). ENG-569: `storage_path` is a file the
@@ -135,7 +139,7 @@ export type ReelEdit =
 export const REEL_COLUMNS = `
   id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,
   source_caption, source_seconds, source_width, source_height, window_start, window_end, window_reason,
-  trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
+  trim_checked, trim_adjustments, analysis, headline, context_line, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
   edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared, origin, conversation_id, requested_by, chat_request, chat_charge, chat_stage, subtitle_words, kit_ref

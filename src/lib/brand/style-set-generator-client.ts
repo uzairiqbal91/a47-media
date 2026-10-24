@@ -1,61 +1,95 @@
 /**
  * ENG-1544 — which provider the screens talk to.
  *
- * `api` calls the routes proposed on ENG-1543 (`/api/w/[id]/brand-kit/style-generations`), which
- * do not exist on staging yet; `sample` plays a fixed round. The page decides from the env
+ * `api` calls ENG-1543's routes (`/api/w/[id]/brand-kit/style-generations`, contract in
+ * `style-generation-contract.ts`); `sample` plays a fixed round. The page decides from the env
  * (`styleSetProviderKind`) and passes the kind down, so no client code reads `process.env`.
+ *
+ * The routes answer start, approve and retry with a short receipt, not the round, so each of those
+ * reads the round back: the wizard always holds a whole `StyleRound`. Dropped files go up through
+ * the brand-kit assets route first, the way Sources & pictures uploads a reference, and the round
+ * starts from their asset ids.
  */
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { ActiveRoundSummary, StartRoundInput, StyleRound, StyleSetProvider, StyleSetProviderKind } from '@/lib/brand/style-set-generator'
+import { RoundAlreadyRunningError } from '@/lib/brand/style-set-generator'
 import { createSampleProvider } from '@/lib/brand/style-set-generator-sample'
+import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 
 async function readJson<T>(res: Response, fallback: string): Promise<T> {
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string }
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string; roundId?: string }
+  if (res.status === 409 && json.roundId) throw new RoundAlreadyRunningError(json.error ?? fallback, json.roundId)
   if (!res.ok) throw new Error(json.error ?? fallback)
   return json
 }
 
+/** How long `approveReading` waits for the job to leave awaiting_approval: 15 reads, a second apart. */
+const APPROVE_WAKE_TRIES = 15
+const APPROVE_WAKE_MS = 1_000
+
+const postJson = (url: string, body: unknown) =>
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+/** Uploads the dropped images as loose references and returns their asset ids. PDFs are refused: the assets route takes images only. */
+async function uploadExamples(workspaceId: string, files: File[]): Promise<string[]> {
+  const images = files.filter((file) => file.type.startsWith('image/'))
+  if (images.length < files.length) throw new Error('PDFs can\'t be read yet. Upload the slides as images.')
+  const assetIds: string[] = []
+  for (const file of images) {
+    if (await isHeicFile(file)) throw new Error(`${file.name}: HEIC isn't supported. Export it as JPEG or PNG first.`)
+    const form = new FormData()
+    form.append('file', await compressToJpeg(file, { cropAspect: null, maxEdge: 1536 }), 'reference.jpg')
+    const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, { method: 'POST', body: form })
+    const { asset_id: assetId } = await readJson<{ asset_id?: string }>(res, `Could not upload ${file.name}.`)
+    if (!assetId) throw new Error(`Could not upload ${file.name}.`)
+    assetIds.push(assetId)
+  }
+  return assetIds
+}
+
 export function createApiProvider(workspaceId: string): StyleSetProvider {
   const base = `/api/w/${workspaceId}/brand-kit/style-generations`
+  const readRound = async (roundId: string) =>
+    readJson<StyleRound>(await fetch(`${base}/${roundId}`), 'The round could not be read.')
   return {
     async startRound(input) {
       const files = input.source.files ?? []
-      let res: Response
-      if (files.length > 0) {
-        const form = new FormData()
-        form.set('kind', input.kind)
-        form.set('mode', input.mode)
-        files.forEach((file) => form.append('files', file))
-        res = await fetch(base, { method: 'POST', body: form })
-      } else {
-        res = await fetch(base, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kind: input.kind, mode: input.mode, source: { referenceSetId: input.source.referenceSetId, instagramPostUrl: input.source.instagramPostUrl } }),
-        })
-      }
-      return readJson<StyleRound>(res, 'The round could not be started.')
+      const source = files.length > 0
+        ? { assetIds: await uploadExamples(workspaceId, files) }
+        : { referenceSetId: input.source.referenceSetId, instagramPostUrl: input.source.instagramPostUrl }
+      const res = await postJson(base, { kind: input.kind, mode: input.mode, source })
+      const { id } = await readJson<{ id: string }>(res, 'The round could not be started.')
+      return readRound(id)
     },
-    async readRound(roundId) {
-      return readJson<StyleRound>(await fetch(`${base}/${roundId}`), 'The round could not be read.')
-    },
+    readRound,
     async approveReading(roundId, picks) {
-      const res = await fetch(`${base}/${roundId}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(picks) })
-      return readJson<StyleRound>(res, 'The reading could not be approved.')
+      await readJson(await postJson(`${base}/${roundId}/approve`, picks), 'The reading could not be approved.')
+      // The job takes a moment to wake, and the wizard stops polling while a round reads
+      // awaiting_approval, so wait here (the Paint button keeps its spinner) until it moves on.
+      let round = await readRound(roundId)
+      for (let i = 0; i < APPROVE_WAKE_TRIES && round.stage === 'awaiting_approval'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, APPROVE_WAKE_MS))
+        round = await readRound(roundId)
+      }
+      return round
     },
     async retryVariation(roundId, letter: StyleVariationLetter) {
       const res = await fetch(`${base}/${roundId}/variations/${letter}/retry`, { method: 'POST' })
-      return readJson<StyleRound>(res, 'That set could not be painted again.')
+      await readJson(res, 'That set could not be painted again.')
+      return readRound(roundId)
     },
     async adoptVariation(roundId, letter: StyleVariationLetter, input) {
-      const res = await fetch(`${base}/${roundId}/variations/${letter}/adopt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+      const res = await postJson(`${base}/${roundId}/variations/${letter}/adopt`, input)
       return readJson<{ referenceSetId: string }>(res, 'The set could not be saved.')
     },
+    async cancelRound(roundId) {
+      await readJson(await fetch(`${base}/${roundId}/cancel`, { method: 'POST' }), 'The round could not be stopped.')
+    },
     async activeRound() {
-      const res = await fetch(`${base}?active=1`)
+      const res = await fetch(base)
       if (res.status === 404) return null
-      const json = await readJson<{ round: ActiveRoundSummary | null }>(res, 'The round could not be read.')
-      return json.round
+      const json = await readJson<{ active: ActiveRoundSummary | null }>(res, 'The round could not be read.')
+      return json.active
     },
   }
 }
