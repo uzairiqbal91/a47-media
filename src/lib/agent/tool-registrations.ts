@@ -150,6 +150,13 @@ const contentLanguageArg = z
 const currentPipelineInputShape = {
   ...pipelineInputShape,
   /**
+   * ENG-1547 — the style set the operator named. Optional: omit it and the server matches the
+   * story's topic. The name is checked against this brand's sets; a made-up name is not used.
+   */
+  style_set: z.string().trim().max(120).optional().describe(
+    'The name of one style set from the Style sets section, when the operator asked to use that set ("use the Red Signal style" → "Red Signal"). Omit to let the server match the story\'s topic. Never invent a name that is not listed.',
+  ),
+  /**
    * ENG-992 — the operator's length CHOICE for an article. The bands are stated with their numbers,
    * built from the constants the pipeline applies, so the prose cannot quote a stale band
    * (memory: a limit the schema enforces and the description never states).
@@ -676,7 +683,7 @@ export function createAgentToolRegistry(
         + '- logo_every_slide (optional, modality "carousel" only) — true only when the operator explicitly asked for the logo on EVERY / ALL / EACH slide. Slides whose design has no logo spot then get a small corner logo (the attached logo_image, else the brand kit\'s). Without it the logo shows only where the design has a logo spot; never set it for "the logo on the slides" alone.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything", "use only this copy" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it. ENG-980 — one exception: a short statement the operator wrote about THEIR OWN brand or product ("say we make the best coffee in Dubai", "our app cuts reporting time in half") is their copy as it stands: pass that statement VERBATIM as operator_copy straight away, with no research. The server labels it for their team as Opinion or Brand claim (never printed on the post) and fact-checks every other sentence as usual; the result\'s brandClaims field says which lines were labelled and which stay checked.\n'
-        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, no_pictures, operator_copy, idea_id, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — there is no AI-generated video (a reel of real footage is make_reel, when offered); a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
+        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, no_pictures, operator_copy, idea_id, carousel_fidelity_mode, acknowledge_style_count_mismatch, style_set. style_set is the style set name from the Style sets section when the operator named one ("use the Red Signal style"); omit it otherwise. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — there is no AI-generated video (a reel of real footage is make_reel, when offered); a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
         + `THE RESULT carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Quote them when the operator asks what the caption says or which sources were used.`,
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
@@ -1203,7 +1210,7 @@ export function createAgentToolRegistry(
       label: 'Making the reel',
       description: styledVideoEnabled() ? STYLED_MAKE_REEL_DESCRIPTION :
         'Make a short Instagram REEL from a real social video about a story: "make me a reel about this news", '
-        + '"turn this into a reel", or a pasted Instagram/TikTok/X video link. It searches X and TikTok for recent '
+        + '"turn this into a reel", or a pasted Instagram/TikTok/X video link. It searches X, YouTube and TikTok for recent '
         + 'videos of the story (or uses the link given), watches the best clips for brand fit and clean footage, '
         + 'and makes the reel in the brand\'s reel style (or a style the operator names), crediting the original '
         + 'creator in the caption. Returns at once — the reel is made in the background (about 3–6 minutes) and '
@@ -1215,7 +1222,7 @@ export function createAgentToolRegistry(
         + 'If no usable clip is found, use make_slideshow (it says how). If the operator names SEVERAL stories, first ask '
         + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
       inputSchema: z.object({
-        story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
+        story: z.string().trim().max(500).optional().describe('What the reel is about, as a short news headline (e.g. "Dubai launches its 2026-27 sports events calendar"). Never instructions about the footage ("use the operator\'s video", "keep the whole clip"): the pasted link goes in post_url.'),
         post_url: workflowHttpUrl('The video link the OPERATOR pasted in their message (YouTube, Instagram, TikTok or X). The server reads their message too: a link in it is always the source, and no search runs. Never a link you found, remember or guess, and never a placeholder: with find_video, leave post_url out (staging, 15 Oct: a made-up YouTube link was sent beside find_video). A link from an EARLIER message is used only after you asked them about it (make_reel says how) — for a new story with no link, leave it out and the story is searched.').max(2_048).optional(),
         style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
         stories: z.array(z.string().trim().min(1).max(300)).max(styledVideoEnabled() ? STYLED_MAX_STORIES : 4).optional()

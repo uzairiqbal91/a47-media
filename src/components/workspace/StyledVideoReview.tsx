@@ -16,6 +16,8 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
+import { AskCreatorPermission } from './AskCreatorPermission'
+import { reelContextLine } from '@/lib/clip-reel/reel-limits'
 
 interface PlanClip { account: string; platform: string; postUrl: string; shows: string; sourceKind: 'official' | 'news' | 'fan'; startSeconds: number; endSeconds: number; previewUrl: string | null }
 interface PlanAlternate { postUrl: string; account: string; platform: string; caption: string }
@@ -35,6 +37,8 @@ interface PlanPage {
   photo?: { url: string; shows: string; source: string; sourceUrl: string } | null
   photoNote?: string | null
   swapNote: string | null
+  /** ENG-1601 — what the research could not confirm or tie to the clip (never on the video or its caption). */
+  reviewNotes?: string[]
   swapping: boolean
   flags: { sensitive: boolean; fanUpload: boolean; promo?: boolean; graphics?: boolean; offLimits?: string | null }
 }
@@ -54,7 +58,7 @@ interface Plan {
   pages: PlanPage[]
 }
 
-interface MadePage { kind: 'video' | 'photo' | 'text'; url?: string; posterUrl?: string; seconds?: number; headline?: string; credits?: Array<{ name: string; platform: string; url?: string }>; flags?: { sensitive?: boolean; fan_upload?: boolean; promo?: boolean; graphics?: boolean; off_limits?: string | null } }
+interface MadePage { kind: 'video' | 'photo' | 'text'; url?: string; posterUrl?: string; seconds?: number; headline?: string; context?: { line: string; shown: boolean }; credits?: Array<{ name: string; platform: string; url?: string }>; flags?: { sensitive?: boolean; fan_upload?: boolean; promo?: boolean; graphics?: boolean; off_limits?: string | null } }
 interface StyledContent { kind: 'styled_video'; format?: 'reel' | 'carousel'; plan_status?: string; plan_error?: string; text?: string; pages?: MadePage[]; warnings?: string[]; own_post_source?: boolean }
 
 const OWN_POST_NOTE = 'Only source: the company\'s own post — check before posting'
@@ -225,7 +229,7 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
 
       <ol className="divide-y rounded-xl border">
         {plan.pages.map((page) => (
-          <PlanRow key={`${page.index}-${page.headline}`} page={page} pages={plan.pages} editable={editable && !busy} storyCount={stories} send={send} />
+          <PlanRow key={`${page.index}-${page.headline}`} page={page} pages={plan.pages} editable={editable && !busy} ownPostSource={Boolean(plan.ownPostSource)} storyCount={stories} send={send} />
         ))}
       </ol>
 
@@ -256,10 +260,11 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
   )
 }
 
-function PlanRow({ page, pages, editable, storyCount, send }: {
+function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
   page: PlanPage
   pages: PlanPage[]
   editable: boolean
+  ownPostSource: boolean
   storyCount: number
   send: (body: Record<string, unknown>, done?: string) => Promise<boolean>
 }) {
@@ -300,6 +305,8 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
           <>
             <p className="text-[13px] font-semibold leading-snug">{page.headline || <span className="text-muted-foreground">No headline</span>}</p>
             {page.body && <p className="text-xs text-muted-foreground">{page.body}</p>}
+            {/* ENG-1625 — what of the body goes on a reel (where the style's headline space has room). */}
+            {page.role === 'reel' && reelContextLine(page.body) && <p className="text-[11px] text-muted-foreground" data-testid="plan-context-line">Under the headline on the video, when the style has room: “{reelContextLine(page.body)}”</p>}
             {page.stat && <p className="font-mono text-[11px] text-muted-foreground">{page.stat}</p>}
           </>
         )}
@@ -317,6 +324,17 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
             {page.clip.shows && <span className="block text-muted-foreground">Shows: {page.clip.shows}</span>}
           </p>
         )}
+        {/* ENG-1624 — the team asks the clip's creator before it posts (nothing is sent for them). */}
+        {/* Not for an official account's own post, nor when the plan's only source is the company's own post. */}
+        {page.clip && editable && !ownPostSource && page.clip.sourceKind !== 'official' && (
+          <AskCreatorPermission
+            key={`${page.clip.account}|${page.clip.postUrl}`}
+            handle={page.clip.account}
+            platform={page.clip.platform}
+            postUrl={page.clip.postUrl}
+            note={page.moreClips > 0 ? `This page also uses ${page.moreClips} more clip${page.moreClips === 1 ? '' : 's'}: ask ${page.moreClips === 1 ? 'that creator' : 'those creators'} too.` : null}
+          />
+        )}
         {page.useClipOfPage && <p className="text-[11px] text-muted-foreground">Shows the clip of page {page.useClipOfPage}.</p>}
         <Flags sensitive={page.flags.sensitive} fanUpload={page.flags.fanUpload} promo={Boolean(page.flags.promo)} graphics={Boolean(page.flags.graphics)} offLimits={page.flags.offLimits ?? null} />
         {page.clipNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.clipNote}</p>}
@@ -328,6 +346,9 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
         )}
         {page.photoNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.photoNote}</p>}
         {page.swapNote && <p className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />{page.swapNote}</p>}
+        {(page.reviewNotes ?? []).map((note) => (
+          <p key={note} className="flex gap-1 text-[11px] text-amber-900"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /><span><span className="font-medium">Check before approving (not posted):</span> {note}</span></p>
+        ))}
         {page.swapping && <p className="flex items-center gap-1 text-[11px] text-sky-900"><Loader2 className="h-3 w-3 animate-spin" />Checking the clip you picked…</p>}
 
         {editable && !editing && (
@@ -500,6 +521,12 @@ function MadeVideo({ pieceId, reviewStatus, content, canReview, onApproved, onCh
             <figcaption className="space-y-0.5 text-[11px]">
               <span className="font-semibold">{i + 1}.</span> {page.headline}
               {page.seconds ? <span className="text-muted-foreground"> · {Math.round(page.seconds)} s</span> : null}
+              {/* ENG-1633 — whether the line under the headline went on, not only where it would go. */}
+              {page.context && (
+                <span className="block text-muted-foreground" data-testid="made-context-line">
+                  {page.context.shown ? `Under the headline: “${page.context.line}”` : 'The line under the headline is not on the video: this style had no room for it here.'}
+                </span>
+              )}
               {(page.credits ?? []).map((c) => <span key={`${c.name}-${c.platform}`} className="block text-muted-foreground">Video: {c.name} on {PLATFORM[c.platform] ?? c.platform}</span>)}
               <Flags sensitive={Boolean(page.flags?.sensitive)} fanUpload={Boolean(page.flags?.fan_upload)} promo={Boolean(page.flags?.promo)} graphics={Boolean(page.flags?.graphics)} offLimits={page.flags?.off_limits ?? null} />
               {changeable && plan?.pages?.[i] && <MadePageTools page={plan.pages[i]} busy={busy} change={change} />}

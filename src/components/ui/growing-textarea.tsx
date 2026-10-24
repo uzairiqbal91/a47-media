@@ -233,7 +233,7 @@ export const GrowingTextarea = React.forwardRef<
       )}
 
       <Dialog open={expandedOpen} onOpenChange={setExpandedOpen}>
-        <DialogContent className="theme-creator flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-4 sm:h-auto sm:max-h-[85vh] sm:max-w-3xl">
+        <DialogContent kind="form" className="flex h-[100dvh] max-h-[100dvh] w-full max-w-none flex-col gap-4 sm:h-auto sm:max-h-[85vh] sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>{expandLabel}</DialogTitle>
             <DialogDescription>

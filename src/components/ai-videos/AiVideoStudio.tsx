@@ -30,6 +30,7 @@ import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
+import { seedanceChargePending, seedanceReadyToast } from '@/lib/ai/seedance-charge-note'
 import { livePollMarkFailed, livePollTimedOut, liveStatusDelayMs, observeLivePoll, type LivePollClock } from '@/lib/studio/generation-estimate'
 import { isSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 
@@ -268,7 +269,13 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
           }
 
           if (res.ok) {
-            const video: AiVideoGeneration = await res.json()
+            let video: AiVideoGeneration = await res.json()
+            // Settlement lands just after "completed"; look once more so the ready note has the charge (ENG-1334).
+            if (seedanceChargePending(video)) {
+              await new Promise(resolve => setTimeout(resolve, 3000))
+              const settled = await fetch(`/api/v1/ai-videos/${id}`, { signal }).catch(() => null)
+              if (settled?.ok) video = await settled.json()
+            }
             clock = observeLivePoll(clock, isSubmitIndeterminate(video.options))
             if (video.status === 'failed') {
               const error = categorizeVideoError(video.error_message)
@@ -280,12 +287,8 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
               setTotalVideoCount(prev => Math.max(0, prev - 1))
               toast.error(error.label, { description: `${error.suggestion}${refund}` })
             } else {
-              if (video.status === 'completed' && video.options?.seedanceEditRetry === true) {
-                toast.info(
-                  video.duration_sec ? `Your video is ready (${video.duration_sec} s, same as your clip)` : 'Your video is ready',
-                  { description: 'Seedance treated your prompt as an edit, so the video keeps your clip\'s length.' },
-                )
-              }
+              const ready = seedanceReadyToast(video)
+              if (ready) toast.info(ready.title, { description: ready.description })
               setVideos(prev => prev.map(v => v.id === id ? {
                 ...video,
                 display_name: v.display_name,
@@ -430,7 +433,11 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
         removeOptimisticVideos()
         return submitRefused(
           error === 'Insufficient credits' || !error ? 'Not enough usage left' : error,
-          typeof required === 'number' ? `This generation needs ${formatUsageDollars(required)} of usage.` : undefined,
+          typeof required !== 'number' ? undefined
+            // ENG-1334: a Seedance 2.5 hold covers the longest the video could be; most of it usually comes back.
+            : optimistic.model === 'seedance-2-5'
+              ? `This video holds up to ${formatUsageDollars(required)} while it is made. You only pay for the video you get, but the whole hold has to fit your usage left.`
+              : `This generation needs ${formatUsageDollars(required)} of usage.`,
           code,
         )
       }

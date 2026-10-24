@@ -2,11 +2,18 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Trash2 } from 'lucide-react'
-import type { PublicAudioScene } from '@/lib/ai/audio-scene-model'
+import type { AudioSceneStatus, PublicAudioScene } from '@/lib/ai/audio-scene-model'
 import { releaseAudioPreview } from './AudioClipSelector'
 import { formatUsageDollars } from '@/lib/usage/prices'
 
-const statusLabels = { queued: 'Queued', generating: 'Generating', completed: 'Ready', indeterminate: 'Checking generation', failed: 'Failed' } as const
+const statusLabels: Record<AudioSceneStatus, string> = {
+  queued: 'Queued',
+  generating: 'Generating',
+  completed: 'Ready',
+  indeterminate: 'Checking generation',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+}
 
 function ScenePlayback({ url, onError }: { url: string; onError(): void }) {
   const audio = useRef<HTMLAudioElement>(null)
@@ -90,6 +97,7 @@ export function SoundSceneHistoryList({ generations, onDelete, onOpen, deletingI
         <p role={pending ? 'status' : undefined} className="mt-3 flex items-center gap-2 text-sm">{pending && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}{statusLabels[scene.status]}</p>
         {scene.status === 'indeterminate' && <p className="mt-1 text-xs text-muted-foreground">We’re checking whether your audio finished. Your request is saved. Check back later; do not submit it again.</p>}
         {scene.status === 'failed' && <p className="mt-1 text-xs text-destructive">{scene.errorMessage ?? 'Audio generation failed.'} {scene.creditsRefunded ? `${formatUsageDollars(scene.creditsCharged)} returned.` : 'Your refund is being checked.'}</p>}
+        {scene.status === 'cancelled' && scene.creditsRefunded && <p className="mt-1 text-xs text-muted-foreground">{formatUsageDollars(scene.creditsCharged)} returned.</p>}
         {scene.status === 'completed' && scene.outputUrl && active && <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
           <ScenePlayback url={scene.outputUrl} onError={() => setExpired(value => ({ ...value, [scene.id]: true }))} />
           <SceneDownload url={scene.outputUrl} id={scene.id} />

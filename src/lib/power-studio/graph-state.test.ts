@@ -8,6 +8,7 @@ import {
   parseStoredGraphStateInput,
   serializeGraphState,
   withForeignGraph,
+  type PowerGraphState,
 } from './graph-state'
 
 describe('power-studio graph_state helpers', () => {
@@ -53,25 +54,13 @@ describe('power-studio graph_state helpers', () => {
 
   it('rejects oversized graph_state', () => {
     const hugeText = 'x'.repeat(GRAPH_STATE_MAX_BYTES)
-    const oversized = {
-      version: 1 as const,
-      nodes: [
-        {
-          id: 'prompt-1',
-          type: 'prompt' as const,
-          position: { x: 0, y: 0 },
-          data: {
-            kind: 'prompt' as const,
-            label: 'Prompt',
-            text: hugeText,
-            status: 'idle' as const,
-            previewUrl: null,
-          },
-        },
-      ],
+    const prompt = DEFAULT_GRAPH_STATE.nodes[0]
+    const oversized: PowerGraphState = {
+      ...DEFAULT_GRAPH_STATE,
+      nodes: [{ ...prompt, data: { ...prompt.data, text: hugeText } }],
       edges: [],
     }
-    expect(assertGraphStateSize(oversized).ok).toBe(false)
+    expect(assertGraphStateSize(oversized as PowerGraphState).ok).toBe(false)
     const parsed = parseGraphStateInput(oversized)
     expect(parsed.ok).toBe(false)
     if (!parsed.ok) expect(parsed.status).toBe(413)
@@ -319,6 +308,28 @@ describe('power-studio graph_state helpers', () => {
 
     it('known-only parsing (extend board, showcase) still rejects unknown blocks', () => {
       expect(parseGraphStateInput(saved).ok).toBe(false)
+    })
+
+    it('loads a Remove background block as a known block (ENG-1495)', () => {
+      const cutout = {
+        id: 'removeBgVideo-6',
+        type: 'removeBgVideo',
+        position: { x: 900, y: 400 },
+        data: {
+          kind: 'removeBgVideo',
+          label: 'Remove background',
+          text: '',
+          status: 'idle',
+          previewUrl: null,
+          options: { removeBgSubject: 'person', removeBgQuality: 'high' },
+        },
+      }
+      const { nodes, foreign } = deserializeGraphState({ version: 1, nodes: [prompt, cutout], edges: [] })
+      expect(foreign.nodes).toEqual([])
+      expect(nodes.find(node => node.id === 'removeBgVideo-6')?.data).toMatchObject({
+        kind: 'removeBgVideo',
+        options: { removeBgSubject: 'person', removeBgQuality: 'high' },
+      })
     })
 
     it('loads a Topaz upscale block as a known block', () => {

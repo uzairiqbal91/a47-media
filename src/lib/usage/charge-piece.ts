@@ -53,15 +53,20 @@ export function pieceUsageCents(input: { modality: PieceModality; slides?: numbe
 
 /**
  * Characters the voiceover spoke for a run: the TTS rows the vendor-cost ledger recorded
- * (`units.characters`), else the saved script's length.
+ * (`units.characters`), else the saved script's length. Both voices count (ENG-1618, Andre 23 Oct):
+ * ILMU rows carry the run id since ENG-1609, and each provider writes one row per synthesis that
+ * returned audio, so a retried attempt is not counted twice.
  */
+/** The TTS vendors whose `voiceover` ledger rows an audio piece is charged for. */
+export const VOICEOVER_PROVIDERS = ['dashscope', 'ilmu'] as const
+
 export async function voiceoverCharactersForRun(
   service: SupabaseClient,
   runId: string,
   contentOutputId: string,
 ): Promise<number> {
   try {
-    const { data } = await service.from('workspace_cost_ledger').select('units').eq('run_id', runId)
+    const { data } = await service.from('workspace_cost_ledger').select('units').eq('run_id', runId).in('provider', [...VOICEOVER_PROVIDERS])
     const total = ((data ?? []) as Array<{ units: Record<string, unknown> | null }>)
       .map((row) => Number(row.units?.characters))
       .filter((n) => Number.isFinite(n) && n > 0)

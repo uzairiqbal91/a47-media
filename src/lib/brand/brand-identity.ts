@@ -42,6 +42,7 @@ import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import { ILMU_TTS_MODEL, isValidVoiceForModel } from '@/lib/ai/ai-voice-models'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
 import {
   parseBrandColorOverrides,
@@ -292,10 +293,17 @@ export async function resolveClonedVoiceConfig(
  * it already documented: video drops to the default `video_voices` row, audio to its stock voice.
  * A read failure also yields null, so a bad minute at the database costs the house voice rather
  * than the piece.
+ *
+ * ─── ILMU (ENG-1642, Andre 24 Oct: audio pieces only) ───
+ *
+ * An ILMU narrator is returned only to a caller that asks for it (`allowIlmu`: the audio pipeline).
+ * Every other caller gets null for it — the house voice — so a video never narrates through a
+ * provider it does not use.
  */
 export async function resolveWorkspaceBrandVoice(
   workspaceId: string,
   client: SupabaseClient,
+  options: { allowIlmu?: boolean } = {},
 ): Promise<VoiceConfig | null> {
   try {
     const { data: ws } = await client
@@ -324,7 +332,7 @@ export async function resolveWorkspaceBrandVoice(
     const { voiceSlug, voiceSource } = resolveVideoConfig(row.video_config)
     if (!voiceSlug) return null
     return voiceSource === 'voice_samples'
-      ? await resolveStudioCatalogueVoice(voiceSlug, client)
+      ? await resolveStudioCatalogueVoice(voiceSlug, client, options.allowIlmu === true)
       : null
   } catch {
     return null
@@ -340,10 +348,8 @@ export async function resolveWorkspaceBrandVoice(
  * without carrying `voice_samples.model` — and must be, since the code's own table is the
  * authority on which qwen model a voice needs.
  *
- * ILMU is refused rather than returned. `getProvider` and `getProviderName` both throw for it —
- * deliberately, so an ILMU voice cannot be silently mislabelled as DashScope in stored audio
- * metadata — which means returning one here would turn a voice choice into a failed generation.
- * Whoever wires ILMU into the shared audio pipeline widens those two and this together.
+ * ILMU rows (ENG-1642) are `{type:'ilmu'}`, returned only when `allowIlmu` (audio pieces); a voice
+ * id the ILMU model does not offer is null.
  */
 /**
  * The `voice_samples` providers a brand voice may use — the closed set
@@ -354,11 +360,12 @@ export async function resolveWorkspaceBrandVoice(
  * happily, show as "in use", and resolve to null — every piece falling back to the house narrator
  * with nothing reporting it.
  */
-export const RESOLVABLE_VOICE_PROVIDERS = ['dashscope'] as const
+export const RESOLVABLE_VOICE_PROVIDERS = ['dashscope', 'ilmu'] as const
 
 async function resolveStudioCatalogueVoice(
   slug: string,
   client: SupabaseClient,
+  allowIlmu: boolean,
 ): Promise<VoiceConfig | null> {
   const { data } = await client
     .from('voice_samples')
@@ -369,6 +376,7 @@ async function resolveStudioCatalogueVoice(
   const voiceId = row?.voice_id
   if (!voiceId) return null
   if (row?.provider === 'dashscope') return { type: 'stock', voiceId: voiceId as QwenTTSVoice }
+  if (row?.provider === 'ilmu') return allowIlmu && isValidVoiceForModel(ILMU_TTS_MODEL, voiceId) ? { type: 'ilmu', voiceId } : null
   // Anything else is a provider this function has not learned to shape. Null, not a guess: the
   // write gate admits only RESOLVABLE_VOICE_PROVIDERS, so reaching here means the catalogue grew
   // and both halves need widening together.
@@ -1022,5 +1030,42 @@ export async function loadBrandIdentity(
           provenance: { lensVersionId: null, lensVersionNumber: null, lensVersionSavedAt: null, guidelineVersionId: null },
         }
       : fallback
+  }
+}
+
+/**
+ * ENG-1547 — the style set chosen for THIS piece, laid over the brand identity the renderer
+ * already reads. The brand kit is not written: the next piece still starts from the kit.
+ */
+export function applyPieceStyleOverride(
+  identity: BrandIdentity,
+  override: {
+    setId: string
+    setName: string
+    assetIds: string[]
+    assignments: Array<{ asset_id: string; slide_class: 'cover' | 'content' | 'closing' }>
+    slideCount: number
+  },
+): BrandIdentity {
+  const base: VisualIdentity = identity.visualIdentity ?? {
+    palette: [],
+    typography: '',
+    composition: '',
+    mood: '',
+    subjects: [],
+    photography_style: '',
+  }
+  return {
+    ...identity,
+    visualIdentity: {
+      ...base,
+      style_reference_kind: 'reference_set',
+      style_reference_asset_ids: [...override.assetIds],
+      style_reference_slide_count: override.slideCount,
+      style_reference_complete: true,
+      style_reference_assignments: override.assignments.map((item) => ({ ...item })),
+      style_reference_set_id: override.setId,
+      style_reference_set_name: override.setName,
+    },
   }
 }

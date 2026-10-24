@@ -189,6 +189,25 @@ describe('VideoReferenceUploader', () => {
     expect(fetchMock.mock.calls[4][1]).toMatchObject({ method: 'PUT', body: expect.any(File) })
   })
 
+  it('keeps the server-measured length and its receipt apart from the browser length (ENG-1334)', async () => {
+    const browserDefault = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, options?: RequestInit) => url === '/api/v1/ai-videos/normalize-reference'
+      ? response({ url: 'https://storage.test/video-720p.mp4', width: 1280, height: 720, durationSec: 5.04, durationReceipt: 'signed' })
+      : browserDefault(url, options))
+    render(<ManualHarness />)
+    selectFiles([video()])
+    await waitFor(() => expect(references()).toHaveLength(1))
+    expect(references()[0]).toMatchObject({ role: 'reference_video', durationSec: 5, measuredDurationSec: 5.04, durationReceipt: 'signed' })
+  })
+
+  it('adds no measured length when the server returns none', async () => {
+    render(<Harness />)
+    selectFiles([video()])
+    await waitFor(() => expect(references()).toHaveLength(1))
+    expect(references()[0]).not.toHaveProperty('measuredDurationSec')
+    expect(references()[0]).not.toHaveProperty('durationReceipt')
+  })
+
   it('keeps the upload locked until the uploaded image has a readable URL', async () => {
     let finishPreview!: (value: Response) => void
     fetchMock.mockResolvedValueOnce(response({ signedUrl: 'https://storage.test/write', publicUrl: 'https://storage.test/image.png' }))

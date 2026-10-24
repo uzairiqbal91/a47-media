@@ -13,7 +13,7 @@ import type { ReelStyleStatus } from './reel-style-store'
 import { videoKitSchema, type VideoFormat, type VideoKit } from './video-kit'
 import { DEFAULT_VIDEO_PRESET, VIDEO_PRESET_NAMES, presetIdOf, presetRef, videoPreset, type VideoPresetId } from './video-kit-presets'
 
-export const VIDEO_KIT_ORIGINS = ['preset', 'learned', 'template_image', 'chat_reference'] as const
+export const VIDEO_KIT_ORIGINS = ['preset', 'learned', 'template_image', 'chat_reference', 'generated'] as const
 export type VideoKitOrigin = (typeof VIDEO_KIT_ORIGINS)[number]
 
 export interface VideoKitRow {

@@ -36,6 +36,23 @@ function modelOrError(requested: string | undefined): McpV1VideoModelId | McpVid
   return id
 }
 
+function referenceUrlsIn(options: Record<string, unknown>): string[] {
+  const urls: string[] = []
+  for (const key of ['firstFrameUrl', 'lastFrameUrl']) {
+    if (typeof options[key] === 'string') urls.push(options[key])
+  }
+  if (Array.isArray(options.referenceImageUrls)) {
+    urls.push(...options.referenceImageUrls.filter((url): url is string => typeof url === 'string'))
+  }
+  if (Array.isArray(options.references)) {
+    for (const entry of options.references as unknown[]) {
+      const url = entry && typeof entry === 'object' ? (entry as { url?: unknown }).url : undefined
+      if (typeof url === 'string') urls.push(url)
+    }
+  }
+  return urls
+}
+
 /**
  * Builds the same body `runPublisherVideoPost` will normalize again.
  * A prompt with no other fields stays on the historical Kling 3.0, 3s, 720p, 16:9, silent request.
@@ -97,6 +114,12 @@ export function prepareMcpVideoQuote(
     options,
   }, { pricingMode: 'manual' })
   if (!normalized.ok) return { ok: false, message: normalized.message }
+  // ENG-1490: a reference the model's branch does not read is refused here, before the charge,
+  // never accepted, billed and silently left out of the job.
+  const used = new Set(normalized.value.referencedUploads.map((upload) => upload.url))
+  if (referenceUrlsIn(referenceOptions).some((url) => !used.has(url))) {
+    return { ok: false, message: `${config.label} cannot use that reference, so nothing was started.` }
+  }
 
   const historicalDefault = model === MCP_VIDEO.model
     && duration === MCP_VIDEO.seconds

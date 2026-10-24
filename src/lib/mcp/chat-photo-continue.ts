@@ -8,6 +8,7 @@ export type ContinueItem = {
   status: string
   title?: string
   src?: string
+  stuck?: boolean
 }
 
 export type ContinueCall = {

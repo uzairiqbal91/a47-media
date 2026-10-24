@@ -1,9 +1,19 @@
 import { createHash, createHmac } from 'node:crypto'
 
-const HOST = 'ark.ap-southeast-1.byteplusapi.com' // pragma: allowlist secret
-const REGION = 'ap-southeast-1' // pragma: allowlist secret
-const SERVICE = 'ark'
-const VERSION = '2024-01-01'
+/** Which BytePlus OpenAPI service a signed request goes to. The default is ModelArk. */
+export interface OpenApiEndpoint {
+  host: string
+  region: string
+  service: string
+  version: string
+}
+
+const ARK_ENDPOINT: OpenApiEndpoint = {
+  host: 'ark.ap-southeast-1.byteplusapi.com', // pragma: allowlist secret
+  region: 'ap-southeast-1', // pragma: allowlist secret
+  service: 'ark',
+  version: '2024-01-01',
+}
 
 export class BytePlusArkError extends Error {
   constructor(readonly code: string, message: string) {
@@ -27,7 +37,9 @@ export function signArkRequest(input: {
   action: string
   body: string
   now?: Date
+  endpoint?: OpenApiEndpoint
 }): { url: string; headers: Record<string, string> } {
+  const { host: HOST, region: REGION, service: SERVICE, version: VERSION } = input.endpoint ?? ARK_ENDPOINT
   const now = input.now ?? new Date()
   const xDate = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
   const shortDate = xDate.slice(0, 8)
@@ -77,9 +89,10 @@ export async function callArk<T>(
   action: string,
   payload: Record<string, unknown>,
   credentials?: ArkCredentials,
+  endpoint?: OpenApiEndpoint,
 ): Promise<T> {
   const body = JSON.stringify(payload)
-  const signed = signArkRequest({ ...(credentials ?? arkCredentials()), action, body })
+  const signed = signArkRequest({ ...(credentials ?? arkCredentials()), action, body, endpoint })
   const response = await fetch(signed.url, { method: 'POST', headers: signed.headers, body })
   const text = await response.text()
   let parsed: { ResponseMetadata?: { Error?: { Code?: string; Message?: string } }; Result?: T } = {}

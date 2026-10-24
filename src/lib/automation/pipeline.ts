@@ -149,8 +149,10 @@ import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { readRunLessonRefs } from '@/lib/learning/lessons'
 import { enforceLessonsOnCarouselCopy, lessonCheckHold, persistLessonCheck, type LessonCheckRecord } from '@/lib/learning/lesson-check'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import { ilmuGuestFor } from '@/lib/ai/ai-voice-models'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
+import { identityForPieceStyle } from '@/lib/brand/style-choice'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -216,6 +218,7 @@ import {
   type WriterAttemptResult,
   type WriterRetryReason,
 } from '@/lib/automation/writer-retry'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import { CAPTION_STORY_MAX_WORDS, fitCaptionStory } from '@/lib/content/carousel-caption'
 import { OWN_POST_SOURCE_NOTE, companyPostSource, pastedByPerson } from '@/lib/content/own-post-source'
@@ -723,7 +726,13 @@ function planningWriterCall(
  * Generate story angles for a run.
  * Extracted from /api/runs/[id]/angles/route.ts
  */
-export async function generateAnglesForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateAnglesForRun(...args: Parameters<typeof generateAnglesForRunInScope>): ReturnType<typeof generateAnglesForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateAnglesForRunInScope(...args))
+}
+
+async function generateAnglesForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<PipelineResult> {
@@ -754,6 +763,8 @@ export async function generateAnglesForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   const article = run.news
   const lensVersion = run.lens_versions
@@ -885,7 +896,13 @@ async function styleClosesOnCallToAction(
  * Generate storyboard for a run based on selected angle.
  * Extracted from /api/runs/[id]/storyboard/route.ts
  */
-export async function generateStoryboardForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateStoryboardForRun(...args: Parameters<typeof generateStoryboardForRunInScope>): ReturnType<typeof generateStoryboardForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateStoryboardForRunInScope(...args))
+}
+
+async function generateStoryboardForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<PipelineResult> {
@@ -916,6 +933,8 @@ export async function generateStoryboardForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   const { data: anglesArtifact, error: anglesError } = await client
     .from('artifacts')
@@ -1363,7 +1382,13 @@ async function fetchSelectedAngleContext(
 `
 }
 
-export async function generateContentForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateContentForRun(...args: Parameters<typeof generateContentForRunInScope>): ReturnType<typeof generateContentForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateContentForRunInScope(...args))
+}
+
+async function generateContentForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<ContentResult> {
@@ -1398,6 +1423,8 @@ export async function generateContentForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   // ─── ENG-447 U3 (R14, KTD8) — the piece's LANGUAGE, resolved ONCE, as early as the row allows ───
   //
@@ -1732,7 +1759,12 @@ export async function generateContentForRun(
       throw new Error('The storyboard has no graphic plan; a Graphic cannot be built from it.')
     }
     const briefWords = pictureBriefWords(brief)
-    const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
+    const carouselBrand = await identityForPieceStyle(
+      client,
+      run.client_workspace_id,
+      run.metadata,
+      await loadBrandIdentity(run.client_workspace_id, client),
+    )
     const styleContract = resolveCarouselStyleContract({
       selectedReferenceAssetIds:
         carouselBrand?.visualIdentity?.style_reference_asset_ids,
@@ -1829,7 +1861,12 @@ export async function generateContentForRun(
     const requestedSlideCount = ownCopySlides
       ? ownCopySlides + (brandEndCardAsked(intent, endCardSetting) && !exactDeck ? 1 : 0)
       : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
-    const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
+    const carouselBrand = await identityForPieceStyle(
+      client,
+      run.client_workspace_id,
+      run.metadata,
+      await loadBrandIdentity(run.client_workspace_id, client),
+    )
     const styleContractInput = {
       selectedReferenceAssetIds:
         carouselBrand?.visualIdentity?.style_reference_asset_ids,
@@ -4231,6 +4268,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // and do NOT delete a line because the chat path records the same section.
   writerInputs.absent('brand_kit', 'Brand kit (not read by the article writer)')
   writerInputs.absent('visual_identity', 'Visual identity (not read by the article writer)')
+  // ENG-1547 — style sets choose a carousel's or video's look; the article writer never reads them.
+  writerInputs.absent('style_sets', 'Style sets (not read by the article writer)')
   // ENG-892 — the client's lessons DO reach this writer now: `prepareRun` appends them to
   // `brand_context_cache`, and the run records which ones were taught.
   const runLessons = readRunLessonRefs(run.metadata)
@@ -4551,7 +4590,8 @@ export async function resolveAutomationVoice(
     // ENG-481 PR 2 — the BRAND voice, which is now a clone or a stock voice rather than only a
     // clone. `synthesizeAudio` already routes through `getProvider`, so an ElevenLabs brand voice
     // needs nothing further here; the resolver was the only thing that could not name one.
-    const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, client)
+    // ENG-1642 — an audio piece may be narrated by an ILMU brand voice (videos may not).
+    const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, client, { allowIlmu: true })
     return brandVoice ?? { type: 'stock', voiceId: DEFAULT_VOICE }
   }
 
@@ -4559,7 +4599,7 @@ export async function resolveAutomationVoice(
   // PERSONAL WORKSPACE voice first, with a legacy publisher-kit fallback while both populations exist.
   const personalWsId = await findPersonalWorkspaceId(client, publisherId)
   if (personalWsId) {
-    const brandVoice = await resolveWorkspaceBrandVoice(personalWsId, client)
+    const brandVoice = await resolveWorkspaceBrandVoice(personalWsId, client, { allowIlmu: true })
     if (brandVoice) return brandVoice
   }
 
@@ -4593,10 +4633,17 @@ export async function resolveAutomationVoice(
  * Uses shared synthesizeAudio utility for TTS orchestration.
  * Resolves voice from publisher's brand kit (cloned voice) or falls back to stock.
  */
-export async function synthesizeAudioForRun(
+// ENG-1609 — every vendor call of the voiceover is recorded against the piece's run.
+export async function synthesizeAudioForRun(...args: Parameters<typeof synthesizeAudioForRunInScope>): ReturnType<typeof synthesizeAudioForRunInScope> {
+  return withCostAttribution({ runId: args[0], publisherId: args[1] }, () => synthesizeAudioForRunInScope(...args))
+}
+
+async function synthesizeAudioForRunInScope(
   runId: string,
   publisherId: string,
-  client: SupabaseClient
+  client: SupabaseClient,
+  /** ENG-1642 — the step's deadline (epoch ms): an ILMU voiceover is sized on what is left. */
+  options: { deadlineMs?: number } = {},
 ): Promise<AudioFileMetadata> {
   const { data: contentOutput, error: contentError } = await client
     .from('content_outputs')
@@ -4625,12 +4672,16 @@ export async function synthesizeAudioForRun(
   // a personal run keeps today's publisher-kit behavior.
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   const hostConfig = await resolveAutomationVoice(workspaceId, publisherId, client)
-  const guestConfig: VoiceConfig = { type: 'stock', voiceId: DEFAULT_GUEST_VOICE }
+  // ENG-1642 — one provider per piece (their WAVs do not join): an ILMU host gets an ILMU guest.
+  const guestConfig: VoiceConfig = hostConfig.type === 'ilmu'
+    ? { type: 'ilmu', voiceId: ilmuGuestFor(hostConfig.voiceId) }
+    : { type: 'stock', voiceId: DEFAULT_GUEST_VOICE }
 
   // Synthesize using shared utility
   const result = await synthesizeAudio(contentOutput.content, {
     hostVoice: hostConfig,
     guestVoice: guestConfig,
+    ...(options.deadlineMs ? { deadlineMs: options.deadlineMs } : {}),
     attribution: { ...runCostAttribution(runId, { client_workspace_id: workspaceId }), publisherId },
   })
 

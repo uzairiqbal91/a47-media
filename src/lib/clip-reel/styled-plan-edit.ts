@@ -11,7 +11,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { StyledClip, StyledPage, StyledRequest } from './styled-request'
-import { waitingPlan, type PlanDecision } from './styled-video-maker'
+import { clipsOfPage, waitingPlan, type PlanDecision } from './styled-video-maker'
 import { planPieceSummary, setDraftContent } from './styled-video-planner'
 
 export const PLAN_HEADLINE_MAX = 140
@@ -21,6 +21,16 @@ export type PlanEdit =
   | { action: 'edit_page'; index: number; headline?: string; body?: string }
   | { action: 'remove_page'; index: number }
   | { action: 'swap_clip'; index: number; postUrl: string }
+
+/**
+ * ENG-1602 — the page's clip shows its own words (a headline card, a name banner, graphics): a person
+ * may leave our headline off, as a reel on a clip with its own headline has none (ENG-1504). PURE.
+ */
+export function clipShowsOwnWords(pages: readonly StyledPage[], index: number): boolean {
+  // A one-video carousel's slides share one clip's bands: only those shown in this slide's part count.
+  const inWindow = (clip: StyledClip) => (clip.textBands ?? []).some((b) => (b.from == null || b.from < clip.window.endSeconds) && (b.to == null || b.to > clip.window.startSeconds))
+  return clipsOfPage(pages, index).some((clip) => Boolean(inWindow(clip) || clip.ownSubtitleRows?.length || clip.graphics))
+}
 
 type Applied = { ok: true; request: StyledRequest; freed: StyledClip[]; rehunt: boolean } | { ok: false; error: string }
 
@@ -34,7 +44,7 @@ export function applyPlanEdit(request: StyledRequest, edit: PlanEdit): Applied {
   if (edit.action === 'edit_page') {
     const headline = edit.headline === undefined ? page.headline : edit.headline.trim()
     const body = edit.body === undefined ? page.body : edit.body.trim()
-    if (page.role !== 'end' && !headline) return { ok: false, error: 'A page needs a headline.' }
+    if (page.role !== 'end' && !headline && !clipShowsOwnWords(pages, edit.index)) return { ok: false, error: 'A page needs a headline.' }
     if (headline.length > PLAN_HEADLINE_MAX) return { ok: false, error: `A headline fits ${PLAN_HEADLINE_MAX} characters.` }
     if (body.length > PLAN_BODY_MAX) return { ok: false, error: `The text fits ${PLAN_BODY_MAX} characters.` }
     return { ok: true, request: withPages(pages.map((p, i) => (i === edit.index ? { ...p, headline, body } : p))), freed: [], rehunt: false }

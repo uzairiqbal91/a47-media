@@ -8,6 +8,8 @@ import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-c
 import { loadSlopTells } from '@/lib/mission-control/slop-tells'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { MISSION_CONTROL_DEMO_HREF } from '@/lib/dashboard/nav-items'
+import { canOpenAbuseWatch } from '@/lib/abuse-watch/reviewers'
+import { isOwner } from '@/lib/auth/owner'
 
 /**
  * Empty alert list for external users with no workspaces.
@@ -161,6 +163,8 @@ export default async function MissionControlPage() {
       model={model}
       opsAlerts={clientList.isStaff ? opsAlerts : EMPTY_OPS_ALERTS}
       slopTells={slopTells}
+      abuseWatch={canOpenAbuseWatch(user)}
+      isOwner={isOwner(user)}
     />
   )
 }

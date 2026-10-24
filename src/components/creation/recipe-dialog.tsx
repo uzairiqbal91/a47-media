@@ -22,7 +22,6 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogDescription, DialogPortal, DialogTitle } from '@/components/ui/dialog'
-import { a47IconButton } from '@/components/creation/button-types'
 import { RecipePanel, type RecipePanelProps } from '@/components/creation/recipe-panel'
 import { cn } from '@/lib/utils'
 
@@ -142,7 +141,7 @@ export function RecipeDialogFrame({
                   aria-label={previousLabel}
                   disabled={!onPrevious}
                   onClick={onPrevious}
-                  className={cn(a47IconButton({ style: 'stage' }), 'absolute left-3 top-1/2 -translate-y-1/2 lg:left-4')}
+                  kind="icon-stage" className={cn('absolute left-3 top-1/2 -translate-y-1/2 lg:left-4')}
                 >
                   <ChevronLeft strokeWidth={1.75} aria-hidden="true" />
                 </Button>
@@ -152,7 +151,7 @@ export function RecipeDialogFrame({
                   aria-label={nextLabel}
                   disabled={!onNext}
                   onClick={onNext}
-                  className={cn(a47IconButton({ style: 'stage' }), 'absolute right-3 top-1/2 -translate-y-1/2 lg:right-4')}
+                  kind="icon-stage" className={cn('absolute right-3 top-1/2 -translate-y-1/2 lg:right-4')}
                 >
                   <ChevronRight strokeWidth={1.75} aria-hidden="true" />
                 </Button>

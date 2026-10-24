@@ -35,6 +35,8 @@ export const WRITER_INPUT_SECTIONS = [
   'house_lens',
   'brand_kit',
   'visual_identity',
+  /** ENG-1547 — the brand's style sets and the topics they are for. */
+  'style_sets',
   'editorial_guideline',
   'learned_rules',
   'recent_production',

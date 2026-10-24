@@ -273,7 +273,7 @@ export interface AiVoiceGeneration {
    * user has no other way to learn the difference.
    */
   credits_refunded: boolean
-  status: 'pending' | 'processing' | 'completed' | 'failed'
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
   /** Safe format hint supplied by the server; private storage keys never reach the browser. */
   audio_format: 'mp3' | 'wav' | null
   duration_sec: number | null
@@ -397,4 +397,12 @@ export function maxCharsFor(modelId: string): number {
   const model = AI_VOICE_MODELS[modelId]
   if (!model) throw new Error(`Unknown voice model: ${modelId}`)
   return Math.min(model.providerMaxChars, deriveMaxChars(model, SYNTHESIS_BUDGET_MS))
+}
+
+/**
+ * ENG-1642 — the guest of a two-voice ILMU audio piece: a different ILMU voice, of the other gender
+ * where there is one (a piece never mixes providers: their WAVs do not join). PURE.
+ */
+export function ilmuGuestFor(hostVoiceId: string): string {
+  return hostVoiceId === 'voice_1' ? 'voice_2' : 'voice_1'
 }

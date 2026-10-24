@@ -207,7 +207,11 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
       })
       const data = (await res.json().catch(() => ({}))) as { error?: string }
       if (!res.ok) throw new Error(data.error || 'Could not set the brand voice')
-      toast.success('Brand voice set. Videos and audio use it from the next piece.')
+      // ENG-1642 — an ILMU voice narrates audio pieces only; videos keep the house voice.
+      const audioOnly = choice.kind === 'stock' && (state?.stockVoices ?? []).some((v) => v.slug === choice.slug && v.provider === 'ilmu')
+      toast.success(audioOnly
+        ? 'Brand voice set. Audio pieces use it from the next piece; videos keep the house voice.'
+        : 'Brand voice set. Videos and audio use it from the next piece.')
       await load()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not set the brand voice')
@@ -551,7 +555,9 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
                         />
                         <div className="min-w-0 flex-1">
                           <p className="truncate font-sans text-[13px] font-medium text-foreground">{voice.voice_label}</p>
-                          <p className="truncate font-sans text-[11px] text-muted-foreground">{voice.description}</p>
+                          <p className="truncate font-sans text-[11px] text-muted-foreground">
+                            {voice.provider === 'ilmu' ? 'Audio pieces only · ' : ''}{voice.description}
+                          </p>
                         </div>
                         {selected ? (
                           <span className="inline-flex items-center gap-1 font-sans text-xs font-semibold text-primary">

@@ -755,7 +755,7 @@ function DetailBody({
           <div className="grid grid-cols-3 gap-2">
             {detail.generatedImageUrls.map((url, i) => (
               // eslint-disable-next-line @next/next/no-img-element
-              <img key={url} src={url} alt={`Slide ${i + 2}`} className="aspect-[4/5] w-full rounded-lg border border-border object-cover" />
+              <img key={url} src={url} alt={`Slide ${i + 2}`} className="h-auto w-full rounded-lg border border-border" />
             ))}
           </div>
         </div>
@@ -1000,7 +1000,7 @@ function SlideViewer({
   contentId,
   items,
   variantId,
-  aspect = '4 / 5',
+  aspect = '3 / 4',
   renderState,
   readOnly = false,
 }: {

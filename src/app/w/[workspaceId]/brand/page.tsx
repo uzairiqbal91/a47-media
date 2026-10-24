@@ -16,6 +16,7 @@ import { BrandScreen } from '@/components/workspace/brand/BrandScreen'
 import { DesktopOnly } from '@/components/workspace/DesktopOnly'
 import { shelfCounts } from '@/lib/knowledge/shelf-store'
 import { canUseShelf } from '@/lib/knowledge/shelf-access'
+import { isStyleSetGeneratorEnabled, styleSetProviderKind } from '@/lib/brand/style-set-generator'
 
 /**
  * ENG-481 — Brand Setup. `/w/[workspaceId]/brand`, and `?screen=voice|rules|identity|styles|knowledge`.
@@ -132,6 +133,9 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
   // ENG-481 round 2 — the Voice screen's rail says where the lens review stands (clear, needs
   // one, running, undecided). Read here, on the server, so the draft block never paints a state
   // the review card disagrees with.
+  // ENG-1544 — the style set generator on Styles: staff only, behind its flag.
+  const generator = isStaff && isStyleSetGeneratorEnabled() ? { providerKind: styleSetProviderKind() } : null
+
   const reviewGate =
     screen === 'voice' && data.masterLens
       ? await lensReviewGateState(client, workspaceId, {
@@ -152,6 +156,7 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
         canEdit={isStaff}
         currentUserDisplayName={currentUserDisplayName ?? 'Staff'}
         reviewGate={reviewGate}
+        generator={generator}
       />
     </DesktopOnly>
   )

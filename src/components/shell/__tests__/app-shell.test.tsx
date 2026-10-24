@@ -80,3 +80,12 @@ describe('AppShell collapse', () => {
     expect(window.localStorage.getItem('a47-dashboard-sidebar-collapsed')).toBeNull()
   })
 })
+
+describe('AppShell main (ENG-1486)', () => {
+  it('reserves the phone tab bar by default, and not when the page clears it itself', () => {
+    const { container, rerender } = render(<AppShell variant="app" usage={WEEK} padding="none"><p>page</p></AppShell>)
+    expect(container.querySelector('main')?.className).toContain('mobile-nav-clearance')
+    rerender(<AppShell variant="app" usage={WEEK} padding="none" mobileNavClearance={false}><p>page</p></AppShell>)
+    expect(container.querySelector('main')?.className).not.toContain('mobile-nav-clearance')
+  })
+})

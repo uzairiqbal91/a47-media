@@ -26,7 +26,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { KNOWLEDGE_NOT_READ_YET, KNOWLEDGE_PRIVATE_NOTE } from '@/lib/clients/brand-setup-copy'
+import { KNOWLEDGE_HOW_IT_IS_USED, KNOWLEDGE_PRIVATE_NOTE } from '@/lib/clients/brand-setup-copy'
 import {
   SHELF_DOCUMENT_LIMITS,
   SHELF_FILE_ACCEPT,
@@ -192,7 +192,7 @@ function Shelf({ workspaceId, isStaff }: { workspaceId: string; isStaff: boolean
   return (
     <div className="mx-auto w-full max-w-[760px] space-y-4" data-testid="knowledge-shelf">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-sans text-sm text-muted-foreground">{KNOWLEDGE_NOT_READ_YET}</p>
+        <p className="font-sans text-sm text-muted-foreground">{KNOWLEDGE_HOW_IT_IS_USED}</p>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button className="h-11 gap-1.5 lg:h-9" data-testid="knowledge-add">

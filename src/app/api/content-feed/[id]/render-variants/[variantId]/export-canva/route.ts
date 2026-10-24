@@ -4,6 +4,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { mapCarouselRenderVariant } from '@/lib/content/carousel-render-variants'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
 import { buildEditableCarouselDocument } from '@/lib/content/build-editable-carousel-document'
 import {
@@ -182,7 +183,7 @@ async function prepareExport(
     String(output.run_id),
     service,
     String(output.client_workspace_id),
-    { assetResolution: 'stored_only', semanticAssignmentSource: variant.renderMetadata },
+    { assetResolution: 'stored_only', semanticAssignmentSource: variant.renderMetadata, canvasHeight: readVariantCanvas(variant.renderMetadata).height },
   )
   if (!context || context.input.contentOutputId !== id) {
     return { response: NextResponse.json({ error: 'Carousel export context is unavailable' }, { status: 422 }) }

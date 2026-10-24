@@ -10,7 +10,9 @@
  *   - the names, dates and scale words the own-copy check finds unbacked (`writtenClaims`, computed by
  *     the caller with `ownCopyUnsupportedClaims` against the same support);
  *   - (never an ordinary word written with a capital — "Power" in a title-case headline — that the piece
- *     or the idea also uses in lower case);
+ *     or the idea also uses in lower case, nor a word only used in headings — "## Spot",
+ *     "## Spot: The Lounge Took Over the Ad", a title-case title; two names side by side in the body read as one,
+ *     "Eiffel Tower");
  *   - the idea's own unbacked claims that the written piece carries (one it left out cannot mislead a
  *     reader; the idea's format words — "60-second" — would only be noise), except words of the brand's
  *     own name.
@@ -51,22 +53,121 @@ const CAPITALISED_LIST = /(?:\p{Lu}\p{Ll}+,\s+){2,}(?:and\s+)?\p{Lu}\p{Ll}+/gu
 /**
  * Is this "name" an ordinary word written with a capital ("Power" in a title-case headline, "Assess" in
  * "Listen, Assess, Map, Power")? One capitalised word, never a month ("May" is a date), that the piece or
- * the idea also uses in lower case, and whose every capitalised use in the piece is in the headline (its
- * first line), at the start of a sentence, or in such a list. A name used mid-sentence ("we asked Will")
- * stays. PURE.
+ * the idea also uses in lower case — in either number, "Schools" / "school", "City" / "cities" — and
+ * whose every capitalised use in the piece is in the headline (its first line), in a heading where its
+ * capital says nothing ({@link capitalSaysNothing}), at the start of a sentence, or in such a list. A
+ * name used mid-sentence ("we asked Will") stays. PURE.
  */
 function isOrdinaryWord(claim: string, written: string, idea: string): boolean {
   if (!/^\p{Lu}\p{Ll}+$/u.test(claim) || MONTH.test(claim)) return false
-  const word = claim.toLocaleLowerCase()
-  if (![written, idea].some((text) => new RegExp(`(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`, 'u').test(text))) return false
+  const lowerCase = new RegExp(`(?<![\\p{L}\\p{N}])(?:${numberForms(claim.toLocaleLowerCase()).join('|')})(?![\\p{L}\\p{N}])`, 'u')
+  if (![written, idea].some((text) => lowerCase.test(text))) return false
   const headlineEnd = written.indexOf('\n') < 0 ? written.length : written.indexOf('\n')
   const lists = [...written.matchAll(CAPITALISED_LIST)].map((match) => [match.index ?? 0, (match.index ?? 0) + match[0].length])
-  return [...written.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${claim}(?![\\p{L}\\p{N}])`, 'gu'))].every((match) => {
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${claim}(?![\\p{L}\\p{N}])`, 'gu')
+  return [...written.matchAll(pattern)].every((match) => {
     const at = match.index ?? 0
     if (at < headlineEnd) return true
     if (/(?:^|[.!?:]["”’)]*\s+|\n\s*)$/u.test(written.slice(Math.max(0, at - 4), at)) || at === 0) return true
+    const lineStart = written.lastIndexOf('\n', at - 1) + 1
+    const lineEnd = written.indexOf('\n', at) < 0 ? written.length : written.indexOf('\n', at)
+    if (capitalSaysNothing(written.slice(lineStart, lineEnd), pattern)) return true
     return lists.some(([from, to]) => at >= from && at < to)
   })
+}
+
+/**
+ * A lower-case word and its simple singular / plural ("school" ⇄ "schools", "box" ⇄ "boxes", "city" ⇄
+ * "cities"); a short word keeps its "s" ("Wes" is not "we"). Like "Will" / "will", a name only ever at a
+ * sentence start whose singular the piece uses ("Wells" / "well") reads as ordinary. Letters only, so
+ * safe inside a pattern. PURE.
+ */
+function numberForms(word: string): string[] {
+  const forms = new Set([word, `${word}s`])
+  if (/(?:s|x|z|ch|sh)$/u.test(word)) forms.add(`${word}es`)
+  if (/[^aeiou]y$/u.test(word)) forms.add(`${word.slice(0, -1)}ies`)
+  if (/ies$/u.test(word)) forms.add(`${word.slice(0, -3)}y`)
+  else if (/(?:s|x|z|ch|sh)es$/u.test(word)) forms.add(word.slice(0, -2))
+  else if (/^\p{L}{3,}[^s]s$/u.test(word)) forms.add(word.slice(0, -1))
+  return [...forms]
+}
+
+/** A Markdown heading line: "## Spot". */
+const HEADING_LINE = /^[ \t]{0,3}#{1,6}[ \t]/
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** The words a title-case heading leaves in lower case: "Price the Product You Are Buying from Them". */
+const TITLE_CASE_SMALL_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for', 'so', 'yet', 'as', 'at', 'by', 'in', 'of', 'off', 'on',
+  'onto', 'per', 'to', 'up', 'via', 'vs', 'from', 'into', 'over', 'than', 'that', 'upon', 'with',
+])
+
+/** Is this text in title case: every word but the small ones ("the", "of", "with") capitalised? PURE. */
+function isTitleCase(text: string): boolean {
+  const words = text.split(/\s+/).filter((word) => /^\p{L}/u.test(word))
+  return words.length > 0
+    && words.every((word) => /^\p{Lu}/u.test(word) || TITLE_CASE_SMALL_WORDS.has(word.toLocaleLowerCase().replace(/\P{L}+$/u, '')))
+}
+
+/**
+ * Is line `index` of the written piece its title in title case ("How Schools Are Selected")? The caller
+ * puts the title on the first line; with no title that line is the body's, so a sentence-case first line,
+ * or one that ends a sentence ("Meet Jamal Rahman."), is never taken for one. PURE.
+ */
+function isTitleLine(line: string, index: number): boolean {
+  return index === 0 && !HEADING_LINE.test(line) && !/[.!]["”’)]*\s*$/u.test(line) && isTitleCase(line)
+}
+
+/**
+ * Does the capital of each use of `pattern` on this Markdown heading line say nothing? Yes when the
+ * heading is in title case, or the use opens the heading or follows a colon ("## Spot: why it works"). PURE.
+ */
+function capitalSaysNothing(line: string, pattern: RegExp): boolean {
+  if (!HEADING_LINE.test(line)) return false
+  const heading = line.replace(HEADING_LINE, '')
+  if (isTitleCase(heading)) return true
+  return [...heading.matchAll(pattern)].every((match) => /^\s*$|[.!?:]\s+$/u.test(heading.slice(0, match.index ?? 0)))
+}
+
+/**
+ * ENG-1578 / ENG-1596 — is this "name" only ever in the piece's title and section headings ("Spot" from
+ * "## Spot", "Took" from "## Spot: The Lounge Took Over the Ad", "Selected" from the title "How Schools
+ * Are Selected")? At least one use, and every use, whatever the length, in a title-case title
+ * ({@link isTitleLine}) or on a Markdown heading line where its capital says nothing
+ * ({@link capitalSaysNothing}). A name the body also uses, one mid-way through a sentence-case title or
+ * heading ("## Why we backed Khazanah"), or a date or figure, stays. PURE.
+ */
+function isHeadingOnly(claim: string, written: string): boolean {
+  if (/\d/.test(claim)) return false
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(claim)}(?![\\p{L}\\p{N}])`, 'gu')
+  const used = written.split('\n').map((line, index) => ({ line, index })).filter(({ line }) => line.match(pattern))
+  return used.length > 0 && used.every(({ line, index }) => isTitleLine(line, index) || capitalSaysNothing(line, pattern))
+}
+
+/** A day of the week: "Tuesday" is a date, never half of a name. */
+const WEEKDAY = /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$/i
+
+/**
+ * ENG-1596 — the listed names with two written side by side in the body read as one ("Eiffel" + "Tower"
+ * → "Eiffel Tower"). Only neighbours on the list, only words (never a figure or a date), only where the
+ * whole joined name stands on a body line — never words that just meet in a title-case heading. PURE.
+ */
+function joinAdjacentNames(claims: readonly string[], written: string): string[] {
+  const body = written.split('\n').filter((line, index) => !HEADING_LINE.test(line) && !isTitleLine(line, index)).join('\n')
+  const isWord = (claim: string) => /^\p{Lu}[\p{L}'’-]*$/u.test(claim) && !MONTH.test(claim) && !WEEKDAY.test(claim)
+  const joined: string[] = []
+  for (const claim of claims) {
+    const last = joined[joined.length - 1]
+    const lastWord = last?.split(' ').pop()
+    if (last && lastWord && isWord(lastWord) && isWord(claim)
+      && new RegExp(`(?<![\\p{L}\\p{N}])${[...last.split(' '), claim].map(escapeRegExp).join('[ \\t]+')}(?![\\p{L}\\p{N}])`, 'u').test(body)) {
+      joined[joined.length - 1] = `${last} ${claim}`
+    } else {
+      joined.push(claim)
+    }
+  }
+  return joined
 }
 
 /** Is this claim only words of a brand name ("10", "10’s", "Torchlight 10")? PURE. */
@@ -107,6 +208,9 @@ export function clientIdeaClaims(input: {
   const figures = inventedFigures({ caption: written }, buildNumberPool(support), allowedYearsAt(input.now), buildClaimWordPool(support))
     .map((figure) => figure.surface)
   // Names only: a figure or a brand-claim word ("Best", "First") the figure check found always stays.
-  const claims = [...new Set([...known.filter((claim) => !isOrdinaryWord(claim, input.written, input.idea ?? '')), ...figures])]
+  const claims = [...new Set([
+    ...joinAdjacentNames([...new Set(known)].filter((claim) => !isOrdinaryWord(claim, input.written, input.idea ?? '') && !isHeadingOnly(claim, input.written)), input.written),
+    ...figures,
+  ])]
   return { version: 1, origin: 'knowledge_idea', status: claims.length > 0 ? 'flagged' : 'review', claims: claims.slice(0, CLIENT_IDEA_CLAIMS_SHOWN) }
 }

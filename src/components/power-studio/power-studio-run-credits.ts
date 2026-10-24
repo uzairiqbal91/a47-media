@@ -5,7 +5,7 @@
 
 import { imageCreditsPerImage, isExactCostImageModel, isGptImageModelId } from '@/lib/ai/ai-image-models'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
-import { formatUsageDollars, GENJUTSU_COST_USD_PER_SECOND, usageCents } from '@/lib/usage/prices'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import {
   AI_VIDEO_MODELS,
   calculateVideoCreditCost,
@@ -17,7 +17,15 @@ import {
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
-import { genjutsuBillableSeconds, genjutsuCreditCost, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
+import {
+  genjutsuBillableSeconds,
+  genjutsuClipTooLong,
+  genjutsuClipTooLongMessage,
+  genjutsuCreditCost,
+  genjutsuMaxSourceSeconds,
+  genjutsuRateCopy,
+  isGenjutsuModel,
+} from '@/lib/ai/genjutsu-rules'
 import { seedanceExtendCredits } from '@/lib/power-studio/video-extend'
 import { CHARACTER_LOCK_MODEL, CHARACTER_LOCK_QUALITY, CHARACTER_LOCK_TAKES } from '@/lib/studio/character-lock'
 import {
@@ -43,9 +51,6 @@ function creditLabel(cents: number): string {
   return formatUsageDollars(cents)
 }
 
-const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
-  .map(res => formatUsageDollars(usageCents(GENJUTSU_COST_USD_PER_SECOND[res])))
-  .join(', ')
 
 /** Blocks that write their own prompt and make several takes per Run, on a fixed model. */
 const TWO_TAKE_BLOCKS: Record<string, { model: string; quality: string; count: number }> = {
@@ -174,15 +179,22 @@ export function estimateVideoRunCredits(
 
   if (isGenjutsuModel(modelId)) {
     const resolution = typeof data.options.resolution === 'string' ? data.options.resolution : '720p'
-    const billed = typeof opts?.sourceSeconds === 'number' ? genjutsuBillableSeconds(opts.sourceSeconds) : null
+    if (typeof opts?.sourceSeconds === 'number' && genjutsuClipTooLong(modelId, opts.sourceSeconds)) {
+      return {
+        credits: 0,
+        label: 'Clip too long',
+        detail: genjutsuClipTooLongMessage(modelId),
+      }
+    }
+    const billed = typeof opts?.sourceSeconds === 'number' ? genjutsuBillableSeconds(modelId, opts.sourceSeconds) : null
     if (billed == null) {
       return {
         credits: 0,
         label: 'Add a clip',
-        detail: `Usage follows the clip. 4 seconds minimum, first 30 seconds. ${GENJUTSU_RATE_COPY} a second at 480p, 720p, and 1080p.`,
+        detail: `Usage follows the clip. 4 to ${genjutsuMaxSourceSeconds(modelId)} seconds. ${genjutsuRateCopy(modelId)} a second at 480p, 720p, and 1080p.`,
       }
     }
-    const credits = genjutsuCreditCost(resolution, billed) * quantity
+    const credits = genjutsuCreditCost(modelId, resolution, billed) * quantity
     return {
       credits,
       label: creditLabel(credits),

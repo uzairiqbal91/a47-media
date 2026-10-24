@@ -3,21 +3,21 @@
    nothing leaks into the app. Decisions are logged in ~/A47/04_Design/Landing-Design-Decisions.md:
    read it before changing anything here. */
 .landing-r5 {
-  --bg: #F7F8F9;          /* official background */
-  --ink: #242424;         /* official text */
-  --accent: #973126;      /* official coral (brand book "Rust") — the only accent */
-  --surface: #FFFFFF;
-  --fill: #EEF0F2;        /* neutral panels behind mocks */
-  --muted: #5F6368;       /* secondary text, 5.9:1 on --bg */
-  --soft: #8A8F96;        /* placeholders only */
-  --rule: #E2E5E9;
-  --rule-strong: #CDD1D6;
-  --accent-wash: rgba(151, 49, 38, .08);
-  --ink-deep: #1C1C1C;    /* ink, one step darker: the ground of the dark bands and the footer */
-  --accent-hi: #D9735F;   /* rust for TEXT on a dark band: 5.3:1 on --ink-deep, where #973126 is 2.3:1 (v40) */
+  /* Colours and --ease-out come from src/styles/tokens.css (tokens/a47.tokens.json, ENG-1459). */
+  --bg: var(--color-paper);          /* official background */
+  --ink: var(--color-charcoal);      /* official text */
+  --accent: var(--color-rust);       /* brand book "Rust": the only accent */
+  --surface: var(--color-white);
+  --fill: var(--color-field);        /* neutral panels behind mocks */
+  --muted: var(--color-muted);       /* secondary text, 5.9:1 on --bg */
+  --soft: var(--color-soft);         /* placeholders only */
+  --rule: var(--color-rule);
+  --rule-strong: var(--color-rule-strong);
+  --accent-wash: rgb(var(--color-rust-rgb) / .08);
+  --ink-deep: var(--color-charcoal-deep); /* ink, one step darker: the ground of the dark bands and the footer */
+  --accent-hi: var(--color-rust-light);   /* rust for TEXT on a dark band: 5.3:1 on --ink-deep, where #973126 is 2.3:1 (v40) */
   --serif: var(--font-fraunces), Georgia, serif;
   --sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --cw: 148px;
   --ch: 263px;
   color-scheme: light;
@@ -192,9 +192,9 @@
    re-themes itself. Rust stays the button colour; rust TEXT uses --accent-hi. Hard edges,
    no gradients between bands. */
 .landing-r5 .band-dark {
-  --bg: var(--ink-deep); --ink: #F7F8F9; --muted: rgba(247, 248, 249, .68);
-  --rule: rgba(247, 248, 249, .14); --rule-strong: rgba(247, 248, 249, .4); /* .4: control outlines hold 3.6:1 */
-  --surface: #242424; --fill: #2A2A2A;
+  --bg: var(--ink-deep); --ink: var(--color-paper); --muted: rgb(var(--color-paper-rgb) / .68);
+  --rule: rgb(var(--color-paper-rgb) / .14); --rule-strong: rgb(var(--color-paper-rgb) / .4); /* .4: control outlines hold 3.6:1 */
+  --surface: var(--color-charcoal); --fill: #2A2A2A;
   background: var(--bg); color: var(--ink);
 }
 .landing-r5 .band-dark .eyebrow { color: var(--accent-hi); }           /* rust text on dark: #973126 is only 2.3:1 here */

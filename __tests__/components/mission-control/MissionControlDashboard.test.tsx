@@ -195,3 +195,15 @@ describe('<MissionControlDashboard /> — own vs company marks (ENG-954)', () =>
     expect(screen.queryByRole('button', { name: /Add client/i })).toBeNull()
   })
 })
+
+describe('<MissionControlDashboard /> — Abuse watch link (ENG-1412)', () => {
+  it('links to Abuse watch for a named reviewer', () => {
+    render(<MissionControlDashboard isStaff userId={USER} model={EMPTY_MODEL} abuseWatch />)
+    expect(screen.getByRole('link', { name: 'Abuse watch' })).toHaveAttribute('href', '/mission-control/abuse-watch')
+  })
+
+  it('hides it from staff who are not on the named list', () => {
+    render(<MissionControlDashboard isStaff userId={USER} model={EMPTY_MODEL} />)
+    expect(screen.queryByRole('link', { name: 'Abuse watch' })).toBeNull()
+  })
+})

@@ -62,6 +62,14 @@ export async function listNeverRepost(service: SupabaseClient, workspaceId: stri
  * The set the morning checks every video against. A read that FAILS throws: a takedown list that
  * could not be read is not an empty one, so the caller uses no video from outside the watch list.
  */
+/**
+ * ENG-1617 — whether an account is on the list. The list has no YouTube of its own: a YouTube channel
+ * is blocked by its handle on any platform. PURE.
+ */
+export function isNeverRepost(keys: ReadonlySet<string>, platform: string, handle: string): boolean {
+  return (platform === 'youtube' ? ['instagram', 'tiktok', 'x', 'youtube'] : [platform]).some((p) => keys.has(neverRepostKey(p, handle)))
+}
+
 export async function loadNeverRepostKeys(service: SupabaseClient, workspaceId: string): Promise<Set<string>> {
   const entries = await listNeverRepost(service, workspaceId)
   return new Set(entries.map((entry) => neverRepostKey(entry.platform, entry.handle)))

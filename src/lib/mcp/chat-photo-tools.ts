@@ -4,6 +4,8 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@model
 import { headers } from 'next/headers'
 import { z } from 'zod'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { MCP_IMAGE_TYPICAL_CENTS } from '@/lib/mcp/public-tools'
 import {
   PHOTO_EXPIRED_ERROR,
   chatPhotoConnectOrigins,
@@ -16,13 +18,21 @@ import {
 } from '@/lib/mcp/chat-photo'
 import { mediaPreviewResourceOrigins } from '@/lib/mcp/preview-fetch'
 import { CHAT_PHOTO_URI } from '@/lib/mcp/gallery/constants'
+import { referenceCallAllowed } from '@/lib/mcp/gallery/limits'
 import { CHAT_PHOTO_HTML } from '@/lib/mcp/gallery/upload-html'
 import { originFromHeaderList } from '@/lib/net/request-origin'
 import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
+import {
+  REFERENCE_RATE,
+  listReferenceImages,
+  referenceCardPage,
+  referenceCardResult,
+  referenceListText,
+} from '@/lib/mcp/reference-images'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
-import { MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
+import { MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 
-const CHAT_PHOTO_GUIDE = 'When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. Do not search the library. Do not ask for an id. Do not show an id. Do not ask the person to type a follow-up.'
+const CHAT_PHOTO_GUIDE = 'When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. When they want a picture already in this library, or you need a reference and no photo is attached, call pick_reference on that same turn. The card lets them tap one or drop a new photo, then Generate. If the card is not visible, the reply is a numbered list. Pass that number as referenceChoice. Do not search by id. Do not show an id. Do not ask the person to type a follow-up.'
 
 export { CHAT_PHOTO_GUIDE }
 
@@ -45,6 +55,10 @@ const finishInput = z.object({
   token: z.string().min(20).max(4000),
 })
 
+const pageInput = z.object({
+  cursor: z.string().min(1).max(4096).optional(),
+})
+
 type ToolCtx = {
   http?: {
     authInfo?: AuthInfo
@@ -52,11 +66,15 @@ type ToolCtx = {
   }
 }
 
-function publisherFrom(authInfo: AuthInfo | undefined): { publisherId: string; canSpend: boolean } | null {
+function publisherFrom(authInfo: AuthInfo | undefined): { publisherId: string; canSpend: boolean; canRead: boolean } | null {
   if (!authInfo) return null
   const publisherId = authInfo.extra?.publisherId
   if (typeof publisherId !== 'string' || !z.uuid().safeParse(publisherId).success) return null
-  return { publisherId, canSpend: authInfo.scopes.includes(MEDIA_WRITE_SCOPE) }
+  return {
+    publisherId,
+    canSpend: authInfo.scopes.includes(MEDIA_WRITE_SCOPE),
+    canRead: authInfo.scopes.includes(MEDIA_READ_SCOPE) || authInfo.scopes.includes(MEDIA_WRITE_SCOPE),
+  }
 }
 
 async function headerStore(ctx: ToolCtx): Promise<Headers | null> {
@@ -105,7 +123,7 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
     'save_chat_photo',
     {
       title: 'Save chat photo',
-      description: 'Open this on the same turn a photo is attached and the host did not pass a file. That includes a new chat whose first message is the photo. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card uploads that drop and starts it. Do not answer first. Do not search the library. Do not ask for an id. Do not show an id or a token. Do not ask the person to type a follow-up. If the card is visible, do not also paste the link. Hosts that cannot draw the card use the link in the reply, then latest_chat_photo with the same token. Free until a generation starts.',
+      description: 'Open this on the same turn a photo is attached and the host did not pass a file. That includes a new chat whose first message is the photo. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card uploads that drop and starts it. Do not answer first. Do not search the library. For a picture already in the library, call pick_reference instead. Do not ask for an id. Do not show an id or a token. Do not ask the person to type a follow-up. If the card is visible, do not also paste the link. Hosts that cannot draw the card use the link in the reply, then latest_chat_photo with the same token. Free until a generation starts.',
       inputSchema: saveInput,
       annotations: { readOnlyHint: false },
       _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['model', 'app'] } },
@@ -203,6 +221,63 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
         content: [{ type: 'text' as const, text: 'Saved.' }],
         structuredContent: { id: saved.id },
       }
+    },
+  )
+
+  registerAppTool(
+    server,
+    'pick_reference',
+    {
+      title: 'Pick a reference',
+      description: 'When the person wants a video or image from a picture already in this library, or you need a reference and no photo is attached, call this on that turn. Pass their words as prompt and kind video or image. The card shows recent pictures. They tap one or drop a new photo, then press Generate. Do not list ids. Do not start the generation yourself if the card is open. Hosts that cannot draw the card get a numbered list. Pass that number as referenceChoice. Do not show an id or a token. Free until Generate.',
+      inputSchema: saveInput,
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['model', 'app'] } },
+    },
+    async ({ prompt, kind }, ctx) => {
+      const actor = publisherFrom(ctx.http?.authInfo)
+      if (!actor) return errorText(LINK_SERVER_ERROR)
+      if (!actor.canRead) return errorText('This key cannot read the library.')
+      if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+      if (!referenceCallAllowed(actor.publisherId)) return errorText(REFERENCE_RATE)
+      const page = await listReferenceImages(actor.publisherId)
+      if (!page.ok) return errorText(page.message)
+      const secret = requestSecret()
+      const token = secret
+        ? mintChatPhotoToken({ kind: 'request', publisherId: actor.publisherId, photoId: randomUUID() }, secret)
+        : undefined
+      return {
+        content: [{ type: 'text' as const, text: referenceListText(page.rows.map((row) => row.title), kind, page.nextCursor != null) }],
+        structuredContent: {
+          prompt,
+          kind,
+          mode: 'pick',
+          imageCost: `About ${formatUsageDollars(MCP_IMAGE_TYPICAL_CENTS)} of usage.`,
+          ...(token ? { token } : {}),
+        },
+      }
+    },
+  )
+
+  registerAppTool(
+    server,
+    'reference_image_page',
+    {
+      title: 'Reference image page',
+      description: 'Recent pictures for the reference card. Only the card calls this.',
+      inputSchema: pageInput,
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['app'] } },
+    },
+    async ({ cursor }, ctx) => {
+      const actor = publisherFrom(ctx.http?.authInfo)
+      if (!actor) return errorText(LINK_SERVER_ERROR)
+      if (!actor.canRead) return errorText('This key cannot read the library.')
+      if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+      if (!referenceCallAllowed(actor.publisherId)) return errorText(REFERENCE_RATE)
+      const page = await referenceCardPage(actor.publisherId, cursor)
+      if (!page.ok) return errorText(page.message)
+      return referenceCardResult(page)
     },
   )
 

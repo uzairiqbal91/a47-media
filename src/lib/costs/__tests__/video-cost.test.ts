@@ -24,8 +24,8 @@ const BASE = {
   model: 'kling-3-0',
   duration_sec: 10,
   options: { resolution: '1080p', generateAudio: true },
-  client_workspace_id: 'ws-1',
-  publisher_id: 'user-1',
+  client_workspace_id: '11111111-1111-4111-8111-111111111111',
+  publisher_id: '22222222-2222-4222-8222-222222222222',
 }
 
 let fetchMock: ReturnType<typeof vi.fn>
@@ -82,8 +82,8 @@ describe('recordVideoGenerationCost', () => {
       provider: 'fal',
       operation: 'video_generation',
       external_id: 'gen-1',
-      client_workspace_id: 'ws-1',
-      actor_user_id: 'user-1',
+      client_workspace_id: '11111111-1111-4111-8111-111111111111',
+      actor_user_id: '22222222-2222-4222-8222-222222222222',
       basis: 'rate_table',
     })
     expect(row.cost_usd).toBeCloseTo(1.81, 6)

@@ -3,6 +3,7 @@ import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-cat
 import {
   bridgeSeedanceImageReferences,
   canvasCanEditClip,
+  canvasRatioChip,
   canvasRatioLockedAdaptive,
   copyBoardClipsForReference,
   isSeedanceEditRefusal,
@@ -109,6 +110,28 @@ describe('resolveVideoRunRequest', () => {
     expect(resolved.request.options.sourceDurationSec).toBe(8)
     expect(resolved.request.options.presetId).toBe(data.options.presetId)
     expect(resolved.request.options.videoUrl).toBe('https://cdn/clip.mp4')
+  })
+
+  it('refuses a Genjutsu Light clip over 15 seconds before a run is sent', () => {
+    const entry = findCatalogEntry('video-genjutsu-light-object-swap')!
+    const data = createDataFromCatalogEntry(entry)
+    const nodes = [
+      node('v', data),
+      node('vid', {
+        kind: 'uploadVideo',
+        previewUrl: 'https://cdn/long.mp4',
+        status: 'done',
+        durationSec: 20,
+      }),
+    ]
+    const edges = [{ id: 'e1', source: 'vid', target: 'v', targetHandle: 'video' }]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error).toEqual({ code: 'genjutsu_clip_too_long', modelId: 'genjutsu-light-object-swap' })
+    expect(videoRunErrorMessage(resolved.error)).toBe(
+      'Clips must be 4 to 15 seconds. Trim this clip to 15 seconds or less and upload it again.',
+    )
   })
 
   it('marks Seedance 2.5 draftPreview when resolution is 480p', () => {
@@ -652,6 +675,18 @@ describe('resolveVideoRunRequest', () => {
     expect(canvasRatioLockedAdaptive('seedance-2-5', 'video-seedance-2-5', true)).toBe(false)
   })
 
+  it('shows the block shape the way the Inspector does (ENG-1607)', () => {
+    const none = { editing: false, hasStartFrame: false, hasFirstFrame: false }
+    const seedance = { modelId: 'seedance-2-5', catalogId: 'video-seedance-2-5-frames', options: {} }
+    expect(canvasRatioChip({ ...seedance, options: { ratio: '9:16' } }, none)).toBe('9:16')
+    expect(canvasRatioChip(seedance, none)).toBe('Smart')
+    const firstFrame = { editing: false, hasStartFrame: true, hasFirstFrame: true }
+    expect(canvasRatioChip({ ...seedance, options: { ratio: '9:16' } }, firstFrame)).toBe('Smart')
+    expect(canvasRatioChip({ ...seedance, options: { ratio: '9:16' } }, { ...none, editing: true })).toBe('clip shape')
+    expect(canvasRatioChip({ modelId: 'happyhorse-1.1-t2v', options: { ratio: '16:9' } }, firstFrame)).toBe('Smart')
+    expect(canvasRatioChip({ modelId: null, options: {} }, none)).toBeNull()
+  })
+
   it('still runs a saved Seedance 2.0 board from a prompt', () => {
     const resolved = resolveVideoRunRequest(
       'v',
@@ -1005,6 +1040,16 @@ describe('board clips as reference videos (ENG-1245)', () => {
     expect(fetchImpl).toHaveBeenCalledWith('/api/v1/ai-videos/upload-video', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ sourceVideoId: 'job-1' }),
+    }))
+  })
+
+  it.each(['upscale', 'reframe'] as const)('copies a finished %s clip too, not only Video gen', async kind => {
+    const { nodes, edges } = board([{ id: 'made', data: { kind, previewUrl: BOARD, generationId: 'job-2' } }])
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ url: COPY, durationSec: 5 }), { status: 200 }))
+    const result = await copyBoardClipsForReference('v', nodes, edges, fetchImpl as unknown as typeof fetch)
+    expect(result).toEqual({ ok: true, copies: new Map([[BOARD, { url: COPY, durationSec: 5 }]]) })
+    expect(fetchImpl).toHaveBeenCalledWith('/api/v1/ai-videos/upload-video', expect.objectContaining({
+      body: JSON.stringify({ sourceVideoId: 'job-2' }),
     }))
   })
 

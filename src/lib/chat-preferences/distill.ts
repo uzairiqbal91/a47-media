@@ -9,7 +9,9 @@ import { looksLikeUrl, normalizePreferenceSignature } from './detect'
 import type { DistilledPreference } from './types'
 
 /**
- * Tag `chat.preference-distill`. Every call records `workspace_id`. There is no
+ * Tag `chat.preference-distill`. Every call records `workspace_id`, and deliberately no run or plan
+ * item (ENG-1609): habit learning is workspace overhead, not part of any one piece. An explicit
+ * remember made from chat also names its agent task (the tool's cost scope). There is no
  * other scheduler. The paths that call this file are:
  * - explicit remember (the chat tool, and a remember-shaped nap)
  * - passive nap, every PASSIVE_NAP_EVERY user messages and at most once per chat

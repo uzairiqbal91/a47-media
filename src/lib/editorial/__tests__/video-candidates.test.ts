@@ -138,7 +138,10 @@ describe('screenVideoCandidates — the cheap brand-fit screen', () => {
   it('drops what the screen names (a giveaway), records its cost, keeps the rest', async () => {
     recordMock.mockClear()
     const giveaway = shortlist.find((c) => c.caption.startsWith('Win'))!
-    const out = await screenVideoCandidates(shortlist, guardrails, deps({ drop: [{ id: giveaway.id, reason: 'giveaway' }] }))
+    const d = deps({ drop: [{ id: giveaway.id, reason: 'giveaway' }] })
+    const out = await screenVideoCandidates(shortlist, guardrails, d)
+    // ENG-1621 — the small model refuses reasoning 'none' (HTTP 400): the screen had passed every clip unscreened.
+    expect(((d.callModel as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][2])).toMatchObject({ reasoning: { effort: 'minimal' } })
     expect(out.kept.map((c) => c.caption)).toEqual([expect.stringMatching(/Rescue crews/)])
     expect(out.dropped).toEqual([{ id: giveaway.id, reason: 'giveaway' }])
     expect(recordMock).toHaveBeenCalledWith({}, expect.objectContaining({ operation: 'reel_candidate_screen' }))

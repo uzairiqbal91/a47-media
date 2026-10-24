@@ -301,19 +301,81 @@ export async function loadApprovedShowcasePosts(): Promise<ApprovedShowcasePost[
   })
 }
 
-export async function loadStaffShowcaseQueue(): Promise<IntakeRow[]> {
+/** Posts mid-recreation or waiting on a staff decision. The page always shows every one. */
+const SHOWCASE_DECISION_STATUSES = ['generating', 'preview', 'finalizing', 'held', 'failed']
+/** New and taken-down posts. These pile up daily, so the page loads them a page at a time. */
+const SHOWCASE_BACKLOG_STATUSES = ['pending', 'rejected']
+/** Safety cap only: decision posts are a short list, far below this. */
+const SHOWCASE_DECISION_CAP = 200
+export const SHOWCASE_BACKLOG_PAGE_SIZE = 20
+/** Most new/rejected posts one render shows. Past this, "Load more" slides to older posts. */
+const SHOWCASE_BACKLOG_WINDOW = 100
+
+export type StaffShowcaseRow = IntakeRow
+
+export type StaffShowcaseQueue = {
+  /** Decision posts first, then new/rejected posts. Each group is newest first. */
+  rows: StaffShowcaseRow[]
+  /** Every post in the queue statuses, not just the loaded ones. */
+  waitingCount: number
+  backlogTotal: number
+  /** Zero-based position of the first new/rejected post shown. */
+  backlogFrom: number
+  backlogShown: number
+  hasMoreBacklog: boolean
+}
+
+/** Which new/rejected posts (zero-based, inclusive) a page count covers. */
+export function showcaseBacklogRange(pages: number): { from: number; to: number } {
+  const count = Number.isFinite(pages) ? Math.min(Math.max(Math.floor(pages), 1), 10_000) : 1
+  const to = count * SHOWCASE_BACKLOG_PAGE_SIZE - 1
+  return { from: Math.max(0, to + 1 - SHOWCASE_BACKLOG_WINDOW), to }
+}
+
+const EMPTY_STAFF_QUEUE: StaffShowcaseQueue = {
+  rows: [],
+  waitingCount: 0,
+  backlogTotal: 0,
+  backlogFrom: 0,
+  backlogShown: 0,
+  hasMoreBacklog: false,
+}
+
+export async function loadStaffShowcaseQueue(backlogPages = 1): Promise<StaffShowcaseQueue> {
   const service = await createServiceClient()
-  const { data, error } = await service
+  const range = showcaseBacklogRange(backlogPages)
+  const countStatuses = (statuses: string[]) => service
     .from('showcase_intake')
-    .select(STAFF_COLUMNS)
-    .in('status', ['pending', 'generating', 'preview', 'finalizing', 'held', 'failed', 'rejected'])
-    .order('created_at', { ascending: false })
-    .limit(20)
+    .select('id', { count: 'exact', head: true })
+    .in('status', statuses)
+  const [decision, backlog, decisionCount, backlogCount] = await Promise.all([
+    service
+      .from('showcase_intake')
+      .select(STAFF_COLUMNS)
+      .in('status', SHOWCASE_DECISION_STATUSES)
+      .order('created_at', { ascending: false })
+      .limit(SHOWCASE_DECISION_CAP),
+    service
+      .from('showcase_intake')
+      .select(STAFF_COLUMNS)
+      .in('status', SHOWCASE_BACKLOG_STATUSES)
+      .order('created_at', { ascending: false })
+      .range(range.from, range.to),
+    countStatuses(SHOWCASE_DECISION_STATUSES),
+    countStatuses(SHOWCASE_BACKLOG_STATUSES),
+  ])
+  const error = decision.error ?? backlog.error ?? decisionCount.error ?? backlogCount.error
   if (error) {
-    if (missingTable(error)) return []
+    if (missingTable(error)) return EMPTY_STAFF_QUEUE
     throw new Error('Unable to load the showcase review queue')
   }
-  const rows = (data ?? []) as IntakeRow[]
+  const decisionRows = (decision.data ?? []) as IntakeRow[]
+  const backlogRows = (backlog.data ?? []) as IntakeRow[]
+  // A post whose status changed between the two reads can land in both. Show it once.
+  const decisionIds = new Set(decisionRows.map((row) => row.id))
+  const rows = [...decisionRows, ...backlogRows.filter((row) => !decisionIds.has(row.id))]
+  const backlogTotal = backlogCount.count ?? backlogRows.length
+  const waitingCount = (decisionCount.count ?? decisionRows.length) + backlogTotal
 
   const aiVideoPaths = new Set<string>()
   const aiImagePaths = new Set<string>()
@@ -370,7 +432,7 @@ export async function loadStaffShowcaseQueue(): Promise<IntakeRow[]> {
     return url
   }
 
-  return rows.map((row) => {
+  const signedRows = rows.map((row) => {
     const s = { ...(row.settings || {}) } as Record<string, unknown>
     if (typeof s.sourceVideoUrl === 'string') s.sourceVideoUrl = resolveUrl(s.sourceVideoUrl)
     if (typeof s.attachedVideoUrl === 'string') s.attachedVideoUrl = resolveUrl(s.attachedVideoUrl)
@@ -393,6 +455,15 @@ export async function loadStaffShowcaseQueue(): Promise<IntakeRow[]> {
       settings: s as ShowcaseDraft['settings'],
     }
   })
+
+  return {
+    rows: signedRows,
+    waitingCount,
+    backlogTotal,
+    backlogFrom: range.from,
+    backlogShown: backlogRows.length,
+    hasMoreBacklog: range.from + backlogRows.length < backlogTotal,
+  }
 }
 
 async function fetchCommunity(path: string): Promise<CommunityPost[]> {

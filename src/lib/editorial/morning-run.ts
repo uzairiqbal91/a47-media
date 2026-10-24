@@ -56,7 +56,9 @@ import {
 import { finishRoutineRun, startRoutineRun } from './run-store'
 import { deadlineAtFor, isMorningWindow, localDateFor } from './time'
 import type { PlanContext } from './types'
+import { HEADLINE_CHECK_LATEST_START_MS, aiHeadlineSourceJudge, enforceHeadlineMatchesSource, type HeadlineSourceJudge } from './headline-source-check'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 
 /**
  * ENG-532 (ENG-529 U2) — the morning run. Claim a day, read the pack, ask once, validate, write.
@@ -123,6 +125,8 @@ export interface MorningRunDeps {
   /** ENG-1032 — hands each video to its own making slot; default live. */
   /** ENG-1171 — hands each video contender to its own watching slot; default live. */
   dispatchVets?: typeof dispatchCandidateVets
+  /** ENG-1580 — the headline-against-source check's model call; default live. */
+  headlineJudge?: HeadlineSourceJudge
 }
 
 export interface RunMorningPlanInput {
@@ -212,13 +216,18 @@ export async function runMorningPlan(
   )?.id
 
   try {
-    const result = await planTheDay(client, {
-      routine,
-      now,
-      plan: { id: plan.id, date: planDate, attempt: plan.attempt },
-      runId,
-      deps,
-    })
+    // ENG-1609 — every vendor call of the morning (the small judges included) is recorded against
+    // its routine run, workspace and owner unless the call names its own.
+    const result = await withCostAttribution(
+      { workspaceId: routine.client_workspace_id, publisherId: routine.owner_user_id, runId: runId ?? null },
+      () => planTheDay(client, {
+        routine,
+        now,
+        plan: { id: plan.id, date: planDate, attempt: plan.attempt },
+        runId,
+        deps,
+      }),
+    )
     if (result.outcome === 'proposed' || result.outcome === 'empty') {
       // ENG-1144 — once per day (the plan id is the day's), after the work is done.
       await chargeBackgroundWork(client, {
@@ -382,7 +391,8 @@ async function planTheDay(
   // ENG-1141 — the morning's vendor calls are charged to its run and totalled here as each is
   // recorded: the plan's and the run's `vendor_cost_usd`. Covered: the watched-account reads, the
   // scans, the two-source searches, the card's model call and the video check. The small judges
-  // (outlet, same-story, watch-list screen) are not yet attributed, so this is a floor.
+  // (outlet, same-story, watch-list screen) carry the run on their cost rows since ENG-1609 (the
+  // caller's scope) but are not added to this tally, so this total is a floor.
   let vendorUsd = 0
   const attribution: CostAttribution = {
     workspaceId: routine.client_workspace_id,
@@ -505,7 +515,7 @@ async function planTheDay(
     }
   }
 
-  const { validated, gateSearched } = await validateAndSource(client, { pack, routine, response: asked.response, now, deps, attribution })
+  const { validated, gateSearched } = await validateAndSource(client, { pack, routine, response: asked.response, now, deps, attribution, startedAt })
   const context = { ...buildPlanContext(pack, validated, asked), two_source_gate_searches: gateSearched }
 
   if (validated.thinDay || validated.picks.length === 0) {
@@ -718,7 +728,7 @@ function videoPickContext(result: ChooseVideosResult): NonNullable<PlanContext['
  */
 export async function validateAndSource(
   client: SupabaseClient,
-  input: { pack: MorningPack; routine: EditorialRoutineRow; response: MorningResponse; now: Date; deps?: MorningRunDeps; attribution?: CostAttribution },
+  input: { pack: MorningPack; routine: EditorialRoutineRow; response: MorningResponse; now: Date; deps?: MorningRunDeps; attribution?: CostAttribution; startedAt?: number },
 ): Promise<{ validated: ValidatedPlan; gateSearched: number }> {
   const { pack, routine, response, now, deps } = input
   const { plan: validated, searched } = await enforceTwoSources(
@@ -738,7 +748,17 @@ export async function validateAndSource(
       ...(input.attribution ? { attribution: input.attribution } : {}),
     },
   )
-  return { validated, gateSearched: searched }
+  // ENG-1580 — after the gate, so each headline is read against the sources it will carry. A morning
+  // past the check's latest start skips it (fail open) so its plan is still written.
+  if (input.startedAt !== undefined && Date.now() - input.startedAt > HEADLINE_CHECK_LATEST_START_MS) {
+    console.warn('[morning-run] headline check skipped: the morning is late', { routineId: routine.id, elapsedMs: Date.now() - input.startedAt })
+    return { validated, gateSearched: searched }
+  }
+  const { plan: matched } = await enforceHeadlineMatchesSource(validated, pack, {
+    judge: deps?.headlineJudge ?? aiHeadlineSourceJudge(),
+    ...(input.attribution ? { attribution: input.attribution } : {}),
+  })
+  return { validated: matched, gateSearched: searched }
 }
 
 export type AskResult =

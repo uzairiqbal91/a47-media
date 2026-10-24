@@ -53,6 +53,7 @@ import { hostMatchesSuffixes } from '@/lib/net/social-hosts'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { reportCost, type CostAttribution } from '@/lib/ai/usage-meter'
+import { ledgerLinkColumns } from '@/lib/costs/record-vendor-cost'
 import type { ClearedFootageAccount } from '@/lib/editorial/types'
 
 /** The verified actor. */
@@ -163,15 +164,6 @@ export interface CostSink extends Pick<CostAttribution, 'runId' | 'planItemId' |
    */
   workspaceId: string | null
   actorUserId?: string | null
-}
-
-/** ENG-1141 — the attribution columns a sink adds to its ledger rows (only those it names). */
-export function costSinkAttribution(sink: CostSink): Record<string, string> {
-  return {
-    ...(sink.runId ? { run_id: sink.runId } : {}),
-    ...(sink.planItemId ? { plan_item_id: sink.planItemId } : {}),
-    ...(sink.taskId ? { task_id: sink.taskId } : {}),
-  }
 }
 
 /* ────────────────────────────── pure helpers ────────────────────────────── */
@@ -371,7 +363,7 @@ export async function recordApifyCost(
     operation,
     cost_usd: run.costUsd,
     external_id: run.runId,
-    ...costSinkAttribution(sink),
+    ...ledgerLinkColumns(sink),
     basis: 'reported',
   })
   if (error && error.code !== '23505') {

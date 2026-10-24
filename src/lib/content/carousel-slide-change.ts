@@ -219,15 +219,30 @@ export interface RewrittenSlideCopy {
  * its painted and its source text. Its place, its writing contract and every other slide are kept.
  */
 export function copyWithRewrittenSlide(copy: Copy, params: { position: number; words: RewrittenSlideCopy }): Copy {
-  const slides = slidesOf(copy).map((slide, index) => {
+  const all = slidesOf(copy)
+  // ENG-1581 — a slide with no phrase of its own, in a deck whose story slides split their headlines
+  // (another story slide has one), takes the length of the first such phrase. Never the cover's or the
+  // end card's (the end card always carries the handle): that would add an accent the deck has not.
+  const endCard = deckClosesOnCallToAction(copy) ? all.length - 1 : -1
+  const isStory = (slide: Slide, index: number) => index > 0 && index !== endCard && roleOf(slide) !== 'close_cta'
+  const deckPhrase = all
+    .map((slide, index) => (index + 1 === params.position || !isStory(slide, index) ? '' : slide.content?.highlight_phrase))
+    .find((phrase): phrase is string => typeof phrase === 'string' && phrase.trim().length > 0)
+  const slides = all.map((slide, index) => {
     if (index + 1 !== params.position) return slide
     const changed: Record<string, string> = {}
     if (params.words.headline !== undefined) {
       changed.headline = params.words.headline
       // Staging, 21 Oct — the old headline's highlighted phrase stayed ("regained control"), and the
       // painter set it under the new headline. It follows the new headline instead.
+      // ENG-1581 — and it is always written, '' included: with none stored the painter filled the second
+      // banner from the body ("CNY6,000 PER TONNE."), so the phrase comes only from the new headline.
       const highlight = slide.content?.highlight_phrase
-      if (typeof highlight === 'string' && highlight.trim()) changed.highlight_phrase = followingHighlight(highlight, params.words.headline)
+      changed.highlight_phrase = typeof highlight === 'string' && highlight.trim()
+        ? followingHighlight(highlight, params.words.headline)
+        : deckPhrase && isStory(slide, index) ? lastWords(params.words.headline, words(deckPhrase)) : ''
+      // An older slide's `accent_text` stands in for a missing phrase (render-html-carousel), so it follows too.
+      if (typeof slide.content?.accent_text === 'string') changed.accent_text = changed.highlight_phrase
     }
     if (params.words.body !== undefined) changed.body = params.words.body
     const source = slide.source_content && typeof slide.source_content === 'object' ? slide.source_content as Record<string, unknown> : null
@@ -242,9 +257,14 @@ export function copyWithRewrittenSlide(copy: Copy, params: { position: number; w
  */
 export function followingHighlight(previous: string, headline: string): string {
   if (normalised(headline).includes(normalised(previous))) return previous
+  return lastWords(headline, words(previous))
+}
+
+/** The headline's last `count` words, never the whole headline ('' for a one-word headline). */
+function lastWords(headline: string, count: number): string {
   const headlineWords = headline.trim().split(/\s+/).filter(Boolean)
-  const count = Math.min(words(previous), headlineWords.length - 1)
-  return count > 0 ? headlineWords.slice(-count).join(' ') : ''
+  const kept = Math.min(count, headlineWords.length - 1)
+  return kept > 0 ? headlineWords.slice(-kept).join(' ') : ''
 }
 
 /**

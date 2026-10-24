@@ -12,7 +12,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from '../compose-seventy-thirty'
-import { KEPT_CUT_MARGIN_SECONDS, SHRINK_MIN_MS, planKeptCopy, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs } from '../keep-source'
+import { KEPT_CUT_MARGIN_SECONDS, SHRINK_MIN_MS, planKeptCopy, shrinkLimitMs, rebaseOntoCut, shrinkForKeeping, shrinkNeedsMs, smallerCopyFrame, smallerCopySize } from '../keep-source'
 
 const MB = 1024 * 1024
 
@@ -42,6 +42,15 @@ describe('planKeptCopy', () => {
   })
 })
 
+describe('shrinkLimitMs (ENG-1600)', () => {
+  it('twice the estimate, never under 2 minutes, never over the room', () => {
+    expect(shrinkLimitMs(119_069, 167_000)).toBe(167_000)
+    expect(shrinkLimitMs(119_069, 400_000)).toBe(238_138)
+    expect(shrinkLimitMs(27_000, 400_000)).toBe(120_000)
+    expect(shrinkLimitMs(27_000, 60_000)).toBe(60_000)
+  })
+})
+
 describe('shrinkNeedsMs', () => {
   it('ENG-1463 — a full-HD copy is costed at a server\'s pace (staging, 20 Oct: 85.7 s at 1920×1080 still running after 168 s), scaled by the frame', () => {
     expect(shrinkNeedsMs({ seconds: 85.73 }, 1920 * 1080)).toBe(214_325)
@@ -53,6 +62,24 @@ describe('shrinkNeedsMs', () => {
     expect(shrinkNeedsMs({ seconds: 90 })).toBe(27_000)
     expect(shrinkNeedsMs({ seconds: 90 }, null)).toBe(27_000)
     expect(shrinkNeedsMs({ seconds: 10 })).toBe(SHRINK_MIN_MS)
+  })
+})
+
+describe('smallerCopyFrame', () => {
+  it('ENG-1600 — the staging clip (85.4 s, 1920×1080) is copied at 720 px, costed under ffmpeg\'s 120 s; a small frame is not scaled', () => {
+    const frame = smallerCopyFrame(1920, 1080)
+    expect(frame).toEqual({ pixels: Math.round(1280 * 720 * 1.25), shortSide: 720 })
+    // At full size it would be ~213 s: never started. At 720 px, ~119 s: it fits.
+    expect(shrinkNeedsMs({ seconds: 85.43 }, 1920 * 1080)).toBeGreaterThan(120_000)
+    expect(shrinkNeedsMs({ seconds: 85.43 }, frame.pixels)).toBeLessThan(120_000)
+    expect(smallerCopyFrame(1080, 1920)).toMatchObject({ shortSide: 720 })
+    expect(smallerCopyFrame(640, 360)).toEqual({ pixels: Math.round(640 * 360 * 1.25) })
+  })
+
+  it('ENG-1600 review — the size ffmpeg gives that copy, for a frame that could not be read', () => {
+    expect(smallerCopySize(1920, 1080)).toEqual({ width: 1280, height: 720 })
+    expect(smallerCopySize(1080, 1920)).toEqual({ width: 720, height: 1280 })
+    expect(smallerCopySize(960, 720)).toEqual({ width: 960, height: 720 })
   })
 })
 
