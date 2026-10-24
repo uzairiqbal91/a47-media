@@ -265,3 +265,35 @@ describe('a run the server never heard of', () => {
     expect(screen.getByText('waiting')).toBeInTheDocument()
   })
 })
+
+describe('a finished run', () => {
+  it("passes the result's length on, so a block wired after it knows it", async () => {
+    vi.mocked(fetch).mockImplementation(async input => {
+      const url = String(input)
+      if (url.startsWith('/api/v1/video-reframes/')) {
+        return new Response(JSON.stringify({ status: 'completed', resultGenerationId: 'gen-out' }), { status: 200 })
+      }
+      return new Response(
+        JSON.stringify({ id: 'gen-out', video_url: 'https://s.test/out.mp4', duration_sec: 8, options: { duration: 7.5 } }),
+        { status: 200 },
+      )
+    })
+    const onPatch = vi.fn()
+    render(
+      <ReframeBlockFace
+        data={reframe({ status: 'running', runStartedAt: new Date().toISOString(), options: { reframeJobId: '22222222-2222-4222-8222-222222222222' } })}
+        source={source}
+        sourceUrl={null}
+        sourceDurationSec={8}
+        onPatch={onPatch}
+        wait={<p>waiting</p>}
+        well={<p>result well</p>}
+      />,
+    )
+    await waitFor(() =>
+      expect(onPatch).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'done', generationId: 'gen-out', previewUrl: 'https://s.test/out.mp4', durationSec: 7.5 }),
+      ),
+    )
+  })
+})

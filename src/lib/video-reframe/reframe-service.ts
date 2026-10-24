@@ -679,7 +679,8 @@ async function storeResult(
     prompt: input.prompt,
     model: input.model,
     provider: input.provider,
-    options: { aspectRatio: input.reframe.aspectRatio, reframe: input.reframe },
+    // `duration` is the key Video gen rows use: a chained block reads the clip's length from it.
+    options: { aspectRatio: input.reframe.aspectRatio, duration: input.durationSec, reframe: input.reframe },
     status: 'completed',
     external_task_id: input.externalTaskId,
     storage_path: stored.storagePath,

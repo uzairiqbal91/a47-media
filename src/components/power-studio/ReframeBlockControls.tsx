@@ -145,11 +145,16 @@ function withoutJob(options: Record<string, PowerNodeOptionValue>): Record<strin
   return rest
 }
 
-async function playbackUrl(generationId: string): Promise<string | null> {
+/** The finished clip's link and length (`options.duration`, else the stored whole seconds). */
+async function finishedClip(generationId: string): Promise<{ url: string | null; durationSec: number | null }> {
   const res = await fetch(`/api/v1/ai-videos/${generationId}`)
-  if (!res.ok) return null
-  const row = (await res.json().catch(() => null)) as { video_url?: string | null } | null
-  return typeof row?.video_url === 'string' && row.video_url ? row.video_url : null
+  if (!res.ok) return { url: null, durationSec: null }
+  const row = (await res.json().catch(() => null)) as
+    | { video_url?: string | null; duration_sec?: number | null; options?: { duration?: unknown } | null }
+    | null
+  const url = typeof row?.video_url === 'string' && row.video_url ? row.video_url : null
+  const length = Number(row?.options?.duration ?? row?.duration_sec)
+  return { url, durationSec: Number.isFinite(length) && length > 0 ? length : null }
 }
 
 /** The source still with the crop box on it. Dragging the box pins the crop there (no follow). */
@@ -325,7 +330,7 @@ export function reframeBlockProblem(
   return refusal || null
 }
 
-function finishedPatch(data: PowerNodeData, generationId: string, url: string | null): Partial<PowerNodeData> {
+function finishedPatch(data: PowerNodeData, generationId: string, url: string | null, durationSec: number | null): Partial<PowerNodeData> {
   const versions = url ? [{ generationId, url }] : []
   const { runs, activeRunId } = prependOutputRun(data.outputRuns ?? [], versions)
   return {
@@ -334,6 +339,8 @@ function finishedPatch(data: PowerNodeData, generationId: string, url: string | 
     options: withoutJob(data.options),
     generationId,
     previewUrl: url,
+    // A Reframe or Video gen wired after this block reads the clip's length from here.
+    durationSec,
     ...(url ? { outputVersions: versions, outputRuns: runs, activeOutputRunId: activeRunId } : {}),
   }
 }
@@ -373,8 +380,8 @@ export function ReframeBlockFace({
     resumeStartedAt: data.runStartedAt,
     onFailed: () => onPatch({ status: 'error', runStartedAt: null, options: withoutJob(data.options) }),
     onFinished: async generationId => {
-      const url = await playbackUrl(generationId).catch(() => null)
-      onPatch(finishedPatch(data, generationId, url))
+      const clip = await finishedClip(generationId).catch(() => ({ url: null, durationSec: null }))
+      onPatch(finishedPatch(data, generationId, clip.url, clip.durationSec))
     },
   })
 
@@ -521,8 +528,8 @@ export function ReframeInspectorFields({
       if (quote.mode === 'ai_fill') onPatch({ status: 'running', runStartedAt: new Date().toISOString(), options: { ...data.options, [JOB_OPTION]: id } })
     },
     onFinished: async generationId => {
-      const url = await playbackUrl(generationId).catch(() => null)
-      onPatch(finishedPatch(data, generationId, url))
+      const clip = await finishedClip(generationId).catch(() => ({ url: null, durationSec: null }))
+      onPatch(finishedPatch(data, generationId, clip.url, clip.durationSec))
     },
   })
 

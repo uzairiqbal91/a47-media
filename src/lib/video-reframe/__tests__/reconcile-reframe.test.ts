@@ -123,6 +123,8 @@ describe('reconcileReframe', () => {
     await expect(reconcileReframe(db.client, base)).resolves.toBe('completed')
     expect(db.row().status).toBe('completed')
     expect(db.generations()[0]).toMatchObject({ provider: 'fal', model: 'luma-ray-3-2-reframe', status: 'completed', credit_cost: 0 })
+    // The clip's length rides on the Video gen key, so a chained Reframe or Video gen sees it.
+    expect(db.generations()[0].options).toMatchObject({ aspectRatio: '9:16', duration: 8 })
     expect(recordVendorCost).toHaveBeenCalledWith(expect.objectContaining({ provider: 'fal', costUsd: 0.96, externalId: 'req-1' }))
     expect(db.rpc).not.toHaveBeenCalled()
   })
