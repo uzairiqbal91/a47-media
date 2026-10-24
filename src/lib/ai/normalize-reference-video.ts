@@ -9,9 +9,12 @@ import { studioPublicObjectUrl } from '@/lib/storage/studio-signed-playback'
 import {
   SEEDANCE_MIN_PIXELS,
   buildReferenceNormalizeArgs,
+  buildStreamWalkArgs,
   normalizedSiblingPath,
+  parseStreamEndSeconds,
   referenceVideoNeedsNormalize,
   seedanceTargetSize,
+  trustedClipSeconds,
 } from '@/lib/ai/seedance-reference-video'
 
 const BUCKET = 'ai_videos'
@@ -39,12 +42,31 @@ async function probeFile(path: string) {
   return { width: probed.width, height: probed.height, videoCodec: probed.videoCodec, hdr: hdrSource(probed), durationSec: probed.durationSeconds }
 }
 
+/** Where the clip's video track really ends (ENG-1334). Null when ffmpeg could not walk it. */
+async function walkTrackSeconds(path: string): Promise<number | null> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) return null
+  try {
+    const { stderr } = await execFileAsync(binary, buildStreamWalkArgs(path), { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 })
+    return parseStreamEndSeconds(stderr)
+  } catch (error) {
+    return parseStreamEndSeconds((error as { stderr?: string }).stderr ?? '')
+  }
+}
+
 export async function normalizeOwnedReferenceVideo(storagePath: string): Promise<{
   url: string
   width: number
   height: number
   /** Measured length of the stored clip. Null when ffmpeg could not read it. */
   durationSec: number | null
+  /**
+   * The length the Seedance hold may trust (ENG-1334): our own re-encode's length, or a pass-through
+   * clip's length when its header and its track agree. Null otherwise.
+   */
+  trustedDurationSec: number | null
+  /** The stored file `url` points at, which is the one BytePlus is sent. */
+  storagePath: string
   normalized: boolean
 }> {
   const service = await createServiceClient() as StorageClient
@@ -66,6 +88,8 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
             width: existing.width,
             height: existing.height,
             durationSec: existing.durationSec,
+            trustedDurationSec: trustedClipSeconds(existing.durationSec, await walkTrackSeconds(sourcePath)),
+            storagePath: sibling,
             normalized: false,
           }
         }
@@ -81,6 +105,8 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
         width: probed.width,
         height: probed.height,
         durationSec: probed.durationSec,
+        trustedDurationSec: trustedClipSeconds(probed.durationSec, await walkTrackSeconds(sourcePath)),
+        storagePath,
         normalized: false,
       }
     }
@@ -105,11 +131,14 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
     const bytes = await readFile(outPath)
     const uploaded = await service.storage.from(BUCKET).upload(sibling, bytes, { contentType: 'video/mp4', upsert: false })
     if (uploaded.error) throw new Error('Could not store the resized video')
+    const output = await probeFile(outPath)
     return {
       url: studioPublicObjectUrl(BUCKET, sibling),
       width: target.width,
       height: target.height,
       durationSec: probed.durationSec,
+      trustedDurationSec: output?.durationSec ?? null,
+      storagePath: sibling,
       normalized: true,
     }
   } finally {

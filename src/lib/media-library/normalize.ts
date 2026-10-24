@@ -1,4 +1,5 @@
 import { videoStillFromOptions } from '@/lib/ai/video-still'
+import { seedanceChargeLine } from '@/lib/ai/seedance-charge-note'
 import { canonicalizeLibraryTimestamp } from './query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from './types'
 import { getStockVoice, getVoiceModel } from '@/lib/ai/ai-voice-models'
@@ -33,6 +34,15 @@ export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMeta
   posterUrl: videoStillFromOptions(row.options),
   ...(typeof row.publisher_id === 'string' && row.publisher_id ? { ownerId: row.publisher_id } : {}),
   seedanceDraftRole: seedanceDraftRole(row.seedance_draft_role),
+  usageChargeLine: typeof row.credit_cost === 'number' ? seedanceChargeLine({
+    model: String(row.model ?? ''),
+    status: row.status as 'completed',
+    credit_cost: row.credit_cost,
+    usage_reconciliation_status: typeof row.usage_reconciliation_status === 'string'
+      ? row.usage_reconciliation_status as 'applied'
+      : null,
+    options: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : {},
+  }) : null,
   socialEligible: row.client_workspace_id === null && row.status === 'completed' && typeof row.publisher_id === 'string' && seedanceDraftRole(row.seedance_draft_role) !== 'preview',
   ...(Array.isArray(row.creator_video_social_posts) ? { social: {
     hasDraft: Array.isArray(row.creator_video_social_drafts) ? row.creator_video_social_drafts.length > 0 : Boolean(row.creator_video_social_drafts),

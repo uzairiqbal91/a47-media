@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, seedance25MeasuredClipHold, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import { completeReferenceImageUpload, uploadVideoReferenceFile } from './VideoReferenceUploader'
@@ -1204,6 +1204,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         role: r.role,
         fileName: r.fileName,
         ...(r.durationSec !== undefined && { durationSec: r.durationSec }),
+        ...(r.measuredDurationSec !== undefined && r.durationReceipt !== undefined && {
+          measuredDurationSec: r.measuredDurationSec,
+          durationReceipt: r.durationReceipt,
+        }),
       }))
     }
 
@@ -1327,10 +1331,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const seedance25Tier = selectedModelId === 'seedance-2-5'
     ? classifySeedance25InputTier(seedance25References)
     : undefined
-  // The server holds the model's clip cap, not the measured length (ENG-1193); show the same.
+  // The same rule as the server hold (ENG-1334): clips with a server-measured length hold that
+  // length; otherwise the model's clip cap (ENG-1193).
+  const seedance25MeasuredHold = seedance25Tier === 'with-reference-video'
+    ? seedance25MeasuredClipHold(
+      estimateDurationSec,
+      s2References
+        .filter(reference => reference.role === 'reference_video')
+        .map(reference => reference.durationReceipt ? reference.measuredDurationSec : undefined),
+    )
+    : null
   const seedance25ReferenceSeconds = seedance25Tier === 'with-reference-video'
-    ? seedanceReferenceVideoHoldSeconds(selectedModelId)
+    ? seedance25MeasuredHold?.clipSec ?? seedanceReferenceVideoHoldSeconds(selectedModelId)
     : 0
+  const seedance25OutputSeconds = seedance25MeasuredHold?.outputSec ?? estimateDurationSec
   const genjutsuBilled = isGenjutsu && genjutsuVideoDurationSec != null
     ? genjutsuBillableSeconds(selectedModelId, genjutsuVideoDurationSec)
     : null
@@ -1338,7 +1352,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     ? (genjutsuBilled == null ? 0 : genjutsuCreditCost(selectedModelId, resolution, genjutsuBilled))
     : seedance25Tier
     ? calculateSeedance25ReservationCredits(
-      estimateDurationSec,
+      seedance25OutputSeconds,
       seedance25Tier,
       seedance25ReferenceSeconds,
       seedance25BillableResolution(resolution),
@@ -1356,7 +1370,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       )
   const totalCreditCost = perVideoCost * quantity
   const previewCreditCost = seedance25Tier
-    ? calculateSeedance25ReservationCredits(estimateDurationSec, seedance25Tier, seedance25ReferenceSeconds, '480p')
+    ? calculateSeedance25ReservationCredits(seedance25OutputSeconds, seedance25Tier, seedance25ReferenceSeconds, '480p')
     : 0
   const generateDisabled =
     hiddenSelectedModel ||
@@ -2242,7 +2256,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           <p className="type-caption mb-2 text-muted-foreground">
             {isDashScopeModel
               ? 'DashScope models use more usage than Seedance'
-              : 'Final usage follows the provider token count; a reference video selects the video-input rate.'}
+              : `Holds up to ${formatUsageDollars(totalCreditCost)} · You'll only pay for the video you get. Anything unused comes back.`}
           </p>
         )}
         {!newDirection && promptLength > 0 && (
@@ -2262,7 +2276,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             )}
             {selectedModelId === 'seedance-2-5' && (
               <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                Final usage follows the provider token count; a reference video selects the video-input rate.
+                You&apos;ll only pay for the video you get. Anything unused comes back.
               </p>
             )}
           </div>

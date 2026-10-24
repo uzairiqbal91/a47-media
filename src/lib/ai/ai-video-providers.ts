@@ -111,6 +111,11 @@ export interface Seedance2Reference {
   /** Display name for the composer and the clip. Omitted from the BytePlus body. */
   fileName?: string
   /**
+   * Server-measured clip length, kept only after its receipt verified (ENG-1334). The Seedance 2.5
+   * hold and the 1080p promote read it. Omitted from the BytePlus body.
+   */
+  measuredDurationSec?: number
+  /**
    * Our storage path for the original file. The provider only receives `url`
    * (`asset://` once a portrait is active). The detail view signs this path.
    */
@@ -170,6 +175,8 @@ function seedance2ReferenceFromStored(value: unknown): Seedance2Reference | null
     url: ref.url,
     role,
     ...(typeof ref.durationSec === 'number' && Number.isFinite(ref.durationSec) ? { durationSec: ref.durationSec } : {}),
+    ...(typeof ref.measuredDurationSec === 'number' && Number.isFinite(ref.measuredDurationSec) && ref.measuredDurationSec > 0
+      ? { measuredDurationSec: ref.measuredDurationSec } : {}),
     ...(fileName ? { fileName } : {}),
   }
 }

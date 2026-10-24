@@ -17,6 +17,7 @@ import {
   SEEDANCE_EXTEND_MAX_CLIP_SECONDS,
   seedanceReferenceLimits,
   seedanceReferenceVideoHoldSeconds,
+  seedance25MeasuredClipHold,
   WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
   type SeedanceReferenceLimits,
   validateVideoModelMediaShape,
@@ -39,6 +40,8 @@ import {
   type Seedance25InputTier,
 } from '@/lib/ai/seedance-2-5-pricing'
 import type { WanOptions } from '@/lib/ai/dashscope-video-provider'
+import { verifyClipReceipt } from '@/lib/ai/reference-clip-receipt'
+import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
 
 export interface VideoSubmissionDraft {
@@ -62,6 +65,11 @@ export interface NormalizedVideoSubmission {
   totalCost: number
   estimateKind: 'exact' | 'maximum_hold' | 'provider_reconciled'
   seedance25Tier?: Seedance25InputTier
+  /**
+   * The cap hold this job would have had without measured clip lengths (ENG-1334). Set only when a
+   * measured hold replaced it, so the face-overflow quote keeps its pre-ENG-1334 floor.
+   */
+  seedance25CapPerVideoCost?: number
   /** Server-owned. Set only when this request is a Seedance 2.5 480p draft. */
   seedanceDraftRole?: 'preview'
 }
@@ -85,6 +93,11 @@ export interface VideoNormalizationContext {
   pricingMode: 'manual' | 'auto_conservative'
   /** Seedance 2.5 only. Forces one 480p draft and the cheaper token hold. */
   seedanceDraftPreview?: boolean
+  /**
+   * The person charged. Needed to verify a reference clip's measured-length receipt (ENG-1334);
+   * without it every clip keeps the cap hold.
+   */
+  publisherId?: string
 }
 
 const seedance2Roles: readonly Seedance2ReferenceRole[] = [
@@ -103,12 +116,22 @@ function stringArrayOption(options: Record<string, unknown>, key: string): strin
   return Array.isArray(options[key]) ? options[key].filter((value): value is string => typeof value === 'string') : []
 }
 
+/** A clip's measured length when its receipt matches this user and this stored file (ENG-1334). */
+function verifiedClipSeconds(ref: Record<string, unknown>, publisherId: string | undefined): number | undefined {
+  if (!publisherId || typeof ref.url !== 'string' || typeof ref.measuredDurationSec !== 'number') return undefined
+  const storagePath = ownAiVideoStoragePath(ref.url, publisherId)
+  if (!storagePath) return undefined
+  const durationSec = ref.measuredDurationSec
+  return verifyClipReceipt({ userId: publisherId, storagePath, durationSec, receipt: ref.durationReceipt }) ? durationSec : undefined
+}
+
 function normalizeSeedanceReferences(
   options: Record<string, unknown>,
   limits: SeedanceReferenceLimits,
   /** The clip an extend or edit works on: 4–30 s, per BytePlus's Seedance 2.5 task rules. */
   clipTask: 'extend' | 'edit' | null = null,
   allowFramesWithReferences = false,
+  publisherId?: string,
 ): VideoNormalizationResult | Seedance2Reference[] {
   if (!Array.isArray(options.references)) return []
 
@@ -146,9 +169,11 @@ function normalizeSeedanceReferences(
     if (ref.type === 'video') videoCount++
     if (ref.type === 'audio') audioCount++
     const fileName = seedanceReferenceFileName(ref.fileName)
+    const measuredDurationSec = role === 'reference_video' ? verifiedClipSeconds(ref, publisherId) : undefined
     normalized.push({
       type: ref.type as Seedance2Reference['type'], url: ref.url, role,
       ...(typeof ref.durationSec === 'number' && { durationSec: ref.durationSec }),
+      ...(measuredDurationSec !== undefined && { measuredDurationSec }),
       ...(fileName ? { fileName } : {}),
     })
   }
@@ -225,7 +250,7 @@ export function normalizeVideoSubmission(
   // BytePlus's edit task is Seedance 2.5 only (ENG-1155).
   const edit = model === 'seedance-2-5' && options.omniReferenceTaskType === 'edit'
   const referencesResult = isSeedance2Model
-    ? normalizeSeedanceReferences(options, seedanceReferenceLimits(model), extend ? 'extend' : edit ? 'edit' : null)
+    ? normalizeSeedanceReferences(options, seedanceReferenceLimits(model), extend ? 'extend' : edit ? 'edit' : null, false, context.publisherId)
     : []
   if (!Array.isArray(referencesResult)) return referencesResult
   const references = referencesResult
@@ -429,6 +454,15 @@ export function normalizeVideoSubmission(
   // hold the clip at the model's cap, never the claimed length (ENG-1193); the reconcile settles
   // to the real tokens.
   const seedanceClipHoldSeconds = seedanceReferenceVideoHoldSeconds(model, extend || edit)
+  // ENG-1334: clips with a verified measured length hold what BytePlus can bill. An edit's output is
+  // its clip's length; any other output is the length asked for or the clip's, whichever is longer.
+  // An extend keeps the 30 s rule (ENG-1155).
+  const seedance25MeasuredHold = model === 'seedance-2-5' && !extend
+    ? seedance25MeasuredClipHold(
+      edit ? 0 : billableDuration,
+      references.filter(ref => ref.role === 'reference_video').map(ref => ref.measuredDurationSec),
+    )
+    : null
   const wan3HasReferenceVideo = model === 'wan3.0-r2v' && Array.isArray(options.media)
     && options.media.some(entry => !!entry && typeof entry === 'object'
       && ((entry as Record<string, unknown>).type === 'video' || (entry as Record<string, unknown>).type === 'reference_video'))
@@ -439,9 +473,9 @@ export function normalizeVideoSubmission(
     ? genjutsuCreditCost(model, resolution, duration)
     : seedance25Tier
     ? calculateSeedance25ReservationCredits(
-      billableDuration,
+      seedance25MeasuredHold?.outputSec ?? billableDuration,
       seedance25Tier,
-      seedance25Tier === 'with-reference-video' ? seedanceClipHoldSeconds : 0,
+      seedance25Tier === 'with-reference-video' ? seedance25MeasuredHold?.clipSec ?? seedanceClipHoldSeconds : 0,
       seedance25BillableResolution(resolution),
     )
     // Kling: sound costs ~50% more; the hold and the reconcile read the same flag.
@@ -452,6 +486,11 @@ export function normalizeVideoSubmission(
     prompt, ...(draft.negativePrompt !== undefined && { negativePrompt: draft.negativePrompt }), model, provider: modelConfig.provider,
     duration, resolution, quantity, providerOptions, referencedUploads, perVideoCost, totalCost: perVideoCost * quantity,
     estimateKind, ...(seedance25Tier && { seedance25Tier }),
+    ...(seedance25Tier === 'with-reference-video' && seedance25MeasuredHold && {
+      seedance25CapPerVideoCost: calculateSeedance25ReservationCredits(
+        billableDuration, seedance25Tier, seedanceClipHoldSeconds, seedance25BillableResolution(resolution),
+      ),
+    }),
     ...(seedanceDraftPreview && { seedanceDraftRole: 'preview' as const }),
   } }
 }

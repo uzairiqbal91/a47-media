@@ -62,3 +62,34 @@ export function buildReferenceNormalizeArgs(inputPath: string, outPath: string, 
     outPath,
   ]
 }
+
+/**
+ * ENG-1334: copies the clip's video packets to nowhere, so ffmpeg reads the whole track and reports
+ * where it really ends. A container header can claim any length; the packets cannot.
+ */
+export function buildStreamWalkArgs(inputPath: string): string[] {
+  return ['-hide_banner', '-nostdin', '-i', inputPath, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-']
+}
+
+/** The last `time=` ffmpeg printed while walking the track, in seconds. Null when it printed none. */
+export function parseStreamEndSeconds(stderr: string): number | null {
+  const times = [...stderr.matchAll(/time=\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/g)]
+  const last = times.at(-1)
+  if (!last) return null
+  const seconds = Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3])
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null
+}
+
+/** Header and packet lengths may differ by a frame or two; more than this and neither is trusted. */
+export const CLIP_LENGTH_TOLERANCE_SEC = 0.5
+
+/**
+ * The clip length the hold may use: the longer of header and track when they agree, otherwise null
+ * (the clip keeps the cap hold). A track that could not be walked is never trusted.
+ */
+export function trustedClipSeconds(headerSec: number | null, trackSec: number | null): number | null {
+  if (trackSec == null) return null
+  if (headerSec == null) return trackSec
+  if (Math.abs(headerSec - trackSec) > CLIP_LENGTH_TOLERANCE_SEC) return null
+  return Math.max(headerSec, trackSec)
+}

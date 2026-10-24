@@ -8,6 +8,7 @@ import {
   type Seedance25InputTier,
 } from '@/lib/ai/seedance-2-5-pricing'
 import { referenceVideoHoldSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from '@/lib/ai/seedance-draft'
+import { HELD_USAGE_CENTS_OPTION } from '@/lib/ai/seedance-charge-note'
 
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
 const LIVE_FINAL_STATUSES = ['pending', 'processing', 'downloading', 'completed']
@@ -134,6 +135,8 @@ export async function POST(
         ...(typeof options.ratio === 'string' && { ratio: options.ratio }),
         generate_audio: options.generate_audio !== false,
         watermark: false,
+        // Settlement rewrites credit_cost. Keep the hold so the ready note can show what came back.
+        [HELD_USAGE_CENTS_OPTION]: creditCost,
       },
       status: 'pending',
       credit_cost: creditCost,

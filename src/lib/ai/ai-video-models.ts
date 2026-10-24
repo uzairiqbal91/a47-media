@@ -1807,6 +1807,29 @@ export function seedanceReferenceVideoHoldSeconds(modelId: string, extend = fals
   return Math.max(seedanceReferenceLimits(modelId).maxTotalVideoSec, extend ? SEEDANCE_EXTEND_MAX_CLIP_SECONDS : 0)
 }
 
+/**
+ * ENG-1334: the Seedance 2.5 hold for a job whose every reference clip has a server-measured length.
+ * BytePlus bills clip seconds plus output seconds, and an edit keeps its clip's length, so the
+ * output side holds the longer of the length asked for and the longest clip. Null when there is no
+ * clip or any clip is unmeasured: the caller keeps the cap hold (ENG-1193).
+ */
+export function seedance25MeasuredClipHold(
+  outputSec: number,
+  measuredClipSeconds: ReadonlyArray<number | undefined>,
+): { outputSec: number; clipSec: number } | null {
+  if (measuredClipSeconds.length === 0) return null
+  const clips: number[] = []
+  for (const seconds of measuredClipSeconds) {
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null
+    clips.push(seconds)
+  }
+  const cap = seedanceReferenceVideoHoldSeconds('seedance-2-5')
+  return {
+    outputSec: Math.min(Math.max(outputSec, ...clips), getModelDurationBounds('seedance-2-5').max),
+    clipSec: Math.min(clips.reduce((sum, seconds) => sum + seconds, 0), cap),
+  }
+}
+
 export const WAN3_REFERENCE_VIDEO_HOLD_SECONDS = 15
 
 /**

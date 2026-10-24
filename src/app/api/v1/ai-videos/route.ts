@@ -24,6 +24,7 @@ import { attachMinimaxH3ExecutionMetadata, minimaxH3OptionsFromStored, resolveMi
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportBrokenVideoAccount, reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { calculateSeedance25ReservationCredits, seedance25PolicyVersionForResolution } from '@/lib/ai/seedance-2-5-pricing'
+import { HELD_USAGE_CENTS_OPTION } from '@/lib/ai/seedance-charge-note'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
@@ -360,6 +361,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }, {
     pricingMode: autoEnvelope ? 'auto_conservative' : 'manual',
     seedanceDraftPreview: draftPreview,
+    publisherId,
   })
   if (!normalizedResult.ok) {
     if (autoEnvelope) return autoPlanStale()
@@ -889,7 +891,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         }
         const faceVendor = claimed?.vendor ?? 'byteplus'
         if (faceVendor === 'higgsfield' || faceVendor === 'fal') {
-          const byteplusCreditCost = perVideoCost
+          // ENG-1334: the overflow floor stays on the cap hold; only BytePlus bills the measured clip.
+          const byteplusCreditCost = submission.seedance25CapPerVideoCost ?? perVideoCost
           // ENG-1140: the overflow quote is flat per second, so at 1080p it can sit below the
           // BytePlus hold. Never quote the overflow cheaper than the line the user was moved off.
           const quoted = Math.max(falSeedanceOverflowCredits(model, duration, resolution), byteplusCreditCost)
@@ -1211,6 +1214,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     if (idempotencyKey) await releaseVideoIdempotencyClaim(serviceClient, publisherId, mediaRequest.id)
     return NextResponse.json({ error: message }, { status: 400 })
   }
+  // ENG-1334: the hold taken, kept because settlement rewrites credit_cost to the final charge.
+  if (model === 'seedance-2-5') providerOpts = { ...providerOpts, [HELD_USAGE_CENTS_OPTION]: perVideoCost }
   if (higgsfieldJob) {
     providerOpts = {
       ...providerOpts,
