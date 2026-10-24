@@ -562,7 +562,7 @@ describe('POST /today/routine/pause', () => {
     expect(await res.json()).toMatchObject({
       cancelledItems: 2,
       stillPublishing: 0,
-      message: 'Paused — 2 pieces stopped.',
+      message: 'Paused. 2 pieces stopped.',
     })
     expect(cancelUnexecutedItemsMock.mock.calls[0][2]).toMatch(/Routine paused: Boarding/)
   })
@@ -580,7 +580,7 @@ describe('POST /today/routine/pause', () => {
     expect(await res.json()).toMatchObject({
       cancelledItems: 1,
       stillPublishing: 1,
-      message: 'Paused — 1 piece stopped. 1 piece was already being posted and will finish.',
+      message: 'Paused. 1 piece stopped. 1 piece was already being posted and will finish.',
     })
   })
 
