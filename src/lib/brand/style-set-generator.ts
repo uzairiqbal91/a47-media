@@ -56,6 +56,13 @@ export interface StyleRoundSlide {
   label: string
   /** Null until that slide is painted, so a column fills in slide by slide. */
   url: string | null
+  /** The engine's checks; `unplanned` lists words on the slide that nobody planned. */
+  checks?: { words: 'pass' | 'flagged' | 'unread'; unplanned: string[] } | null
+}
+
+/** The words a slide carries that were not planned, for a warning under it. */
+export function unplannedWords(slide: Pick<StyleRoundSlide, 'checks'>): string[] {
+  return slide.checks?.words === 'flagged' ? slide.checks.unplanned.filter((word) => word.trim()) : []
 }
 
 export interface StyleRoundVariation {

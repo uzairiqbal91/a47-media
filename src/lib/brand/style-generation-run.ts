@@ -25,13 +25,15 @@ import {
   type StylePaintState,
   type StyleSlideCheck,
 } from '@/lib/brand/style-generation-contract'
-import { fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide } from '@/lib/brand/style-generation-logo'
+import { blankExamplePng, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide, measureExamplePage } from '@/lib/brand/style-generation-logo'
 import {
   approvedPreviewFromPiece,
   buildVariationPlan,
   carouselPaintSize,
   checkPlannedBoxes,
+  describeExample,
   describeLook,
+  paintColours,
   readingFromReference,
   seedreamStylePaintSize,
   setSettleCostUsd,
@@ -391,7 +393,29 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
   await writeRound(service, round, painting)
   const costs: number[] = []
   const attribution: CostAttribution = { workspaceId: round.workspaceId, onCost: (usd) => { costs.push(usd) } }
-  const referenceMood = painting.layout?.[0] ? 'the example\'s arrangement' : 'the example'
+  // The example as the painter will see it: page colours measured, words blanked, pictures blurred.
+  const greyByPath: Record<string, string> = {}
+  const maskedByPath: Record<string, string> = {}
+  const exampleBackgrounds: string[] = []
+  const exampleSolid: boolean[] = []
+  for (const [index, slide] of (painting.reference?.slides ?? []).entries()) {
+    const bytes = await downloadBytes(service, slide.path)
+    if (!bytes) continue
+    const page = await measureExamplePage(bytes)
+    exampleBackgrounds.push(page.background)
+    exampleSolid.push(page.solid)
+    const parts = painting.layout?.find((entry) => entry.position === index + 1)?.parts ?? []
+    const masked = await blankExamplePng(bytes, parts, page.background)
+    const base = `${round.workspaceId}/${round.brandKitId}/style-sets/${round.id}`
+    const maskedPath = `${base}/masked/${index}.png`
+    const stored = await service.storage.from(BRAND_KIT_BUCKET).upload(maskedPath, masked, { contentType: 'image/png', upsert: true })
+    if (!stored.error) maskedByPath[slide.path] = maskedPath
+    const greyPath = `${base}/grey/${index}.png`
+    const { error } = await service.storage.from(BRAND_KIT_BUCKET).upload(greyPath, await greyReferencePng(masked), { contentType: 'image/png', upsert: true })
+    if (!error) greyByPath[slide.path] = greyPath
+  }
+  const exampleLook = describeExample({ backgrounds: exampleBackgrounds, solid: exampleSolid })
+  const referenceMood = exampleBackgrounds.length > 0 ? exampleLook : painting.layout?.[0] ? 'the example\'s arrangement' : 'the example'
   const plans = await Promise.all(STYLE_LETTERS.map(async (letter) => {
     let reply: { mood?: string; name?: string; description?: string } = {}
     try {
@@ -420,15 +444,6 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
       modelReply: reply,
     })
   }))
-  const greyByPath: Record<string, string> = {}
-  for (const [index, slide] of (painting.reference?.slides ?? []).entries()) {
-    const bytes = await downloadBytes(service, slide.path)
-    if (!bytes) continue
-    const grey = await greyReferencePng(bytes)
-    const path = `${round.workspaceId}/${round.brandKitId}/style-sets/${round.id}/grey/${index}.png`
-    const { error } = await service.storage.from(BRAND_KIT_BUCKET).upload(path, grey, { contentType: 'image/png', upsert: true })
-    if (!error) greyByPath[slide.path] = path
-  }
   for (const plan of plans) {
     const slides = plan.spec.roles.map((role, index) => ({
       role: role.role,
@@ -457,6 +472,9 @@ export async function prepareVariationPlans(service: SupabaseClient, job: StyleG
     stage: 'painting',
     planningCostUsd: costs.reduce((sum, cost) => sum + cost, 0),
     greyByPath,
+    maskedByPath,
+    exampleBackgrounds,
+    exampleLook,
   })
   return { ok: true }
   } catch (error) {
@@ -561,7 +579,8 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
       const grey = styleAxis(letter).greyReference
       const referenceUrls: string[] = []
       for (const slide of layoutRefs) {
-        const path = grey ? round.inputs.greyByPath?.[slide.path] : slide.path
+        // The blanked copy when there is one; rounds prepared before ENG-1569 only have the raw example.
+        const path = grey ? round.inputs.greyByPath?.[slide.path] : (round.inputs.maskedByPath?.[slide.path] ?? slide.path)
         if (!path) continue
         const url = await signPath(service, path)
         if (url) referenceUrls.push(url)
@@ -586,9 +605,11 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
             letter,
             plannedLine: line,
             layoutNotes: plan.lines.length ? (round.inputs.reading?.keep.filter((item) => item.checked).map((item) => item.text) ?? []) : [],
-            referenceMood: 'the example\'s arrangement',
+            referenceMood: round.inputs.exampleLook ?? 'the example\'s arrangement',
             brandLook: brand.lookInWords,
             palette: brand.palette,
+            colours: paintColours({ letter, role: slide.role, exampleBackgrounds: round.inputs.exampleBackgrounds ?? [], brand }),
+            fonts: { heading: brand.headingFont, body: brand.bodyFont },
             logoBox: plan.logoBox,
             sameSeries: index > 0,
             greyReference: grey,

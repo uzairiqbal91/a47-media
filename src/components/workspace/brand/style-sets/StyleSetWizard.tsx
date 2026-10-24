@@ -83,7 +83,9 @@ export function StyleSetWizard({
     const url = new URL(window.location.href)
     if (id) url.searchParams.set(STYLE_SET_ROUND_PARAM, id)
     else url.searchParams.delete(STYLE_SET_ROUND_PARAM)
-    window.history.replaceState(window.history.state, '', url.toString())
+    // `null`, not `history.state`: Next's patched replaceState skips its own URL when the state
+    // carries its marker, and its next refresh then writes the URL back without `?round=`.
+    window.history.replaceState(null, '', url.toString())
   }
 
   async function start(input: StartRoundInput) {

@@ -118,6 +118,12 @@ export const styleGenerationInputsSchema = z.object({
   planningCostUsd: z.number().optional(),
   /** Original reference path → greyscale copy. Sets C–E are shown the grey file. */
   greyByPath: z.record(z.string(), z.string()).optional(),
+  /** Original reference path → copy with its words blanked and pictures blurred. Sets A–B see this. */
+  maskedByPath: z.record(z.string(), z.string()).optional(),
+  /** Each reference slide's measured page colour, in order. Drives A–C's colour pattern. */
+  exampleBackgrounds: z.array(z.string()).optional(),
+  /** The example's look in words (`describeExample`), for the planner and the painter. */
+  exampleLook: z.string().optional(),
   error: z.string().nullable().optional(),
 })
 export type StyleGenerationInputs = z.infer<typeof styleGenerationInputsSchema>

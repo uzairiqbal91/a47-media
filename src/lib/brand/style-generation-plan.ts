@@ -324,6 +324,106 @@ function boxPixels(box: CarouselNormalizedBox): string {
  * The painter's instructions for one slide. Approved lines are the only words. The example's
  * sentences are not quoted here, so naming them cannot make the painter copy them.
  */
+// ─── The example's colours, worn by the brand ───
+
+export interface PaintColours {
+  background: string
+  text: string
+  accent: string
+}
+
+function rgbOf(hex: string): [number, number, number] | null {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+  if (!match) return null
+  const n = parseInt(match[1]!, 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+/** 0 is black, 1 is white (perceived lightness, good enough to sort brand colours). */
+export function lightness(hex: string): number {
+  const rgb = rgbOf(hex)
+  if (!rgb) return 0.5
+  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
+}
+
+function saturation(hex: string): number {
+  const rgb = rgbOf(hex)
+  if (!rgb) return 0
+  const max = Math.max(...rgb)
+  const min = Math.min(...rgb)
+  return max === 0 ? 0 : (max - min) / max
+}
+
+export type BackgroundTone = 'dark' | 'light' | 'strong'
+
+export function toneOf(hex: string): BackgroundTone {
+  const value = lightness(hex)
+  // A vivid colour reads as a colour even when it is dark by lightness (magenta #b90582 is 0.2).
+  const rgb = rgbOf(hex)
+  if (rgb && saturation(hex) >= 0.45 && Math.max(...rgb) > 90) return 'strong'
+  if (value < 0.22) return 'dark'
+  if (value > 0.85 && saturation(hex) < 0.25) return 'light'
+  return 'strong'
+}
+
+/**
+ * The brand colour that plays the part an example colour played: its darkest for a dark page,
+ * its lightest for a pale one, its accent (else its most saturated colour) for a strong one.
+ */
+export function brandColourFor(exampleHex: string, brand: { colours: string[]; palette: { background: string; foreground: string; accent: string } }): string {
+  const colours = [...new Set([...brand.colours, brand.palette.background, brand.palette.foreground, brand.palette.accent].filter((hex) => rgbOf(hex)))]
+  if (colours.length === 0) return exampleHex
+  const byLight = [...colours].sort((a, b) => lightness(a) - lightness(b))
+  const tone = toneOf(exampleHex)
+  if (tone === 'dark') return byLight[0]!
+  if (tone === 'light') return byLight[byLight.length - 1]!
+  if (toneOf(brand.palette.accent) === 'strong') return brand.palette.accent
+  return [...colours].sort((a, b) => saturation(b) - saturation(a))[0]!
+}
+
+/**
+ * The colours one slide is painted in. A and B wear the example's colour pattern in brand colours
+ * (a strong cover stays strong, dark inside pages stay dark). C does that on the cover only. D and
+ * E are the brand's own palette. Without a measured example, every set uses the brand palette.
+ */
+export function paintColours(input: {
+  letter: StyleLetter
+  role: 'cover' | 'middle' | 'end'
+  exampleBackgrounds: string[]
+  brand: { colours: string[]; palette: { background: string; foreground: string; accent: string } }
+}): PaintColours {
+  const own = { background: input.brand.palette.background, text: input.brand.palette.foreground, accent: input.brand.palette.accent }
+  const backgrounds = input.exampleBackgrounds
+  if (backgrounds.length === 0) return own
+  const index = STYLE_LETTERS.indexOf(input.letter)
+  if (index >= 3 || (index === 2 && input.role !== 'cover')) return own
+  const example = input.role === 'cover' ? backgrounds[0]! : input.role === 'end' ? backgrounds[backgrounds.length - 1]! : (backgrounds[1] ?? backgrounds[0]!)
+  const background = brandColourFor(example, input.brand)
+  const colours = [...new Set([...input.brand.colours, ...Object.values(own)].filter((hex) => rgbOf(hex)))]
+  const byLight = [...colours].sort((a, b) => lightness(a) - lightness(b))
+  const candidate = lightness(background) < 0.55 ? byLight[byLight.length - 1]! : byLight[0]!
+  // An all-dark or all-light kit has no colour that reads on this background: fall back to white or ink.
+  const text = Math.abs(lightness(candidate) - lightness(background)) >= 0.4
+    ? candidate
+    : lightness(background) < 0.55 ? '#ffffff' : '#111111'
+  const accent = [own.accent, ...colours].find((hex) => hex !== background && hex !== text) ?? own.accent
+  return { background, text, accent }
+}
+
+/** What the example looks like, in words the painter can follow. Measured, not guessed. */
+export function describeExample(input: { backgrounds: string[]; solid: boolean[] }): string {
+  if (input.backgrounds.length === 0) return 'the example'
+  const word: Record<BackgroundTone, string> = { dark: 'a dark', light: 'a white', strong: 'a strong-colour' }
+  const cover = word[toneOf(input.backgrounds[0]!)]
+  const inside = input.backgrounds[1] ? word[toneOf(input.backgrounds[1])] : null
+  const flat = input.solid.filter(Boolean).length >= Math.ceil(input.solid.length / 2)
+  return [
+    flat ? 'flat, solid-colour pages with type set straight on the colour' : 'full pictures behind the type',
+    `${cover} cover`,
+    inside && inside !== cover ? `${inside.replace(/^a /, '')} inside pages` : null,
+  ].filter(Boolean).join(', ')
+}
+
 export function slidePaintPrompt(input: {
   letter: StyleLetter
   plannedLine: string
@@ -331,6 +431,9 @@ export function slidePaintPrompt(input: {
   referenceMood: string
   brandLook: string
   palette: { background: string; foreground: string; accent: string }
+  /** This slide's colours (`paintColours`). Without them the brand palette is used. */
+  colours?: PaintColours
+  fonts?: { heading: string; body: string }
   logoBox: CarouselNormalizedBox
   sameSeries: boolean
   greyReference: boolean
@@ -339,13 +442,15 @@ export function slidePaintPrompt(input: {
   const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
   const look = describeLook(input.letter, input.referenceMood, input.brandLook)
   const notes = input.layoutNotes.filter(Boolean).slice(0, 8).join(' ')
+  const colours = input.colours ?? { background: input.palette.background, text: input.palette.foreground, accent: input.palette.accent }
   return [
     `Paint one Instagram carousel slide, ${size.width} by ${size.height} pixels, ${size.aspectRatio}. Fill the whole canvas. Do not add a border that would be cropped off.`,
     look,
-    `Brand colours only: background ${input.palette.background}, text ${input.palette.foreground}, accent ${input.palette.accent}.`,
+    `Colours: background ${colours.background}, text ${colours.text}, highlight ${colours.accent}. These are the brand's colours; use no others outside a picture.`,
+    input.fonts?.heading ? `Type: headlines in the style of ${input.fonts.heading}${input.fonts.body ? `, other words in the style of ${input.fonts.body}` : ''}.` : '',
     input.greyReference
-      ? 'The reference image is greyscale. Use it for layout only, where blocks sit, not for its colours.'
-      : "Use the reference for layout and for the feel of the type. Do not copy its colours.",
+      ? 'The reference image is greyscale. Its words are replaced by plain bars that show where text sits. Use it for layout only, not for its colours or content. Do not draw bars: put the slide\'s own words where the bars are.'
+      : "In the reference, plain bars show where its words sit and its pictures are blurred. Use it for layout and proportions only. Do not copy its colours, and do not draw bars: put the slide's own words where the bars are.",
     input.sameSeries ? 'Match the cover you are shown. This slide is the same series: same type, same margins, same colour blocks.' : 'This is the cover.',
     notes ? `Layout to keep: ${notes}` : '',
     `The only words on the slide are: "${input.plannedLine}". Paint those words exactly. Paint no other words, labels, captions, or calls to action.`,

@@ -22,6 +22,81 @@ export async function fitPaintedToCarousel(bytes: Buffer): Promise<Buffer> {
     .toBuffer()
 }
 
+/**
+ * The example's page colour, from its edge pixels, and whether the page is a flat colour (low spread)
+ * or a picture. The middle is skipped: that is where the words and pictures sit.
+ */
+export async function measureExamplePage(bytes: Buffer): Promise<{ background: string; solid: boolean }> {
+  const size = 48
+  const { data } = await sharp(bytes).removeAlpha().resize(size, size, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true })
+  const edge: Array<[number, number, number]> = []
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      if (x > 2 && x < size - 3 && y > 2 && y < size - 3) continue
+      const at = (y * size + x) * 3
+      edge.push([data[at]!, data[at + 1]!, data[at + 2]!])
+    }
+  }
+  const median = (channel: 0 | 1 | 2) => [...edge].map((pixel) => pixel[channel]).sort((a, b) => a - b)[Math.floor(edge.length / 2)]!
+  const centre: [number, number, number] = [median(0), median(1), median(2)]
+  const near = edge.filter((pixel) => pixel.every((value, channel) => Math.abs(value - centre[channel]!) < 24)).length
+  const hex = `#${centre.map((value) => value.toString(16).padStart(2, '0')).join('')}`
+  return { background: hex, solid: near / edge.length > 0.7 }
+}
+
+/** Parts that carry words or a name: each becomes a bar. Panels, gradients and dividers stay as they are. */
+const WORD_ROLES = new Set([
+  'headline', 'body', 'logo', 'pill', 'footer', 'date_badge', 'brand_mark', 'source_footer', 'cta', 'generic',
+  'person_name', 'job_title', 'organization_name', 'product_name', 'event_name',
+])
+/** Parts that are pictures: blurred, so their shape stays and their content does not. */
+const PICTURE_ROLES = new Set(['media', 'figure', 'screenshot', 'document', 'person_portrait', 'photo_overlay'])
+
+/** A shade of the page colour, a step toward white on a dark page and toward black on a light one. */
+export function placeholderShade(background: string): string {
+  const n = parseInt(background.replace('#', ''), 16)
+  const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  const light = (0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!) / 255
+  const [target, amount] = light < 0.5 ? [255, 0.3] : [0, 0.18]
+  return `#${rgb.map((value) => Math.round(value + (target - value) * amount).toString(16).padStart(2, '0')).join('')}`
+}
+
+/**
+ * The example as the painter sees it: each word block becomes a plain bar a shade off the page
+ * colour, pictures are blurred. The layout survives and nothing can be copied (ENG-1569: a set
+ * copied "rest of world").
+ */
+export async function blankExamplePng(
+  bytes: Buffer,
+  parts: Array<{ role: string; box: CarouselNormalizedBox }>,
+  background: string,
+): Promise<Buffer> {
+  const meta = await sharp(bytes).metadata()
+  const width = meta.width ?? 0
+  const height = meta.height ?? 0
+  if (!width || !height) return sharp(bytes).png().toBuffer()
+  const blurs: sharp.OverlayOptions[] = []
+  const bars: sharp.OverlayOptions[] = []
+  const bar = placeholderShade(background)
+  for (const part of parts) {
+    const blur = PICTURE_ROLES.has(part.role)
+    if (!blur && !WORD_ROLES.has(part.role)) continue
+    const left = Math.max(0, Math.floor(part.box.x * width) - 4)
+    const top = Math.max(0, Math.floor(part.box.y * height) - 4)
+    const w = Math.min(width - left, Math.ceil(part.box.width * width) + 8)
+    const h = Math.min(height - top, Math.ceil(part.box.height * height) + 8)
+    if (w < 2 || h < 2) continue
+    if (blur) {
+      const blurred = await sharp(bytes).extract({ left, top, width: w, height: h }).blur(Math.max(24, Math.round(Math.min(w, h) / 12))).toBuffer()
+      blurs.push({ input: blurred, left, top })
+    } else {
+      bars.push({ input: { create: { width: w, height: h, channels: 3, background: bar } }, left, top })
+    }
+  }
+  // Pictures first, then bars: a headline over a photo stays a bar, not a blur of its words.
+  return sharp(bytes).composite([...blurs, ...bars]).png().toBuffer()
+}
+
 /** The reference sets C–E are shown. Same pixels, no colour. */
 export async function greyReferencePng(bytes: Buffer): Promise<Buffer> {
   return sharp(bytes).grayscale().png().toBuffer()

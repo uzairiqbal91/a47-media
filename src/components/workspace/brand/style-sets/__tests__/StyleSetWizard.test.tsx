@@ -167,6 +167,17 @@ describe('StyleSetWizard', () => {
     expect(toast.error).toHaveBeenCalledWith('A round is already running for this brand. Opened it.')
   })
 
+  it('writes ?round= with a null history state, so Next keeps it through its next refresh', async () => {
+    const replace = vi.spyOn(window.history, 'replaceState')
+    const provider = stubProvider(apiRound())
+    render(<StyleSetWizard workspaceId={WS} providerKind="api" initialRoundId={null} currentStyleName={null} providerOverride={provider} />)
+    fireEvent.click(screen.getByTestId('start-carousel'))
+    fireEvent.change(screen.getByLabelText('Instagram post link'), { target: { value: 'https://instagram.com/p/abc' } })
+    fireEvent.click(screen.getByTestId('start-continue'))
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(null, '', expect.stringContaining('round=')))
+    replace.mockRestore()
+  })
+
   it('re-reads the round when approving fails, so the page shows where it stands', async () => {
     const painting = apiRound({ stage: 'painting', approved: true, variations: [failedSet('A', { status: 'painting', chargeStatus: 'held' })] })
     const readRound = vi.fn(async () => apiRound())

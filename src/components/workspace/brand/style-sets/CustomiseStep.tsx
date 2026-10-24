@@ -5,7 +5,7 @@ import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { StyleRound, StyleRoundVariation } from '@/lib/brand/style-set-generator'
-import { failedSetLine, isChargeUnderReview, readyCount, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
+import { failedSetLine, isChargeUnderReview, readyCount, styleRoundEtaLabel, unplannedWords } from '@/lib/brand/style-set-generator'
 
 /**
  * ENG-1544 step 3 — Customise, round 2 (Fish, 23 Oct): five named sets in a row, no letters and no
@@ -130,6 +130,9 @@ export function CustomiseStep({
                   <span className="flex aspect-[3/4] w-full items-center justify-center rounded-md border border-dashed border-border bg-muted/40 font-sans text-xs text-muted-foreground">Painting</span>
                 )}
                 <figcaption className="font-sans text-xs text-muted-foreground">{slide.label}</figcaption>
+                {unplannedWords(slide).length > 0 && (
+                  <span className="font-sans text-xs text-destructive" data-testid="slide-unplanned-words">Words we didn’t plan: {unplannedWords(slide).join(', ')}</span>
+                )}
               </figure>
             ))}
           </div>
