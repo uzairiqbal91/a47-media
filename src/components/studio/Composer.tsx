@@ -670,18 +670,18 @@ export function Composer({
         <div className="flex items-baseline justify-between">
           <div className={ui.label}>Model</div>
           {draft.catalogue ? (
-            <button type="button" onClick={() => pickMode(draft.mode)} className={cn('flex items-center gap-1 text-xs', ui.muted, 'hover:text-[#1A1714]')}>
+            <button type="button" onClick={() => pickMode(draft.mode)} className={cn('flex items-center gap-1 text-xs', ui.muted, 'hover:text-foreground')}>
               <ChevronLeft className="h-3 w-3" /> Back to featured
             </button>
           ) : (
-            <button type="button" onClick={() => setShowCatalogue((v) => !v)} className={cn('text-xs', ui.muted, 'hover:text-[#1A1714]')}>
+            <button type="button" onClick={() => setShowCatalogue((v) => !v)} className={cn('text-xs', ui.muted, 'hover:text-foreground')}>
               {showCatalogue ? 'Hide' : 'More models'}
             </button>
           )}
         </div>
         {draft.catalogue ? (
           <div className={cn('rounded-xl px-3.5 py-3', ui.cardActive)}>
-            <div className="text-[14px] font-semibold">{draft.catalogue.title}</div>
+            <div className="text-sm font-semibold">{draft.catalogue.title}</div>
             <div className={cn('text-xs', ui.muted)}>{draft.catalogue.slug}</div>
             <div className={cn('mt-1 text-[11px]', ui.rust)}>Priced by Higgsfield when you press Generate</div>
           </div>
@@ -691,7 +691,7 @@ export function Composer({
               const on = m.id === draft.modelId
               return (
                 <button key={m.id} type="button" onClick={() => pickModel(m)} className={cn('flex flex-col gap-1 rounded-xl px-3.5 py-3 text-left', on ? ui.cardActive : ui.card)}>
-                  <span className="text-[14px] font-semibold">{m.title}</span>
+                  <span className="text-sm font-semibold">{m.title}</span>
                   <span className={cn('text-xs', ui.muted)}>{m.tagline}</span>
                   <span className={cn('mt-1 text-[11px]', on ? ui.rust : ui.muted)}>{m.priceNote}</span>
                 </button>
@@ -705,14 +705,14 @@ export function Composer({
               value={catalogueQuery}
               onChange={(e) => setCatalogueQuery(e.target.value)}
               placeholder={`Search ${draft.mode} models`}
-              className="rounded-lg border border-[#E6DFD3] bg-[#F6F1E9] px-3 py-2 text-[13px] outline-none focus:border-[#B8451E]"
+              className="rounded-lg border border-border bg-background px-3 py-2 text-[13px] outline-none focus:border-primary"
             />
             <div className="flex-1 overflow-y-auto">
               {catalogue
                 .filter((c) => c.outputType === draft.mode)
                 .filter((c) => !catalogueQuery || `${c.title} ${c.slug}`.toLowerCase().includes(catalogueQuery.toLowerCase()))
                 .map((c) => (
-                  <button key={c.slug} type="button" onClick={() => pickCatalogue(c)} className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-[#F6F1E9]">
+                  <button key={c.slug} type="button" onClick={() => pickCatalogue(c)} className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-background">
                     <span className="text-[13px] font-medium">{c.title}</span>
                     <span className={cn('text-[11px]', ui.faint)}>{c.slug}</span>
                   </button>
@@ -756,7 +756,7 @@ export function Composer({
                 : 'Night market after rain, slow dolly past steaming stalls, a vendor laughs and waves…'
               : 'Editorial portrait by a window, soft morning light, 85mm…'
           }
-          className="w-full resize-none rounded-xl border border-[#E6DFD3] bg-[#FFFDF9] px-3.5 py-3 text-[14px] leading-relaxed outline-none focus:border-[#B8451E]"
+          className="w-full resize-none rounded-xl border border-border bg-card px-3.5 py-3 text-sm leading-relaxed outline-none focus:border-primary"
         />
         <div className={cn('flex items-center justify-between text-xs', ui.muted)}>
           <span>
@@ -777,11 +777,11 @@ export function Composer({
         </div>
         {readingLink ? (
           <div className={cn('flex items-center gap-2 rounded-lg px-3 py-2 text-xs', ui.card)}>
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#B8451E]" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
             Reading {linkSite(readingLink)} for the item’s picture… {/amazon|amzn|a\.co/i.test(readingLink) ? 'Amazon can take up to a minute.' : ''}
           </div>
         ) : linkError ? (
-          <div className="flex flex-col gap-1 rounded-lg border border-[#E7B8A6] bg-[#FBEFE9] px-3 py-2 text-xs text-[#8A3414]">
+          <div className="flex flex-col gap-1 rounded-lg border border-primary/30 bg-accent px-3 py-2 text-xs text-primary/90">
             <span className="font-semibold">Couldn’t use the {linkSite(linkError.url)} link</span>
             <span>{linkError.message}</span>
           </div>
@@ -843,11 +843,11 @@ export function Composer({
             <div className="flex flex-wrap gap-2.5">
               {inputs.map((i) => (
                 <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
-                  <MediaPreview asset={i.asset} showLength className="h-full w-full rounded-[10px]" />
-                  <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
+                  <MediaPreview asset={i.asset} showLength className="h-full w-full rounded-card" />
+                  <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-background px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
                     {chipLabel(i, model, tokens)}
                   </span>
-                  <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1A1714] text-[#F6F1E9]">
+                  <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-background">
                     <X className="h-3 w-3" />
                   </button>
                 </div>
@@ -928,7 +928,7 @@ export function Composer({
                   <div className={cn(ui.label, 'mt-1')}>{pickVideos ? 'Or pick a recent Studio video' : 'Or pick a recent Studio picture'}</div>
                   <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto">
                     {pickerAssets.slice(0, 24).map((a) => (
-                      <button key={a.id} type="button" onClick={() => addInput(a, picker)} className="aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-[#B8451E]">
+                      <button key={a.id} type="button" onClick={() => addInput(a, picker)} className="aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-primary">
                         <MediaPreview asset={a} className="h-full w-full rounded-lg" />
                       </button>
                     ))}
@@ -962,7 +962,7 @@ export function Composer({
                   ))}
                 </div>
               ) : spec.type === 'range' ? (
-                <div className="flex items-center gap-2 rounded-lg bg-[#FFFDF9] px-3 py-1.5">
+                <div className="flex items-center gap-2 rounded-lg bg-card px-3 py-1.5">
                   <input
                     type="range"
                     min={spec.min}
@@ -970,7 +970,7 @@ export function Composer({
                     step={spec.step}
                     value={Number(draft.options[key] ?? spec.default)}
                     onChange={(e) => setOption(key, Number(e.target.value))}
-                    className="flex-1 accent-[#B8451E]"
+                    className="flex-1 accent-primary"
                     aria-label={spec.label}
                   />
                   <span className="w-10 text-right text-xs font-medium">
@@ -988,8 +988,8 @@ export function Composer({
                   title={spec.help}
                 >
                   <span>{draft.options[key] === true ? 'On' : 'Off'}</span>
-                  <span className={cn('relative inline-block h-[18px] w-[30px] rounded-full', draft.options[key] === true ? 'bg-[#2E7D5B]' : 'bg-[#E6DFD3]')}>
-                    <span className={cn('absolute top-[2px] h-[14px] w-[14px] rounded-full bg-[#F6F1E9]', draft.options[key] === true ? 'right-[2px]' : 'left-[2px]')} />
+                  <span className={cn('relative inline-block h-[18px] w-[30px] rounded-full', draft.options[key] === true ? 'bg-[#2E7D5B]' : 'bg-muted')}>
+                    <span className={cn('absolute top-[2px] h-[14px] w-[14px] rounded-full bg-background', draft.options[key] === true ? 'right-[2px]' : 'left-[2px]')} />
                   </span>
                 </button>
               )}
@@ -1033,7 +1033,7 @@ export function Composer({
 
 function AddSlot({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className={cn('flex h-[70px] w-[118px] flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-[#CFC6B8] text-xs', ui.muted, 'hover:border-[#B8451E] hover:text-[#1A1714]')}>
+    <button type="button" onClick={onClick} className={cn('flex h-[70px] w-[118px] flex-col items-center justify-center gap-1 rounded-card border border-dashed border-foreground/20 text-xs', ui.muted, 'hover:border-primary hover:text-foreground')}>
       <ImagePlus className="h-4 w-4" />
       {label}
     </button>
