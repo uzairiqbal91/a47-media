@@ -448,6 +448,78 @@ describe('ENG-1261 — a product page the person pasted (UGC ad brief)', () => {
     expect(second.read).not.toHaveBeenCalled()
     expect(read).toMatchObject({ ok: false, reason: 'empty_body' })
   })
+
+  describe('ENG-1188 — a product page that times out', () => {
+    /** The shop never answers (Sports Direct): the fetch hangs until the read's own deadline aborts it. */
+    function shopHangs() {
+      safeFetchMock.mockImplementation((_url: string, init: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+      }))
+    }
+
+    it('is read once through the backup reader, and its text is used', async () => {
+      shopHangs()
+      const second = reader({ kind: 'page', html: PRODUCT, finalUrl: SHOP })
+      const read = await readOperatorUrl(SHOP, { trust: 'search', productPage: true, blockedPageReader: second, timeoutMs: 20 })
+      expect(second.read).toHaveBeenCalledTimes(1)
+      expect(second.read).toHaveBeenCalledWith(SHOP)
+      expect(read.ok).toBe(true)
+      if (!read.ok) return
+      expect(read.source.readVia).toBe('apify')
+      expect(read.source.excerpt).toContain('protects metal from rust')
+    })
+
+    it('without productPage never starts the backup reader (research reads are unchanged)', async () => {
+      shopHangs()
+      const second = reader({ kind: 'page', html: PRODUCT, finalUrl: SHOP })
+      const research = await readOperatorUrl(SHOP, { blockedPageReader: second, timeoutMs: 20 })
+      const searched = await readOperatorUrl(SHOP, { trust: 'search', blockedPageReader: second, timeoutMs: 20 })
+      expect(second.read).not.toHaveBeenCalled()
+      expect(research).toMatchObject({ ok: false, reason: 'timeout' })
+      expect(searched).toMatchObject({ ok: false, reason: 'timeout' })
+      expect(research).not.toHaveProperty('directReason')
+    })
+
+    it('a followed destination never spends the backup reader on a timeout', async () => {
+      shopHangs()
+      const second = reader({ kind: 'page', html: PRODUCT, finalUrl: SHOP })
+      const read = await readOperatorUrl(SHOP, { trust: 'search', productPage: true, noFollow: true, blockedPageReader: second, timeoutMs: 20 })
+      expect(second.read).not.toHaveBeenCalled()
+      expect(read).toMatchObject({ ok: false, reason: 'timeout' })
+    })
+
+    it('when the backup reader fails too, the refusal says both were tried, after one paid read', async () => {
+      shopHangs()
+      const second = reader({ kind: 'refused', httpStatus: 403 })
+      const read = await readOperatorUrl(SHOP, { trust: 'search', productPage: true, blockedPageReader: second, timeoutMs: 20 })
+      expect(second.read).toHaveBeenCalledTimes(1)
+      expect(read).toMatchObject({ ok: false, reason: 'blocked_both_readers', directReason: 'timeout' })
+    })
+
+    it('a free reader may follow the paid one, but the paid read is never repeated', async () => {
+      shopHangs()
+      const jina = vi.fn(async (): Promise<ProxiedPageRead> => ({ kind: 'page', html: PRODUCT, finalUrl: SHOP }))
+      const second = { read: vi.fn(async (): Promise<ProxiedPageRead> => ({ kind: 'unfinished' })), fallbacks: [{ via: 'jina' as const, read: jina, budgetMs: 1_000 }] }
+      const read = await readOperatorUrl(SHOP, { trust: 'search', productPage: true, blockedPageReader: second, timeoutMs: 20 })
+      expect(second.read).toHaveBeenCalledTimes(1)
+      expect(jina).toHaveBeenCalledTimes(1)
+      expect(read.ok).toBe(true)
+      if (!read.ok) return
+      expect(read.source.readVia).toBe('jina')
+    })
+
+    it('a free reader that would run past the deadline is skipped, and the unfinished paid read is reported', async () => {
+      shopHangs()
+      const jina = vi.fn(async (): Promise<ProxiedPageRead> => ({ kind: 'page', html: PRODUCT, finalUrl: SHOP }))
+      const second = { read: vi.fn(async (): Promise<ProxiedPageRead> => ({ kind: 'unfinished' })), fallbacks: [{ via: 'jina' as const, read: jina, budgetMs: 12_000 }] }
+      const read = await readOperatorUrl(SHOP, {
+        trust: 'search', productPage: true, blockedPageReader: second, timeoutMs: 20, deadlineAt: Date.now() + 5_000,
+      })
+      expect(second.read).toHaveBeenCalledTimes(1)
+      expect(jina).not.toHaveBeenCalled()
+      expect(read).toMatchObject({ ok: false, reason: 'backup_read_unfinished', directReason: 'timeout' })
+    })
+  })
 })
 
 describe('ENG-1357 — a page that answers with no article text gets the free readers', () => {

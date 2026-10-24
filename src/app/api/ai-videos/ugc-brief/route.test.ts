@@ -180,17 +180,43 @@ describe('POST /api/ai-videos/ugc-brief', () => {
       trust: 'search',
       productPage: true,
       blockedPageReader: expect.objectContaining({ read: expect.any(Function) }),
+      timeoutMs: 15_000,
+      deadlineAt: expect.any(Number),
     })
+  })
+
+  it('gives the page read 10 s to answer and 55 s in all, so a backup read still leaves time for the script (ENG-1188)', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'ugc-brief-budget' } }, error: null })
+    mocks.read.mockResolvedValue({ ok: false, reason: 'timeout' })
+    const before = Date.now()
+    await POST(request())
+    const { deadlineAt, timeoutMs } = mocks.read.mock.calls[0][1] as { deadlineAt: number; timeoutMs: number }
+    expect(timeoutMs).toBe(15_000)
+    expect(deadlineAt - before).toBeGreaterThanOrEqual(60_000)
+    expect(deadlineAt - Date.now()).toBeLessThanOrEqual(60_000)
   })
 
   it('says plainly when a walled-off shop could not be read by either reader', async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'ugc-brief-wall-2' } }, error: null })
-    mocks.read.mockResolvedValue({ ok: false, reason: 'blocked_both_readers' })
+    mocks.read.mockResolvedValue({ ok: false, reason: 'blocked_both_readers', directReason: 'fetch_failed' })
     const response = await POST(request())
     expect(response.status).toBe(422)
     expect((await response.json()).error).toBe(
-      'That shop blocks our reader, and the backup reader could not open it either. Upload a product photo instead. Nothing else was searched, and nothing was charged.',
+      'That shop blocks our reader, and the backup reader could not open it either. Upload a product photo instead. Nothing was charged.',
     )
+  })
+
+  it('says the backup reader was tried when a page that timed out could not be read by it either (ENG-1188)', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'ugc-brief-timeout' } }, error: null })
+    mocks.read.mockResolvedValue({ ok: false, reason: 'blocked_both_readers', directReason: 'timeout' })
+    const response = await POST(request())
+    expect(response.status).toBe(422)
+    const { error } = await response.json()
+    expect(error).toBe(
+      'That page took too long to open, and the backup reader could not open it either. Upload a product photo instead. Nothing was charged.',
+    )
+    expect(error).not.toMatch(/Nothing else was searched/)
+    expect(mocks.chat).not.toHaveBeenCalled()
   })
 
   it('asks once more when the spoken lines are too long', async () => {
@@ -205,6 +231,18 @@ describe('POST /api/ai-videos/ugc-brief', () => {
     const repair = String(mocks.chat.mock.calls[1]?.[1])
     expect(repair).toMatch(/at most 28/)
     expect(repair).toMatch(/Shorten the lines/)
+  })
+
+  it('skips the repair call when the page read used up the time, so the route ends inside maxDuration (ENG-1188)', async () => {
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+    mocks.read.mockImplementation(async () => { now.mockReturnValue(start + 61_000); return page })
+    mocks.chat.mockResolvedValue('not json')
+
+    const response = await POST(request())
+    now.mockRestore()
+    expect(response.status).toBe(422)
+    expect(mocks.chat).toHaveBeenCalledTimes(1)
   })
 
   it('still reports no script when the second reply is also unusable', async () => {

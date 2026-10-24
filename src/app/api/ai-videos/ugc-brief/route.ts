@@ -22,7 +22,17 @@ import { studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 // ENG-1194 — a walled-off shop can take one Apify read (up to 40 s) on top of the script.
+// ENG-1188 — the budget for a shop that never answers: direct read 15 s (it times out) + one Apify
+// read 40 s, a free backup reader only if it fits inside READ_BUDGET_MS (60 s), then one script call
+// (30 s) and the product photo (25 s): 115 s. The script's repair call runs only if it still fits.
 export const maxDuration = 120
+
+/** ENG-1188 — the verifier's default, kept so a large page that answers slowly is not sent to the paid reader. */
+const DIRECT_READ_TIMEOUT_MS = 15_000
+/** ENG-1188 — the page read must end by this. A free backup reader that could not finish in it is skipped. */
+const READ_BUDGET_MS = 60_000
+/** ENG-1188 — the script's repair call (30 s) only starts this soon after the request, so it and the photo fit `maxDuration`. */
+const REPAIR_LATEST_MS = 60_000
 
 const BUCKET = 'ai_videos'
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024
@@ -137,6 +147,7 @@ async function storeProductPhoto(userId: string, imageUrls: string[]): Promise<{
 }
 
 export async function POST(request: NextRequest) {
+  const startedAt = Date.now()
   try {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
@@ -164,9 +175,16 @@ export async function POST(request: NextRequest) {
     let paidRead: ProxiedPageRead | null = null
     const blockedPageReader = { ...pageReader, read: async (pageUrl: string) => (paidRead = await pageReader.read(pageUrl)) }
     // ENG-1261 — also when the shop answers with an empty JavaScript page (Shopee).
-    const read = await readOperatorUrl(url, { trust: 'search', productPage: true, blockedPageReader })
+    // ENG-1188 — and when the shop does not answer in time (Sports Direct).
+    const read = await readOperatorUrl(url, {
+      trust: 'search',
+      productPage: true,
+      blockedPageReader,
+      timeoutMs: DIRECT_READ_TIMEOUT_MS,
+      deadlineAt: Date.now() + READ_BUDGET_MS,
+    })
     if (!read.ok) {
-      return NextResponse.json({ error: ugcReadFailureMessage(read.reason) }, { status: 422 })
+      return NextResponse.json({ error: ugcReadFailureMessage(read.reason, read.directReason) }, { status: 422 })
     }
     const excerpt = read.source.excerpt?.trim() ?? ''
     if (!excerpt) {
@@ -195,7 +213,7 @@ export async function POST(request: NextRequest) {
     }
 
     let brief = parseUgcAdBrief(raw)
-    if (!brief) {
+    if (!brief && Date.now() - startedAt < REPAIR_LATEST_MS) {
       const reason = ugcBriefRejectionReason(raw)
       try {
         raw = await write(ugcBriefRepairUserPrompt(page, raw, reason))
