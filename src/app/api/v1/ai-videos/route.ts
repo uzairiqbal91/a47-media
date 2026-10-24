@@ -49,8 +49,8 @@ import {
 } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import {
-  GENJUTSU_BILLING_POLICY,
-  GENJUTSU_CLIP_TOO_LONG_MESSAGE,
+  genjutsuBillingPolicy,
+  genjutsuClipTooLongMessage,
   genjutsuBillableSeconds,
   genjutsuClipTooLong,
   genjutsuCreditCost,
@@ -816,14 +816,14 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         { status: 400 },
       )
     }
-    const billedSeconds = genjutsuBillableSeconds(sourceSeconds)
+    const billedSeconds = genjutsuBillableSeconds(model, sourceSeconds)
     if (billedSeconds == null) {
       return NextResponse.json({ error: 'The clip must be at least 4 seconds.' }, { status: 400 })
     }
-    if (genjutsuClipTooLong(sourceSeconds)) {
-      return NextResponse.json({ error: GENJUTSU_CLIP_TOO_LONG_MESSAGE }, { status: 400 })
+    if (genjutsuClipTooLong(model, sourceSeconds)) {
+      return NextResponse.json({ error: genjutsuClipTooLongMessage(model) }, { status: 400 })
     }
-    const probedCost = genjutsuCreditCost(resolution, billedSeconds)
+    const probedCost = genjutsuCreditCost(model, resolution, billedSeconds)
     duration = billedSeconds
     perVideoCost = probedCost
     totalCost = probedCost * quantity
@@ -1236,7 +1236,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       billing_policy_version: seedance25PolicyVersionForResolution(resolution),
       usage_reconciliation_status: 'pending',
     }),
-    ...(isGenjutsuModel(model) && { billing_policy_version: GENJUTSU_BILLING_POLICY }),
+    ...(isGenjutsuModel(model) && { billing_policy_version: genjutsuBillingPolicy(model) }),
     ...(provider === 'minimax' && { billing_policy_version: MINIMAX_H3_BILLING_POLICY }),
     ...(submission.seedanceDraftRole === 'preview' && { seedance_draft_role: 'preview' }),
     ...(hasWan3VideoReference && {

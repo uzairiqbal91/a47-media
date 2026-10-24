@@ -436,7 +436,7 @@ export function normalizeVideoSubmission(
     ? seedanceClipHoldSeconds
     : wan3HasReferenceVideo ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration
   const perVideoCost = isGenjutsu
-    ? genjutsuCreditCost(resolution, duration)
+    ? genjutsuCreditCost(model, resolution, duration)
     : seedance25Tier
     ? calculateSeedance25ReservationCredits(
       billableDuration,

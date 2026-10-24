@@ -1,5 +1,5 @@
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
-import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds } from '@/lib/ai/genjutsu-rules'
+import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds, genjutsuMaxSourceSeconds } from '@/lib/ai/genjutsu-rules'
 import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
@@ -348,9 +348,9 @@ export function showcaseCreateDuration(
   const source = number(settings?.duration) ?? number(settings?.prefillDuration)
   if (modelKey && isGenjutsuModel(modelKey)) {
     if (source === null) return 10
-    const billed = genjutsuBillableSeconds(source)
+    const billed = genjutsuBillableSeconds(modelKey, source)
     if (billed !== null) return billed
-    return Math.min(30, Math.max(1, Math.ceil(source)))
+    return Math.min(genjutsuMaxSourceSeconds(modelKey), Math.max(1, Math.ceil(source)))
   }
   return showcaseVideoDuration(source)
 }
@@ -590,8 +590,8 @@ export function calculateShowcaseCreditCost(
 ): number {
   const duration = durationSec && Number.isFinite(durationSec) ? durationSec : 10
   if (modelKey && isGenjutsuModel(modelKey)) {
-    const billedSeconds = genjutsuBillableSeconds(duration) ?? duration
-    return genjutsuCreditCost(resolution, billedSeconds)
+    const billedSeconds = genjutsuBillableSeconds(modelKey, duration) ?? duration
+    return genjutsuCreditCost(modelKey, resolution, billedSeconds)
   }
   return calculateVideoCreditCost(modelKey || 'seedance-2-5', duration, resolution)
 }

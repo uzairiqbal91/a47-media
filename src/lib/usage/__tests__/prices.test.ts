@@ -137,8 +137,12 @@ describe('video — price list Oct 2026', () => {
   })
 
   it('Genjutsu per source second and the face-slot overflow', () => {
-    expect(genjutsuCents('720p', 10)).toBe(1533)
-    expect(genjutsuCents('480p', 4)).toBe(usageCents(4 * 0.318))
+    expect(genjutsuCents('genjutsu-restyle', '720p', 10)).toBe(1533)
+    expect(genjutsuCents('genjutsu-restyle', '480p', 4)).toBe(usageCents(4 * 0.318))
+    // Genjutsu Light (ENG-1532): $0.05 / $0.10 / $0.20 on output + input seconds × 2.25.
+    expect(genjutsuCents('genjutsu-light-motion-transfer', '720p', 10)).toBe(450)
+    expect(videoUsageCents({ model: 'genjutsu-light-object-swap', durationSec: 15, resolution: '1080p' })).toBe(1350)
+    expect(videoUsageCents({ model: 'genjutsu-light-object-swap', durationSec: 10, resolution: '480p' })).toBe(225)
     expect(seedanceOverflowCents('seedance-2-5', 5, '720p')).toBe(562)
   })
 })

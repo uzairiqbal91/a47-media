@@ -170,7 +170,7 @@ function videoChoiceList(option: VideoOption | undefined): string | null {
 
 function videoDuration(model: (typeof AI_VIDEO_MODELS)[ModelId], options: Record<string, VideoOption>): string {
   if (model.provider === 'google') return 'Duration: approximately 10s, set by the model'
-  if ('genjutsu' in model) return 'Duration: follows the clip (4–30s; longer clips use the first 30s)'
+  if ('genjutsu' in model) return `Duration: follows the clip (4–${options.duration?.max ?? 30}s; longer clips are refused)`
   if ('motionControl' in model && model.motionControl === true) return 'Duration: follows the motion video'
   const option = options.duration
   if (!option || option.min === undefined || option.max === undefined) return ''
@@ -261,6 +261,7 @@ export function renderVideoCosts(): string {
     `  Kling 3.0 / Omni: about ${perSecond('kling-3-0', '720p', false)} a second at 720p without sound, ${perSecond('kling-3-0', '720p', true)} with sound; ${perSecond('kling-3-0', '1080p', false)} / ${perSecond('kling-3-0', '1080p', true)} at 1080p; ${perSecond('kling-3-0', '4k')} at 4K`,
     `  HappyHorse 1.1: about ${perSecond('happyhorse-1.1-t2v', '720p')} a second at 720p, ${perSecond('happyhorse-1.1-t2v', '1080p')} at 1080p; Wan 3.0: ${perSecond('wan3.0-t2v', '720p')} / ${perSecond('wan3.0-t2v', '1080p')}; Gemini Omni Flash: ${perSecond('gemini-omni-flash', '720p')} at 720p`,
     `  Genjutsu: about ${perSecond('genjutsu-motion-transfer', '480p')} per source second at 480p, ${perSecond('genjutsu-motion-transfer', '720p')} at 720p, ${perSecond('genjutsu-motion-transfer', '1080p')} at 1080p`,
+    `  Genjutsu Light: about ${perSecond('genjutsu-light-motion-transfer', '480p')} per source second at 480p, ${perSecond('genjutsu-light-motion-transfer', '720p')} at 720p, ${perSecond('genjutsu-light-motion-transfer', '1080p')} at 1080p (clips up to 15 seconds)`,
     `  (a 5-second 720p Seedance 2.0 clip uses ${usd(example)}, ${creatorShare(example)})`,
     `- Video prompt Enhance: the rewrite's exact cost, about ${usd(VIDEO_ENHANCE_TYPICAL_CENTS)} a click`,
   ].join('\n')

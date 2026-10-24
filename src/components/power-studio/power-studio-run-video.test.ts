@@ -112,6 +112,28 @@ describe('resolveVideoRunRequest', () => {
     expect(resolved.request.options.videoUrl).toBe('https://cdn/clip.mp4')
   })
 
+  it('refuses a Genjutsu Light clip over 15 seconds before a run is sent', () => {
+    const entry = findCatalogEntry('video-genjutsu-light-object-swap')!
+    const data = createDataFromCatalogEntry(entry)
+    const nodes = [
+      node('v', data),
+      node('vid', {
+        kind: 'uploadVideo',
+        previewUrl: 'https://cdn/long.mp4',
+        status: 'done',
+        durationSec: 20,
+      }),
+    ]
+    const edges = [{ id: 'e1', source: 'vid', target: 'v', targetHandle: 'video' }]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error).toEqual({ code: 'genjutsu_clip_too_long', modelId: 'genjutsu-light-object-swap' })
+    expect(videoRunErrorMessage(resolved.error)).toBe(
+      'Clips must be 4 to 15 seconds. Trim this clip to 15 seconds or less and upload it again.',
+    )
+  })
+
   it('marks Seedance 2.5 draftPreview when resolution is 480p', () => {
     const entry = findCatalogEntry('video-seedance-2-5-frames')!
     const data = createDataFromCatalogEntry(entry)

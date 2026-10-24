@@ -190,9 +190,24 @@ export const GENJUTSU_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', num
   '1080p': 1.63,
 }
 
-export function genjutsuCents(resolution: string, billedSeconds: number): number {
-  const key = resolution.toLowerCase() as keyof typeof GENJUTSU_COST_USD_PER_SECOND
-  const rate = GENJUTSU_COST_USD_PER_SECOND[key] ?? GENJUTSU_COST_USD_PER_SECOND['720p']
+/**
+ * Genjutsu Light (ENG-1532) per SOURCE second. Higgsfield lists $0.05 / $0.10 / $0.20 per
+ * billable second and bills output + input video seconds; the output is the source clip,
+ * so each source second is billed twice. Higgsfield adds no tax.
+ */
+export const GENJUTSU_LIGHT_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', number> = {
+  '480p': 0.10,
+  '720p': 0.20,
+  '1080p': 0.40,
+}
+
+export function genjutsuRateTable(model: string): Record<'480p' | '720p' | '1080p', number> {
+  return model.startsWith('genjutsu-light') ? GENJUTSU_LIGHT_COST_USD_PER_SECOND : GENJUTSU_COST_USD_PER_SECOND
+}
+
+export function genjutsuCents(model: string, resolution: string, billedSeconds: number): number {
+  const table = genjutsuRateTable(model)
+  const rate = table[resolution.toLowerCase() as keyof typeof table] ?? table['720p']
   return usageCents(Math.max(0, billedSeconds) * rate)
 }
 
@@ -251,7 +266,7 @@ export function videoUsageCents(input: VideoUsageInput): number {
     }
     return seedanceTokenCents(model, resolution, duration * tokensPerSecond, false) ?? 0
   }
-  if (model.startsWith('genjutsu')) return genjutsuCents(resolution, duration)
+  if (model.startsWith('genjutsu')) return genjutsuCents(model, resolution, duration)
 
   const key = videoRateKey(model, input.generateAudio)
   const table = key ? VIDEO_COST_USD_PER_SECOND[key] : undefined

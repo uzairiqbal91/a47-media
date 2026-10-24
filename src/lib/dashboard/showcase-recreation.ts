@@ -21,17 +21,11 @@ import {
 import { showcaseStorageTarget } from '@/lib/dashboard/showcase-playback'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { showcaseLogoChoice } from '@/lib/dashboard/showcase-logo'
-import { isGenjutsuModel, genjutsuToolOf, type GenjutsuTool } from '@/lib/ai/genjutsu-rules'
+import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-
-const GENJUTSU_ENDPOINTS: Record<GenjutsuTool, string> = {
-  'motion-transfer': 'higgsfield/genjutsu/motion-transfer/v1.0',
-  'object-swap': 'higgsfield/genjutsu/object-swap/v1.0',
-  restyle: 'higgsfield/genjutsu/restyle/v1.0',
-}
 
 const CLAIM_MS = 6 * 60 * 1000
 const SEEDANCE_MODEL_ID = AI_VIDEO_MODELS['seedance-2-5'].modelId
@@ -325,7 +319,6 @@ function draftApiKey(row: WorkRow): string | undefined {
 async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void> {
   const modelKey = row.model_key || ''
   if (isGenjutsuModel(modelKey)) {
-    const tool = genjutsuToolOf(modelKey) || 'motion-transfer'
     const settings = (row.settings || {}) as Record<string, unknown>
     let videoUrl = (settings.sourceVideoUrl || settings.attachedVideoUrl || settings.videoUrl || row.preview_video_url) as string
     if (!videoUrl) throw new Error('No input video found for Genjutsu 1080p render')
@@ -347,7 +340,7 @@ async function submitFinal(service: SupabaseClient, row: WorkRow): Promise<void>
       ...(row.prompt && row.prompt.trim() && row.prompt.trim() !== '.' ? { prompt: row.prompt.trim() } : {}),
     }
 
-    const submitted = await submitGeneration(GENJUTSU_ENDPOINTS[tool], body, undefined, { allowMissingPrompt: true })
+    const submitted = await submitGeneration(AI_VIDEO_MODELS[modelKey].modelId, body, undefined, { allowMissingPrompt: true })
     const { data, error } = await service
       .from('showcase_intake')
       .update({ byteplus_task_id: submitted.requestId, generation_claimed_at: null, generation_error: null })
