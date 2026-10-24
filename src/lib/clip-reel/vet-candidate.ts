@@ -299,8 +299,9 @@ export async function vetCandidate(
           analysis = copyAnalysis
           plan = adopted
           copyAdopted = true
-        } else if (copyKept) {
-          await dropKept(copyKept)
+        } else {
+          if (copyKept) await dropKept(copyKept)
+          report.not_used = { post_url: copy.postUrl, reason: 'its file could not be stored' }
         }
       }
     }

@@ -323,6 +323,7 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   const breaks = watched.analysis.breaks ?? null
   const credit: ClipState['credit'] = { postUrl: candidate.postUrl, account, platform: candidate.platform }
   let adopted: ClipState | null = null
+  let adoptedPostUrl = ''
   let huntReport: CopyHuntReport | null = null
   // Not for a long video's moment, nor a video kept whole for its slides' many moments.
   // ENG-1617 — a repost crediting its creator ("via @x") too: the original is looked for.
@@ -356,6 +357,7 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
     }).catch(() => null)
     if (copied) {
       const { copy } = copied
+      adoptedPostUrl = copy.postUrl
       adopted = {
         file: { path: copy.path, bytes: copy.bytes, caption: copy.caption ?? file.caption, seconds: copied.probed.durationSeconds, width: copied.probed.width, height: copied.probed.height },
         window: copied.window,
@@ -375,6 +377,8 @@ async function watchClip(ctx: WatchContext, candidate: ChatCandidate, story: str
   if (adopted) {
     const used = await useClip(adopted, false)
     if (used) return used
+    // ENG-1617 — the hunt says why its clean copy was not used.
+    if (huntReport) huntReport.not_used = { post_url: adoptedPostUrl, reason: 'its file could not be stored' }
   }
   // ENG-1617 (Andre, 24 Oct) — a searched repost (another page's logo or watermark on it, or a caption
   // crediting someone else) whose clean original was not found or kept is not used: no reposting the

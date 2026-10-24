@@ -45,7 +45,7 @@ import { searchYouTubeClips, youtubeChannelHandle, youtubeVideoId } from '@/lib/
 
 import type { KeepClearBand } from './brand-reel-layout'
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
-import { COUNTED_CLUTTER, REEL_MAX_SOURCE_SECONDS, type ClutterItem, type ReelCostRef } from './reel-watch'
+import { COUNTED_CLUTTER, REEL_MAX_SOURCE_SECONDS, REEL_MIN_SECONDS, type ClutterItem, type ReelCostRef } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -345,6 +345,8 @@ export interface CopyHuntReport {
   found?: number
   compared?: number
   checked: CheckedCopy[]
+  /** ENG-1617 (berita ks, 24 Oct) — the clean copy that was found but not used, and why. */
+  not_used?: { post_url: string; reason: string }
 }
 
 /** A copy the search found, before it is downloaded. */
@@ -812,6 +814,28 @@ const YOUTUBE_FILE_FETCH_MS = 60_000
  */
 export function cleanUpCost(plan: Pick<CleanPlan, 'kind'>): number {
   return { clean: 0, blur: 1, trim: 2, crop: 3, drop: 4 }[plan.kind]
+}
+
+/** ENG-1617 (Andre, 24 Oct) — a copy may lose up to this much of its opening to clutter and still count as clean. */
+export const OPENING_TRIM_SECONDS = 10
+
+/**
+ * A copy's own clean-up, weighed against the original's {@link cleanUpCost}. A later start that only
+ * cuts the copy's opening seconds, still leaves a full reel, and keeps the story's moments (its payoff
+ * and main action) costs no more than a blur (Andre, 24 Oct: a copy with an outlet's logo in its first
+ * 8 s beats an original with 3 logos blurred throughout — "clean wins"). PURE.
+ */
+export function copyCleanUpCost(
+  plan: CleanPlan,
+  window: { startSeconds: number; endSeconds: number },
+  moments: { payoff_seconds?: number | null; main_action_seconds?: number | null } = {},
+): number {
+  const openingOnly = plan.kind === 'trim'
+    && plan.startSeconds - window.startSeconds <= OPENING_TRIM_SECONDS
+    && window.endSeconds - plan.startSeconds >= REEL_MIN_SECONDS
+    // Review: a later start must not cut the moment the reel is about.
+    && [moments.payoff_seconds, moments.main_action_seconds].every((t) => t == null || t >= plan.startSeconds)
+  return openingOnly ? cleanUpCost({ kind: 'blur' }) : cleanUpCost(plan)
 }
 
 /** Small frames at the given seconds, as JPEG. */
