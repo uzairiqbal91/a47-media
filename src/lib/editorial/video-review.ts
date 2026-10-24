@@ -18,6 +18,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { clipPickProblem } from '@/lib/clip-reel/candidate-store'
 import { getReelForItem, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
 import { sanitizeReelHeadline } from '@/lib/clip-reel/render-brand-reel-overlay'
+import { contextCanFitUnderHeadline } from '@/lib/clip-reel/render-kit-page'
+import { fullFrameKitPage, kitPageFor } from '@/lib/clip-reel/video-kit'
+import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import { REEL_CONTEXT_MAX_CHARS, REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS, handleFromPostUrl, isInstagramOrTikTokUrl } from '@/lib/clip-reel/reel-limits'
 import type { DailyPlanItemRow } from '@/types/database'
 
@@ -238,7 +241,6 @@ export function videoChangeProblem(change: Exclude<VideoChange, { kind: 'clip' }
     if (line.length > REEL_CONTEXT_MAX_CHARS) return `Keep the line to ${REEL_CONTEXT_MAX_CHARS} characters so it fits under the headline.`
     if (line === (reel.context_line ?? '').trim()) return line ? 'That is the line it already has.' : 'The video has no line to take off.'
     // Refused before the approval is taken back or a render is paid for (review): a line that cannot go on.
-    if (line && reel.kit_ref) return 'This video\'s style shows the headline only, so a line cannot go on it.'
     if (line && (!(reel.headline ?? '').trim() || reel.headline_note)) return 'The line goes under the headline, and this video has no headline on it.'
     return null
   }
@@ -317,6 +319,14 @@ export async function requestVideoChange(
   if (reel.edit) throw new VideoReviewRefusedError('change_waiting', 'A change is already being made.')
   const problem = videoChangeProblem(change, reel)
   if (problem) throw new VideoReviewRefusedError('bad_change', problem)
+  // ENG-1625 review — a video style whose headline space plainly has no room for the line: refused here,
+  // before the approval is taken back or a render is paid for.
+  if (change.kind === 'context' && reel.kit_ref && reel.headline && sanitizeReelHeadline(change.context)) {
+    const kit = await resolveVideoKit(service, reel.client_workspace_id, 'reel', reel.kit_ref).catch(() => null)
+    if (kit && !contextCanFitUnderHeadline(fullFrameKitPage(kitPageFor(kit.kit, 'reel')), 'reel', reel.headline, sanitizeReelHeadline(change.context))) {
+      throw new VideoReviewRefusedError('bad_change', 'This video\'s style has no room under its headline for that line. Try a shorter line or a shorter headline.')
+    }
+  }
 
   const requested = { requested_by: params.actorUserId, requested_at: params.now.toISOString() }
   const edit: ReelEdit = change.kind === 'headline'

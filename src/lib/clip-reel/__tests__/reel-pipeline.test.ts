@@ -653,6 +653,20 @@ describe('prepareReel', () => {
     }
   })
 
+  it('ENG-1625 — a video-style reel draws the line in the style\'s headline space, and the row says whether it went on', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.copy.mockResolvedValueOnce({ headline: 'A rider stops to help.', context: 'He pushed the car for ten minutes.', summary: 's', caption: 'c', guard: null, costRefs: [], attempts: 1 })
+    kitRender.mockResolvedValueOnce({ seconds: 24, warnings: [], drawn: { contextDrawn: true } })
+    process.env.MORNING_VIDEO_KITS_ENABLED = 'true'
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(((kitRender.mock.calls.at(-1) as unknown[])[0] as Record<string, any>).text).toMatchObject({ headline: 'A rider stops to help.', context: 'He pushed the car for ten minutes.' })
+      expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ context_line: 'He pushed the car for ten minutes.', layout: expect.objectContaining({ mode: 'kit', contextShown: true }) })
+    } finally {
+      delete process.env.MORNING_VIDEO_KITS_ENABLED
+    }
+  })
+
   it('ENG-1288 — with the switch on, a morning reel is drawn in the brand\'s video style (the house reel when none is chosen) and stamped with it', async () => {
     mocks.acquire.mockResolvedValue(okAcquire)
     process.env.MORNING_VIDEO_KITS_ENABLED = 'true'

@@ -203,6 +203,8 @@ export const styledMadePageSchema = z.object({
   posterUrl: z.string().optional(),
   /** What the renderer could not draw as asked (a smaller headline, an italic it cannot draw). */
   warnings: z.array(z.string()).default([]),
+  /** ENG-1625 — the line of context went on this page (under the headline, where the style had room). */
+  contextShown: z.boolean().optional(),
 })
 export type StyledMadePage = z.infer<typeof styledMadePageSchema>
 

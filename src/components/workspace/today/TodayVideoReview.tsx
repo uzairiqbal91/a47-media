@@ -423,7 +423,7 @@ export function TodayVideoReview({
             {reel.headline ?? <span className="text-muted-foreground">none</span>}
           </p>
           {reel.headlineNote && <p className="text-muted-foreground">{reel.headlineNote}</p>}
-          {reel.contextLine && !reel.style?.kit && (
+          {reel.contextLine && (
             <p className="text-foreground" data-testid="video-context-line">
               <span className="font-semibold">{reel.contextOnVideo ? 'Line under it:' : 'Line under it (not on the video):'}</span> {reel.contextLine}
             </p>
@@ -546,7 +546,7 @@ export function TodayVideoReview({
 
       {editable && !editing && (
         <div className="flex flex-wrap gap-1.5">
-          {(reel.headline && reel.headlineOnVideo && !reel.style?.kit ? ['headline', 'context', 'trim', 'swap'] as const : ['headline', 'trim', 'swap'] as const).map((kind) => (
+          {(reel.headline && reel.headlineOnVideo ? ['headline', 'context', 'trim', 'swap'] as const : ['headline', 'trim', 'swap'] as const).map((kind) => (
             <button
               key={kind}
               type="button"

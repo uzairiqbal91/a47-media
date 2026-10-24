@@ -36,6 +36,7 @@ import { refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { composeKitStill } from './compose-kit-page'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
 import { renderKitVideoPage, type KitVideoClip } from './kit-video-page'
+import { reelContextLine } from './reel-limits'
 import { fetchKeptSource } from './prepare-reel'
 import { loadReelBranding } from './reel-brand'
 import { costRefRows, reelLedgerLink } from './reel-store'
@@ -240,10 +241,13 @@ export function kitPageOf(kit: VideoKit, page: StyledPage, hasPhoto: boolean): K
   return drawn
 }
 
-export function pageText(page: StyledPage, index: number, total: number, brandName: string): KitPageText {
+export function pageText(page: StyledPage, index: number, total: number, brandName: string, opts: { highlightReel?: boolean } = {}): KitPageText {
   const base = { brandName, page: { index: index + 1, total }, highlight: page.highlight, kicker: page.kicker }
   if (page.role === 'end') return { ...base, cta_title: page.headline, cta_body: page.body }
-  return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat }
+  // ENG-1625 — a reel shows its body's first sentence under the headline, where the style has room. Not a
+  // highlight reel: its words say only what the video shows (review: a description of the picture).
+  const context = page.role === 'reel' && !opts.highlightReel ? reelContextLine(page.body) : null
+  return { ...base, headline: page.headline, body: page.body, dek: page.dek, stat: page.stat, ...(context ? { context } : {}) }
 }
 
 /** "Sources: a.com, CNN." from the stories' own sources, by name, once each. PURE. */
@@ -516,7 +520,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const kitPage = kitPageOf(kit, page, Boolean(photo))
   // The A47 News reel's top picture is the story's photo (fetched only where the page has a box for it).
   const still = page.kind === 'video' && kitPage.still ? await photoOf() : null
-  const text = pageText(page, index, pages.length, ctx.brandName)
+  const text = pageText(page, index, pages.length, ctx.brandName, { highlightReel: Boolean(request.moments?.highlight) })
   // V7 — a change makes its pages under new names: the video on screen stays whole until it finishes.
   const name = `${row.id}-p${index + 1}${request.remakeRev ? `-r${request.remakeRev}` : ''}`
 
@@ -557,7 +561,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
     })
   }
   const outPath = join(ctx.workDir, `${name}.mp4`)
-  const { seconds, warnings } = await renderKitVideoPage({
+  const { seconds, warnings, drawn } = await renderKitVideoPage({
     page: kitPage,
     format: request.format,
     colours: ctx.colours,
@@ -599,7 +603,7 @@ export async function makePage(ctx: MakeContext, index: number): Promise<StyledM
   const uploaded = await uploadVideoToStorage(await readFile(outPath), row.requested_by, name, service, true)
   const poster = await posterFrame(outPath, ctx.workDir).catch(() => null)
   const posterUrl = poster ? await uploadStill(service, `${row.requested_by}/${name}-poster.jpg`, poster).catch(() => undefined) : undefined
-  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings }
+  return { index, kind: 'video', url: uploaded.videoUrl, storagePath: uploaded.storagePath, storageProvider: uploaded.storageProvider, seconds, ...(posterUrl ? { posterUrl } : {}), warnings, ...(text.context ? { contextShown: drawn?.contextDrawn === true } : {}) }
 }
 
 async function downloadPhoto(url: string): Promise<Buffer | null> {

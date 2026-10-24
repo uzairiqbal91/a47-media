@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
 import { AskCreatorPermission } from './AskCreatorPermission'
+import { reelContextLine } from '@/lib/clip-reel/reel-limits'
 
 interface PlanClip { account: string; platform: string; postUrl: string; shows: string; sourceKind: 'official' | 'news' | 'fan'; startSeconds: number; endSeconds: number; previewUrl: string | null }
 interface PlanAlternate { postUrl: string; account: string; platform: string; caption: string }
@@ -304,6 +305,8 @@ function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
           <>
             <p className="text-[13px] font-semibold leading-snug">{page.headline || <span className="text-muted-foreground">No headline</span>}</p>
             {page.body && <p className="text-[12px] text-muted-foreground">{page.body}</p>}
+            {/* ENG-1625 — what of the body goes on a reel (where the style's headline space has room). */}
+            {page.role === 'reel' && reelContextLine(page.body) && <p className="text-[11px] text-muted-foreground" data-testid="plan-context-line">Under the headline on the video, when the style has room: “{reelContextLine(page.body)}”</p>}
             {page.stat && <p className="font-mono text-[11px] text-muted-foreground">{page.stat}</p>}
           </>
         )}

@@ -197,6 +197,8 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   durationSeconds: number
   branding: Awaited<ReturnType<typeof loadReelBranding>>
   headline: string
+  /** ENG-1625 — the line of context, drawn under the headline inside the style's headline space when it has room. */
+  contextLine?: string | null
   keepClear?: KeepClearBand[]
   spokenWords: SpokenWord[] | null
   clutter: readonly ClutterItem[]
@@ -216,11 +218,11 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
   // Only what shows inside the window is cropped around (an end-screen banner elsewhere is not).
   const bands = params.clutter.filter((c) => (c.from_seconds == null || c.from_seconds < end) && (c.to_seconds == null || c.to_seconds > params.startSeconds))
   const subtitled = Boolean(kit.kit.subtitles.show && words?.length)
-  const { seconds, warnings } = await renderKitVideoPage({
+  const { seconds, warnings, drawn } = await renderKitVideoPage({
     page: kitPageFor(kit.kit, 'reel'),
     format: 'reel',
     colours: { accent: params.branding.colors.accentHex, ground: params.branding.colors.groundHex, ink: params.branding.colors.inkHex },
-    text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 } },
+    text: { brandName: params.brandName, headline: params.headline, page: { index: 1, total: 1 }, ...(params.contextLine ? { context: params.contextLine } : {}) },
     logo: params.branding.logo?.png ?? null,
     brandHeadingFont: params.branding.fontFamily,
     // The style's top picture needs a checked story photo; a morning reel has none, so the clip fills the page.
@@ -248,6 +250,7 @@ async function renderKitReel(kit: ResolvedVideoKit, params: {
     durationSeconds: seconds,
     headlineLeftOut: null,
     headlineOverflow: warnings.some((w) => w.startsWith('The headline is longer than its space')),
+    contextShown: drawn.contextDrawn,
     // When words are on screen, so the cover is picked between them.
     subtitles: subtitled && words ? { cues: words.length, spans: wordSpans(words) } : null,
     layout: null,
@@ -1096,10 +1099,12 @@ async function prepareReelInScope(
     if ((edit?.kind === 'headline' || edit?.kind === 'style') && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
     }
-    // ENG-1625 — a reviewer's context line that does not go on the video is refused, never silently dropped.
-    if (edit?.kind === 'context' && contextLine && !('headlineFit' in rendered && rendered.headlineFit?.context)) {
+    // ENG-1625 — the line went on the video: under a template's headline, or in a video style's headline space.
+    const contextShown = 'contextShown' in rendered ? rendered.contextShown === true : Boolean(rendered.headlineFit?.context)
+    // A reviewer's context line that does not go on the video is refused, never silently dropped.
+    if (edit?.kind === 'context' && contextLine && !contextShown) {
       return finish('failed', context.kit
-        ? 'This video\'s style shows the headline only, so the line cannot go on it. The previous video is kept.'
+        ? 'That line does not fit under the headline in this video\'s style. Try a shorter one. The previous video is kept.'
         : 'That line does not fit under the headline on this video. Try a shorter one. The previous video is kept.')
     }
     // ENG-1288 review — a style draws a too-long headline whole, over its space: a reviewer's is refused.
@@ -1245,7 +1250,7 @@ async function prepareReelInScope(
         ? await brandCoverStill(cleanedFrame.png, {
           ...renderParams,
           // ENG-1625 review — the cover's line only when the video has it (its cleared bands can make room the video lacked).
-          contextLine: 'headlineFit' in rendered && rendered.headlineFit?.context ? contextLine : null,
+          contextLine: contextShown ? contextLine : null,
           // Only what was really cleared may be used by the headline and logo.
           keepClear: (renderParams.keepClear ?? []).filter((band) => !(band.kind === 'text' && cleared.bands.some((c) => c.top === band.top && c.bottom === band.bottom))),
           ownLogoCorners: (renderParams.ownLogoCorners ?? []).filter((corner) => !cleared.corners.includes(corner)),
@@ -1375,8 +1380,8 @@ async function prepareReelInScope(
       template: context.kit || context.style.styleId ? null : context.template,
       style_id: !context.kit && context.style.styleId && await styleStillExists(service, context.style.styleId) ? context.style.styleId : null,
       layout: rendered.layout
-        ? { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText), contextShown: Boolean('headlineFit' in rendered && rendered.headlineFit?.context) }
-        : { mode: 'kit', shape: null, position: null, logo: Boolean(branding.logo), coversClipText: false },
+        ? { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText), contextShown }
+        : { mode: 'kit', shape: null, position: null, logo: Boolean(branding.logo), coversClipText: false, contextShown },
       content_output_id: contentOutputId,
       video_url: finished.videoUrl,
       cover_url: finished.thumbnailUrl,
