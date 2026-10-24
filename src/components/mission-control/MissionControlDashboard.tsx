@@ -51,6 +51,7 @@ export function MissionControlDashboard({
   opsAlerts = EMPTY_ALERTS,
   slopTells,
   abuseWatch = false,
+  isOwner = false,
 }: {
   isStaff: boolean
   isExternal?: boolean
@@ -67,6 +68,8 @@ export function MissionControlDashboard({
   slopTells?: SlopTellsModel
   /** ENG-1412: show the Abuse watch link (named reviewers only, see canOpenAbuseWatch). */
   abuseWatch?: boolean
+  /** ENG-1242: Andre or Ken. Shows the "Spending" link; the page re-checks on the server. */
+  isOwner?: boolean
 }) {
   // The folds own the accordion state; the health line needs to be able to open one. The callback
   // is registered upward on mount rather than lifting the whole accordion state into this component,
@@ -133,6 +136,7 @@ export function MissionControlDashboard({
             reviewableWorkspaceIds={reviewableWorkspaceIds}
             ownWorkspaceIds={ownWorkspaceIds}
             abuseWatch={abuseWatch}
+            showSpending={isOwner}
           />
         </>
       )}

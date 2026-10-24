@@ -29,6 +29,7 @@ export function ClientTileGrid({
   reviewableWorkspaceIds = [],
   ownWorkspaceIds = [],
   abuseWatch = false,
+  showSpending = false,
 }: {
   clients: LaunchpadClient[]
   isExternal?: boolean
@@ -37,6 +38,8 @@ export function ClientTileGrid({
   ownWorkspaceIds?: string[]
   /** ENG-1412: this login is one of the named Abuse watch reviewers. */
   abuseWatch?: boolean
+  /** ENG-1242: Andre and Ken only. Other logins never see the link; the page also re-checks. */
+  showSpending?: boolean
 }) {
   const [adding, setAdding] = useState(false)
   const searchParams = useSearchParams()
@@ -117,6 +120,14 @@ export function ClientTileGrid({
               <Link href={ABUSE_WATCH_HREF}>
                 <ShieldAlert aria-hidden="true" />
                 Abuse watch
+              </Link>
+            </Button>
+          )}
+          {/* ENG-1242 — Andre and Ken only. The page re-checks; other staff never see the link. */}
+          {showSpending && (
+            <Button asChild variant="outline" size="sm" className={OPS_LINK}>
+              <Link href="/mission-control/spend">
+                Spending
               </Link>
             </Button>
           )}
