@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS auth.users (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email              text,
   raw_user_meta_data jsonb DEFAULT '{}'::jsonb,
+  -- ENG-1362: `is_free_plan_eligible` reads the sign-in provider ('google') from this GoTrue column.
+  raw_app_meta_data  jsonb DEFAULT '{}'::jsonb,
   created_at         timestamptz NOT NULL DEFAULT now(),
   -- ENG-1142: the weekly free allowance goes only to a confirmed email
   -- (`ensure_usage_allowance` reads this GoTrue column).
