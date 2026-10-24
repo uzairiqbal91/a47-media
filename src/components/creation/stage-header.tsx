@@ -100,14 +100,7 @@ function StageTabTrigger({ value, label, children }: { value: StageTab; label: s
 export function StageSortSelect({ sort, onSortChange, label }: { sort: CreationResultSort; onSortChange: (sort: CreationResultSort) => void; label: string }) {
   return (
     <Select value={sort} onValueChange={(value) => onSortChange(value as CreationResultSort)}>
-      <SelectTrigger
-        aria-label={label}
-        className={cn(
-          'a47-press type-label-md h-10 w-auto gap-2 rounded-control border-stage-input bg-transparent py-0 pl-4 pr-3 text-stage-foreground',
-          'hover-fine:bg-stage-control focus:border-stage-input focus:ring-0 [&>svg]:size-[18px] [&>svg]:opacity-100',
-          stageFocus,
-        )}
-      >
+      <SelectTrigger aria-label={label} kind="stage">
         <SelectValue />
       </SelectTrigger>
       {/* Portalled: carries `theme-creator` so the tokens (and the A47 switch) reach it. */}

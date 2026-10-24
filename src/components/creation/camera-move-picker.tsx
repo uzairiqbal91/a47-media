@@ -23,7 +23,6 @@
 import { useEffect, useId, useRef, type KeyboardEvent } from 'react'
 import { Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { a47IconButton } from '@/components/creation/button-types'
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cameraPreview } from '@/lib/studio/camera-previews'
 import { cn } from '@/lib/utils'
@@ -81,7 +80,7 @@ export function CameraMovePicker({ moves, value, onPick, onClose, className }: C
           <h2 id={titleId} className="type-heading-sm text-stage-foreground">Camera movement</h2>
           <p className="type-body-sm text-stage-muted">Select how the camera moves through your clip.</p>
         </div>
-        <Button type="button" size="icon" aria-label="Close camera movement" onClick={onClose} className={a47IconButton({ style: 'ghostStage' })}>
+        <Button type="button" size="icon" aria-label="Close camera movement" onClick={onClose} kind="icon-ghost-stage">
           <X strokeWidth={1.75} aria-hidden="true" />
         </Button>
       </div>

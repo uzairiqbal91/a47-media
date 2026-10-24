@@ -8,7 +8,6 @@
 
 import { CircleCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { a47Button } from '@/components/creation/button-types'
 import { TemplatePreviewDialog } from '@/components/creation/template-preview-dialog'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 
@@ -22,7 +21,7 @@ export function NewDirectionAppliedBanner({ title, onUndo }: { title: string; on
     <div role="status" className="mb-4 flex min-h-12 items-center gap-3 rounded-control bg-accent pl-3 pr-1">
       <CircleCheck aria-hidden="true" className="size-[18px] shrink-0 text-primary" strokeWidth={1.75} />
       <p className="type-body-sm min-w-0 flex-1 truncate text-foreground">Template applied: {title}</p>
-      <Button type="button" onClick={onUndo} className={a47Button({ type: 'ghost' })}>
+      <Button type="button" onClick={onUndo} kind="ghost">
         Undo
       </Button>
     </div>

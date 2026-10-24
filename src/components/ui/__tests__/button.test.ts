@@ -1,28 +1,18 @@
+import { describe, expect, it } from 'vitest'
+import { cva } from 'class-variance-authority'
+import { cn } from '@/lib/utils'
+import { buttonClassName, buttonVariants, type ButtonKind } from '../button'
+
 /**
- * A47 New Direction · Button and Icon button types (Figma 20:71, 20:87) as classes for the
- * EXISTING <Button> in src/components/ui/button.tsx. Not a second Button.
- * Goes to: src/components/creation/button-types.ts
- *   (not src/components/studio/: that folder is Mission Control's staff Studio, ENG-721)
- *
- * Use:
- *   <Button className={a47Button({ type: 'primary' })}>Create variation</Button>
- *   <Button size="icon" aria-label="Next" className={a47IconButton({ style: 'stage' })}><ChevronRight /></Button>
- *
- * <Button> merges `className` last through `cn()` (tailwind-merge), so these override its variant's
- * colour, radius, height, disabled opacity and svg size. Each type restates the `hover:` colour at rest:
- * that replaces the variant's own `hover:bg-primary/90` (tailwind-merge only dedupes the same modifier),
- * so the only hover left is our `hover-fine:` one (fine pointers only, README › States).
- *
- * Later: once the A47 look is the only look, fold these into `buttonVariants` as real variants
- * (Figma's own note: "Code: <Button variant=…>").
+ * Phase 3 folded `a47Button` / `a47IconButton` (creation/button-types.ts) into `<Button kind>`.
+ * The old definitions are frozen below, copied from staging 9075439a9. Every button that used them
+ * rendered `cn(buttonVariants({ variant, size, className: <old classes + extras> }))`; the new path
+ * must produce the same set of classes, so nothing changes on screen.
  */
-
-import { cva, type VariantProps } from 'class-variance-authority'
-
 const focusLight = 'focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card'
 const focusStage = 'focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
 
-export const a47Button = cva('a47-press gap-2 py-0 disabled:opacity-40 [&_svg]:size-[18px]', {
+const a47Button = cva('a47-press gap-2 py-0 disabled:opacity-40 [&_svg]:size-[18px]', {
   variants: {
     type: {
       /** Main action: Create variation, Use template. action/primary → action/primary-hover. */
@@ -47,9 +37,8 @@ export const a47Button = cva('a47-press gap-2 py-0 disabled:opacity-40 [&_svg]:s
   defaultVariants: { type: 'primary' },
 })
 
-export type A47ButtonType = NonNullable<VariantProps<typeof a47Button>['type']>
 
-export const a47IconButton = cva('a47-press-icon shrink-0 p-0 [&_svg]:size-5', {
+const a47IconButton = cva('a47-press-icon shrink-0 p-0 [&_svg]:size-5', {
   variants: {
     style: {
       /** 36, white circle (Attachment add / remove on the field). */
@@ -65,4 +54,41 @@ export const a47IconButton = cva('a47-press-icon shrink-0 p-0 [&_svg]:size-5', {
   defaultVariants: { style: 'ghost' },
 })
 
-export type A47IconButtonStyle = NonNullable<VariantProps<typeof a47IconButton>['style']>
+const classSet = (s: string) => new Set(s.split(/\s+/).filter(Boolean))
+const before = (old: string, size?: 'icon', extra = '') =>
+  cn(buttonVariants({ size, className: cn(old, extra) }))
+
+const TEXT: Record<string, ButtonKind> = {
+  primary: 'primary', primaryPill: 'primary-pill', secondary: 'secondary', outline: 'outline',
+  outlinePill: 'outline-pill', link: 'link', destructive: 'destructive', ghost: 'ghost',
+}
+const ICON: Record<string, ButtonKind> = {
+  light: 'icon-light', stage: 'icon-stage', ghost: 'icon-ghost', ghostStage: 'icon-ghost-stage',
+}
+// Extras the call sites pass today (staging 9075439a9).
+const EXTRAS = ['', 'w-full', 'h-11 w-full', 'h-11 border-transparent', 'shrink-0', 'h-12 w-full justify-between px-6', 'w-full justify-start px-3', 'focus-visible:ring-offset-muted']
+
+describe('Button kind = the old a47Button / a47IconButton classes', () => {
+  for (const [oldType, kind] of Object.entries(TEXT)) {
+    for (const extra of EXTRAS) {
+      it(`text kind ${kind} + "${extra}"`, () => {
+        const old = before(a47Button({ type: oldType as never }), undefined, extra)
+        expect(classSet(buttonClassName({ kind, className: extra }))).toEqual(classSet(old))
+      })
+    }
+  }
+  for (const [oldStyle, kind] of Object.entries(ICON)) {
+    for (const extra of ['', 'absolute left-3 top-1/2 -translate-y-1/2 lg:left-4', 'text-stage-accent hover:text-stage-accent']) {
+      it(`icon kind ${kind} + "${extra}" (call sites pass size="icon")`, () => {
+        const old = before(a47IconButton({ style: oldStyle as never }), 'icon', extra)
+        expect(classSet(buttonClassName({ kind, size: 'icon', className: extra }))).toEqual(classSet(old))
+        expect(classSet(buttonClassName({ kind, className: extra }))).toEqual(classSet(old))
+      })
+    }
+  }
+  it('leaves the shadcn variants alone when no kind is set', () => {
+    expect(buttonClassName({ variant: 'outline', size: 'sm', className: 'w-full' })).toBe(
+      cn(buttonVariants({ variant: 'outline', size: 'sm', className: 'w-full' })),
+    )
+  })
+})
