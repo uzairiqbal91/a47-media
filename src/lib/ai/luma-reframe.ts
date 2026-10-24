@@ -56,4 +56,17 @@ export function lumaSubmitRejected(error: unknown): boolean {
   return error instanceof FalKlingApiError && error.failureClass !== 'indeterminate' && typeof error.httpStatus === 'number'
 }
 
+const PROMPT_LOC = /"loc":\s*\[\s*"body"\s*,\s*"prompt"\s*\]/
+const CONTENT_POLICY = /"type":\s*"content_policy_violation"/
+
+/**
+ * True when fal's content checker refused the prompt itself: a 422 detail item with loc
+ * ["body","prompt"] and type content_policy_violation. A definite answer: nothing was rendered.
+ * A refusal that does not name the prompt (the video, the output) is false.
+ */
+export function lumaPromptRefused(message: string): boolean {
+  // Each detail item is its own {...}; the loc and the type must sit in the same one.
+  return message.split('{').some(item => PROMPT_LOC.test(item) && CONTENT_POLICY.test(item))
+}
+
 export { FalKlingApiError }

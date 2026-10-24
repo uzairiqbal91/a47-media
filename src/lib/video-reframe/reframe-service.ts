@@ -7,6 +7,8 @@
  * - AI fill: Luma Ray 3.2 Reframe on fal. Charged with `deduct_credits` (dedupe = row id) BEFORE the
  *   job goes to fal, refunded only through `refund_video_reframe_credits`. The price is computed on
  *   the server from the probed clip; a price from the browser is only compared, never charged.
+ *   When fal refuses the prompt itself for content policy (a definite answer), the template prompt
+ *   is sent once instead, on the same charge. The 24 fps source copy is deleted once the job ends.
  *
  * A job whose outcome at fal is unknown is `checking`. Only a status read (or fal's signed webhook)
  * moves it on; no timer fails or refunds it (critical-invariants: indeterminate is not failed).
@@ -20,14 +22,14 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
-import { FalKlingApiError, lumaSubmitRejected, readLumaReframe, submitLumaReframe } from '@/lib/ai/luma-reframe'
+import { FalKlingApiError, lumaPromptRefused, lumaSubmitRejected, readLumaReframe, submitLumaReframe } from '@/lib/ai/luma-reframe'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { AI_VIDEO_BUCKET, studioSignedResponseUrl, videoObjectPathForSign, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { lumaReframeCents, lumaReframeCostUsd } from '@/lib/usage/prices'
-import { trackSubject, writeFillPrompt, type SampledFrame } from './reframe-look'
+import { fallbackFillPrompt, trackSubject, writeFillPrompt, type SampledFrame } from './reframe-look'
 import {
   closestLumaRatio,
   CROP_FOLLOW_DAILY_LIMIT,
@@ -132,6 +134,10 @@ export interface ReframeRow {
   id: string
   publisher_id: string
   source_generation_id: string | null
+  source_storage_path: string
+  source_width: number
+  source_height: number
+  source_frame_rate: number
   mode: ReframeMode
   aspect_ratio: string
   provider_aspect_ratio: LumaRatio | null
@@ -140,6 +146,8 @@ export interface ReframeRow {
   fal_request_id: string | null
   credit_cost: number
   status: string
+  /** `prompt_retry`: fal refused the first prompt and the template prompt was sent instead. */
+  provider_status: string | null
   output_width: number
   output_height: number
   source_duration_sec: number
@@ -150,7 +158,7 @@ export interface ReframeRow {
 }
 
 export const REFRAME_ROW_COLUMNS =
-  'id, publisher_id, source_generation_id, mode, aspect_ratio, provider_aspect_ratio, resolution, prompt, fal_request_id, credit_cost, status, output_width, output_height, source_duration_sec, processing_started_at, finishing_started_at, updated_at, created_at'
+  'id, publisher_id, source_generation_id, source_storage_path, source_width, source_height, source_frame_rate, mode, aspect_ratio, provider_aspect_ratio, resolution, prompt, fal_request_id, credit_cost, status, provider_status, output_width, output_height, source_duration_sec, processing_started_at, finishing_started_at, updated_at, created_at'
 
 // ── ffmpeg ─────────────────────────────────────────────────────────────────────────────
 
@@ -473,10 +481,30 @@ function siteUrl(): string | null {
   return site.replace(/\/$/, '')
 }
 
-/** fal signs its webhook; our row id rides in the URL so a job with no request id can still be found. */
-export function reframeWebhookUrl(reframeId: string): string | null {
+/**
+ * fal signs its webhook; our row id rides in the URL so a job with no request id can still be found.
+ * `retry` marks the template-prompt send, so the first (refused) job's call never names the row's job.
+ */
+export function reframeWebhookUrl(reframeId: string, retry = false): string | null {
   const site = siteUrl()
-  return site ? `${site}/api/webhook/fal-reframe?id=${reframeId}` : null
+  return site ? `${site}/api/webhook/fal-reframe?id=${reframeId}${retry ? '&retry=1' : ''}` : null
+}
+
+/** Set while the template-prompt send is out, and kept after: it records which prompt ran. */
+export const PROMPT_RETRY_STATUS = 'prompt_retry'
+
+function lumaSourceCopyPath(userId: string, id: string): string {
+  return `${userId}/reframe-sources/${id}.mp4`
+}
+
+/** Deletes the 24 fps copy once the job is over. Best effort: a copy left behind never fails the job. */
+async function removeLumaSourceCopy(service: SupabaseClient, userId: string, id: string): Promise<void> {
+  try {
+    const { error } = await service.storage.from(AI_VIDEO_BUCKET).remove([lumaSourceCopyPath(userId, id)])
+    if (error) console.warn(`[video-reframe] could not delete the 24 fps copy for ${id}:`, error.message)
+  } catch (error) {
+    console.warn(`[video-reframe] could not delete the 24 fps copy for ${id}:`, error instanceof Error ? error.message : error)
+  }
 }
 
 /**
@@ -494,7 +522,7 @@ async function lumaSourceUrl(service: SupabaseClient, userId: string, id: string
     await run(lumaRetimeArgs(file, out, H264_OUT))
     return readFile(out)
   })
-  const path = `${userId}/reframe-sources/${id}.mp4`
+  const path = lumaSourceCopyPath(userId, id)
   const { error } = await service.storage.from(AI_VIDEO_BUCKET).upload(path, bytes, { contentType: 'video/mp4', upsert: true })
   if (error) throw new Error(`Luma source upload failed: ${error.message}`)
   return studioSignedResponseUrl(service, AI_VIDEO_BUCKET, path, VIDEO_SIGNED_TTL_SECONDS)
@@ -550,6 +578,7 @@ async function startAiFill(
   })
   if (insertError) {
     console.error('[video-reframe] insert failed:', insertError.message)
+    await removeLumaSourceCopy(service, userId, id)
     throw new ReframeError('Could not start the reframe', 500, 'insert_failed')
   }
 
@@ -562,6 +591,7 @@ async function startAiFill(
   if (deductError) {
     if (deductError.message?.includes('Insufficient credits')) {
       await service.from('video_reframes').delete().eq('id', id).eq('status', 'charging')
+      await removeLumaSourceCopy(service, userId, id)
       return { kind: 'insufficient', required: quote.cents }
     }
     // The RPC may have committed before the error reached us. The refund only returns a charge
@@ -575,47 +605,122 @@ async function startAiFill(
   if (balanceAfter === -1) {
     console.error(`[video-reframe] ${id}: deduct_credits found an existing charge with this id; not starting`)
     await service.from('video_reframes').delete().eq('id', id).eq('status', 'charging')
+    await removeLumaSourceCopy(service, userId, id)
     throw new ReframeError('Could not start the reframe. Try again.', 409, 'id_taken')
   }
 
   await service.from('video_reframes').update({ status: 'submitting', updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'charging')
 
-  let requestId: string
-  try {
-    requestId = await submitLumaReframe({
-      videoUrl,
-      aspectRatio: quote.providerAspectRatio!,
-      resolution: quote.resolution!,
-      prompt,
-      webhookUrl: reframeWebhookUrl(id),
+  const sent = await sendToLuma(service, {
+    id,
+    publisherId: userId,
+    cents: quote.cents,
+    videoUrl,
+    aspectRatio: quote.providerAspectRatio!,
+    resolution: quote.resolution!,
+    prompt,
+    fallbackPrompt: fallbackFillPrompt(quote.direction),
+    retry: false,
+  })
+  if (sent === 'rejected') throw new ReframeError('The AI fill could not start. You were not charged.', 502, 'vendor_rejected')
+  return { kind: 'started', id, status: sent, cents: quote.cents }
+}
+
+interface LumaSend {
+  id: string
+  publisherId: string
+  cents: number
+  videoUrl: string
+  aspectRatio: LumaRatio
+  resolution: ReframeResolution
+  prompt: string
+  /** The template prompt, sent once instead when fal refuses `prompt` for content policy. */
+  fallbackPrompt: string
+  /** This send already is the template-prompt retry. */
+  retry: boolean
+}
+
+/** Moves a row to the template-prompt retry: the prompt that will run, and the marker. */
+async function markPromptRetry(service: SupabaseClient, id: string, from: string, fallbackPrompt: string): Promise<boolean> {
+  const { data: claimed } = await service
+    .from('video_reframes')
+    .update({
+      status: 'submitting',
+      prompt: fallbackPrompt,
+      provider_status: PROMPT_RETRY_STATUS,
+      // The refused job is over; a late call from it must not name this row's next job.
+      fal_request_id: null,
+      error_message: 'fal refused the prompt (content policy); sent again with the template prompt',
+      updated_at: new Date().toISOString(),
     })
-  } catch (error) {
-    if (lumaSubmitRejected(error)) {
-      await failAndRefund(service, id, 'submitting', 'fal did not take the job')
-      throw new ReframeError('The AI fill could not start. You were not charged.', 502, 'vendor_rejected')
+    .eq('id', id)
+    .eq('status', from)
+    .select('id')
+    .maybeSingle()
+  return Boolean(claimed)
+}
+
+/**
+ * Sends a row in `submitting` to fal on the charge already taken. fal refusing the prompt itself
+ * for content policy is a definite answer (nothing ran), so the template prompt goes once instead,
+ * on the same charge. Any other refusal fails and refunds; an unknown outcome holds the charge.
+ */
+async function sendToLuma(service: SupabaseClient, send: LumaSend): Promise<'processing' | 'checking' | 'rejected'> {
+  const { id } = send
+  let { prompt, retry } = send
+  for (;;) {
+    let requestId: string
+    try {
+      requestId = await submitLumaReframe({
+        videoUrl: send.videoUrl,
+        aspectRatio: send.aspectRatio,
+        resolution: send.resolution,
+        prompt,
+        webhookUrl: reframeWebhookUrl(id, retry),
+      })
+    } catch (error) {
+      if (lumaSubmitRejected(error)) {
+        const refused = error instanceof Error && lumaPromptRefused(error.message)
+        if (refused && !retry && prompt !== send.fallbackPrompt && (await markPromptRetry(service, id, 'submitting', send.fallbackPrompt))) {
+          console.warn(`[video-reframe] ${id}: fal refused the prompt for content policy; sending the template prompt`)
+          prompt = send.fallbackPrompt
+          retry = true
+          continue
+        }
+        await failAndRefund(service, id, 'submitting', refused ? 'fal refused the prompt (content policy)' : 'fal did not take the job')
+        return 'rejected'
+      }
+      // The POST may have reached fal. Hold the charge; the webhook (it carries our id) or a person decides.
+      await service
+        .from('video_reframes')
+        .update({ status: 'checking', error_message: error instanceof Error ? error.message.slice(0, 240) : 'submit outcome unknown', updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .eq('status', 'submitting')
+      await reportOpsAlert(service, {
+        kind: 'video_reframe_unknown',
+        dedupeKey: id,
+        message: `Video reframe ${id}: the fal submit outcome is unknown. Charge of ${send.cents} cents held; check fal before refunding.`,
+        context: { reframeId: id, publisherId: send.publisherId, cents: send.cents },
+      })
+      return 'checking'
     }
-    // The POST may have reached fal. Hold the charge; the webhook (it carries our id) or a person decides.
+
+    const now = new Date().toISOString()
     await service
       .from('video_reframes')
-      .update({ status: 'checking', error_message: error instanceof Error ? error.message.slice(0, 240) : 'submit outcome unknown', updated_at: new Date().toISOString() })
+      .update({ status: 'processing', fal_request_id: requestId, processing_started_at: now, updated_at: now })
       .eq('id', id)
       .eq('status', 'submitting')
-    await reportOpsAlert(service, {
-      kind: 'video_reframe_unknown',
-      dedupeKey: id,
-      message: `Video reframe ${id}: the fal submit outcome is unknown. Charge of ${quote.cents} cents held; check fal before refunding.`,
-      context: { reframeId: id, publisherId: userId, cents: quote.cents },
-    })
-    return { kind: 'started', id, status: 'checking', cents: quote.cents }
+    return 'processing'
   }
+}
 
-  const now = new Date().toISOString()
-  await service
-    .from('video_reframes')
-    .update({ status: 'processing', fal_request_id: requestId, processing_started_at: now, updated_at: now })
-    .eq('id', id)
-    .eq('status', 'submitting')
-  return { kind: 'started', id, status: 'processing', cents: quote.cents }
+/** The link the template-prompt retry sends: the 24 fps copy when one was made, else the source. */
+async function resendSourceUrl(service: SupabaseClient, row: ReframeRow): Promise<string> {
+  const rate = Number(row.source_frame_rate)
+  const copied = lumaFrameRate(Number(row.source_duration_sec), rate) !== rate
+  const path = copied ? lumaSourceCopyPath(row.publisher_id, row.id) : row.source_storage_path
+  return studioSignedResponseUrl(service, AI_VIDEO_BUCKET, path, VIDEO_SIGNED_TTL_SECONDS)
 }
 
 // ── Refund ─────────────────────────────────────────────────────────────────────────────
@@ -636,6 +741,7 @@ export async function failAndRefund(
     .select('id, publisher_id, credit_cost')
     .maybeSingle()
   if (!claimed) return false
+  await removeLumaSourceCopy(service, claimed.publisher_id, id)
   if (!(claimed.credit_cost > 0)) return true
 
   try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
@@ -745,7 +851,17 @@ async function finishAiFill(service: SupabaseClient, row: ReframeRow, videoUrl: 
       model: 'luma-ray-3-2-reframe',
       provider: 'fal',
       externalTaskId: row.fal_request_id ?? row.id,
-      reframe: { id: row.id, mode: 'ai_fill', aspectRatio: row.aspect_ratio, resolution: row.resolution, width: row.output_width, height: row.output_height, prompt: row.prompt },
+      reframe: {
+        id: row.id,
+        mode: 'ai_fill',
+        aspectRatio: row.aspect_ratio,
+        resolution: row.resolution,
+        width: row.output_width,
+        height: row.output_height,
+        prompt: row.prompt,
+        // fal refused the first prompt; `prompt` is the template that ran.
+        ...(row.provider_status === PROMPT_RETRY_STATUS ? { promptRetried: true } : {}),
+      },
       durationSec: Number(row.source_duration_sec),
       parentId: row.source_generation_id,
     })
@@ -755,6 +871,7 @@ async function finishAiFill(service: SupabaseClient, row: ReframeRow, videoUrl: 
       .update({ status: 'completed', result_generation_id: generationId, completed_at: done, updated_at: done, error_message: null })
       .eq('id', row.id)
       .eq('status', 'finishing')
+    await removeLumaSourceCopy(service, row.publisher_id, row.id)
     if (row.resolution) {
       recordVendorCost({
         provider: 'fal',
@@ -777,6 +894,39 @@ async function finishAiFill(service: SupabaseClient, row: ReframeRow, videoUrl: 
       .eq('status', 'finishing')
     return 'retry'
   }
+}
+
+/**
+ * fal refused this job's prompt for content policy (a definite answer: nothing ran, nothing billed).
+ * Sends the template prompt once, on the same charge. Null when it does not apply (already the
+ * template, already retried, the link cannot be signed, or another handler took the row): the
+ * caller then fails and refunds as for any refusal.
+ */
+async function resendWithTemplate(service: SupabaseClient, row: ReframeRow): Promise<'in_flight' | 'checking' | 'failed' | null> {
+  const fallbackPrompt = fallbackFillPrompt(fillDirection({ width: row.source_width, height: row.source_height }, row.aspect_ratio))
+  if (row.provider_status === PROMPT_RETRY_STATUS || row.prompt === fallbackPrompt) return null
+  if (!row.provider_aspect_ratio || !row.resolution) return null
+  let videoUrl: string
+  try {
+    videoUrl = await resendSourceUrl(service, row)
+  } catch (error) {
+    console.error(`[video-reframe] ${row.id}: could not sign the source for the template retry:`, error)
+    return null
+  }
+  if (!(await markPromptRetry(service, row.id, row.status, fallbackPrompt))) return null
+  console.warn(`[video-reframe] ${row.id}: fal refused the prompt for content policy (request ${row.fal_request_id}); sending the template prompt`)
+  const sent = await sendToLuma(service, {
+    id: row.id,
+    publisherId: row.publisher_id,
+    cents: row.credit_cost,
+    videoUrl,
+    aspectRatio: row.provider_aspect_ratio,
+    resolution: row.resolution,
+    prompt: fallbackPrompt,
+    fallbackPrompt,
+    retry: true,
+  })
+  return sent === 'processing' ? 'in_flight' : sent === 'checking' ? 'checking' : 'failed'
 }
 
 export type ReconcileOutcome = 'completed' | 'failed' | 'in_flight' | 'checking' | 'busy' | 'retry' | 'skipped'
@@ -820,13 +970,17 @@ export async function reconcileReframe(service: SupabaseClient, row: ReframeRow)
 
   if (state.status === 'succeeded') return finishAiFill(service, row, state.videoUrl)
   if (state.status === 'failed') {
+    if (lumaPromptRefused(state.errorMessage)) {
+      const resent = await resendWithTemplate(service, row)
+      if (resent) return resent
+    }
     // fal does not bill a job that ended in an error, so the charge goes back.
     await failAndRefund(service, row.id, [row.status], `Luma: ${state.errorMessage}`)
     return 'failed'
   }
   await touch({
     status: row.status === 'finishing' ? 'finishing' : 'processing',
-    provider_status: 'running',
+    provider_status: row.provider_status === PROMPT_RETRY_STATUS ? PROMPT_RETRY_STATUS : 'running',
     ...(row.processing_started_at ? {} : { processing_started_at: new Date().toISOString() }),
   })
   return 'in_flight'

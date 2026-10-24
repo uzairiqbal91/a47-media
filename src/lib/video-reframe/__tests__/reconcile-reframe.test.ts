@@ -2,9 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const readLumaReframe = vi.fn()
+const submitLumaReframe = vi.fn()
 vi.mock('@/lib/ai/luma-reframe', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ai/luma-reframe')>()
-  return { ...actual, readLumaReframe: (...args: unknown[]) => readLumaReframe(...args) }
+  return {
+    ...actual,
+    readLumaReframe: (...args: unknown[]) => readLumaReframe(...args),
+    submitLumaReframe: (...args: unknown[]) => submitLumaReframe(...args),
+  }
+})
+vi.mock('@/lib/storage/studio-signed-playback', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/storage/studio-signed-playback')>()
+  return { ...actual, studioSignedResponseUrl: vi.fn(async (_s: unknown, _b: string, path: string) => `https://s.test/sign/${path}`) }
 })
 const reportOpsAlert = vi.fn().mockResolvedValue({ outcome: 'created' })
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: (...a: unknown[]) => reportOpsAlert(...a) }))
@@ -21,11 +30,12 @@ vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
 
 import { FalKlingApiError } from '@/lib/ai/luma-reframe'
 import { reconcileReframe, type ReframeRow } from '@/lib/video-reframe/reframe-service'
+import { fallbackFillPrompt } from '@/lib/video-reframe/reframe-look'
 
 type Row = Record<string, unknown>
 
-function fakeDb(initial: ReframeRow | Row) {
-  const tables: Record<string, Row[]> = { video_reframes: [{ ...initial }], ai_video_generations: [] }
+function fakeDb(initial: object) {
+  const tables: Record<string, Row[]> = { video_reframes: [{ ...initial } as Row], ai_video_generations: [] }
   const rpc = vi.fn(async () => ({ data: 1, error: null }))
   function builder(table: string) {
     let patch: Row | null = null
@@ -56,14 +66,20 @@ function fakeDb(initial: ReframeRow | Row) {
     }
     return b
   }
-  const client = { from: (t: string) => builder(t), rpc } as unknown as SupabaseClient
-  return { client, rpc, row: () => tables.video_reframes[0], generations: () => tables.ai_video_generations }
+  const remove = vi.fn(async (_paths: string[]) => ({ data: [], error: null }))
+  const storage = { from: () => ({ remove }) }
+  const client = { from: (t: string) => builder(t), rpc, storage } as unknown as SupabaseClient
+  return { client, rpc, remove, row: () => tables.video_reframes[0], generations: () => tables.ai_video_generations }
 }
 
 const base: ReframeRow = {
   id: '22222222-2222-4222-8222-222222222222',
   publisher_id: 'user-1',
   source_generation_id: null,
+  source_storage_path: 'user-1/uploads/a.mp4',
+  source_width: 1280,
+  source_height: 720,
+  source_frame_rate: 24,
   mode: 'ai_fill',
   aspect_ratio: '9:16',
   provider_aspect_ratio: '9:16',
@@ -72,6 +88,7 @@ const base: ReframeRow = {
   fal_request_id: 'req-1',
   credit_cost: 216,
   status: 'processing',
+  provider_status: null,
   output_width: 720,
   output_height: 1280,
   source_duration_sec: 8,
@@ -143,5 +160,103 @@ describe('reconcileReframe', () => {
     const db = fakeDb(crop)
     await expect(reconcileReframe(db.client, crop)).resolves.toBe('skipped')
     expect(readLumaReframe).not.toHaveBeenCalled()
+  })
+
+  it('deletes the 24 fps copy once the job has failed', async () => {
+    const db = fakeDb(base)
+    readLumaReframe.mockResolvedValue({ status: 'failed', errorMessage: '422 resolution not supported' })
+    await reconcileReframe(db.client, base)
+    expect(db.remove).toHaveBeenCalledWith([`user-1/reframe-sources/${base.id}.mp4`])
+  })
+
+  it('deletes the 24 fps copy once the clip is stored, and a failed delete never fails the job', async () => {
+    const db = fakeDb(base)
+    db.remove.mockRejectedValue(new Error('storage down'))
+    readLumaReframe.mockResolvedValue({ status: 'succeeded', videoUrl: 'https://v3b.fal.media/out.mp4' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 })))
+    uploadVideoToStorage.mockResolvedValue({ storagePath: 'user-1/g.mp4', videoUrl: 'https://s.test/g.mp4', storageProvider: 'supabase' })
+    await expect(reconcileReframe(db.client, base)).resolves.toBe('completed')
+    expect(db.remove).toHaveBeenCalledWith([`user-1/reframe-sources/${base.id}.mp4`])
+    expect(db.row().status).toBe('completed')
+  })
+
+  it('keeps the copy while the job runs or is held', async () => {
+    const db = fakeDb(base)
+    readLumaReframe.mockResolvedValue({ status: 'running' })
+    await reconcileReframe(db.client, base)
+    readLumaReframe.mockRejectedValue(new FalKlingApiError('not found', 'config', 404))
+    await reconcileReframe(db.client, base)
+    expect(db.remove).not.toHaveBeenCalled()
+  })
+})
+
+describe('reconcileReframe when fal refused the prompt', () => {
+  // The result read's 422 detail, as fal sent it on 2026-10-20.
+  const refusal = JSON.stringify([{ loc: ['body', 'prompt'], msg: 'flagged by a content checker.', type: 'content_policy_violation' }])
+  // 1280×720 to 9:16: the new picture goes above and below.
+  const template = fallbackFillPrompt('above and below')
+
+  it('sends the template prompt once on the same charge, and records which prompt ran', async () => {
+    const db = fakeDb(base)
+    readLumaReframe.mockResolvedValue({ status: 'failed', errorMessage: refusal })
+    submitLumaReframe.mockResolvedValue('req-2')
+    await expect(reconcileReframe(db.client, base)).resolves.toBe('in_flight')
+    expect(submitLumaReframe).toHaveBeenCalledTimes(1)
+    expect(submitLumaReframe).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: template,
+      aspectRatio: '9:16',
+      resolution: '720p',
+      videoUrl: 'https://s.test/sign/user-1/uploads/a.mp4',
+    }))
+    expect(db.row()).toMatchObject({ status: 'processing', fal_request_id: 'req-2', prompt: template, provider_status: 'prompt_retry' })
+    expect(db.rpc).not.toHaveBeenCalled()
+    expect(db.remove).not.toHaveBeenCalled()
+  })
+
+  it('sends the 24 fps copy when the source was re-timed', async () => {
+    const thirty = { ...base, source_frame_rate: 30, source_duration_sec: 10 }
+    const db = fakeDb(thirty)
+    readLumaReframe.mockResolvedValue({ status: 'failed', errorMessage: refusal })
+    submitLumaReframe.mockResolvedValue('req-2')
+    await reconcileReframe(db.client, thirty)
+    expect(submitLumaReframe).toHaveBeenCalledWith(expect.objectContaining({ videoUrl: `https://s.test/sign/user-1/reframe-sources/${base.id}.mp4` }))
+  })
+
+  it('fails and refunds when the template retry is refused too (never a third send)', async () => {
+    const retried = { ...base, prompt: template, provider_status: 'prompt_retry' }
+    const db = fakeDb(retried)
+    readLumaReframe.mockResolvedValue({ status: 'failed', errorMessage: refusal })
+    await expect(reconcileReframe(db.client, retried)).resolves.toBe('failed')
+    expect(submitLumaReframe).not.toHaveBeenCalled()
+    expect(db.row().status).toBe('failed')
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails and refunds a content refusal that does not name the prompt', async () => {
+    const db = fakeDb(base)
+    readLumaReframe.mockResolvedValue({ status: 'failed', errorMessage: 'content_policy_violation' })
+    await expect(reconcileReframe(db.client, base)).resolves.toBe('failed')
+    expect(submitLumaReframe).not.toHaveBeenCalled()
+    expect(db.rpc).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds the charge, with no request id, when the template send outcome is unknown', async () => {
+    const db = fakeDb(base)
+    readLumaReframe.mockResolvedValue({ status: 'failed', errorMessage: refusal })
+    submitLumaReframe.mockRejectedValue(new FalKlingApiError('timeout', 'indeterminate'))
+    await expect(reconcileReframe(db.client, base)).resolves.toBe('checking')
+    expect(db.row()).toMatchObject({ status: 'checking', fal_request_id: null, provider_status: 'prompt_retry' })
+    expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+    expect(db.rpc).not.toHaveBeenCalled()
+  })
+
+  it('marks a finished retry in the library row', async () => {
+    const retried = { ...base, prompt: template, provider_status: 'prompt_retry', fal_request_id: 'req-2' }
+    const db = fakeDb(retried)
+    readLumaReframe.mockResolvedValue({ status: 'succeeded', videoUrl: 'https://v3b.fal.media/out.mp4' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 })))
+    uploadVideoToStorage.mockResolvedValue({ storagePath: 'user-1/g.mp4', videoUrl: 'https://s.test/g.mp4', storageProvider: 'supabase' })
+    await expect(reconcileReframe(db.client, retried)).resolves.toBe('completed')
+    expect(db.generations()[0]).toMatchObject({ options: { reframe: { prompt: template, promptRetried: true } } })
   })
 })

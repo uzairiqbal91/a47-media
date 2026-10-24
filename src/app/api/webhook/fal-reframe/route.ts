@@ -7,7 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifyFalWebhook } from '@/lib/ai/fal-kling-video-provider'
 import { createServiceClient } from '@/lib/supabase/server'
-import { reconcileReframe, REFRAME_ROW_COLUMNS, type ReframeRow } from '@/lib/video-reframe/reframe-service'
+import { PROMPT_RETRY_STATUS, reconcileReframe, REFRAME_ROW_COLUMNS, type ReframeRow } from '@/lib/video-reframe/reframe-service'
 
 export const maxDuration = 300
 
@@ -26,7 +26,10 @@ export async function POST(req: NextRequest) {
   if (!found) return NextResponse.json({ ok: true })
   let row = found as ReframeRow
   if (row.fal_request_id && requestId && row.fal_request_id !== requestId) return NextResponse.json({ ok: true })
-  if (!row.fal_request_id && requestId) {
+  // A row on its template-prompt retry takes only the retry's id (its URL says retry=1): the
+  // refused first job's call must never name the job that replaced it.
+  const fromRetry = req.nextUrl.searchParams.get('retry') === '1'
+  if (!row.fal_request_id && requestId && fromRetry === (row.provider_status === PROMPT_RETRY_STATUS)) {
     const { data: stamped } = await service
       .from('video_reframes')
       .update({ fal_request_id: requestId, updated_at: new Date().toISOString() })

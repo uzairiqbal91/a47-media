@@ -23,6 +23,7 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: (...a: unknown[])
 
 import { FalKlingApiError } from '@/lib/ai/luma-reframe'
 import { ReframeError, startReframe, type ReframeChoice } from '@/lib/video-reframe/reframe-service'
+import { fallbackFillPrompt } from '@/lib/video-reframe/reframe-look'
 
 type Row = Record<string, unknown>
 
@@ -53,7 +54,9 @@ function fakeDb(deduct: { error: { message: string } | null; data?: number }, ch
     }
     return b
   }
-  return { client: { from: builder, rpc } as unknown as SupabaseClient, rpc, rows }
+  const remove = vi.fn(async (_paths: string[]) => ({ data: [], error: null }))
+  const storage = { from: () => ({ remove }) }
+  return { client: { from: builder, rpc, storage } as unknown as SupabaseClient, rpc, rows, remove }
 }
 
 const ref = { storagePath: 'user-1/uploads/a.mp4', generationId: null }
@@ -61,6 +64,7 @@ const choice: ReframeChoice = { mode: 'ai_fill', aspectRatio: '16:9', resolution
 
 beforeEach(() => {
   vi.clearAllMocks()
+  submitLumaReframe.mockReset()
   probeMedia.mockResolvedValue({ durationSeconds: 8, width: 608, height: 1080, frameRate: 24, hasAudio: true })
   vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0, 0, 0, 1]), { status: 200 })))
 })
@@ -187,6 +191,91 @@ describe('startReframe (AI fill)', () => {
     const db = fakeDb({ error: null })
     await expect(startReframe(db.client, 'user-1', ref, { ...choice, aspectRatio: '3:4', resolution: '1080p' }, 999)).rejects.toMatchObject({ code: 'vertical_720p_only' })
     expect(db.rpc).not.toHaveBeenCalled()
+  })
+})
+
+describe('startReframe (AI fill) when fal refuses the prompt', () => {
+  const refused = () => new FalKlingApiError(
+    'FAL submit failed: HTTP 422 [{"loc":["body","prompt"],"msg":"flagged by a content checker.","type":"content_policy_violation"}]',
+    'moderation',
+    422,
+  )
+  // 608×1080 to 16:9: the new picture goes left and right.
+  const template = fallbackFillPrompt('left and right')
+
+  it('sends the template prompt once, on the same charge, and records it', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValueOnce(refused()).mockResolvedValueOnce('req-2')
+    const result = await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(result).toMatchObject({ kind: 'started', status: 'processing', cents: 216 })
+    expect(submitLumaReframe).toHaveBeenCalledTimes(2)
+    expect(submitLumaReframe.mock.calls[0][0]).toMatchObject({ prompt: choice.prompt })
+    expect(submitLumaReframe.mock.calls[1][0]).toMatchObject({ prompt: template })
+    expect(db.rpc.mock.calls.filter(([name]) => name === 'deduct_credits')).toHaveLength(1)
+    expect(db.rpc).not.toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
+    expect(db.rows[0]).toMatchObject({ status: 'processing', fal_request_id: 'req-2', prompt: template, provider_status: 'prompt_retry' })
+  })
+
+  it('fails and refunds once when the template is refused too (no third send)', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValue(refused())
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216)).rejects.toMatchObject({ code: 'vendor_rejected' })
+    expect(submitLumaReframe).toHaveBeenCalledTimes(2)
+    expect(db.rows[0].status).toBe('failed')
+    expect(db.rpc.mock.calls.filter(([name]) => name === 'refund_video_reframe_credits')).toHaveLength(1)
+  })
+
+  it('does not resend a refused prompt that already is the template', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValue(refused())
+    await expect(startReframe(db.client, 'user-1', ref, { ...choice, prompt: template }, 216)).rejects.toMatchObject({ code: 'vendor_rejected' })
+    expect(submitLumaReframe).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds the charge when the template send outcome is unknown', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValueOnce(refused()).mockRejectedValueOnce(new FalKlingApiError('timeout', 'indeterminate'))
+    const result = await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(result).toMatchObject({ kind: 'started', status: 'checking' })
+    expect(db.rows[0]).toMatchObject({ status: 'checking', fal_request_id: null, provider_status: 'prompt_retry' })
+    expect(reportOpsAlert).toHaveBeenCalledTimes(1)
+    expect(db.rpc).not.toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
+  })
+})
+
+describe('startReframe (AI fill) source copy clean-up', () => {
+  const copyPath = (id: string) => [`user-1/reframe-sources/${id}.mp4`]
+
+  it('deletes the copy when fal turns the job down', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValue(new FalKlingApiError('HTTP 422', 'config', 422))
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216)).rejects.toBeInstanceOf(ReframeError)
+    expect(db.remove).toHaveBeenCalledWith(copyPath(db.rows[0].id as string))
+  })
+
+  it('deletes the copy when the person cannot pay', async () => {
+    const id = '22222222-2222-4222-8222-222222222222'
+    const db = fakeDb({ error: { message: 'Insufficient credits' } })
+    await startReframe(db.client, 'user-1', ref, choice, 216, id)
+    expect(db.remove).toHaveBeenCalledWith(copyPath(id))
+  })
+
+  it('keeps the copy while the job is running or its outcome is unknown', async () => {
+    const db = fakeDb({ error: null })
+    submitLumaReframe.mockRejectedValueOnce(new FalKlingApiError('timeout', 'indeterminate'))
+    await startReframe(db.client, 'user-1', ref, choice, 216)
+    submitLumaReframe.mockResolvedValueOnce('req-9')
+    await startReframe(db.client, 'user-1', ref, choice, 216)
+    expect(db.remove).not.toHaveBeenCalled()
+  })
+
+  it('still fails and refunds when the delete itself fails', async () => {
+    const db = fakeDb({ error: null })
+    db.remove.mockRejectedValue(new Error('storage down'))
+    submitLumaReframe.mockRejectedValue(new FalKlingApiError('HTTP 422', 'config', 422))
+    await expect(startReframe(db.client, 'user-1', ref, choice, 216)).rejects.toMatchObject({ code: 'vendor_rejected' })
+    expect(db.rows[0].status).toBe('failed')
+    expect(db.rpc).toHaveBeenCalledWith('refund_video_reframe_credits', expect.anything())
   })
 })
 
