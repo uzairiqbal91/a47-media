@@ -529,6 +529,29 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
     // failed finalize leaves a paid-for orphan in a private bucket that no row
     // points at, so nothing can ever find or clean it.
     let uploadedPath: string | null = null
+    /**
+     * ENG-1644 — the answer for a reading someone cancelled, or null when it was not cancelled.
+     * The cancel returns the usage only for a reading that never started; one stopped while it was
+     * being made is left to this request's failure path, so it is refunded HERE (`refundVoiceCredits`
+     * is idempotent per generation). "Returned" is said only when the row records it.
+     */
+    const cancelledAnswer = async (): Promise<NextResponse | null> => {
+      const readRow = async () => (await serviceClient.from('ai_voice_generations')
+        .select('status, credits_refunded')
+        .eq('id', row.id)
+        .maybeSingle()).data as { status?: string | null; credits_refunded?: boolean | null } | null
+      const current = await readRow()
+      if (current?.status !== 'cancelled') return null
+      const refunded = current.credits_refunded === true
+        || await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, 'cancelled while being made')
+        || (await readRow())?.credits_refunded === true
+      return NextResponse.json({
+        error: refunded
+          ? 'This reading was cancelled. The usage was returned.'
+          : 'This reading was cancelled. We could not return your usage automatically — our team has been notified.',
+        refunded,
+      })
+    }
     try {
       const { data: claimed, error: processingError } = await serviceClient.from('ai_voice_generations')
         .update({ status: 'processing' })
@@ -541,7 +564,9 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         throw new Error('Could not start the reading.')
       }
       if (!claimed) {
-        return NextResponse.json({ error: 'This reading was cancelled. The usage was returned.', refunded: true })
+        const cancelled = await cancelledAnswer()
+        if (cancelled) return cancelled
+        throw new Error('Could not start the reading.')
       }
 
       // The provider gets the remaining budget, not a fresh per-attempt timeout.
@@ -646,13 +671,8 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
       // The amount is read back from the ROW, never recomputed: `refund-voice-credits`
       // states that invariant because the per-model rate is config-driven and can
       // drift between the charge and the refund.
-      const { data: currentRow } = await serviceClient.from('ai_voice_generations')
-        .select('status')
-        .eq('id', row.id)
-        .maybeSingle()
-      if (currentRow?.status === 'cancelled') {
-        return NextResponse.json({ error: 'This reading was cancelled. The usage was returned.', refunded: true })
-      }
+      const cancelled = await cancelledAnswer()
+      if (cancelled) return cancelled
 
       const refunded = await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, errorCode)
 

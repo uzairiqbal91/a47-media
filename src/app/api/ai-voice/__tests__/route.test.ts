@@ -42,6 +42,10 @@ let insertResult: { data: unknown; error: unknown }
  * null it behaves exactly as before.
  */
 let completeOverride: { data: unknown; error: unknown } | null = null
+/** ENG-1644 — overrides the processing claim's answer (null data = the row was no longer pending). */
+let claimOverride: { data: unknown; error: unknown } | null = null
+/** ENG-1644 — the row's status as the cancelled-check reads it (`select('status, credits_refunded')`). */
+let statusLookupResult: { data: unknown; error: unknown } = { data: null, error: null }
 const mockDelete = vi.fn()
 const mockUpdate = vi.fn()
 const mockRemove = vi.fn()
@@ -73,8 +77,9 @@ function tableMock(table: string) {
     },
     maybeSingle: async () => generationLookupResult,
   }
+  const statusLookup = { eq: () => statusLookup, maybeSingle: async () => statusLookupResult }
   return {
-    select: () => generationLookup,
+    select: (columns?: string) => columns === 'status, credits_refunded' ? statusLookup : generationLookup,
     insert: (row: Record<string, unknown>) => {
       inserted.push(row)
       return {
@@ -98,7 +103,7 @@ function tableMock(table: string) {
           },
           // ENG-1619 — the processing claim is a CAS on `pending` (`.eq().eq().select('id').maybeSingle()`):
           // the row is still pending in these tests, so the claim wins.
-          maybeSingle: async () => ({ data: { id: (inserted[0] as { id?: string } | undefined)?.id ?? 'gen-1' }, error: null }),
+          maybeSingle: async () => claimOverride ?? { data: { id: (inserted[0] as { id?: string } | undefined)?.id ?? 'gen-1' }, error: null },
         }),
         // plain awaited form (no .select())
         then: (resolve: (v: { error: null }) => void) => resolve({ error: null }),
@@ -225,6 +230,8 @@ describe('POST /api/ai-voice', () => {
     generationLookupResult = { data: null, error: null }
     insertResult = { data: {}, error: null }
     completeOverride = null
+    claimOverride = null
+    statusLookupResult = { data: null, error: null }
     mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
     mockRpc.mockResolvedValue({ data: 10, error: null })
     mockStudioSynthesis.mockResolvedValue({
@@ -845,6 +852,37 @@ describe('POST /api/ai-voice', () => {
     const body = await (await POST(req(STOCK))).json()
     expect(body.refunded).toBe(true)
     expect(body.error).toMatch(/has been returned/i)
+  })
+
+  // --- ENG-1644: a reading someone cancelled ------------------------------
+  it('a reading cancelled before it started answers cancelled (its cancel refunded it) and is never made', async () => {
+    claimOverride = { data: null, error: null }
+    statusLookupResult = { data: { status: 'cancelled', credits_refunded: true }, error: null }
+    const body = await (await POST(req(STOCK))).json()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+    expect(mockRefund).not.toHaveBeenCalled()
+    expect(body).toMatchObject({ refunded: true })
+    expect(body.error).toMatch(/usage was returned/)
+  })
+
+  it('a reading stopped while it was being made is refunded by this request (the cancel left it the usage)', async () => {
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    statusLookupResult = { data: { status: 'cancelled', credits_refunded: false }, error: null }
+    mockRefund.mockResolvedValue(true)
+    const body = await (await POST(req(STOCK))).json()
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), STOCK.generationId, 'user-1', 1, 'cancelled while being made')
+    expect(body).toMatchObject({ refunded: true })
+    // The row stays cancelled: it is never rewritten as failed.
+    expect(mockUpdate).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
+  })
+
+  it('a stopped reading whose refund did not land never claims the usage came back', async () => {
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    statusLookupResult = { data: { status: 'cancelled', credits_refunded: false }, error: null }
+    mockRefund.mockResolvedValue(false)
+    const body = await (await POST(req(STOCK))).json()
+    expect(body.refunded).toBe(false)
+    expect(body.error).toMatch(/could not return your usage/)
   })
 
   // --- classifyError timeout branch ----------------------------------------
