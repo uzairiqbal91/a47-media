@@ -56,6 +56,7 @@ function makeQuery(table: string) {
   q.eq = record
   q.is = record
   q.neq = record
+  q.in = record
   q.order = () => q
   q.limit = () => q
   q.maybeSingle = async () => ({ data: resolveSingle(table), error: null })
@@ -154,12 +155,11 @@ describe('what comes back', () => {
   })
 
   it('offers the studio catalogue the audio pipeline can render', async () => {
-    // DashScope is the live catalogue. ILMU and ElevenLabs are not offered: the pipeline cannot
-    // render them, and the retired `video_voices` table is not read.
+    // DashScope and (ENG-1642) ILMU, for audio pieces. ElevenLabs is not offered: the pipeline cannot
+    // render it, and the retired `video_voices` table is not read.
     await call()
-    expect(filters).toContainEqual(['voice_samples', 'provider', 'dashscope'])
-    expect(filters).not.toContainEqual(['voice_samples', 'provider', 'ilmu'])
-    expect(filters).not.toContainEqual(['voice_samples', 'provider', 'elevenlabs'])
+    expect(filters).toContainEqual(['voice_samples', 'provider', ['dashscope', 'ilmu']])
+    expect(JSON.stringify(filters)).not.toContain('elevenlabs')
     expect(filters.map(([table]) => table)).not.toContain('video_voices')
   })
 

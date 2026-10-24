@@ -99,3 +99,56 @@ describe('shared podcast synthesis voice routing', () => {
   })
 
 })
+
+describe('ENG-1642 — an ILMU narrator', () => {
+  const ilmuProvider = (config: { type: string }) => ({
+    name: config.type === 'ilmu' ? 'ilmu' : 'dashscope',
+    modelName: 'ilmu-tts-v2',
+    defaultChunkSize: 2000,
+    prepareText: (text: string) => text,
+    synthesize: vi.fn(async () => new ArrayBuffer(8)),
+  })
+
+  beforeEach(() => vi.clearAllMocks())
+
+  it('gets an ILMU guest of a different voice by default (one provider per piece)', async () => {
+    getProvider.mockImplementation(ilmuProvider)
+    const result = await synthesizeAudio(PODCAST_SCRIPT, { hostVoice: { type: 'ilmu', voiceId: 'voice_1' } })
+    expect(getProvider.mock.calls.map((call) => call[0])).toEqual([
+      { type: 'ilmu', voiceId: 'voice_1' },
+      { type: 'ilmu', voiceId: 'voice_2' },
+    ])
+    expect(result.metadata.guestVoiceId).toBe('voice_2')
+  })
+
+  it('an ILMU host with a DashScope guest is refused before any voice is paid for', async () => {
+    const providers: Array<ReturnType<typeof ilmuProvider>> = []
+    getProvider.mockImplementation((config: { type: string }) => { const p = ilmuProvider(config); providers.push(p); return p })
+    await expect(synthesizeAudio(PODCAST_SCRIPT, {
+      hostVoice: { type: 'ilmu', voiceId: 'voice_2' },
+      guestVoice: { type: 'stock', voiceId: 'Jennifer' },
+    })).rejects.toThrow(/both voices from one provider/)
+    for (const p of providers) expect(p.synthesize).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1642 review — an ILMU piece too long for its time is refused before any spend', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('a 20-minute script is refused with a plain reason, and no voice is made', async () => {
+    const long = { ...PODCAST_SCRIPT, script: { ...PODCAST_SCRIPT.script, segments: [{ ...PODCAST_SCRIPT.script.segments[0], dialogue: [{ speaker: 'HOST' as const, text: 'kata '.repeat(3_000) }] }] } }
+    await expect(synthesizeAudio(long, { hostVoice: { type: 'ilmu', voiceId: 'voice_1' } }))
+      .rejects.toThrow(/too long for the ILMU voice/)
+    expect(getProvider).not.toHaveBeenCalled()
+  })
+
+  it('a short piece gets the caller\'s deadline on both voices', async () => {
+    getProvider.mockImplementation((config: { type: string }) => ({
+      name: config.type, modelName: 'ilmu-tts-v2', defaultChunkSize: 2000,
+      prepareText: (text: string) => text, synthesize: vi.fn(async () => new ArrayBuffer(8)),
+    }))
+    const deadlineMs = Date.now() + 600_000
+    await synthesizeAudio(PODCAST_SCRIPT, { hostVoice: { type: 'ilmu', voiceId: 'voice_3' }, deadlineMs })
+    expect(getProvider.mock.calls.map((call) => call[1])).toEqual([{ deadlineMs }, { deadlineMs }])
+  })
+})

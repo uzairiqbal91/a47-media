@@ -325,6 +325,8 @@ export type ArtifactOperationOutput =
 
 export interface SynthesizeAudioOperationInput extends PostContentOperationInput {
   isAudio: boolean
+  /** ENG-1642 — the operation's deadline (epoch ms), when leased. */
+  deadlineAt?: number
 }
 
 export interface ContentPipelineOperationFunctions {
@@ -481,9 +483,9 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         },
       }
     },
-    async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio }) {
+    async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio, deadlineAt }) {
       if (!isAudio) return { runId, contentOutputId, skipped: true }
-      await synthesizeAudioForRun(runId, publisherId, client)
+      await synthesizeAudioForRun(runId, publisherId, client, { deadlineMs: deadlineAt })
       return { runId, contentOutputId, artifactId: contentOutputId }
     },
   }

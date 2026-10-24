@@ -149,6 +149,7 @@ import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { readRunLessonRefs } from '@/lib/learning/lessons'
 import { enforceLessonsOnCarouselCopy, lessonCheckHold, persistLessonCheck, type LessonCheckRecord } from '@/lib/learning/lesson-check'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import { ilmuGuestFor } from '@/lib/ai/ai-voice-models'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
 import { identityForPieceStyle } from '@/lib/brand/style-choice'
@@ -4587,7 +4588,8 @@ export async function resolveAutomationVoice(
     // ENG-481 PR 2 — the BRAND voice, which is now a clone or a stock voice rather than only a
     // clone. `synthesizeAudio` already routes through `getProvider`, so an ElevenLabs brand voice
     // needs nothing further here; the resolver was the only thing that could not name one.
-    const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, client)
+    // ENG-1642 — an audio piece may be narrated by an ILMU brand voice (videos may not).
+    const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, client, { allowIlmu: true })
     return brandVoice ?? { type: 'stock', voiceId: DEFAULT_VOICE }
   }
 
@@ -4595,7 +4597,7 @@ export async function resolveAutomationVoice(
   // PERSONAL WORKSPACE voice first, with a legacy publisher-kit fallback while both populations exist.
   const personalWsId = await findPersonalWorkspaceId(client, publisherId)
   if (personalWsId) {
-    const brandVoice = await resolveWorkspaceBrandVoice(personalWsId, client)
+    const brandVoice = await resolveWorkspaceBrandVoice(personalWsId, client, { allowIlmu: true })
     if (brandVoice) return brandVoice
   }
 
@@ -4637,7 +4639,9 @@ export async function synthesizeAudioForRun(...args: Parameters<typeof synthesiz
 async function synthesizeAudioForRunInScope(
   runId: string,
   publisherId: string,
-  client: SupabaseClient
+  client: SupabaseClient,
+  /** ENG-1642 — the step's deadline (epoch ms): an ILMU voiceover is sized on what is left. */
+  options: { deadlineMs?: number } = {},
 ): Promise<AudioFileMetadata> {
   const { data: contentOutput, error: contentError } = await client
     .from('content_outputs')
@@ -4666,12 +4670,16 @@ async function synthesizeAudioForRunInScope(
   // a personal run keeps today's publisher-kit behavior.
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   const hostConfig = await resolveAutomationVoice(workspaceId, publisherId, client)
-  const guestConfig: VoiceConfig = { type: 'stock', voiceId: DEFAULT_GUEST_VOICE }
+  // ENG-1642 — one provider per piece (their WAVs do not join): an ILMU host gets an ILMU guest.
+  const guestConfig: VoiceConfig = hostConfig.type === 'ilmu'
+    ? { type: 'ilmu', voiceId: ilmuGuestFor(hostConfig.voiceId) }
+    : { type: 'stock', voiceId: DEFAULT_GUEST_VOICE }
 
   // Synthesize using shared utility
   const result = await synthesizeAudio(contentOutput.content, {
     hostVoice: hostConfig,
     guestVoice: guestConfig,
+    ...(options.deadlineMs ? { deadlineMs: options.deadlineMs } : {}),
     attribution: { ...runCostAttribution(runId, { client_workspace_id: workspaceId }), publisherId },
   })
 

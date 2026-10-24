@@ -283,6 +283,8 @@ export interface ContentEffectCapabilities {
       contentOutputId: string
       isAudio?: boolean
       context: AgentEffectHandlerContext
+      /** ENG-1642 — the operation's deadline (epoch ms): an ILMU voiceover is sized on what is left. */
+      deadlineAt?: number
     },
   ) => Promise<ArtifactOperationOutput>
   finalize: (
@@ -1425,6 +1427,7 @@ export function createContentEffectHandlers(
             client,
             contentOutputId: requirePrior(generated, 'contentOutputId'),
             context,
+            deadlineAt: context.operation.deadlineAt,
           }),
         })
       }

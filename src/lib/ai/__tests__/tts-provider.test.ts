@@ -25,7 +25,7 @@ vi.mock('../dashscope-tts', () => ({
       : mockQwenAudioCloneSynthesis,
   }),
 }))
-vi.mock('../ilmu-tts', () => ({ IlmuProvider: class {} }))
+vi.mock('../ilmu-tts', () => ({ IlmuProvider: class { constructor(public options?: unknown) {} } }))
 
 import { getProvider, getVoiceIdFromConfig } from '../tts-provider'
 
@@ -73,5 +73,21 @@ describe('stored clone adapter dispatch through the shared TTS provider', () => 
       model: 'qwen3-tts-vc-2026-01-22',
       providerAdapter: 'qwen_audio',
     })).toThrow('Unsupported cloned voice adapter/model binding')
+  })
+})
+
+describe('ENG-1642 — ILMU in the shared audio pipeline', () => {
+  it('getProvider makes a fresh ILMU provider per call, with the deadline it was given', async () => {
+    const { getProvider } = await import('../tts-provider')
+    const a = getProvider({ type: 'ilmu', voiceId: 'voice_1' }, { deadlineMs: 123 }) as unknown as { options: unknown }
+    const b = getProvider({ type: 'ilmu', voiceId: 'voice_1' })
+    expect(a).not.toBe(b)
+    expect(a.options).toEqual({ deadlineMs: 123 })
+  })
+
+  it('getProviderName names ILMU, for the audio metadata', async () => {
+    const { getProviderName } = await import('../tts-provider')
+    expect(getProviderName({ type: 'ilmu', voiceId: 'voice_2' })).toBe('ilmu')
+    expect(getProviderName({ type: 'stock', voiceId: 'Cherry' } as never)).toBe('dashscope')
   })
 })

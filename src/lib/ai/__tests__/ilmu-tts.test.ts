@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+const { recordVendorCost } = vi.hoisted(() => ({ recordVendorCost: vi.fn() }))
+vi.mock('@/lib/costs/record-vendor-cost', () => ({ recordVendorCost }))
+
 import { ilmuSynthesize, isIlmuQuotaError, IlmuProvider } from '../ilmu-tts'
 
 /**
@@ -233,5 +237,42 @@ describe('IlmuProvider', () => {
     expect(p.name).toBe('ilmu')
     expect(p.modelName).toBe('ilmu-tts-v2')
     expect(p.prepareText('  hello  ')).toBe('hello')
+  })
+})
+
+describe('ENG-1642 — IlmuProvider in audio pieces', () => {
+  function wav(bytes = 1024): ArrayBuffer {
+    const b = new Uint8Array(bytes)
+    b[0] = 0x52; b[1] = 0x49; b[2] = 0x46; b[3] = 0x46 // "RIFF"
+    return b.buffer
+  }
+  beforeEach(() => {
+    vi.stubEnv('ILMU_API_KEY', 'test-key')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    recordVendorCost.mockClear()
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it('a script\'s pacing cues become pauses or go, never read aloud', () => {
+    expect(new IlmuProvider().prepareText('(PAUSE) Selamat pagi (SLOWER) semua.')).toBe('... Selamat pagi semua.')
+  })
+
+  it('the voiceover\'s cost row names the piece it was for, with its characters', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(mockResponse(200, wav())))
+    const attribution = { runId: 'run-1', workspaceId: 'ws-1', publisherId: 'u-1' }
+    await new IlmuProvider().synthesize('Selamat pagi.', 'voice_1', { attribution })
+    expect(recordVendorCost).toHaveBeenCalledWith(expect.objectContaining({
+      provider: 'ilmu', operation: 'voiceover', attribution, units: expect.objectContaining({ characters: 13 }),
+    }))
+  })
+
+  it('keeps the deadline it was made with: one past due is refused before any call', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(new IlmuProvider({ deadlineMs: Date.now() - 1 }).synthesize('Ujian.', 'voice_1')).rejects.toThrow(/ilmu-timeout/)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

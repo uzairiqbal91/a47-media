@@ -398,3 +398,11 @@ export function maxCharsFor(modelId: string): number {
   if (!model) throw new Error(`Unknown voice model: ${modelId}`)
   return Math.min(model.providerMaxChars, deriveMaxChars(model, SYNTHESIS_BUDGET_MS))
 }
+
+/**
+ * ENG-1642 — the guest of a two-voice ILMU audio piece: a different ILMU voice, of the other gender
+ * where there is one (a piece never mixes providers: their WAVs do not join). PURE.
+ */
+export function ilmuGuestFor(hostVoiceId: string): string {
+  return hostVoiceId === 'voice_1' ? 'voice_2' : 'voice_1'
+}
