@@ -282,6 +282,44 @@ export function topazUpscaleCents(credits: number): number {
   return usageCents(topazCostUsd(credits))
 }
 
+// ── Background removal (fal BiRefNet) ───────────────────────────────────────────────────
+
+/**
+ * ENG-1495 — fal bills BiRefNet per compute second (plus fal's 8% tax) and reports no
+ * per-request cost, so a run is priced from this rate table BEFORE it starts and never settled
+ * afterwards. Calibrated from fal's usage API on 21 Oct 2026 (staging runs):
+ *   photo 1024×1024, Standard: 0.75 compute s × $0.000575
+ *   video 8 s 1080p 24 fps (192 frames), Standard: 64 compute s × $0.00111111 (≈ 0.33 s a frame)
+ * High (2048) is not measured yet: ×4 the pixels, priced at ×3.5 the compute until it is.
+ */
+export const BIREFNET_PHOTO_USD_PER_COMPUTE_SECOND = 0.000575
+export const BIREFNET_VIDEO_USD_PER_COMPUTE_SECOND = 0.00111111
+export const BIREFNET_TAX_MULTIPLIER = 1.08
+export const BIREFNET_PHOTO_COMPUTE_SECONDS: Record<BackgroundRemovalQuality, number> = { standard: 1, high: 3.5 }
+/** Video: compute seconds per frame, plus a small start-up and encode overhead per run. */
+export const BIREFNET_VIDEO_COMPUTE_SECONDS_PER_FRAME: Record<BackgroundRemovalQuality, number> = { standard: 0.34, high: 1.2 }
+export const BIREFNET_VIDEO_OVERHEAD_SECONDS = 2
+
+export type BackgroundRemovalQuality = 'standard' | 'high'
+
+export type BackgroundRemovalPriceInput =
+  | { kind: 'image'; quality: BackgroundRemovalQuality }
+  | { kind: 'video'; quality: BackgroundRemovalQuality; durationSec: number; frameRate: number }
+
+/** Vendor cost (tax included) of one background removal run. */
+export function backgroundRemovalCostUsd(input: BackgroundRemovalPriceInput): number {
+  if (input.kind === 'image') {
+    return BIREFNET_PHOTO_COMPUTE_SECONDS[input.quality] * BIREFNET_PHOTO_USD_PER_COMPUTE_SECOND * BIREFNET_TAX_MULTIPLIER
+  }
+  const frames = Math.ceil(Math.max(0, input.durationSec) * Math.max(0, input.frameRate))
+  const computeSeconds = frames * BIREFNET_VIDEO_COMPUTE_SECONDS_PER_FRAME[input.quality] + BIREFNET_VIDEO_OVERHEAD_SECONDS
+  return computeSeconds * BIREFNET_VIDEO_USD_PER_COMPUTE_SECOND * BIREFNET_TAX_MULTIPLIER
+}
+
+export function backgroundRemovalCents(input: BackgroundRemovalPriceInput): number {
+  return Math.max(1, usageCents(backgroundRemovalCostUsd(input)))
+}
+
 // ── Images ──────────────────────────────────────────────────────────────────────────────
 
 /** Fixed-price image models: vendor cost per image, tax included. */

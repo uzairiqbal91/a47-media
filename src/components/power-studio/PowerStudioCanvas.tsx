@@ -65,11 +65,14 @@ import {
   FIRST_FRAME_HANDLE,
   isLongRunning,
   isReferenceHandle,
+  isRemoveBgKind,
   isValidPowerConnection,
   NODE_OUTPUT_KIND,
   POWER_NODE_KIND_LABEL,
   prependOutputRun,
   referenceHandleId,
+  REMOVE_BG_MEDIA_HANDLE,
+  removeBgKindFor,
   selectOutputRunPatch,
   wiredVideoDurationSec,
   type PowerNodeData,
@@ -170,6 +173,11 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { UpscaleBlockControls, UpscaleInspectorFields, upscaleSourceForNode } from './UpscaleBlockControls'
+import {
+  RemoveBackgroundBlockControls,
+  RemoveBackgroundInspectorFields,
+  removeBgSourceForNode,
+} from './RemoveBackgroundBlockControls'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { productSizeFromOptions, withProductSizeOptions, type ProductSize } from '@/lib/studio/product-size'
 import {
@@ -196,6 +204,8 @@ const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
   imageGen: 288,
   videoGen: 288,
   upscale: 256,
+  removeBgImage: 256,
+  removeBgVideo: 256,
 }
 
 const NODE_WIDTH: Record<PowerNodeKind, string> = {
@@ -205,6 +215,8 @@ const NODE_WIDTH: Record<PowerNodeKind, string> = {
   imageGen: 'w-72',
   videoGen: 'w-72',
   upscale: 'w-64',
+  removeBgImage: 'w-64',
+  removeBgVideo: 'w-64',
 }
 
 const fieldClass =
@@ -462,6 +474,12 @@ function GenerationWait({
   )
 }
 
+/** The usual "this is see-through" pattern, light squares over the well's dark base. */
+const TRANSPARENCY_CHECKERBOARD = {
+  backgroundImage: 'repeating-conic-gradient(rgb(255 255 255 / 0.16) 0% 25%, transparent 0% 50%)',
+  backgroundSize: '16px 16px',
+} as const
+
 function MediaWell({
   kind,
   url,
@@ -471,6 +489,7 @@ function MediaWell({
   runs = [],
   activeRunId = null,
   onSelectRun,
+  transparent = false,
 }: {
   kind: 'image' | 'video'
   url: string | null
@@ -480,6 +499,8 @@ function MediaWell({
   runs?: Array<{ id: string; at: string; versions: Array<{ generationId: string; url: string }> }>
   activeRunId?: string | null
   onSelectRun?: (runId: string) => void
+  /** ENG-1495 — a cut-out: draw a checkerboard behind it so the see-through parts show. */
+  transparent?: boolean
 }) {
   const runPickId = useId()
   const items =
@@ -516,6 +537,7 @@ function MediaWell({
       data-media-layout={multi ? layout : 'single'}
       aria-label={kind === 'video' ? 'Video output' : 'Image'}
       className="mt-2 overflow-hidden rounded-card bg-stage-deep"
+      style={transparent && items.length > 0 ? TRANSPARENCY_CHECKERBOARD : undefined}
     >
       {showToolbar ? (
         <div className="nodrag nopan flex flex-wrap items-center justify-end gap-1 border-b border-stage-border bg-stage-card px-2 py-1">
@@ -644,7 +666,7 @@ function MediaWell({
           {items.map((item, index) => (
             <div
               key={`${item.generationId}-${index}`}
-              className="relative min-w-0 overflow-hidden rounded-control bg-black/80"
+              className={cn('relative min-w-0 overflow-hidden rounded-control', !transparent && 'bg-black/80')}
             >
               {multi ? (
                 <span className="absolute left-1 top-1 z-10 rounded-control bg-black/60 px-1.5 text-xs font-medium text-white">
@@ -664,7 +686,8 @@ function MediaWell({
                   src={item.url}
                   controls
                   className={cn(
-                    'nodrag nopan nowheel mx-auto block w-full bg-black object-contain',
+                    'nodrag nopan nowheel mx-auto block w-full object-contain',
+                    !transparent && 'bg-black',
                     mediaMaxH,
                   )}
                 />
@@ -929,6 +952,8 @@ const BLOCK_KIND_LABEL: Record<PowerNodeKind, string> = {
   imageGen: 'Image block',
   videoGen: 'Video block',
   upscale: 'Topaz block',
+  removeBgImage: 'Cut-out block',
+  removeBgVideo: 'Cut-out block',
 }
 
 const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
@@ -1056,7 +1081,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     : null
   const provider = providerForNode(data)
   const mediaKind =
-    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale'
+    data.kind === 'videoGen' || data.kind === 'uploadVideo' || data.kind === 'upscale' || data.kind === 'removeBgVideo'
       ? 'video'
       : data.kind === 'prompt'
         ? null
@@ -1299,6 +1324,30 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               onPatch={partial => patchNode(id, partial)}
             />
           </>
+        ) : isRemoveBgKind(data.kind) ? (
+          <>
+            {runBusy ? (
+              <GenerationWait kind={mediaKind === 'video' ? 'video' : 'image'} startedAt={data.runStartedAt} />
+            ) : (
+              <MediaWell
+                kind={mediaKind === 'video' ? 'video' : 'image'}
+                transparent
+                url={data.previewUrl}
+                versions={data.outputVersions}
+                runs={data.outputRuns}
+                activeRunId={data.activeOutputRunId}
+                onSelectRun={runId => {
+                  const next = selectOutputRunPatch(data.outputRuns, runId)
+                  if (next) patchNode(id, next)
+                }}
+              />
+            )}
+            <RemoveBackgroundBlockControls
+              data={data}
+              source={removeBgSourceForNode(id, flowNodes, edges)}
+              onPatch={partial => patchNode(id, partial)}
+            />
+          </>
         ) : data.runProblem || showPromptPlaceholder ? (
           <div
             className="mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center"
@@ -1449,6 +1498,8 @@ const nodeTypes = {
   imageGen: NodeFace,
   videoGen: NodeFace,
   upscale: NodeFace,
+  removeBgImage: NodeFace,
+  removeBgVideo: NodeFace,
 }
 
 let nodeSeq = 0
@@ -2177,7 +2228,7 @@ function isPortKind(value: string | null | undefined): value is PortKind {
 }
 
 function isConnectableHandle(value: string | null | undefined): value is string {
-  return isPortKind(value) || isReferenceHandle(value)
+  return isPortKind(value) || isReferenceHandle(value) || value === REMOVE_BG_MEDIA_HANDLE
 }
 
 /** Resolve which source kinds the add-source menu should offer for this handle. */
@@ -2185,12 +2236,32 @@ function acceptKindsForHandle(handleId: string, targetData: PowerNodeData | unde
   if (isPortKind(handleId) && handleId === 'text') return ['text']
   if (handleId === 'image') return ['image']
   if (handleId === 'video') return ['video']
+  if (handleId === REMOVE_BG_MEDIA_HANDLE) return ['image', 'video']
   if (isReferenceHandle(handleId) && targetData) {
     const port = runRequirementsFor(targetData).inputs.find(item => item.id === handleId)
     if (port) return port.accept
     return targetData.kind === 'imageGen' ? ['image'] : ['image', 'video']
   }
   return isPortKind(handleId) ? [handleId] : ['image']
+}
+
+/** ENG-1495 — the same Remove background block as the other media kind, its old cut-outs cleared. */
+export function switchRemoveBgKind(node: PowerStudioNode, kind: 'removeBgImage' | 'removeBgVideo'): PowerStudioNode {
+  return {
+    ...node,
+    type: kind,
+    data: {
+      ...node.data,
+      kind,
+      status: 'idle',
+      previewUrl: null,
+      generationId: null,
+      outputVersions: [],
+      outputRuns: [],
+      activeOutputRunId: null,
+      runProblem: null,
+    },
+  }
 }
 
 /** Pick the target handle on a new cube when wiring from a source output kind. */
@@ -2684,6 +2755,7 @@ export function PowerStudioCanvas({
           return
         }
       }
+      if (target && source && !matchRemoveBgTarget(target, NODE_OUTPUT_KIND[source.data.kind])) return
       setEdges(prev => {
         const withoutSameHandle = prev.filter(
           edge =>
@@ -2700,6 +2772,22 @@ export function PowerStudioCanvas({
     },
     [edges, isValidConnection, nodes],
   )
+
+  /**
+   * ENG-1495 — a Remove background block becomes the photo or video kind of what is wired in. Its old
+   * output was the other media, so its outgoing wires go. False while a run is in flight.
+   */
+  function matchRemoveBgTarget(target: PowerStudioNode, out: PortKind): boolean {
+    const kind = isRemoveBgKind(target.data.kind) ? removeBgKindFor(out) : null
+    if (!kind || kind === target.data.kind) return true
+    if (target.data.status === 'running') {
+      toast.error('Wait for this cut-out to finish before wiring in a different kind of media')
+      return false
+    }
+    setNodes(prev => prev.map(node => (node.id === target.id ? switchRemoveBgKind(node, kind) : node)))
+    setEdges(prev => prev.filter(edge => edge.source !== target.id))
+    return true
+  }
 
   const patchNode = useCallback((id: string, partial: Partial<PowerNodeData>) => {
     setNodes(prev =>
@@ -2884,6 +2972,7 @@ export function PowerStudioCanvas({
         return
       }
     }
+    if (!matchRemoveBgTarget(target, out)) return
     placeNewNode(node)
     setEdges(prev => [
       ...prev.filter(edge => !(edge.target === targetId && edge.targetHandle === handleId)),
@@ -2910,11 +2999,13 @@ export function PowerStudioCanvas({
       x: source.position.x + 300,
       y: source.position.y,
     }
-    const node = createNodeFromEntry(
+    const created = createNodeFromEntry(
       entry,
       position,
       nodes.map(n => n.id),
     )
+    const removeBgKind = isRemoveBgKind(created.data.kind) ? removeBgKindFor(sourceOut) : null
+    const node = removeBgKind ? switchRemoveBgKind(created, removeBgKind) : created
     const targetHandle = targetHandleForIncoming(node.data, sourceOut)
     if (
       !targetHandle ||
@@ -3657,7 +3748,7 @@ export function PowerStudioCanvas({
             {(() => {
               const takes = takesForNode(selected.data)
               if (takes.length === 0) return null
-              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' ? 'video' : 'image'
+              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' || selected.data.kind === 'upscale' || selected.data.kind === 'removeBgVideo' ? 'video' : 'image'
               return (
                 <div className="grid gap-2" aria-label="Takes">
                   <p className="text-sm text-muted-foreground">Takes</p>
@@ -3857,6 +3948,13 @@ export function PowerStudioCanvas({
             ) : null}
             {selected.data.kind === 'upscale' ? (
               <UpscaleInspectorFields
+                data={selected.data}
+                fieldClassName={fieldClass}
+                onPatch={partial => patchNode(selected.id, partial)}
+              />
+            ) : null}
+            {isRemoveBgKind(selected.data.kind) ? (
+              <RemoveBackgroundInspectorFields
                 data={selected.data}
                 fieldClassName={fieldClass}
                 onPatch={partial => patchNode(selected.id, partial)}

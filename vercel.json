@@ -46,6 +46,10 @@
       "schedule": "*/2 * * * *"
     },
     {
+      "path": "/api/cron/background-removals",
+      "schedule": "*/2 * * * *"
+    },
+    {
       "path": "/api/cron/image-layer-decompositions",
       "schedule": "* * * * *"
     },

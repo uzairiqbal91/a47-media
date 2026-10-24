@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -32,7 +32,7 @@ vi.mock('@xyflow/react', () => ({
   }: {
     nodes: MockNode[]
     edges?: MockEdge[]
-    nodeTypes: Record<string, (props: { id: string; data: Record<string, unknown>; selected?: boolean }) => unknown>
+    nodeTypes: Record<string, (props: { id: string; data: Record<string, unknown>; selected?: boolean }) => ReactNode>
     onNodeClick?: (_: unknown, node: { id: string }) => void
     onNodesChange?: (changes: MockChange[]) => void
     onEdgesChange?: (changes: MockChange[]) => void
@@ -42,7 +42,7 @@ vi.mock('@xyflow/react', () => ({
       state: { fromHandle: unknown; toHandle: unknown },
     ) => void
     deleteKeyCode?: string | string[] | null
-    children?: unknown
+    children?: ReactNode
   }) => {
     mockFlowNodes = nodes
     lastConnectEnd = onConnectEnd
@@ -191,7 +191,7 @@ import {
   findCatalogEntry,
   SEEDANCE_25_REFERENCE_CATALOG_ID,
 } from './power-studio-catalog'
-import { PowerStudioCanvas, portMenuFromConnectEnd } from './PowerStudioCanvas'
+import { PowerStudioCanvas, portMenuFromConnectEnd, switchRemoveBgKind } from './PowerStudioCanvas'
 import { createPowerNodeData } from './power-studio-graph'
 import { isValidPowerConnection } from './power-studio-graph'
 
@@ -1713,5 +1713,28 @@ describe('portMenuFromConnectEnd', () => {
         toHandle: { nodeId: 'imageGen-1', id: 'text' },
       }),
     ).toBeNull()
+  })
+})
+
+describe('switchRemoveBgKind (ENG-1495)', () => {
+  it('turns a photo cut-out block into the video kind and clears its old photo', () => {
+    const photo = {
+      id: 'removeBgImage-1',
+      type: 'removeBgImage' as const,
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('removeBgImage'),
+        status: 'done' as const,
+        previewUrl: 'https://x/cut.png',
+        generationId: 'img-1',
+        outputVersions: [{ generationId: 'img-1', url: 'https://x/cut.png' }],
+        options: { removeBgSubject: 'person' },
+      },
+    }
+    const video = switchRemoveBgKind(photo, 'removeBgVideo')
+    expect(video.type).toBe('removeBgVideo')
+    expect(video.data).toMatchObject({ kind: 'removeBgVideo', status: 'idle', previewUrl: null, generationId: null, outputVersions: [] })
+    // Settings carry over.
+    expect(video.data.options).toEqual({ removeBgSubject: 'person' })
   })
 })

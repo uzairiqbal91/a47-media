@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  backgroundRemovalCents,
+  backgroundRemovalCostUsd,
   CENTS_PER_OLD_CREDIT,
   MUSIC_CENTS,
   PLAN_WEEKLY_LIMIT_CENTS,
@@ -190,5 +192,24 @@ describe('ENG-1541 — a style round and a redo', () => {
     expect(styleRedoHoldCents()).toBe(45)
     expect(formatUsageDollars(styleRedoHoldCents())).toBe('$0.45')
     expect(STYLE_ROUNDS_PER_BRAND_PER_WEEK).toBe(3)
+  })
+})
+
+describe('Background removal (ENG-1495) — fal BiRefNet compute seconds × fal rate × 1.08 tax × 2.25', () => {
+  it('prices a photo at the 1-cent floor', () => {
+    expect(backgroundRemovalCents({ kind: 'image', quality: 'standard' })).toBe(1)
+    expect(backgroundRemovalCents({ kind: 'image', quality: 'high' })).toBe(1)
+  })
+
+  it('prices a video by its frames, matching the measured 8 s staging run', () => {
+    // fal billed 64 compute s × $0.00111111 = $0.0711 for 8 s at 24 fps; × 1.08 × 2.25 = 18¢.
+    expect(backgroundRemovalCents({ kind: 'video', quality: 'standard', durationSec: 8, frameRate: 24 })).toBe(19)
+    expect(backgroundRemovalCents({ kind: 'video', quality: 'standard', durationSec: 30, frameRate: 30 })).toBe(84)
+    expect(backgroundRemovalCents({ kind: 'video', quality: 'high', durationSec: 30, frameRate: 30 })).toBe(293)
+  })
+
+  it('records the vendor cost with tax', () => {
+    expect(backgroundRemovalCostUsd({ kind: 'image', quality: 'standard' })).toBeCloseTo(0.000575 * 1.08)
+    expect(backgroundRemovalCostUsd({ kind: 'video', quality: 'standard', durationSec: 8, frameRate: 24 })).toBeGreaterThan(0.0711 * 1.08)
   })
 })

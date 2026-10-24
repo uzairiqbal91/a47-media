@@ -57,6 +57,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
       'A short casting clip of your character turning to the camera, made on Seedance 2.5. Wire in the character picture, check the clip, then wire it into your final video as a reference.',
     limits: 'Use it when the same person appears in more than one shot or video. Priced like any Seedance 2.5 clip.',
   },
+  'tool-remove-background': {
+    hint: 'Transparent PNG or WebM cut-out',
+    sentence: 'Wire in a photo or a video and get the product or person on a see-through background. It also lands in your library.',
+    limits: 'Photos up to 10 MB. Videos up to 30 seconds, 1080p and 30 fps. You see the price before it starts.',
+  },
   'tool-upscale': {
     hint: 'Upscale with Proteus, Starlight or Astra',
     sentence: 'Wire in a video and get a sharper 1080p or 4K copy from Topaz. Proteus sharpens, Starlight rebuilds detail, Astra adds new detail. It also lands in your library.',

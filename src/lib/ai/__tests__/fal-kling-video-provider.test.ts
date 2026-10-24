@@ -12,6 +12,7 @@ import {
   readFalQueuePhase,
   resolveFalKlingEndpoint,
   submitFalKlingJob,
+  submitFalQueueInput,
   validateFalKlingImageAspectRatios,
 } from '@/lib/ai/fal-kling-video-provider'
 import sharp from 'sharp'
@@ -165,6 +166,15 @@ describe('FAL queue lifecycle', () => {
     const [url, init] = fetchMock.mock.calls[0]
     expect(String(url)).toContain('fal_webhook=')
     expect(init.headers.Authorization).toBe('Key test-key')
+  })
+
+  it('treats a missing FAL key as config and does not send a request', async () => {
+    delete process.env.FAL_KEY
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(submitFalQueueInput('fal-ai/birefnet/v2', { image_url: 'https://example.com/a.png' }))
+      .rejects.toMatchObject({ failureClass: 'config', message: expect.stringContaining('FAL_KEY') })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('marks a transport failure indeterminate so callers cannot blindly resubmit', async () => {

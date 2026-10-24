@@ -30,16 +30,19 @@ export async function uploadVideoToStorage(
   rowId: string,
   serviceClient: SupabaseClient,
   upsert = false,
+  /** WebM keeps transparency (ENG-1495 background removal); everything else is MP4. */
+  container: 'mp4' | 'webm' = 'mp4',
 ): Promise<UploadResult> {
   const provider = getStorageProvider()
-  const storagePath = `${publisherId}/${rowId}.mp4`
+  const storagePath = `${publisherId}/${rowId}.${container}`
+  const contentType = container === 'webm' ? 'video/webm' : 'video/mp4'
 
   if (provider === 'tos') {
     const tos = getTosClient()
     await tos.putObject({
       key: storagePath,
       body: Readable.from(videoBuffer),
-      contentType: 'video/mp4',
+      contentType,
     })
     return {
       storagePath,
@@ -53,7 +56,7 @@ export async function uploadVideoToStorage(
   const { error } = await serviceClient.storage
     .from(SUPABASE_BUCKET)
     .upload(storagePath, videoBuffer, {
-      contentType: 'video/mp4',
+      contentType,
       upsert,
     })
   if (error) throw error

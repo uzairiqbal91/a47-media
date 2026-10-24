@@ -1599,6 +1599,8 @@ export const MODEL_LABELS: Record<string, string> = {
   'wan-2-6-t2v': 'Wan 2.6',
   // ENG-1250 — an upscaled copy (Topaz Proteus). Not a generation model; never offered in the picker.
   'topaz-proteus': 'Topaz upscale',
+  // ENG-1495 — a transparent cut-out (fal BiRefNet). Not a generation model; never offered in the picker.
+  'birefnet-v2-video': 'Background removed',
 }
 
 export type VideoModelDisplay =
