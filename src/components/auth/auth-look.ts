@@ -7,7 +7,7 @@
  * border/control #8C9198 outlines, radius/control, type styles, action/primary buttons).
  */
 
-import { a47Button } from '@/components/creation/button-types'
+import { buttonKindVariants } from '@/components/ui/button'
 import { useNewDirection } from '@/lib/dashboard/new-direction-context'
 
 const live = {
@@ -34,7 +34,7 @@ const live = {
 }
 
 const field = 'type-body-md h-11 rounded-control border-input bg-card px-4 placeholder:text-placeholder focus-visible:ring-ring'
-const primary = `${a47Button({ type: 'primary' })} w-full`
+const primary = `${buttonKindVariants({ kind: 'primary' })} w-full`
 
 const a47: typeof live = {
   title: 'type-heading-lg text-foreground',
@@ -52,7 +52,7 @@ const a47: typeof live = {
   errorText: 'type-body-sm text-destructive',
   submit: primary,
   primaryCta: primary,
-  outlineCta: `${a47Button({ type: 'secondary' })} w-full`,
+  outlineCta: `${buttonKindVariants({ kind: 'secondary' })} w-full`,
   link: 'type-label-md text-primary underline-offset-4 hover:underline',
   smallLink: 'type-label-sm text-primary underline-offset-4 hover:underline',
   backLink: 'type-label-md mb-8 inline-flex items-center gap-1.5 text-muted-foreground hover-fine:text-foreground',
