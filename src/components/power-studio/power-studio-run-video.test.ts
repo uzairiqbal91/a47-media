@@ -3,6 +3,7 @@ import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-cat
 import {
   bridgeSeedanceImageReferences,
   canvasCanEditClip,
+  canvasRatioChip,
   canvasRatioLockedAdaptive,
   copyBoardClipsForReference,
   isSeedanceEditRefusal,
@@ -650,6 +651,18 @@ describe('resolveVideoRunRequest', () => {
     expect(canvasRatioLockedAdaptive('seedance-2-5', 'video-seedance-2-5-frames', true)).toBe(true)
     expect(canvasRatioLockedAdaptive('seedance-2-5', 'video-seedance-2-5-frames', false)).toBe(false)
     expect(canvasRatioLockedAdaptive('seedance-2-5', 'video-seedance-2-5', true)).toBe(false)
+  })
+
+  it('shows the block shape the way the Inspector does (ENG-1607)', () => {
+    const none = { editing: false, hasStartFrame: false, hasFirstFrame: false }
+    const seedance = { modelId: 'seedance-2-5', catalogId: 'video-seedance-2-5-frames', options: {} }
+    expect(canvasRatioChip({ ...seedance, options: { ratio: '9:16' } }, none)).toBe('9:16')
+    expect(canvasRatioChip(seedance, none)).toBe('Smart')
+    const firstFrame = { editing: false, hasStartFrame: true, hasFirstFrame: true }
+    expect(canvasRatioChip({ ...seedance, options: { ratio: '9:16' } }, firstFrame)).toBe('Smart')
+    expect(canvasRatioChip({ ...seedance, options: { ratio: '9:16' } }, { ...none, editing: true })).toBe('clip shape')
+    expect(canvasRatioChip({ modelId: 'happyhorse-1.1-t2v', options: { ratio: '16:9' } }, firstFrame)).toBe('Smart')
+    expect(canvasRatioChip({ modelId: null, options: {} }, none)).toBeNull()
   })
 
   it('still runs a saved Seedance 2.0 board from a prompt', () => {

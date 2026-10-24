@@ -154,7 +154,7 @@ export function ClientTile({
     <div
       className={cn(
         'group relative flex flex-col gap-4 rounded-lg border border-border bg-card p-5',
-        'transition-colors duration-300 hover:border-editorial-ink/40',
+        'transition-colors duration-200 hover:border-foreground/40',
         'focus-within:border-editorial-ink/40',
       )}
     >
@@ -174,7 +174,7 @@ export function ClientTile({
             <Link
               href={isExternal ? `/w/${client.id}/library` : `/w/${client.id}`}
               className={cn(
-                'font-display text-base font-semibold leading-tight text-foreground',
+                'type-title-md leading-tight text-foreground',
                 'before:absolute before:inset-0 before:content-[""]',
                 'hover:text-primary focus-visible:outline-none focus-visible:underline',
               )}
@@ -183,7 +183,7 @@ export function ClientTile({
             </Link>
             {isOwnClient && (
               <span
-                className="relative z-10 mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-editorial-ink"
+                className="relative z-10 mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-foreground"
                 title="Your client"
               >
                 <span className="sr-only">Your client</span>
@@ -225,7 +225,7 @@ export function ClientTile({
 
       <div className="mt-auto">
         <div className="flex items-baseline gap-1.5">
-          <span className="font-display text-2xl font-bold tabular-nums text-foreground">
+          <span className="text-2xl font-semibold tabular-nums text-foreground">
             {client.produced}
           </span>
           <span className="text-xs text-muted-foreground">produced</span>

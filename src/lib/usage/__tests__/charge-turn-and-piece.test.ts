@@ -32,6 +32,11 @@ describe('a chat turn is charged its exact model cost × 2.25, once', () => {
       // A piece's own calls carry its run id and are charged at the piece price instead.
       { task_id: 'task-1', tag: 'pipeline.writer', run_id: 'run-1', cost_usd: 0.4 },
       { task_id: 'task-2', tag: 'agent.chat', run_id: null, cost_usd: 1 },
+      // ENG-1609 — a tool's own calls carry the turn's task from the cost scope; the tool is charged
+      // at its own price, so they are never summed into the turn (even under an `agent.` tag).
+      { task_id: 'task-1', tag: 'agent.scan-trending', run_id: null, cost_usd: 0.5 },
+      { task_id: 'task-1', tag: 'agent.scan-trending.social', run_id: null, cost_usd: 0.5 },
+      { task_id: 'task-1', tag: 'chat.read-image', run_id: null, cost_usd: 0.5 },
     )
   }
 
@@ -115,7 +120,24 @@ describe('pieces are charged at the price list', () => {
     const db = new BillingFakeDb()
     seedWorkspace(db)
     fund(db)
-    db.rows('workspace_cost_ledger').push({ run_id: 'run-a', units: { characters: 1000 } }, { run_id: 'run-a', units: { characters: 1000 } })
+    db.rows('workspace_cost_ledger').push(
+      { run_id: 'run-a', provider: 'dashscope', units: { characters: 1000 } },
+      { run_id: 'run-a', provider: 'dashscope', units: { characters: 1000 } },
+      // Another vendor's row on the same run (a picture, a search) is never voiceover.
+      { run_id: 'run-a', provider: 'tavily', units: { characters: 5000 } },
+    )
+    await chargeFinishedPiece(db as never, { workspaceId: 'ws-1', actorUserId: 'staff-actor', runId: 'run-a', contentOutputId: 'co-a', modality: 'audio' })
+    expect(db.deducts[0].amount).toBe(55 + 10)
+  })
+
+  it('ENG-1618 — an ILMU-voiced audio piece is charged its voiceover like a DashScope one', async () => {
+    const db = new BillingFakeDb()
+    seedWorkspace(db)
+    fund(db)
+    db.rows('workspace_cost_ledger').push(
+      { run_id: 'run-a', provider: 'ilmu', units: { characters: 1000 } },
+      { run_id: 'run-a', provider: 'ilmu', units: { characters: 1000 } },
+    )
     await chargeFinishedPiece(db as never, { workspaceId: 'ws-1', actorUserId: 'staff-actor', runId: 'run-a', contentOutputId: 'co-a', modality: 'audio' })
     expect(db.deducts[0].amount).toBe(55 + 10)
   })

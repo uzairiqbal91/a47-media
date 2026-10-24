@@ -94,17 +94,28 @@ describe('who counts as credible', () => {
 describe('topUpHunt', () => {
   const search = vi.fn()
 
-  it('searches X for the brand\'s phrases, keeps the credible new ones, records them as X contenders and hands them off', async () => {
+  it('searches X and YouTube for the brand\'s phrases, keeps the credible new ones, records them as X-tier contenders and hands them off', async () => {
     search.mockResolvedValueOnce({ videos: [video('1'), video('2', { followers: 50 }), video('3'), video('4', { account: '@banned' })], searches: [] })
     m.neverRepost = new Set(['x:@banned'])
     m.reposted = new Set([video('3').postUrl])
     const result = await topUpHunt(svc, 'plan-1', [], NOW, { search })
     expect(result).toEqual({ kind: 'searched', tier: 'x', added: 1 })
-    expect(search).toHaveBeenCalledWith(expect.objectContaining({ topic: 'Dubai events', platforms: ['x'], sinceHours: 24, operation: 'reel_search' }))
+    // ENG-1617 (Andre, 23 Oct) — YouTube beside X in the first tier.
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ topic: 'Dubai events', platforms: ['x', 'youtube'], sinceHours: 24, operation: 'reel_search' }))
     const rows = (m.insert.mock.calls[0] as unknown[])[2] as Array<{ tier: string; account: string; followers: number }>
     expect(rows).toEqual([expect.objectContaining({ tier: 'x', account: '@acct1', followers: 200_000 })])
     expect(m.finish).toHaveBeenCalledWith(expect.anything(), m.hunt, 'x', expect.objectContaining({ searchQueries: ['Dubai events'] }))
     expect(m.dispatch).toHaveBeenCalledWith(['new-0'])
+  })
+
+  it('ENG-1617 — a YouTube clip needs 10,000 views (no subscriber count to read); its channel is blocked by handle on any platform', async () => {
+    const yt = (id: string, extra: Record<string, unknown> = {}) => video(id, { platform: 'youtube', postUrl: `https://www.youtube.com/shorts/${id.padStart(11, 'y')}`, followers: null, likes: null, ...extra })
+    search.mockResolvedValueOnce({ videos: [yt('1', { views: 40_000 }), yt('2', { views: 9_000 }), yt('3', { views: 90_000, account: '@banned' })], searches: [] })
+    m.neverRepost = new Set(['tiktok:@banned'])
+    m.reposted = new Set()
+    expect(await topUpHunt(svc, 'plan-1', [], NOW, { search })).toEqual({ kind: 'searched', tier: 'x', added: 1 })
+    const rows = (m.insert.mock.calls[0] as unknown[])[2] as Array<{ platform: string; account: string }>
+    expect(rows).toEqual([expect.objectContaining({ platform: 'youtube', account: '@acct1' })])
   })
 
   it('review: a watch-list account switched off after a takedown is never brought back by a search', async () => {
@@ -139,8 +150,8 @@ describe('topUpHunt', () => {
     expect(m.finish).toHaveBeenCalledWith(expect.anything(), m.hunt, 'x', expect.anything())
   })
 
-  it('the $2 cap is checked before the search is paid for', async () => {
-    m.spend.mockResolvedValueOnce({ totalUsd: 1.95, fromLedgerUsd: 1.95, reportedUsd: 0, unknownCalls: 0 })
+  it('the $2.50 cap is checked before the search is paid for', async () => {
+    m.spend.mockResolvedValueOnce({ totalUsd: 2.45, fromLedgerUsd: 2.45, reportedUsd: 0, unknownCalls: 0 })
     expect(await topUpHunt(svc, 'plan-1', [], NOW, { search })).toMatchObject({ added: 0, note: expect.stringMatching(/budget/) })
     expect(search).not.toHaveBeenCalled()
   })

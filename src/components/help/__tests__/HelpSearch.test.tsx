@@ -13,7 +13,7 @@ describe('HelpSearch', () => {
     expect(screen.getByRole('button', { name: /How do I generate audio/i })).toBeInTheDocument()
 
     await user.clear(screen.getByRole('searchbox', { name: 'Search guides and answers' }))
-    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'a month for')  // ENG-1143: a renderPlanPrices() bullet
+    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'the usage of Free')  // ENG-1143/1637: a renderPlanPrices() bullet
     expect(screen.getByRole('button', { name: /How do I buy more usage/i })).toBeInTheDocument()
   })
 

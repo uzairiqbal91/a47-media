@@ -91,6 +91,7 @@ export async function processAudioSceneGeneration(input: Input): Promise<Process
   const client = await createServiceClient()
   const row = await generation(client, input.generationId)
   if (row.status === 'failed') return settleFailedAudioSceneGeneration(input.generationId)
+  if (row.status === 'cancelled') return { status: 'duplicate', generationId: input.generationId }
   await authorize(client, row.publisher_id)
   if (!await transition(client, 'claim_audio_scene_generation', input)) return { status: 'duplicate', generationId: input.generationId }
   let phase: 'inputs' | 'provider' | 'storage' | 'persist' = 'inputs'

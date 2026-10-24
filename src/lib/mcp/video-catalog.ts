@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { GALLERY_PAGE_MAX } from '@/lib/mcp/gallery/constants'
 import { mcpOpenAiFileSchema } from '@/lib/mcp/chat-photo-file'
 import {
   AI_VIDEO_MODELS,
@@ -188,6 +189,7 @@ export const mcpVideoStartSchema = z.object({
   references: z.array(mcpVideoReferenceSchema).max(50).optional(),
   photo: mcpOpenAiFileSchema.optional(),
   photoToken: z.string().trim().min(20).max(4000).optional(),
+  referenceChoice: z.number().int().min(1).max(GALLERY_PAGE_MAX).optional(),
   idempotencyKey: z.string().trim().min(8).max(200).regex(/^[A-Za-z0-9_.:-]+$/).optional(),
 })
 

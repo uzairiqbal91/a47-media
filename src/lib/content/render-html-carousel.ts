@@ -119,6 +119,7 @@ import {
   type CarouselImageMatchSlide,
 } from '@/lib/content/carousel-image-matcher'
 import {
+  CAROUSEL_ASPECT_RATIO,
   CAROUSEL_RENDER_HEIGHT,
   CAROUSEL_RENDER_WIDTH,
   type CarouselRenderInput,
@@ -179,6 +180,7 @@ import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
@@ -1534,7 +1536,7 @@ export async function resolveAiAsset(params: {
     const draw = async (attemptPrompt: string, attemptBudgetMs: number) => {
       const generated = await generateGraphicImage({
         prompt: attemptPrompt,
-        aspectRatio: '4:5',
+        aspectRatio: CAROUSEL_ASPECT_RATIO,
         seedreamSize: '2K',
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
@@ -1879,6 +1881,11 @@ export async function loadHtmlCarouselContext(
      */
     semanticAssignmentSource?: unknown
     /**
+     * ENG-1591 — the height of the finished slides this context describes, when they already exist (an
+     * export of a deck painted 4:5 before the 3:4 switch is 1350). Absent, the carousel canvas.
+     */
+    canvasHeight?: number
+    /**
      * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes
      * `CAROUSEL_STORY_PICTURE_SETTINGS.model` (ENG-848: GPT Image 2.5 Flare, was Seedream): these
      * images are only CONTENT REFERENCES fed into the whole-slide painter's manifest. The auto
@@ -1963,6 +1970,9 @@ export async function loadHtmlCarouselContext(
 
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
+  // ENG-1609 — inside this piece's own render scope, its vendor calls now also name its workspace
+  // and agent task. Outside it (an export, a replay) this changes nothing.
+  addCostAttribution(runId, runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null))
   // ENG-892 — the workspace's CURRENT lessons, read beside everything else below: a lesson learned by
   // rejecting this very piece reaches its re-render and regenerated slides. Read only by a caller that
   // picks new pictures (ENG-981: the photo-only lessons decide that) or paints with a prompt (the
@@ -2513,7 +2523,8 @@ export async function loadHtmlCarouselContext(
         runId,
         contentOutputId: contentOutput.id,
         width: CAROUSEL_RENDER_WIDTH,
-        height: CAROUSEL_RENDER_HEIGHT,
+        // ENG-1591 — an export describes slides that exist: a deck painted 4:5 is 1350 tall.
+        height: options.canvasHeight ?? CAROUSEL_RENDER_HEIGHT,
         theme,
         styleProfile,
         referenceLed: adHocReferences.length > 0,
@@ -3252,7 +3263,7 @@ export async function loadHtmlCarouselContext(
       runId,
       contentOutputId: contentOutput.id,
       width: CAROUSEL_RENDER_WIDTH,
-      height: CAROUSEL_RENDER_HEIGHT,
+      height: options.canvasHeight ?? CAROUSEL_RENDER_HEIGHT,
       theme,
       styleProfile: paintedStyleProfile,
       referenceLed: adHocReferences.length > 0,
@@ -3577,7 +3588,7 @@ export async function composeHtmlFallbackSlide(params: {
 export function textOnlyPageSlots(
   headline: CarouselTextSlotContract,
   body: CarouselTextSlotContract,
-  canvasHeight = 1350,
+  canvasHeight: number = CAROUSEL_RENDER_HEIGHT,
 ): { headline: CarouselTextSlotContract; body: CarouselTextSlotContract } {
   const HEADLINE_BOX = { x: 0.08, y: 0.16, width: 0.84, height: 0.3 }
   const BODY_BOX = { x: 0.08, y: 0.5, width: 0.84, height: 0.36 }
@@ -3645,7 +3656,13 @@ function fieldsOverflowingTheirBox(
 /** A render-time rewrite is not started with less than this left before the render's deadline. */
 const RENDER_REWRITE_MIN_REMAINING_MS = 45_000
 
-export async function renderHtmlCarouselForRun(
+// ENG-1609 — every vendor call rendering this carousel is recorded against its run (its workspace
+// and agent task are added once the row is read).
+export async function renderHtmlCarouselForRun(...args: Parameters<typeof renderHtmlCarouselForRunInScope>): ReturnType<typeof renderHtmlCarouselForRunInScope> {
+  return withCostAttribution({ runId: args[0], workspaceId: args[2] ?? null }, () => renderHtmlCarouselForRunInScope(...args))
+}
+
+async function renderHtmlCarouselForRunInScope(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,

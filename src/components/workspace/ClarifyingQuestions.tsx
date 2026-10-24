@@ -309,7 +309,7 @@ export const ClarifyingQuestions = forwardRef<
             disabled={!interactive}
             // 16px below 480px stops iOS zooming the page on focus. Tolerable at a pinned
             // composer; disorienting halfway up a conversation, which is where this sits.
-            className="cq-free-text min-h-[62px] w-full resize-y rounded-md border border-black/10
+            className="cq-free-text min-h-[62px] w-full resize-y rounded-md border border-border
               px-2.5 py-2 text-[13.5px] outline-none transition-colors focus:border-primary
               focus:ring-2 focus:ring-primary/20"
           />
@@ -319,14 +319,14 @@ export const ClarifyingQuestions = forwardRef<
               onClick={sendDraft}
               disabled={!draft.trim() || !interactive}
               className="cq-tap-target rounded-md bg-primary px-4 py-1.5 text-[12.5px]
-                font-medium text-white transition-colors hover:bg-primary/90 disabled:opacity-50"
+                font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
             >
               {isLastOutstanding ? 'Send' : 'Next'}
             </button>
             <button
               type="button"
               onClick={() => { setWriting(false); setDraft('') }}
-              className="cq-tap-target rounded-md border border-black/10 px-4 py-1.5 text-[12.5px]
+              className="cq-tap-target rounded-md border border-border px-4 py-1.5 text-[12.5px]
                 font-medium text-muted-foreground transition-colors hover:bg-accent
                 hover:text-foreground"
             >
@@ -338,7 +338,7 @@ export const ClarifyingQuestions = forwardRef<
         <div
           ref={optionsRef}
           className={cn(
-            'grid overflow-hidden rounded-md border border-black/10 bg-card',
+            'grid overflow-hidden rounded-md border border-border bg-card',
             state !== 'pending' && 'opacity-50',
           )}
         >
@@ -363,7 +363,7 @@ export const ClarifyingQuestions = forwardRef<
               </span>
               <span className="min-w-0">{option}</span>
               <span className={cn(
-                'text-[12px] text-muted-foreground opacity-0 transition-opacity',
+                'text-xs text-muted-foreground opacity-0 transition-opacity',
                 'group-hover:opacity-100 [@media(hover:none)]:opacity-100',
                 chosen?.optionIndex === index && 'text-primary opacity-100',
               )} aria-hidden>
@@ -437,7 +437,7 @@ export const ClarifyingQuestions = forwardRef<
 
 function Key({ children }: { children: React.ReactNode }) {
   return (
-    <kbd className="rounded-sm border border-black/10 bg-card px-1 font-mono text-[10.5px]
+    <kbd className="rounded-sm border border-border bg-card px-1 font-mono text-[10.5px]
       text-foreground">
       {children}
     </kbd>

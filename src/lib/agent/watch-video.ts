@@ -377,6 +377,8 @@ function isSafetyBlocked(reply: { raw: unknown; finishReason: string | null }): 
 
 /** The tag on the retry's `ai_call_usage` row, so the filter's hit rate can be counted. */
 export const SAFETY_RETRY_TAG = 'watch.safety_retry'
+/** ENG-1609 — the tag on every other watch attempt (it had none). */
+export const WATCH_VIDEO_TAG = 'watch.video'
 
 const SAFETY_BLOCKED_MESSAGE =
   "The video model's safety filter blocked this video, twice. Nothing about it was read. Try again in a minute, or attach the file to the chat instead of the link."
@@ -400,7 +402,7 @@ async function runWatch(
     maxRetries: 1,
   }
   const attempt = async (model: string, tag?: string): Promise<WatchReply> => {
-    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model, ...(tag ? { tag } : {}) })
+    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model, tag: tag ?? WATCH_VIDEO_TAG })
     return { raw: reply.content, model, finishReason: reply.finishReason }
   }
   let reply: WatchReply

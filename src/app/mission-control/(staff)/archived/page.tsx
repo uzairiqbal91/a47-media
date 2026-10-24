@@ -53,7 +53,7 @@ export default async function MissionControlArchivedPage() {
             Mission Control
           </Link>
           <div>
-            <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground">
+            <h1 className="type-heading-sm lg:type-heading-md text-foreground">
               Archived clients
             </h1>
             <p className="text-sm text-muted-foreground mt-1">

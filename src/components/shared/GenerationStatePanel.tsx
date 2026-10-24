@@ -34,7 +34,6 @@ export function stateFor({ status, creditsCharged = 0, creditsRefunded = false, 
 interface Props extends GenerationStateInput {
   errorMessage?: string | null
   required?: number | null
-  balance?: number | null
   onRetry?: () => void
   retryLabel?: string
   onCancel?: () => void
@@ -43,7 +42,7 @@ interface Props extends GenerationStateInput {
   tone?: 'light' | 'stage'
 }
 
-export function GenerationStatePanel({ errorMessage, required, balance, onRetry, retryLabel = 'Retry', onCancel, onAdjust, tone = 'light', ...input }: Props) {
+export function GenerationStatePanel({ errorMessage, required, onRetry, retryLabel = 'Retry', onCancel, onAdjust, tone = 'light', ...input }: Props) {
   const stage = tone === 'stage'
   const c = stage
     ? { box: 'bg-stage-card', title: 'text-stage-foreground', muted: 'text-stage-muted', failed: 'text-[#F97066]', button: 'rounded-control bg-stage-foreground/[0.08] text-stage-foreground focus-visible:ring-stage-accent' }
@@ -55,7 +54,7 @@ export function GenerationStatePanel({ errorMessage, required, balance, onRetry,
   return <div role={input.status === 'failed' || input.status === 'low-credit' ? 'alert' : 'status'} className={`flex flex-col items-center justify-center gap-3 p-6 text-center ${c.box}`}>
     <Icon className={`h-7 w-7 ${isLoading ? `animate-spin ${c.muted}` : input.status === 'failed' ? c.failed : c.muted}`} aria-hidden="true" />
     <div><p className={`text-sm font-medium ${c.title}`}>{state.title}</p><p className={`mt-1 max-w-md text-sm ${c.muted}`}>{message}</p>
-      {input.status === 'low-credit' && required != null && balance != null && <p className={`mt-1 text-xs ${c.muted}`}>Needs {formatUsageDollars(required)} · {formatUsageDollars(balance)} left</p>}</div>
+      {input.status === 'low-credit' && required != null && <p className={`mt-1 text-xs ${c.muted}`}>Needs {formatUsageDollars(required)}</p>}</div>
     {state.action === 'retry' && onRetry && <button type="button" onClick={onRetry} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>{retryLabel}</button>}
     {state.action === 'cancel' && onCancel && <button type="button" onClick={onCancel} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Cancel</button>}
     {state.action === 'credits' && <div className="flex flex-wrap justify-center gap-2"><a href="/dashboard/settings?tab=credits" className={`min-h-11 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Add usage</a>{onAdjust && <button type="button" onClick={onAdjust} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Adjust generation</button>}</div>}

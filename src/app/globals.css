@@ -737,6 +737,14 @@
     .shell-nav[data-open="true"] .shell-nav-ws { height: 48px; }
   }
 
+  /* ENG-1486: the product switcher. Same cell as the workspace row, but it stays inside the nav: Mission
+     Control's layout has no padding for the row's overhang to hide under, so the chevron clipped. */
+  .shell-nav-product { display: flex; align-items: center; gap: 12px; flex-shrink: 0; overflow: hidden; height: 44px; width: 44px; padding: 0 12px; }
+  .shell-nav[data-open="true"] .shell-nav-product { height: 56px; width: 100%; gap: 10px; }
+  @media (max-height: 720px) {
+    .shell-nav[data-open="true"] .shell-nav-product { height: 48px; }
+  }
+
   /* The list is the only part that scrolls; -4 / 4 leaves room for the focus rings. */
   .shell-nav-list { margin: 0 -4px; min-height: 0; flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 4px 4px; }
   .shell-nav-items { display: flex; flex-direction: column; gap: 8px; }
@@ -769,6 +777,7 @@
     .shell-nav[data-variant="app"] .shell-nav-reveal { opacity: 0; visibility: hidden; }
     .shell-nav[data-variant="app"] .shell-nav-lockup { width: 46px; }
     .shell-nav[data-variant="app"] .shell-nav-ws { height: 44px; width: 44px; margin-right: 0; padding: 0 12px; gap: 12px; }
+    .shell-nav[data-variant="app"] .shell-nav-product { height: 44px; width: 44px; gap: 12px; }
     .shell-nav[data-variant="app"] .shell-nav-tools { transform: translateX(-48px); border-left-color: transparent; }
     .shell-nav[data-variant="app"] .shell-nav-tool { width: 36px; }
     .shell-nav[data-variant="app"] .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
@@ -781,6 +790,7 @@
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-reveal { opacity: 0; visibility: hidden; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-lockup { width: 46px; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-ws { height: 44px; width: 44px; margin-right: 0; padding: 0 12px; gap: 12px; }
+  html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-product { height: 44px; width: 44px; gap: 12px; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-tools { transform: translateX(-48px); border-left-color: transparent; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-tool { width: 36px; }
   html[data-sidebar-collapsed="true"] .shell-nav[data-variant="app"]:not([data-open="false"]) .shell-nav-usage-panel { opacity: 0; visibility: hidden; pointer-events: none; }
@@ -792,6 +802,7 @@
   .shell-nav[data-animate] .shell-nav-lockup { transition: width var(--shell-nav-duration) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
   .shell-nav[data-animate] .shell-nav-swap { transition: opacity var(--motion-fast) var(--ease-out); }
   .shell-nav[data-animate] .shell-nav-ws { transition: width var(--shell-nav-duration) var(--ease-out), height var(--shell-nav-duration) var(--ease-out), margin-right var(--shell-nav-duration) var(--ease-out), padding var(--shell-nav-duration) var(--ease-out), gap var(--shell-nav-duration) var(--ease-out); }
+  .shell-nav[data-animate] .shell-nav-product { transition: width var(--shell-nav-duration) var(--ease-out), height var(--shell-nav-duration) var(--ease-out), gap var(--shell-nav-duration) var(--ease-out); }
   .shell-nav[data-animate] .shell-nav-tools { transition: transform var(--shell-nav-duration) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
   .shell-nav[data-animate] .shell-nav-tool { transition: width var(--shell-nav-duration) var(--ease-out), background-color var(--motion-fast) var(--ease-out); }
   .shell-nav[data-animate] .shell-nav-usage > * { transition: opacity var(--motion-fast) var(--ease-out), visibility 0s linear var(--motion-fast); }

@@ -43,7 +43,7 @@ export function AgentTaskStatus({
 
   return (
     <div className="flex justify-start" data-message-id={`task-status-${task.taskId}`}>
-      <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-black/10 rounded-xl text-xs text-muted-foreground">
+      <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-border rounded-xl text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <Icon className={`h-3.5 w-3.5 flex-shrink-0 ${needsAttention ? 'text-destructive' : queued ? 'text-primary' : 'text-primary animate-spin'}`} />
           <span className="font-medium text-foreground">{text}</span>

@@ -328,7 +328,7 @@ ${beatDirective(workspaceBeat, canScanTrending)}
 - Check current and previous layer-split attempts for one carousel slide (get_carousel_layer_decompositions)
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
-${chatReelsEnabled() ? '- Make a REEL of real footage about a news story (make_reel): it searches X and TikTok (or takes a pasted Instagram/TikTok/X video link), watches the best clips for brand fit, and makes the reel in the brand\'s reel style with the creator credited; it appears in this chat as a piece that only a PERSON may approve (never approve it yourself); check progress with reel_status\n' : ''}- Check production status across the workspace
+${chatReelsEnabled() ? '- Make a REEL of real footage about a news story (make_reel): it searches X, YouTube and TikTok (or takes a pasted Instagram/TikTok/X video link), watches the best clips for brand fit, and makes the reel in the brand\'s reel style with the creator credited; it appears in this chat as a piece that only a PERSON may approve (never approve it yourself); check progress with reel_status\n' : ''}- Check production status across the workspace
 - Persist desk working habits the operator asks you to remember (remember_desk_habit)
 - Provide recommendations based on the client's brand voice
 ${complianceRules}

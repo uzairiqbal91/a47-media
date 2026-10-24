@@ -249,7 +249,7 @@ describe('ENG-891 — where a reference shows a photograph', () => {
       referenceSequence: [{ position: 1, archetypeId: 'cover' }],
     }, analysis)
     const input = {
-      runId: 'r', contentOutputId: 'c', width: 1080, height: 1350,
+      runId: 'r', contentOutputId: 'c', width: 1080, height: 1440,
       theme: {} as CarouselRenderInput['theme'],
       styleProfile: profile,
       slides: [
@@ -258,7 +258,7 @@ describe('ENG-891 — where a reference shows a photograph', () => {
       ],
     } as CarouselRenderInput
     const sizes = photoWindowSizes({ input, styleCount: 1 })
-    expect(sizes.get(1)).toEqual({ width: 1080, height: 945, photoSpot: true })
-    expect(sizes.get(2)).toEqual({ width: 1080, height: 945, photoSpot: true })
+    expect(sizes.get(1)).toEqual({ width: 1080, height: 1008, photoSpot: true })
+    expect(sizes.get(2)).toEqual({ width: 1080, height: 1008, photoSpot: true })
   })
 })

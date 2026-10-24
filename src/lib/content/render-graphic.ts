@@ -85,6 +85,7 @@ import sharp from 'sharp'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import type { LogoPlacement } from '@/lib/brand/logo-placement'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 
 /** How many paints a Graphic may spend: the first, and one redraw when the words came out wrong. */
@@ -137,7 +138,13 @@ interface PaintAttempt {
   check: GraphicWordCheck
 }
 
-export async function renderGraphicForRun(params: {
+// ENG-1609 — every vendor call painting this Graphic is recorded against its run (its workspace and
+// agent task are added once the row is read).
+export async function renderGraphicForRun(params: Parameters<typeof renderGraphicForRunInScope>[0]): ReturnType<typeof renderGraphicForRunInScope> {
+  return withCostAttribution({ runId: params.runId, workspaceId: params.expectedWorkspaceId ?? null }, () => renderGraphicForRunInScope(params))
+}
+
+async function renderGraphicForRunInScope(params: {
   runId: string
   serviceClient: SupabaseClient
   expectedWorkspaceId?: string | null
@@ -227,6 +234,8 @@ export async function renderGraphicForRun(params: {
       hasBrandMark,
       logoPlacement: context.input.theme.logoPlacement,
       copySample: expectedWords.join(' '),
+      // ENG-1539 — a Graphic is one picture, not a carousel slide: no slide counter, no carousel zone.
+      instagramEnforcement: 'advisory',
     }))
     const promptFor = (model: string, misspelled: string[]) => {
       const providerCanvas = graphicProviderCanvasFor(model, aspectRatio)

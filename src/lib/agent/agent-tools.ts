@@ -11,6 +11,7 @@
  */
 
 import { searchKnowledge } from '@/lib/knowledge/knowledge-lookup'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assertWorkspaceExecutionTask } from './execution-profile'
 import { randomUUID } from 'node:crypto'
@@ -863,6 +864,23 @@ export async function executeAgentTool(
    *  scope to this session. Absent for non-chat callers. */
   conversationId?: string | null,
   /** Audit context (the agent task id) for tools that stamp provenance. Absent for non-chat callers. */
+  context?: AgentToolContext
+): Promise<ToolExecutionResult> {
+  // ENG-1609 — every vendor call the tool makes is recorded against this workspace, task and user
+  // unless the call names its own. Opened here, inside the workflow step that runs the tool.
+  return withCostAttribution(
+    { workspaceId, taskId: context?.agentTaskId ?? null, publisherId: userId },
+    () => executeAgentToolInScope(toolName, args, workspaceId, userId, serviceClient, conversationId, context),
+  )
+}
+
+async function executeAgentToolInScope(
+  toolName: AgentToolName,
+  args: Record<string, unknown>,
+  workspaceId: string,
+  userId: string,
+  serviceClient: SupabaseClient,
+  conversationId?: string | null,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   const registration = getAgentToolRegistration(toolName)
@@ -4396,7 +4414,7 @@ export async function executeReadImageUrl(
         [{ url: signedUrl }],
         question ||
           'Describe this image for a designer: subject, setting, palette, composition, lighting, mood, any text or logos, and what to copy to recreate its look.',
-        { maxTokens: 1024 },
+        { maxTokens: 1024, tag: 'chat.read-image' },
       )
     }
     // The magic-byte gate in `rehostExternalImage` proved raster bytes — but it proved them for
@@ -4556,7 +4574,7 @@ export async function executeReadAttachment(
       [{ url: signedUrl }],
       question
         || 'Describe this image, and transcribe any text in it verbatim.',
-      { maxTokens: 1024 },
+      { maxTokens: 1024, tag: 'chat.read-attachment' },
     )
     return {
       success: true,

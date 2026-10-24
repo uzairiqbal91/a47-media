@@ -22,13 +22,16 @@
  */
 
 /**
- * ENG-1141 — the action a vendor call served. Passed explicitly through each caller's options (there
- * is no ambient context), and recorded on the call's cost row so a cost can be read per piece, per
- * morning run, per research search and per user.
+ * ENG-1141 — the action a vendor call served, recorded on the call's cost row so a cost can be read
+ * per piece, per morning run, per research search and per user.
  *
  * `runId` is a `runs` row for a piece, an `editorial_routine_runs` row for a morning, or a research
  * search's own id. `onCost` hears every recorded USD figure as it is known, so a run can total its
  * own spend without reading the tables back (the morning plan's `vendor_cost_usd`).
+ *
+ * ENG-1609 — passed explicitly through a caller's options, OR picked up from the ambient scope a
+ * piece / task / morning / research search opened (`withCostAttribution` in
+ * `cost-attribution-context.ts`). A field the call site names wins; the scope only fills the gaps.
  */
 export interface CostAttribution {
   workspaceId?: string | null
@@ -47,6 +50,68 @@ export function reportCost(attribution: Pick<CostAttribution, 'onCost'> | null |
   } catch {
     // a broken tally must not reach the call
   }
+}
+
+/**
+ * ENG-1609 — the ambient attribution. `cost-attribution-context.ts` (Node-only: AsyncLocalStorage)
+ * registers a reader here; this module cannot import it (see "Why this file has ZERO imports"). The
+ * reader lives on `globalThis` under a registry symbol so a second bundled copy of either module
+ * still finds the one registered reader. No reader (the workflow runtime, a script, a test that never
+ * opened a scope) means no ambient attribution, never an error.
+ */
+const AMBIENT_ATTRIBUTION_KEY = Symbol.for('a47.cost-attribution.ambient')
+type AmbientAttributionReader = () => CostAttribution | null | undefined
+
+export function registerAmbientCostAttribution(reader: AmbientAttributionReader): void {
+  ;(globalThis as unknown as Record<symbol, AmbientAttributionReader | undefined>)[AMBIENT_ATTRIBUTION_KEY] = reader
+}
+
+/** The attribution of the scope this call runs inside, or null. Never throws. */
+export function ambientCostAttribution(): CostAttribution | null {
+  try {
+    const reader = (globalThis as unknown as Record<symbol, AmbientAttributionReader | undefined>)[AMBIENT_ATTRIBUTION_KEY]
+    return reader?.() ?? null
+  } catch {
+    return null
+  }
+}
+
+const ID_FIELDS = ['workspaceId', 'taskId', 'publisherId', 'runId', 'planItemId'] as const
+
+const present = (value: string | null | undefined): value is string => typeof value === 'string' && value.length > 0
+
+/**
+ * ENG-1609 — the call site's attribution with the ambient scope filling its gaps. A field the call
+ * site set always wins. When the call site names a DIFFERENT workspace from the scope's, nothing is
+ * borrowed: the scope's run and task belong to another client.
+ */
+export function mergeCostAttribution<T extends CostAttribution>(explicit: T, ambient: CostAttribution | null | undefined): T {
+  if (!ambient) return explicit
+  if (present(explicit.workspaceId) && present(ambient.workspaceId) && explicit.workspaceId !== ambient.workspaceId) return explicit
+  const merged: CostAttribution = { ...explicit }
+  for (const field of ID_FIELDS) {
+    if (!present(merged[field]) && present(ambient[field])) merged[field] = ambient[field]
+  }
+  if (!merged.onCost && ambient.onCost) merged.onCost = ambient.onCost
+  return merged as T
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const warnedNonUuid = new Set<string>()
+
+/**
+ * Every id column on `ai_call_usage` and `workspace_cost_ledger` is `uuid`. One malformed id (a
+ * preview task's id, a slug) makes PostgREST reject the WHOLE row, so the cost would be lost; the bad
+ * id is dropped instead and named once per field.
+ */
+export function uuidOrNull(value: string | null | undefined, field: string): string | null {
+  if (!present(value)) return null
+  if (UUID_PATTERN.test(value)) return value
+  if (!warnedNonUuid.has(field)) {
+    warnedNonUuid.add(field)
+    console.warn(`[usage-meter] dropped a non-uuid ${field} from a cost row`)
+  }
+  return null
 }
 
 export interface AiUsageEvent extends CostAttribution {
@@ -156,7 +221,13 @@ export function onAiUsage(listener: AiUsageListener): () => void {
 }
 
 /** Fire-and-forget. Never throws, never awaited by callers. */
-export function recordAiUsage(event: AiUsageEvent): void {
+export function recordAiUsage(recorded: AiUsageEvent): void {
+  let event = recorded
+  try {
+    event = mergeCostAttribution(recorded, ambientCostAttribution())
+  } catch {
+    // an unreadable scope leaves the call site's own attribution
+  }
   for (const listener of listeners) {
     try {
       listener(event)
@@ -187,11 +258,11 @@ export function recordAiUsage(event: AiUsageEvent): void {
       cost_usd: event.costUsd ?? null,
       finish_reason: event.finishReason ?? null,
       request_id: event.requestId ?? null,
-      workspace_id: event.workspaceId ?? null,
-      task_id: event.taskId ?? null,
-      publisher_id: event.publisherId ?? null,
-      run_id: event.runId ?? null,
-      plan_item_id: event.planItemId ?? null,
+      workspace_id: uuidOrNull(event.workspaceId, 'workspace_id'),
+      task_id: uuidOrNull(event.taskId, 'task_id'),
+      publisher_id: uuidOrNull(event.publisherId, 'publisher_id'),
+      run_id: uuidOrNull(event.runId, 'run_id'),
+      plan_item_id: uuidOrNull(event.planItemId, 'plan_item_id'),
     }
     const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/ai_call_usage`
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY as string

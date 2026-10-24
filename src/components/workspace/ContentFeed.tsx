@@ -142,7 +142,7 @@ function partitionPinnedFeedItems(
 
 function FeedGroupHeading({ label, count }: { label: string; count: number }) {
   return (
-    <h4 className="font-display text-xs font-semibold text-foreground mb-2">
+    <h4 className="text-xs font-semibold text-foreground mb-2">
       {label}
       <span className="ml-1.5 font-sans font-medium text-muted-foreground tabular-nums">
         {count}
@@ -1339,7 +1339,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         <div className="flex-1 flex items-center justify-center p-8">
         <div className="text-center max-w-[280px]">
           <div className="text-4xl mb-4">📋</div>
-          <h4 className="font-display font-semibold text-base mb-2">
+          <h4 className="font-semibold text-base mb-2">
             No content yet
           </h4>
           <p className="text-xs text-muted-foreground leading-relaxed">
@@ -1362,13 +1362,13 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
             {Array.from({ length: skeletonCount }).map((_, i) => (
               <div
                 key={`pending-${i}`}
-                className="bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-center"
+                className="bg-card rounded-2xl border border-border p-4 flex gap-4 items-center"
               >
                 <div className="w-20 h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center">
                   <Loader2 className="h-5 w-5 animate-spin text-primary" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="font-display font-semibold text-sm mb-1">
+                  <div className="font-semibold text-sm mb-1">
                     {skeletonCount > 1 ? `Creating content… (${i + 1} of ${skeletonCount})` : 'Creating content…'}
                   </div>
                   {/* Skeleton bars rather than a sentence: they read as "a card is coming here",

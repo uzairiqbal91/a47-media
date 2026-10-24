@@ -111,6 +111,8 @@ interface Scenario {
   publishers?: Array<{ id: string; is_staff: boolean }>
   /** Row ids whose CAS claim should LOSE (another drain already claimed them). */
   casLosers?: string[]
+  /** Failure writes that lose because the row was cancelled first. */
+  failWriteLosers?: string[]
   /** Overflow return finds the row already processing and refunds nothing. */
   overflowReturnLost?: boolean
   receipt?: { id: string; publisher_id: string; settings: unknown }
@@ -165,6 +167,9 @@ function makeClient(scenario: Scenario) {
       updates.push({ payload: state.payload!, eqs: { ...state.eqs } })
       if (state.eqs.status === 'pending' && (scenario.casLosers ?? []).includes(state.eqs.id as string)) {
         return { data: null, error: null } // CAS lost
+      }
+      if (state.payload?.status === 'failed' && (scenario.failWriteLosers ?? []).includes(state.eqs.id as string)) {
+        return { data: null, error: null }
       }
       return { data: { id: state.eqs.id }, error: null }
     }
@@ -531,7 +536,7 @@ describe('drainPendingJobs — Kling failure handling', () => {
 
   it('submits persisted Wan R2V voice media through the real wire builder', async () => {
     submitWanJob.mockResolvedValue('wan-task-1')
-    const { client } = makeClient({
+    const { client, updates } = makeClient({
       active: [],
       pending: [{
         id: 'wan-r2v-1',
@@ -557,6 +562,10 @@ describe('drainPendingJobs — Kling failure handling', () => {
 
     await drainPendingJobs(client)
 
+    expect(updates.find(update => update.payload.external_task_id === 'wan-task-1')?.eqs).toMatchObject({
+      status: 'processing',
+      external_task_id: null,
+    })
     expect(submitWanJob).toHaveBeenCalledWith('wan2.7-r2v', {
       prompt: 'Image 1 speaks to camera',
       negative_prompt: undefined,
@@ -567,6 +576,27 @@ describe('drainPendingJobs — Kling failure handling', () => {
         reference_voice: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/presenter.wav',
       }],
     }, expect.objectContaining({ duration: 5, resolution: '720P' }))
+  })
+
+  it('does not refund a DashScope job that was cancelled before the failure write', async () => {
+    submitWanJob.mockRejectedValueOnce(new Error('DashScope submit failed: 400 InvalidParameter'))
+    const { client } = makeClient({
+      pending: [{
+        id: 'd-cancel',
+        publisher_id: 'user-1',
+        prompt: 'p',
+        negative_prompt: null,
+        model: 'wan2.7-t2v',
+        provider: 'dashscope',
+        options: {},
+        credit_cost: 5,
+        fallback_stage: 0,
+      }],
+      failWriteLosers: ['d-cancel'],
+    })
+    const result = await drainPendingJobs(client)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ failed: 0, skipped: 1 })
   })
 
   it('skips the global active count when the pending FIFO is empty (ENG-623)', async () => {

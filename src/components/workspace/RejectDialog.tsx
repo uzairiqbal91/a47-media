@@ -131,7 +131,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
                   'inline-flex min-h-[44px] items-center rounded-full border px-3.5 text-[12.5px] font-medium transition-colors',
                   active
                     ? 'border-foreground bg-foreground text-background'
-                    : 'border-black/15 bg-background text-foreground',
+                    : 'border-border bg-background text-foreground',
                 )}
               >
                 {reason.label}
@@ -154,7 +154,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
               ? 'What was wrong with it?'
               : 'e.g. leads on the wrong story, buries the number…'
           }
-          className="h-24 w-full resize-none rounded-lg border border-black/10 p-3 font-sans text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+          className="h-24 w-full resize-none rounded-lg border border-border p-3 font-sans text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
           // Never on a phone: it raises the keyboard over the chips that exist to avoid typing.
           autoFocus={!isPhone}
         />
@@ -206,9 +206,9 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[460px]">
+      <DialogContent className="theme-creator theme-a47 sm:max-w-[460px]">
         <DialogHeader>
-          <DialogTitle className="font-display text-lg">Reject Content</DialogTitle>
+          <DialogTitle className="text-lg">Reject Content</DialogTitle>
           <DialogDescription className="text-[13px]">
             Provide a reason for rejection. This helps the agent improve future content.
           </DialogDescription>

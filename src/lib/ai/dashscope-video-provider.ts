@@ -8,6 +8,7 @@
  * HTTP only — no SDK. Same endpoint for all DashScope video models.
  */
 
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { AI_VIDEO_MODELS } from './ai-video-models'
 import { parseWan27Media, type WanI2vMedia, type WanR2vMedia } from './wan-video-inputs'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
@@ -360,4 +361,64 @@ export async function pollWanJob(taskId: string): Promise<WanPollResult> {
       ? Number(data.usage.output_video_duration)
       : undefined,
   }
+}
+
+export type DashScopeCancelPhase = 'not_started' | 'running' | 'finished' | 'unknown'
+
+/**
+ * POST /tasks/{id}/cancel works for PENDING only.
+ * RUNNING returns HTTP 400 and the task keeps going.
+ */
+export async function cancelPendingWanJob(taskId: string): Promise<DashScopeCancelPhase> {
+  let polled: { status: string }
+  try {
+    polled = await pollWanJob(taskId)
+  } catch {
+    return 'unknown'
+  }
+  if (polled.status === 'completed' || polled.status === 'failed' || polled.status === 'cancelled') return 'finished'
+  if (polled.status !== 'pending') return 'running'
+  const apiKey = process.env.DASHSCOPE_API_KEY
+  if (!apiKey) return 'unknown'
+  const res = await fetch(`${DASHSCOPE_BASE}/tasks/${encodeURIComponent(taskId)}/cancel`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (res.ok) return 'not_started'
+  if (res.status === 400) return 'running'
+  return 'unknown'
+}
+
+/**
+ * Store the task id only while the row is still in its pre-submit status.
+ * A cancel that won first is left cancelled. The DashScope task is then
+ * cancelled best-effort, and this function does not refund.
+ */
+export async function storeWanTaskUnlessCancelled(
+  client: SupabaseClient,
+  rowId: string,
+  taskId: string,
+  fromStatus: 'pending' | 'processing',
+): Promise<'stored' | 'missed'> {
+  const patch = fromStatus === 'pending'
+    ? { status: 'processing', external_task_id: taskId }
+    : { external_task_id: taskId }
+  const { data, error } = await client
+    .from('ai_video_generations')
+    .update(patch)
+    .eq('id', rowId)
+    .eq('status', fromStatus)
+    .is('external_task_id', null)
+    .select('id')
+    .maybeSingle()
+  if (error) {
+    console.error('[dashscope] could not store the task id for', rowId, error.message)
+    return 'missed'
+  }
+  if (data) return 'stored'
+  await cancelPendingWanJob(taskId).catch((err) => {
+    console.error('[dashscope] cancel after a lost submit write failed:', err instanceof Error ? err.message : err)
+  })
+  return 'missed'
 }
