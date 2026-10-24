@@ -4,7 +4,7 @@ const { prepare, create } = vi.hoisted(() => ({ prepare: vi.fn(), create: vi.fn(
 vi.mock('../prepare-media', () => ({ prepareMediaForPostForMe: prepare }))
 vi.mock('../postforme-client', async original => ({ ...await original<typeof import('../postforme-client')>(), createPost: create }))
 import {
-  loadCreatorVideoSource, validatedCreatorVideoSocialDraft, parseCreatorVideoSocialDraft,
+  loadCreatorVideoSource, validatedCreatorVideoSocialDraft, parseCreatorVideoSocialDraft, getCreatorVideoSocialState,
   claimCreatorVideoSocialPosts, creatorVideoPlatformConfiguration, submitCreatorVideoSocialPosts,
   settleCreatorVideoSocialPost, type CreatorVideoSource, type ClaimedCreatorVideoPost,
 } from '../creator-video-social'
@@ -19,7 +19,7 @@ function mockService(results: Record<string, unknown> = {}) {
   const queries: { table: string; filters: unknown[][]; update?: unknown; columns?: string }[] = []
   const rpc = vi.fn().mockResolvedValue({ data: [], error: null })
   const info = vi.fn(async (path: string) => ({ data: { name: path, bucketId: 'ai_videos', contentType: path.endsWith('.png') ? 'image/png' : 'video/mp4', size: 1024 }, error: null }))
-  const client = { rpc, storage: { from: () => ({ info }) }, from(table: string) {
+  const client = { rpc, storage: { from: () => ({ info, createSignedUrl: async (path: string) => ({ data: { signedUrl: `https://signed.test/${path}` } }) }) }, from(table: string) {
     const query: typeof queries[number] = { table, filters: [] }; queries.push(query)
     const result = { data: results[table] ?? [], error: null }
     const chain = { select: (columns: string) => { query.columns = columns; return chain }, update: (value: unknown) => { query.update = value; return chain },
@@ -69,6 +69,15 @@ describe('creator video source and draft boundary', () => {
     const { client } = mockService()
     await expect(validatedCreatorVideoSocialDraft(client, source(), { ...draft(), cover_seconds: 8 })).rejects.toMatchObject({ status: 422 })
     await expect(validatedCreatorVideoSocialDraft(client, source(), { ...draft(), vertical_path: `${owner}/${id}-social-vertical.mp4` })).rejects.toMatchObject({ status: 422 })
+  })
+  it('returns a stored draft the client can send back unchanged (ENG-1657)', async () => {
+    const vertical = `${owner}/${id}-social-vertical.mp4`
+    const row = { ...draft(), caption: 'Saved', vertical_path: vertical, generation_id: id, publisher_id: owner, updated_at: '2026-10-25T00:00:00Z' }
+    const { client } = mockService({ creator_video_social_drafts: row })
+    const state = await getCreatorVideoSocialState(client, source())
+    expect(state.draft).toEqual({ ...draft(), caption: 'Saved', vertical_path: vertical })
+    expect(state.verticalUrl).toBe(`https://signed.test/${vertical}`)
+    expect(await validatedCreatorVideoSocialDraft(client, source(), JSON.parse(JSON.stringify(state.draft)))).toEqual(state.draft)
   })
 })
 describe('claim and provider submission', () => {

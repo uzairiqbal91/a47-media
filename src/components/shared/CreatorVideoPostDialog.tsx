@@ -28,6 +28,12 @@ const SECONDARY = cn(buttonKindVariants({ kind: 'outline' }), RECIPE_STAGE_SECON
 function initialDraft(item: VideoPreviewItem): DraftInput {
   return defaultCreatorVideoSocialDraft(item.title.slice(0, 100))
 }
+// A draft first written by the vertical crop has the database's empty YouTube title; give it the video's, as a new draft gets.
+function loadedDraft(saved: DraftInput | null, item: VideoPreviewItem): DraftInput {
+  if (!saved) return initialDraft(item)
+  if (saved.settings.youtube.title.trim()) return saved
+  return { ...saved, settings: { ...saved.settings, youtube: { ...saved.settings.youtube, title: item.title.slice(0, 100) } } }
+}
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
   const body = await response.json()
@@ -82,7 +88,8 @@ export function CreatorVideoPostDialog({ open, item, onOpenChange, onCloseAutoFo
     setLoading(true); setHydrated(false); setError(null); setObservationError(null); setPreviewError(false); setPosts([]); setDraft(initialDraft(item)); setMediaUrl(item.mediaUrl); setDimensions(null); setVerticalUrl(null); setCoverUrl(null); setFrames([])
     void jsonRequest<SocialResponse>(endpoint, { signal: controller.signal }).then(data => {
       if (controller.signal.aborted) return
-      savedDraft.current = JSON.stringify(data.draft ?? initialDraft(item)); setDraft(data.draft ?? initialDraft(item)); setPosts(data.posts); setMediaUrl(data.mediaUrl ?? item.mediaUrl); setVerticalUrl(data.verticalUrl ?? null); setCoverUrl(data.coverUrl ?? null); setHydrated(true)
+      const loaded = loadedDraft(data.draft, item)
+      savedDraft.current = JSON.stringify(loaded); setDraft(loaded); setPosts(data.posts); setMediaUrl(data.mediaUrl ?? item.mediaUrl); setVerticalUrl(data.verticalUrl ?? null); setCoverUrl(data.coverUrl ?? null); setHydrated(true)
       const returnUrl = new URL(window.location.href)
       if (returnUrl.searchParams.get('postVideo') === item.id) {
         returnUrl.searchParams.delete('postVideo')

@@ -43,7 +43,7 @@ export interface CreatorVideoSocialPost {
 }
 
 export interface CreatorVideoSocialResponse {
-  draft: CreatorVideoSocialDraft | null
+  draft: CreatorVideoSocialDraftInput | null
   posts: CreatorVideoSocialPost[]
   mediaUrl: string | null
   coverUrl: string | null

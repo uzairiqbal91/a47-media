@@ -49,6 +49,24 @@ describe('personal creator social route', () => {
     expect(after).toHaveBeenCalledOnce(); await after.mock.calls[0][0]()
     expect(submit).toHaveBeenCalledWith(service, [{ platform: 'instagram' }])
   })
+  it('accepts the draft it returned when sent back unchanged in PATCH and POST (ENG-1657)', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/social/creator-video-social')>('@/lib/social/creator-video-social')
+    const { defaultCreatorVideoSocialDraft } = await import('@/lib/social/creator-video-contract')
+    const owned = { generation_id: 'generation', publisher_id: 'owner' }
+    let stored: Record<string, unknown> = { ...defaultCreatorVideoSocialDraft('Title'), caption: 'Saved', platforms: ['instagram'], ...owned, updated_at: '2026-10-25T00:00:00Z' }
+    const chain = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: stored, error: null }), then: (resolve: (value: unknown) => unknown) => resolve({ data: [], error: null }) }
+    Object.assign(service, { from: () => chain, storage: { from: () => ({ createSignedUrl: async () => ({ data: { signedUrl: 'signed' } }) }) } })
+    validate.mockImplementation(actual.validatedCreatorVideoSocialDraft); state.mockImplementation(actual.getCreatorVideoSocialState)
+    save.mockImplementation(async (_service: unknown, _source: unknown, draft: Record<string, unknown>) => (stored = { ...draft, ...owned, updated_at: '2026-10-25T01:00:00Z' }))
+    const { draft } = await (await GET(request('GET'), context)).json()
+    expect(draft).not.toHaveProperty('generation_id')
+    const patched = await PATCH(request('PATCH', { draft: { ...draft, caption: 'Edited' } }), context)
+    expect(patched.status).toBe(200)
+    const saved = (await patched.json()).draft
+    expect(saved).toMatchObject({ caption: 'Edited' }); expect(saved).not.toHaveProperty('updated_at')
+    const post = await POST(request('POST', { draft: saved, platforms: ['instagram'] }), context)
+    expect(post.status).toBe(202); expect(save).toHaveBeenCalledTimes(2)
+  })
   it('a duplicate claim queues no additional provider submission', async () => {
     claim.mockResolvedValue([])
     const response = await POST(request('POST', { draft: {} }), context)

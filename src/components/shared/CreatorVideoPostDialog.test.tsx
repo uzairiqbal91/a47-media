@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defaultCreatorVideoSocialDraft, type CreatorVideoSocialDraft, type CreatorVideoSocialPost } from '@/lib/social/creator-video-contract'
+import { defaultCreatorVideoSocialDraft, type CreatorVideoSocialDraftInput, type CreatorVideoSocialPost } from '@/lib/social/creator-video-contract'
 import { CreatorVideoPostDialog } from './CreatorVideoPostDialog'
 import type { VideoPreviewItem } from './VideoPreviewDialog'
 
@@ -14,7 +14,7 @@ vi.mock('@/lib/downloads', () => ({ downloadFile: vi.fn() }))
 vi.mock('@/hooks/use-social-connections', () => ({ useSocialConnections: () => ({ ...mocks.accounts, refresh: mocks.refresh, isConnected: (platform: string) => mocks.accounts.connections[platform as keyof typeof mocks.accounts.connections]?.connected ?? false }) }))
 
 const item: VideoPreviewItem = { key: 'video:video-1', id: 'video-1', type: 'video', title: 'Ocean passage', createdAt: '2026-10-09T00:00:00Z', status: 'completed', refunded: false, isFavorite: false, mediaUrl: 'https://media.example/video.mp4', durationSeconds: 8, prompt: 'Ocean', model: 'seedance-2-0' }
-const draft = (): CreatorVideoSocialDraft => ({ ...defaultCreatorVideoSocialDraft(item.title), caption: 'A quiet moment #ocean', platforms: ['instagram', 'tiktok'], generation_id: item.id, publisher_id: 'owner', updated_at: '2026-10-09T00:00:00Z' })
+const draft = (): CreatorVideoSocialDraftInput => ({ ...defaultCreatorVideoSocialDraft(item.title), caption: 'A quiet moment #ocean', platforms: ['instagram', 'tiktok'] })
 const post = (platform: 'instagram' | 'tiktok', status: CreatorVideoSocialPost['status']): CreatorVideoSocialPost => ({ generation_id: item.id, platform, attempt_id: `attempt-${platform}`, status, url: status === 'completed' ? `https://${platform}.com/post` : null, error_message: status === 'failed' ? 'Connection expired' : null, submitted_at: '2026-10-09T00:00:00Z', updated_at: '2026-10-09T00:00:00Z' })
 function response(body: unknown, status = 200) { return Promise.resolve({ ok: status < 400, json: async () => body } as Response) }
 function metadata() {
@@ -55,6 +55,7 @@ describe('Creator video posting journey', () => {
     const patch = fetchMock.mock.calls.find(call => call[1]?.method === 'PATCH')
     const payload = JSON.parse(patch![1].body)
     expect(payload.draft).toMatchObject({ caption: saved.caption, cover_seconds: 2.5, platforms: ['instagram', 'tiktok'], settings: draft().settings })
+    expect(Object.keys(payload.draft).sort()).toEqual(Object.keys(draft()).sort())
   })
 
   it('requires real vertical media, connected accounts and selected caption limits', async () => {
@@ -162,6 +163,24 @@ describe('Creator video posting journey', () => {
     await screen.findByLabelText('Caption'); metadata()
     expect(screen.getByText('Loading accounts…')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Post now' })).toBeDisabled()
+  })
+
+  it('gives a crop-first draft the video title for YouTube without counting it as an unsaved change', async () => {
+    const cropFirst = { ...defaultCreatorVideoSocialDraft(), vertical_path: 'owner/video-1-social-vertical.mp4' }
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => response({ draft: init?.method === 'PATCH' ? JSON.parse(init.body as string).draft : cropFirst, posts: [], mediaUrl: item.mediaUrl }))
+    const onOpenChange = vi.fn()
+    render(<CreatorVideoPostDialog open item={item} onOpenChange={onOpenChange} />)
+    await screen.findByLabelText('Caption')
+    fireEvent.click(screen.getByRole('button', { name: 'Close post' }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(fetchMock.mock.calls.some(call => call[1]?.method === 'PATCH')).toBe(false)
+    onOpenChange.mockClear()
+    const view = render(<CreatorVideoPostDialog open item={item} onOpenChange={onOpenChange} />)
+    await view.findAllByLabelText('Caption')
+    fireEvent.click(view.getAllByRole('button', { name: 'Save to drafts' }).at(-1)!)
+    await waitFor(() => expect(fetchMock.mock.calls.some(call => call[1]?.method === 'PATCH')).toBe(true))
+    const patch = fetchMock.mock.calls.find(call => call[1]?.method === 'PATCH')
+    expect(JSON.parse(patch![1].body).draft.settings.youtube.title).toBe('Ocean passage')
   })
 
   it('saves changes on close and restores them when the journey is reopened', async () => {
