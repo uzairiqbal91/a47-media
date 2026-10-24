@@ -206,6 +206,7 @@ import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 
 export const WIDTH = CAROUSEL_RENDER_WIDTH
@@ -290,6 +291,8 @@ const PICTURE_REPEAT_REPAINT_MIN_MS = 75_000
  * lettering. A review note; never a repaint.
  */
 export const PAINTED_UNEXPECTED_TEXT_CODE = 'painted_unexpected_text'
+/** ENG-1609 — `ai_call_usage.tag` on a slide's own paint (no repaint or hedge tag of its own). */
+export const CAROUSEL_PAINT_USAGE_TAG = 'carousel.paint'
 /** ENG-889 — `ai_call_usage.tag` on the one repaint after the painted-words check failed. */
 export const CAROUSEL_COPY_REPAINT_USAGE_TAG = 'carousel.copy-repaint'
 /** ENG-891 — `ai_call_usage.tag` on a photo window's repaint (the other key). */
@@ -1162,7 +1165,13 @@ export interface RenderAiReferenceCarouselResult {
   error?: string
 }
 
-export async function renderAiReferenceCarouselForRun(params: {
+// ENG-1609 — every vendor call painting this carousel is recorded against its run (its workspace and
+// agent task are added once the row is read).
+export async function renderAiReferenceCarouselForRun(params: Parameters<typeof renderAiReferenceCarouselForRunInScope>[0]): ReturnType<typeof renderAiReferenceCarouselForRunInScope> {
+  return withCostAttribution({ runId: params.runId, workspaceId: params.expectedWorkspaceId ?? null }, () => renderAiReferenceCarouselForRunInScope(params))
+}
+
+async function renderAiReferenceCarouselForRunInScope(params: {
   runId: string
   serviceClient: SupabaseClient
   expectedWorkspaceId?: string | null
@@ -2268,7 +2277,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         ...(painterPrewarm ? { referencePrewarm: painterPrewarm } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onProviderCall ? { onProviderCall: options.onProviderCall } : {}),
-        ...(options.usageTag ? { usageTag: options.usageTag } : {}),
+        usageTag: options.usageTag ?? CAROUSEL_PAINT_USAGE_TAG,
         attribution: paintAttribution,
         })
       }

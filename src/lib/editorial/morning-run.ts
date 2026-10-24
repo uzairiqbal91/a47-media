@@ -58,6 +58,7 @@ import { deadlineAtFor, isMorningWindow, localDateFor } from './time'
 import type { PlanContext } from './types'
 import { HEADLINE_CHECK_LATEST_START_MS, aiHeadlineSourceJudge, enforceHeadlineMatchesSource, type HeadlineSourceJudge } from './headline-source-check'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 
 /**
  * ENG-532 (ENG-529 U2) — the morning run. Claim a day, read the pack, ask once, validate, write.
@@ -215,13 +216,18 @@ export async function runMorningPlan(
   )?.id
 
   try {
-    const result = await planTheDay(client, {
-      routine,
-      now,
-      plan: { id: plan.id, date: planDate, attempt: plan.attempt },
-      runId,
-      deps,
-    })
+    // ENG-1609 — every vendor call of the morning (the small judges included) is recorded against
+    // its routine run, workspace and owner unless the call names its own.
+    const result = await withCostAttribution(
+      { workspaceId: routine.client_workspace_id, publisherId: routine.owner_user_id, runId: runId ?? null },
+      () => planTheDay(client, {
+        routine,
+        now,
+        plan: { id: plan.id, date: planDate, attempt: plan.attempt },
+        runId,
+        deps,
+      }),
+    )
     if (result.outcome === 'proposed' || result.outcome === 'empty') {
       // ENG-1144 — once per day (the plan id is the day's), after the work is done.
       await chargeBackgroundWork(client, {
@@ -385,7 +391,8 @@ async function planTheDay(
   // ENG-1141 — the morning's vendor calls are charged to its run and totalled here as each is
   // recorded: the plan's and the run's `vendor_cost_usd`. Covered: the watched-account reads, the
   // scans, the two-source searches, the card's model call and the video check. The small judges
-  // (outlet, same-story, watch-list screen) are not yet attributed, so this is a floor.
+  // (outlet, same-story, watch-list screen) carry the run on their cost rows since ENG-1609 (the
+  // caller's scope) but are not added to this tally, so this total is a floor.
   let vendorUsd = 0
   const attribution: CostAttribution = {
     workspaceId: routine.client_workspace_id,

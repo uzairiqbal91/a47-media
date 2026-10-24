@@ -9,7 +9,7 @@
  * on this brand".
  *
  * Not charged to the client's usage: only a MADE reel is (4 cents, `prepareReel`). Every vendor cost
- * is recorded and named on the row, and counts toward the $2-per-client-per-day video cap.
+ * is recorded and named on the row, and counts toward the per-client-per-day video cap ($2.50).
  *
  * Fails closed: a clip that could not be watched, or whose brand verdict is missing, is never a fit.
  */
@@ -25,7 +25,8 @@ import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-qu
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 
 import { candidateCostRows, claimCandidate, getHunt, updateCandidate, type CandidateStatus, type VideoCandidateRow } from './candidate-store'
-import { findCleanCopy, planAroundClutter, type CleanPlan } from './clean-copy'
+import { CLEAN_COPY_SLOT_BUDGET_MS, REPOST_SKIPPED_REASON, cleanCopyNote, creditedHandles, isRepost, planAroundClutter, wantsCleanCopy, type CleanPlan, type CopyHuntReport } from './clean-copy'
+import { findAndWatchCleanCopy } from './clean-copy-watch'
 import { probeMedia } from './compose-seventy-thirty'
 import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource, recordComposeCost } from './prepare-reel'
 import { rebaseOntoCut, type KeptSource } from './keep-source'
@@ -36,12 +37,22 @@ import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-
 import { checkOverlayText, mergeClutter } from './overlay-text-check'
 import { storeClipThumbnail } from './clip-thumbnail'
 
+/** ENG-1617 — a stretched slot ends this long before the hunt's deadline (the verdict is written in time). */
+const HUNT_DEADLINE_MARGIN_MS = 20_000
+/** The hunt's own deadline (ms); none read: no stretch past the slot. */
+function huntDeadline(hunt: { deadline_at?: string | null }): number {
+  const at = hunt.deadline_at ? Date.parse(hunt.deadline_at) : Number.NaN
+  return Number.isFinite(at) ? at : 0
+}
+
 /** What has to fit after the download: the watch (≤120 s) and the writes. */
 const AFTER_DOWNLOAD_MS = 140_000
+/** A YouTube download's file fetch after its run (`downloadYouTubeClip`: up to a minute). */
+const YOUTUBE_FILE_FETCH_MS = 60_000
+/** The least a YouTube download run is waited for (`downloadYouTubeClip` never waits less). */
+const YOUTUBE_RUN_MIN_MS = 30_000
 const DOWNLOAD_RETRY_NEEDS_MS = 200_000
 const WATCH_RETRY_MIN_MS = 60_000
-/** Re-watching a clean copy for its own trim needs this much. */
-const REWATCH_NEEDS_MS = 60_000
 /** ENG-1201 — the overlay check (three frames, one call) and the steps after it. */
 const OVERLAY_CHECK_NEEDS_MS = 90_000
 
@@ -57,7 +68,8 @@ export async function vetCandidate(
   now = new Date(),
   options: { deadlineMs?: number } = {},
 ): Promise<VetOutcome> {
-  const deadline = options.deadlineMs ?? Date.now() + PREPARE_BUDGET_MS
+  const slotStart = Date.now()
+  let deadline = options.deadlineMs ?? slotStart + PREPARE_BUDGET_MS
   const timeLeft = () => deadline - Date.now()
   const candidate = await claimCandidate(service, candidateId, now)
   if (!candidate) return { status: 'not_claimed', candidateId }
@@ -95,11 +107,18 @@ export async function vetCandidate(
     const hunt = await getHunt(service, candidate.plan_id)
     if (!hunt || hunt.stage !== 'watching') return await finish('skipped', 'Today\'s videos were already chosen.')
     if (overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
-      return await finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
+      return await finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD.toFixed(2)}) for this client is used up.`)
     }
 
     const target = classifyReelSourceUrl(candidate.post_url)
-    if (!target.ok || target.platform === 'youtube') return await finish('failed', 'That post link could not be read as a video.')
+    if (!target.ok) return await finish('failed', 'That post link could not be read as a video.')
+    // ENG-1617 — a YouTube download is a paid run that is waited for: its slot runs longer, as a
+    // clean-copy hunt's does (inside the route's 450 s), never past the hunt's own deadline; with too
+    // little time left for the run, its wait and its watch, it is not paid for at all.
+    if (target.platform === 'youtube') {
+      if (!options.deadlineMs) deadline = Math.max(deadline, Math.min(slotStart + CLEAN_COPY_SLOT_BUDGET_MS, huntDeadline(hunt) - HUNT_DEADLINE_MARGIN_MS))
+      if (timeLeft() < AFTER_DOWNLOAD_MS + YOUTUBE_FILE_FETCH_MS + YOUTUBE_RUN_MIN_MS) return await finish('skipped', 'There was not enough time left this morning to download this YouTube video.')
+    }
     workDir = await mkdtemp(join(tmpdir(), `vet-${candidate.id.slice(0, 8)}-`))
     // ENG-1141 — the hunt's spend is written against the morning run that started it.
     const link = { runId: hunt.brief.runId ?? null }
@@ -107,7 +126,9 @@ export async function vetCandidate(
 
     // 1 — the clip. A plain vendor failure is retried once, as a reel's is.
     const download = async () => {
-      const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
+      // ENG-1617 — a YouTube contender (the morning's first search tier) is downloaded, paid per second;
+      // its wait ends with room to watch it.
+      const result = await acquireSocialVideo(target, { destDir: workDir!, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink, ...(target.platform === 'youtube' ? { allowYouTube: true, youtubeWaitMs: timeLeft() - AFTER_DOWNLOAD_MS - YOUTUBE_FILE_FETCH_MS } : {}) })
         .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
       // An X download is free (no vendor run): nothing to count, and never an unknown.
       if (target.platform !== 'x') costRefs.push(apifyRef(result))
@@ -182,9 +203,10 @@ export async function vetCandidate(
     const status: 'fit' | 'unfit' = fit.fits ? 'fit' : 'unfit'
     if (status === 'unfit') return await finish('unfit', fit.reason)
 
-    // 5 — ENG-1173: always the cleanest copy. A fit with clutter in its window is searched for on X
-    //     and TikTok; a clean copy of the same footage replaces it (credited to the ORIGINAL creator);
-    //     otherwise its clutter is cropped off or cut, or the clip is dropped with the reason.
+    // 5 — ENG-1173 / ENG-1617: always the cleanest copy. A fit with clutter in its window (a reposter's
+    //     captions too) is searched for on X, YouTube and TikTok; a clean copy of the same footage
+    //     replaces it (credited to the ORIGINAL creator); otherwise its clutter is cropped off or cut,
+    //     or the clip is dropped with the reason.
     let window = watched.window
     let analysis: Record<string, unknown> = { ...watched.analysis }
     let facts = { seconds: probed.durationSeconds, width: probed.width, height: probed.height, caption: acquired.caption ?? candidate.caption }
@@ -196,10 +218,19 @@ export async function vetCandidate(
       : watched.analysis.clutter ?? []
     analysis.clutter = clutter
     let plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
-    if (plan.kind !== 'clean' && overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
+    // ENG-1617 — and a repost crediting its creator ("via @x"): the original is looked for even when the
+    // repost looks clean, since it is used only through its original.
+    const huntCopy = plan.kind !== 'clean' || wantsCleanCopy(clutter, window) || creditedHandles(acquired.caption ?? candidate.caption ?? '', candidate.account, { markedOnly: true }).length > 0
+    let huntReport: CopyHuntReport | null = null
+    let copyAdopted = false
+    if (huntCopy && overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
       // No money left to look for a copy: crop or drop as planned.
-    } else if (plan.kind !== 'clean') {
-      const copy = await findCleanCopy({
+    } else if (huntCopy) {
+      // ENG-1617 — the hunt gets a slot's full time (the search, the downloads, the copy's own watch),
+      // never past the morning's own deadline (review: a verdict after it is thrown away, paid for).
+      if (!options.deadlineMs) deadline = Math.max(deadline, Math.min(slotStart + CLEAN_COPY_SLOT_BUDGET_MS, huntDeadline(hunt) - HUNT_DEADLINE_MARGIN_MS))
+      const report: CopyHuntReport = { checked: [] }
+      const found = await findAndWatchCleanCopy({
         service,
         workspaceId: candidate.client_workspace_id,
         actorUserId: hunt.brief.ownerUserId,
@@ -213,43 +244,22 @@ export async function vetCandidate(
           durationSeconds: probed.durationSeconds,
           caption: facts.caption ?? '',
           storyPoint: watched.analysis.story_point,
+          width: probed.width,
+          height: probed.height,
         },
         workDir: workDir!,
         timeLeft,
         costRefs,
         onCost: saveCosts,
+        originalPlan: plan,
+        report,
       }).catch(() => null)
       await saveCosts()
-      const probedCopy = copy ? await probeMedia(copy.path).catch(() => null) : null
-      // A copy outside the reel's length rules would only be skipped when the reel is made.
-      const copyProbe = probedCopy?.durationSeconds && probedCopy.durationSeconds >= REEL_MIN_SOURCE_SECONDS && probedCopy.durationSeconds <= REEL_MAX_SOURCE_SECONDS && probedCopy.hasAudio ? probedCopy : null
-      const rewatched = copy && copyProbe?.durationSeconds && copyProbe.width && copyProbe.height && timeLeft() > REWATCH_NEEDS_MS
-        ? await watchReel({
-          service,
-          workspaceId: candidate.client_workspace_id,
-          actorUserId: hunt.brief.ownerUserId,
-          link,
-          videoPath: copy.path,
-          durationSeconds: copyProbe.durationSeconds,
-          bytes: copy.bytes,
-          account: copy.account,
-          platform: candidate.platform,
-          caption: copy.caption,
-          attemptTimeoutMs: () => Math.min(90_000, timeLeft() - 20_000),
-          mayRetry: () => false,
-          cleanEdgesBudgetMs: () => Math.min(30_000, timeLeft() - 40_000),
-        })
-        : null
-      if (rewatched) {
-        costRefs.push(...rewatched.costRefs)
-        await saveCosts()
-      }
-      // The copy may still carry something the comparison missed: it is planned like any clip, and
-      // adopted only when that leaves it at least as usable as the original (never clean → dropped).
-      const copyPlan = copy && copyProbe?.durationSeconds && rewatched?.analysis
-        ? planAroundClutter(rewatched.analysis.clutter ?? [], rewatched.analysis.keepClear, rewatched.window, copyProbe.durationSeconds)
-        : null
-      if (copy && copyProbe?.durationSeconds && copyProbe.width && copyProbe.height && rewatched?.analysis && copyPlan && copyPlan.kind !== 'drop') {
+      // ENG-1617 — what the hunt searched and checked stays on the row, as evidence (whichever copy is used).
+      huntReport = report
+      if (found) {
+        const { copy, probed: copyProbe, plan: copyPlan } = found
+        const rewatched = { window: found.window, analysis: found.analysis }
         // ENG-1230 — the copy's final window is known here, so a copy too large to keep whole is kept
         // cut to it. It is adopted only once its file is kept; otherwise the original's plan holds.
         const copyName = `vet-src-${candidate.id}-${randomUUID()}`
@@ -270,7 +280,7 @@ export async function vetCandidate(
           let copyWindow = rewatched.window
           let copyAnalysis: Record<string, unknown> = {
             ...rewatched.analysis,
-            clean_copy: { post_url: copy.postUrl, account: copy.account },
+            clean_copy: { post_url: copy.postUrl, account: copy.account, platform: copy.platform, note: cleanCopyNote(copy, clutter, false) },
             credit: { account: copy.creditAccount, post_url: copy.creditPostUrl, platform: copy.creditPlatform },
           }
           let adopted: CleanPlan = copyPlan
@@ -288,10 +298,17 @@ export async function vetCandidate(
           facts = { seconds: copySeconds, width: copyProbe.width, height: copyProbe.height, caption: copy.caption }
           analysis = copyAnalysis
           plan = adopted
+          copyAdopted = true
         } else if (copyKept) {
           await dropKept(copyKept)
         }
       }
+    }
+    if (huntReport) analysis = { ...analysis, copy_hunt: huntReport }
+    // ENG-1617 (Andre, 24 Oct) — a repost (another page's logo or watermark on it, or a caption crediting
+    // someone else) whose clean original was not found is not used at all: no reposting the reposter.
+    if (!copyAdopted && isRepost(clutter, window, acquired.caption ?? candidate.caption ?? '', candidate.account)) {
+      return await finish('unfit', REPOST_SKIPPED_REASON)
     }
     // Whether or not a copy was looked for (no money left, no time, none found), the plan holds.
     if (plan.kind === 'drop') return await finish('unfit', plan.reason)

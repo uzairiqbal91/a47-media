@@ -40,7 +40,7 @@ function nullableText(value: unknown): string | null {
  * Publisher rows keep their own words (`pending`, `downloading`, `cancelled`).
  * The cookie poll returns those words unchanged and, for video, also calls the
  * provider. This map is the four-state contract. `cancelled` has no observable
- * twin, so a stopped video is `failed`.
+ * twin, so a stopped video or reading is `failed`.
  */
 function mapImageStatus(status: string): ObservableStatus | null {
   switch (status) {
@@ -83,6 +83,7 @@ function mapVoiceStatus(status: string): ObservableStatus | null {
     case 'completed':
       return 'ready'
     case 'failed':
+    case 'cancelled':
       return 'failed'
     default:
       return null

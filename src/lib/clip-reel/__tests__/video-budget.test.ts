@@ -60,8 +60,8 @@ describe('videoSpendForDay — the cap reads the ledger, not the call', () => {
     expect(spend.totalUsd).toBeCloseTo(0.003, 6)
   })
 
-  it('the cap is $2 per client per day', () => {
-    expect(overVideoBudget({ totalUsd: 1.99 })).toBe(false)
-    expect(overVideoBudget({ totalUsd: 2 })).toBe(true)
+  it('the cap is $2.50 per client per day (ENG-1617, Andre 23 Oct; was $2)', () => {
+    expect(overVideoBudget({ totalUsd: 2.49 })).toBe(false)
+    expect(overVideoBudget({ totalUsd: 2.5 })).toBe(true)
   })
 })

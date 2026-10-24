@@ -89,6 +89,7 @@ describe('routeAutoImagePlan', () => {
       maxRetries: 1,
       reasoning: { effort: 'low', exclude: true },
       responseFormat: { type: 'json_object' },
+      tag: 'dashboard.image-auto-router',
     })
   })
 

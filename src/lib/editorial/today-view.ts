@@ -180,23 +180,28 @@ export interface TodayReel {
   headlineNote: string | null
   /** True when the headline is burned into the video; false when it was left off (the note says why). */
   headlineOnVideo: boolean
+  /** ENG-1625 — the line of context under the headline (null = none), and whether it went on the video. */
+  contextLine?: string | null
+  contextOnVideo?: boolean
   account: string
-  platform: 'instagram' | 'tiktok' | 'x'
+  platform: 'instagram' | 'tiktok' | 'x' | 'youtube'
   sourcePostUrl: string
   sourceSeconds: number | null
   windowStart: number | null
   windowEnd: number | null
   /** A change is waiting or being made; the video shown is the previous one. */
-  changing: 'headline' | 'trim' | 'swap' | 'style' | null
+  changing: 'headline' | 'context' | 'trim' | 'swap' | 'style' | null
   changeError: string | null
   version: number
   /** ENG-1175 — the style it was made in (`builtin:<template>` or a learned style's id) and its name. */
   /** `kit` = a video style (ENG-1288): its "Change style" lists the brand's video styles. */
   style: { ref: string; name: string; kit?: boolean } | null
   /** ENG-1176 — a montage's OTHER clips (the lead is `account`), each credited in the caption. Empty for one clip. */
-  alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; postUrl: string }>
+  alsoFrom?: Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x' | 'youtube'; postUrl: string }>
   /** ENG-1177 — about the cover: cleaned of text and logos, or why the plain frame was kept. */
   coverNote?: string | null
+  /** ENG-1617 — where the clip came from when a clean copy replaced a cluttered one. */
+  sourceNote?: string | null
   /** ENG-1373 — the video carousel of this reel's clip a person chose instead: where it is, and its piece once planned. */
   videoCarousel?: TodayReelCarousel
   /** ENG-1503 — the day's watched clip the video is made from; null for a pasted or uploaded one. */
@@ -265,7 +270,7 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
   if (ids.length === 0) return undefined
   const { data, error } = await client
     .from('editorial_reels')
-    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note, candidate_id')
+    .select('id, plan_item_id, client_workspace_id, status, error, video_url, cover_url, headline, context_line, layout, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version, template, style_id, kit_ref, montage_clips, cover_note, candidate_id, source_note:analysis->clean_copy->>note')
     .in('plan_item_id', ids)
   if (error) {
     console.error('[today-view] editorial_reels read failed', { error: error.message })
@@ -294,6 +299,8 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       headlineNote: (row.headline_note as string | null) ?? null,
       // `prepareReel` writes a note exactly when the headline did not go on the video.
       headlineOnVideo: Boolean(row.headline) && !row.headline_note,
+      contextLine: (row.context_line as string | null) ?? null,
+      contextOnVideo: (row.layout as { contextShown?: unknown } | null)?.contextShown === true,
       account: row.account as string,
       platform: row.platform as TodayReel['platform'],
       sourcePostUrl: row.source_post_url as string,
@@ -311,9 +318,10 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
           ? { ref: `builtin:${row.template}`, name: BUILT_IN_NAMES[row.template as keyof typeof BUILT_IN_NAMES] }
           : null,
       coverNote: (row.cover_note as string | null) ?? null,
+      sourceNote: (row.source_note as string | null) ?? null,
       candidateId: (row.candidate_id as string | null) ?? null,
       alsoFrom: Array.isArray(row.montage_clips)
-        ? (row.montage_clips as Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x'; post_url: string }>).slice(1).map((c) => ({ account: c.account, platform: c.platform, postUrl: c.post_url }))
+        ? (row.montage_clips as Array<{ account: string; platform: 'instagram' | 'tiktok' | 'x' | 'youtube'; post_url: string }>).slice(1).map((c) => ({ account: c.account, platform: c.platform, postUrl: c.post_url }))
         : [],
       ...(carousels.has(row.plan_item_id as string) ? { videoCarousel: carousels.get(row.plan_item_id as string) } : {}),
     }

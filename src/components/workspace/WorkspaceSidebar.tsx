@@ -49,7 +49,7 @@ function ReviewCountBadge({ count, className }: { count: number; className?: str
   return (
     <span
       className={cn(
-        'flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white',
+        'flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-amber-500 text-xs font-bold leading-none text-white',
         className,
       )}
     >
@@ -83,11 +83,11 @@ function RailNavLink({
           aria-current={active ? 'page' : undefined}
           aria-label={collapsed ? label : undefined}
           className={cn(
-            'relative flex items-center rounded-lg text-[13px] font-medium transition-all',
+            'relative flex items-center rounded-lg type-label-sm transition-colors',
             collapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3.5 py-2.5',
             active
-              ? 'bg-primary text-white'
-              : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
+              ? 'bg-accent text-primary'
+              : 'text-muted-foreground hover:bg-muted hover:text-foreground',
             className,
           )}
         >
@@ -126,7 +126,7 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUse
     <aside
       data-collapsed={collapsed}
       className={cn(
-        'hidden lg:flex h-full flex-shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-secondary',
+        'hidden lg:flex h-full flex-shrink-0 flex-col overflow-hidden border-r border-border bg-card',
         allowWidthTransition && 'transition-[width] duration-200',
         collapsed ? 'w-20' : 'w-[260px]',
       )}
@@ -135,7 +135,7 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUse
         {/* Logo */}
         <div
           className={cn(
-            'flex min-h-[73px] border-b border-sidebar-border',
+            'flex min-h-[73px] border-b border-border',
             collapsed
               ? 'flex-col items-center justify-center gap-1 px-2 py-3'
               : 'items-center justify-between px-3 py-5',
@@ -153,13 +153,13 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUse
                 aria-label={collapsed ? 'Media Workbench' : undefined}
                 className={cn('flex min-w-0 items-center', collapsed ? 'justify-center' : 'gap-3')}
               >
-                <A47Logo variant="icon" className="flex-shrink-0 text-sidebar-foreground" />
+                <A47Logo variant="icon" className="flex-shrink-0 text-foreground" />
                 {!collapsed && (
                   <div className="overflow-hidden">
-                    <h1 className="whitespace-nowrap font-display text-lg font-bold leading-tight text-sidebar-foreground">
+                    <h1 className="whitespace-nowrap type-title-lg leading-tight text-foreground">
                       Media Workbench
                     </h1>
-                    <p className="whitespace-nowrap font-sans text-xs text-white/70">Content Studio</p>
+                    <p className="whitespace-nowrap type-caption text-muted-foreground">Content Studio</p>
                   </div>
                 )}
               </Link>
@@ -170,7 +170,7 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUse
             type="button"
             onClick={toggleCollapsed}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/10 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {collapsed ? (
               <PanelLeftOpen className="h-5 w-5" />
@@ -217,10 +217,10 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUse
           )}
 
           {collapsed ? (
-            <div role="separator" aria-label="Clients" className="mx-2 my-2 border-t border-sidebar-border" />
+            <div role="separator" aria-label="Clients" className="mx-2 my-2 border-t border-border" />
           ) : (
             <div className="mb-1 mt-4">
-              <span className="px-3.5 text-[10px] font-semibold uppercase tracking-[0.15em] text-muted-foreground">
+              <span className="px-3.5 type-caption font-semibold uppercase tracking-wider text-muted-foreground">
                 Clients
               </span>
             </div>
@@ -241,29 +241,29 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUse
                     aria-current={isActive ? 'page' : undefined}
                     aria-label={collapsed ? ws.name : undefined}
                     className={cn(
-                      'flex items-center rounded-lg text-[13px] font-medium transition-all',
+                      'flex items-center rounded-lg type-label-sm transition-colors',
                       collapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3.5 py-2.5',
                       isActive
-                        ? 'bg-primary text-white'
-                        : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
+                        ? 'bg-accent text-primary'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                     )}
                   >
                     {collapsed ? (
                       <span className="relative flex h-8 w-8 items-center justify-center">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-[10px] font-bold leading-none text-sidebar-foreground">
+                        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-bold leading-none text-foreground">
                           {initials(ws.name)}
                         </span>
                         <span
                           className={cn(
                             'absolute bottom-0 right-0 h-2 w-2 rounded-full ring-2',
-                            isActive ? 'ring-primary' : 'ring-secondary',
+                            isActive ? 'ring-accent' : 'ring-card',
                             statusColor,
                           )}
                         />
                         {showPending && (
                           <ReviewCountBadge
                             count={pending}
-                            className="absolute -right-1 -top-1 h-4 w-4 text-[8px]"
+                            className="absolute -right-1.5 -top-1.5"
                           />
                         )}
                       </span>
@@ -288,13 +288,13 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUse
               collapsed={collapsed}
               label="Add Client"
               icon={Plus}
-              className="mt-1 border border-dashed border-sidebar-border text-muted-foreground hover:border-white/30 hover:text-white/70"
+              className="mt-1 border border-dashed border-border text-muted-foreground hover:border-foreground/40 hover:text-foreground"
             />
           )}
         </div>
 
         {/* Bottom */}
-        <div className={cn('flex flex-col gap-1 border-t border-sidebar-border py-3', collapsed ? 'px-2' : 'px-3')}>
+        <div className={cn('flex flex-col gap-1 border-t border-border py-3', collapsed ? 'px-2' : 'px-3')}>
           <RailNavLink
             href="/dashboard/settings"
             collapsed={collapsed}

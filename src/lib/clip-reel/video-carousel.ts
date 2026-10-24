@@ -263,7 +263,7 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
   headlineFallback: string
   credits: string[]
   footage: ReelFootageProvenance
-  platform?: 'instagram' | 'tiktok' | 'x'
+  platform?: 'instagram' | 'tiktok' | 'x' | 'youtube'
   reelPieceId: string | null
   planItemId: string | null
   operation: string
@@ -355,7 +355,7 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
   ])
   if (!carousel) return { ok: false, reason: 'That carousel could not be read.' }
   if (reelError || !reelRow) return { ok: false, reason: 'That reel could not be read.' }
-  const reel = reelRow as { review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' } } | null }
+  const reel = reelRow as { review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' | 'youtube' } } | null }
   const refusal = videoCarouselRefusal(carousel)
   if (refusal) return { ok: false, reason: refusal }
   if (reel.content?.kind !== CLIP_REEL_KIND || reel.video_status !== 'completed' || !reel.video_url || reel.review_status === 'rejected') {
@@ -424,7 +424,7 @@ export async function makeVideoCarouselFromCandidate(service: SupabaseClient, pa
   try {
     const kept = await fetchKeptSource(service, candidate as never, join(workDir, 'source.mp4'))
     if (!kept) return { ok: false, reason: 'The kept video could not be read back.' }
-    const analysis = (candidate.analysis ?? {}) as { keepClear?: KeepClearBand[]; ownLogoCorners?: OwnLogoCorner[]; clean_plan?: { kind?: string; top?: number; bottom?: number; patches?: ClutterPatch[] }; credit?: { account?: string; platform?: 'instagram' | 'tiktok' | 'x'; post_url?: string } }
+    const analysis = (candidate.analysis ?? {}) as { keepClear?: KeepClearBand[]; ownLogoCorners?: OwnLogoCorner[]; clean_plan?: { kind?: string; top?: number; bottom?: number; patches?: ClutterPatch[] }; credit?: { account?: string; platform?: 'instagram' | 'tiktok' | 'x' | 'youtube'; post_url?: string } }
     let clipPath = kept.path
     let start = Number(candidate.window_start)
     const end = Number(candidate.window_end)

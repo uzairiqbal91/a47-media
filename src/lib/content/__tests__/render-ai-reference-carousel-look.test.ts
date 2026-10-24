@@ -103,7 +103,7 @@ import { END_CARD_COVER_LOOK_CLOSING_NOTE, END_CARD_SET_ENDING_CLOSING_NOTE, NO_
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { aiPictureCaptionLines } from '@/lib/content/photo-credits'
-import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, CAROUSEL_PAINT_USAGE_TAG, CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOGRAPHIC_REPAINT_RULE, PHOTOREAL_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_RULE, SIMPLIFIED_REPAINT_RULE } from '@/lib/content/carousel-photo-window'
 
 /** A slide-sized PNG, so the OCR boxes below are delivered-slide coordinates with no crop. */
@@ -125,7 +125,7 @@ interface PaintOptions {
 const optionsOf = (call: unknown[]) => call[0] as PaintOptions
 const promptOf = (call: unknown[]) => optionsOf(call).prompt(optionsOf(call).model)
 const painted = (model = 'gpt-image-2.5-flare') => ({ bytes: SLIDE_PNG, model, fellBackFrom: [], referenceTrace: [] })
-const firstPaints = () => mocks.generate.mock.calls.filter((call) => !optionsOf(call).usageTag)
+const firstPaints = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === CAROUSEL_PAINT_USAGE_TAG)
 
 /** One OCR recognition reading these words, laid out in rows well inside the safe area. */
 function reads(text: string, confidence = 94) {
@@ -415,7 +415,7 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
     let plainPaints = 0
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       if (options.usageTag === CAROUSEL_COPY_REPAINT_USAGE_TAG) await started
-      else if (!options.usageTag && ++plainPaints > 1) slidesStarted()
+      else if (options.usageTag === CAROUSEL_PAINT_USAGE_TAG && ++plainPaints > 1) slidesStarted()
       return painted()
     })
     const { completed } = await render()

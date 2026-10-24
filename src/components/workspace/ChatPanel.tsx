@@ -454,7 +454,7 @@ function ConversationRow({
           <p className="truncate font-sans text-xs font-medium">
             {conv.title}
             {archived && (
-              <span className="ml-1.5 rounded border border-black/10 px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <span className="ml-1.5 rounded border border-border px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
                 Archived
               </span>
             )}
@@ -485,7 +485,7 @@ function ConversationRow({
          * normal 44px control that is simply THERE; the reveal-on-hover behaviour is kept, scoped
          * to `lg`, where a pointer exists to trigger it.
          */
-        className="mr-1.5 mt-0 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-black/5 hover:text-foreground disabled:opacity-50 lg:mt-1.5 lg:h-6 lg:w-6 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
+        className="mr-1.5 mt-0 flex h-11 w-11 flex-shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-muted hover:text-foreground disabled:opacity-50 lg:mt-1.5 lg:h-6 lg:w-6 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover:opacity-100"
       >
         {busy
           ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -512,7 +512,7 @@ function SearchResultRow({
         <p className="truncate font-sans text-xs font-medium">
           {result.title}
           {result.archived && (
-            <span className="ml-1.5 rounded border border-black/10 px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="ml-1.5 rounded border border-border px-1 py-px align-middle text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
               Archived
             </span>
           )}
@@ -2454,8 +2454,8 @@ export function ChatPanel() {
    */
   const switcherPanel = (
     <>
-          <div className="border-b border-black/10 p-2">
-            <div className="flex items-center gap-2 rounded-md border border-black/10 px-2 py-1.5">
+          <div className="border-b border-border p-2">
+            <div className="flex items-center gap-2 rounded-md border border-border px-2 py-1.5">
               {searching
                 ? <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
                 : <Search className="h-3.5 w-3.5 text-muted-foreground" />}
@@ -2497,7 +2497,7 @@ export function ChatPanel() {
             )
           ) : (
             <>
-              <div className="flex border-b border-black/10 font-sans text-[11px] font-medium">
+              <div className="flex border-b border-border font-sans text-[11px] font-medium">
                 {(['active', 'archived'] as const).map((tab) => (
                   <button
                     key={tab}
@@ -2568,7 +2568,7 @@ export function ChatPanel() {
 
   return (
     <div
-      className="chat-container w-full h-full bg-card border-r border-black/10 flex flex-col"
+      className="chat-container w-full h-full bg-card border-r border-border flex flex-col"
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return
         event.preventDefault()
@@ -2592,7 +2592,7 @@ export function ChatPanel() {
             className="flex min-h-[44px] lg:min-h-0 items-center gap-1.5 text-left w-full min-w-0 hover:bg-muted/50 rounded-lg px-2 py-1 -mx-2 transition-colors"
           >
             <Bot className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-            <span className="font-display text-sm font-semibold truncate">
+            <span className="text-sm font-semibold truncate">
               {conversationTitle || `${workspace.name} Agent`}
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
@@ -2647,7 +2647,7 @@ export function ChatPanel() {
             `space-y-3` moves here with the children it spaces; the padding stays on the scroller. */}
         <div ref={messagesContentRef} className="space-y-3">
           {jumpNote && (
-            <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
               <span className="flex-1">{jumpNote}</span>
               <button
                 type="button"
@@ -2669,7 +2669,7 @@ export function ChatPanel() {
                 <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mx-auto mb-4">
                   <Bot className="h-7 w-7 text-white" />
                 </div>
-                <h4 className="font-display font-semibold text-base mb-2">
+                <h4 className="font-semibold text-base mb-2">
                   {workspace.name} Agent
                 </h4>
                 <p className="text-xs text-muted-foreground leading-relaxed">
@@ -2723,7 +2723,7 @@ export function ChatPanel() {
 
       {/* Input */}
       <div className={`border-t flex-shrink-0 transition-colors ${
-        dragOver ? 'border-primary/60 bg-primary/5' : 'border-black/10'
+        dragOver ? 'border-primary/60 bg-primary/5' : 'border-border'
       }`}>
         {activeTask?.approvals.map((approval) => (
           <AgentApprovalCard
@@ -2830,7 +2830,7 @@ export function ChatPanel() {
             {attachments.map((attachment) => (
               <div
                 key={attachment.id}
-                className="relative h-14 w-14 rounded-lg border border-black/10 overflow-hidden bg-muted group"
+                className="relative h-14 w-14 rounded-lg border border-border overflow-hidden bg-muted group"
                 title={attachment.sizeLabel ? `${attachment.name} · ${attachment.sizeLabel}` : attachment.name}
               >
                 {attachment.kind === 'video' || attachment.kind === 'document' ? (
@@ -2881,7 +2881,7 @@ export function ChatPanel() {
         */}
         {a47Offer && (
           <div
-            className="mx-4 mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+            className="mx-4 mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
             role="alertdialog"
             aria-label="Client out of usage"
             data-testid="run-on-a47-offer"
@@ -2908,7 +2908,7 @@ export function ChatPanel() {
         )}
 
         {queuedSend && (
-          <div className="px-4 pt-3 flex items-center gap-2 text-[12px] text-muted-foreground">
+          <div className="px-4 pt-3 flex items-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin flex-shrink-0" />
             <span className="flex-1 min-w-0 truncate">
               {questionAwaitingAnswer ? QUEUE_WAITING_ON_QUESTION_NOTICE : QUEUE_WAITING_NOTICE}
@@ -2946,7 +2946,7 @@ export function ChatPanel() {
               || loadingMessages
               || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
             }
-            className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
+            className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
             title={`Attach an image, a video, or a PDF or Word (.docx) report (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
             <Paperclip className="h-4 w-4" />
@@ -2980,7 +2980,7 @@ export function ChatPanel() {
             wrapperClassName="flex-1 min-w-0"
             // `transition-colors`, not `transition-all` — the height is set in
             // JS on every keystroke and animating it lags behind the caret.
-            className="w-full border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
+            className="w-full border border-border rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
             // ENG-780 — a question card on screen keeps the box open even while the stream is
             // still running: the card says "Your reply answers question 1 of 2", and a disabled
             // box under that sentence is the lock ENG-478 D4 forbids (watched on staging).
@@ -2991,7 +2991,7 @@ export function ChatPanel() {
           {stopChrome.showStopControl && !questionAwaitingAnswer ? (
             <button
               onClick={handleStop}
-              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
+              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-muted-foreground text-primary-foreground flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
               title="Stop"
             >
               <Square className="h-3.5 w-3.5" />
@@ -3013,7 +3013,7 @@ export function ChatPanel() {
                 || attachments.some((attachment) => attachment.uploading)
               }
               title="Send"
-              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-primary text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
+              className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors flex-shrink-0"
             >
               <Send className="h-4 w-4" />
             </button>

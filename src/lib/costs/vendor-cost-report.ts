@@ -9,6 +9,13 @@ import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
  * ENG-1141 — the staff cost report: what each action really cost us, median and 90th percentile,
  * over a window. The maths runs in `staff_vendor_cost_report` (one SQL pass, so no 1,000-row page
  * of PostgREST can clip it); this file names the inputs and shapes the rows.
+ *
+ * ENG-1609 — what is deliberately NOT tied to an action (no run or plan item on its row), so it
+ * shows only under `vendor_call`, never in a piece / morning / research figure: background
+ * overhead that serves a workspace or the whole platform rather than one piece. Chiefly
+ * `chat.preference-distill` (habit learning from chats; it names its workspace), the shared feed's
+ * `classify.article-topics` and `embed.feed-articles` (no workspace at all), and the learning that
+ * runs after a rejection (`learning.propose-rule`, `learning.lesson-rewrite*`), not inside a piece.
  */
 
 /** The windows the report offers, in days. */

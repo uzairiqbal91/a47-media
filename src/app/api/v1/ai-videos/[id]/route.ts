@@ -5,7 +5,8 @@ import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
 import { contentBlockedMessage } from '@/lib/ai/ai-video-models'
-import { cancelFalKlingJob, falKlingEndpointFromStored, getKlingTransport, pollFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
+import { falKlingEndpointFromStored, getKlingTransport, pollFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
+import { cancelOwnedGeneration } from '@/lib/media/cancel-generation'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -18,8 +19,6 @@ import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
-import { cancelGeneration } from '@/lib/studio/higgsfield-client'
-import { isSubmitIndeterminate, SUBMIT_INDETERMINATE_CANCEL_MESSAGE } from '@/lib/ai/submit-indeterminate'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
 
@@ -403,52 +402,13 @@ export async function DELETE(
 
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
+  // In progress: the shared helper confirms the provider state, then compare-and-sets.
   if (['pending', 'processing', 'downloading'].includes(row.status)) {
-    // The provider may still be making it (ENG-1335): a cancel would refund a video that may arrive.
-    if (row.status === 'processing' && isSubmitIndeterminate(row.options)) {
-      return NextResponse.json({ error: SUBMIT_INDETERMINATE_CANCEL_MESSAGE }, { status: 409 })
+    const cancelled = await cancelOwnedGeneration(serviceClient, user.id, { id: row.id })
+    if (cancelled.kind === 'refunded' || cancelled.kind === 'stopped') {
+      return NextResponse.json({ success: true, refunded: cancelled.refunded })
     }
-    if (row.provider === 'higgsfield' && row.external_task_id) {
-      try {
-        const cancelled = await cancelGeneration(row.external_task_id)
-        if (!cancelled) {
-          return NextResponse.json({ error: 'This video already started. Refresh its status before cancelling.' }, { status: 409 })
-        }
-      } catch (cancelError) {
-        console.error('[ai-videos] Higgsfield cancellation failed:', cancelError)
-        return NextResponse.json({ error: 'Unable to confirm cancellation with the video provider. No credits were refunded.' }, { status: 502 })
-      }
-    }
-    if (row.provider === 'fal' && row.external_task_id) {
-      try {
-        const cancelOptions = row.options && typeof row.options === 'object' ? row.options as Record<string, unknown> : {}
-        const outcome = await cancelFalKlingJob(
-          row.external_task_id,
-          typeof cancelOptions.falEndpointId === 'string' ? falKlingEndpointFromStored(cancelOptions) : undefined,
-        )
-        if (outcome === 'already-terminal') {
-          return NextResponse.json({ error: 'Generation is already completing; refresh its status before cancelling.' }, { status: 409 })
-        }
-      } catch (cancelError) {
-        console.error('[ai-videos] FAL cancellation failed:', cancelError)
-        return NextResponse.json({ error: 'Unable to confirm cancellation with the video provider. No credits were refunded.' }, { status: 502 })
-      }
-    }
-    const { data: cancelled } = await serviceClient
-      .from('ai_video_generations')
-      .update({ status: 'cancelled' })
-      .eq('id', row.id)
-      .in('status', ['pending', 'processing', 'downloading'])
-      .select('id')
-      .maybeSingle()
-    if (!cancelled) return NextResponse.json({ error: 'Generation is no longer cancellable' }, { status: 409 })
-    await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'cancelled by user')
-    // Slot freed — drain pending queue so next job starts immediately
-    drainPendingJobs(serviceClient).catch(err =>
-      console.error('[ai-videos] Background drain after cancel failed:', err)
-    )
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ error: cancelled.text }, { status: cancelled.kind === 'missing' ? 404 : 409 })
   }
 
   // Delete the row before its file. The creator-social DB guard refuses an uploading video and

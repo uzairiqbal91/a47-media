@@ -21,7 +21,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   refundWorkspaceCharge: m.refund,
 }))
 
-import { chatReelStep, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
+import { chatReelStep, cleanCopyNoteOf, executeMakeReel, executeReelStatus } from '@/lib/agent/make-reel-tool'
 
 function service() {
   return {
@@ -203,6 +203,11 @@ describe('reel_status', () => {
   it('no reel asked for yet', async () => {
     const result = await executeReelStatus({ workspaceId: 'ws-1' }, service(), 'conv-1')
     expect(result).toMatchObject({ success: true, data: { reels: [], note: expect.stringMatching(/No reel/) } })
+  })
+  it('ENG-1617 — where a clean copy came from, for the assistant to say in one line', () => {
+    expect(cleanCopyNoteOf({ clean_copy: { note: 'Using a clean copy from X (@creator).' } })).toBe('Using a clean copy from X (@creator).')
+    expect(cleanCopyNoteOf({ clean_plan: { kind: 'blur' } })).toBeNull()
+    expect(cleanCopyNoteOf(null)).toBeNull()
   })
 })
 

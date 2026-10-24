@@ -79,7 +79,7 @@ function PeakChart({ label, days, cap }: { label: string; days: DailyPeak[]; cap
       <div className="flex h-24 items-end gap-1" role="img" aria-label={`${label}: busiest point per day, last ${HISTORY_DAYS} days`}>
         {days.map((d) => (
           <div key={d.day} className="flex flex-1 flex-col items-center justify-end h-full" title={`${d.day}: ${d.peak} at once`}>
-            <span className="text-[10px] tabular-nums text-muted-foreground">{d.peak > 0 ? d.peak : ''}</span>
+            <span className="text-xs tabular-nums text-muted-foreground">{d.peak > 0 ? d.peak : ''}</span>
             <div
               className={`w-full rounded-sm ${LEVEL_CLASS[usageLevel(d.peak, cap)]}`}
               style={{ height: `${Math.max(2, (d.peak / top) * 100)}%` }}
@@ -87,7 +87,7 @@ function PeakChart({ label, days, cap }: { label: string; days: DailyPeak[]; cap
           </div>
         ))}
       </div>
-      <div className="flex justify-between text-[10px] text-muted-foreground">
+      <div className="flex justify-between text-xs text-muted-foreground">
         <span>{days[0]?.day.slice(5)}</span>
         <span>{days[days.length - 1]?.day.slice(5)}</span>
       </div>
@@ -132,7 +132,7 @@ export default async function MissionControlCapacityPage() {
             Mission Control
           </Link>
           <div>
-            <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground">Capacity</h1>
+            <h1 className="type-heading-sm lg:type-heading-md text-foreground">Capacity</h1>
             <p className="text-sm text-muted-foreground mt-1">
               Videos running on each vendor right now against its limit. Amber at 80%, red when full.
               Last updated {readAt} UTC; refreshes every 20 seconds.

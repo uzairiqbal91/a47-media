@@ -1161,7 +1161,8 @@ export const itemMaterialSchema = z
       .object({
         post_url: z.string().max(2000),
         account: z.string().max(200),
-        platform: z.enum(['instagram', 'tiktok', 'x']),
+        // ENG-1617 — YouTube too (the morning's first search tier).
+        platform: z.enum(['instagram', 'tiktok', 'x', 'youtube']),
         caption: z.string().max(2000),
         views: z.number().nullish(),
         likes: z.number().nullish(),

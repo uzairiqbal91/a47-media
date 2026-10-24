@@ -60,6 +60,9 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
 import { measureAiCost } from '@/lib/usage/cost-scope'
+
+/** ENG-1609 — `ai_call_usage.tag` on a Dashboard image generation. */
+const AI_IMAGE_USAGE_TAG = 'dashboard.ai-image'
 import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 
 const AutoImagePlanSchema = z.object({
@@ -510,6 +513,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
                 gpt_size as GptImage2Size,
                 sharedRefBase64s,
                 { publisherId },
+                AI_IMAGE_USAGE_TAG,
               ))
               ;({ buffer, contentType } = generated.value)
               // No metered call at all means the cost is unknown, not zero: keep the hold.
@@ -542,16 +546,23 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
               negative_prompt?.trim(),
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
-              { attribution: { publisherId } },
+              { tag: AI_IMAGE_USAGE_TAG, attribution: { publisherId } },
             )
             storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
           }
 
-          await serviceClient
+          const { data: completedRow, error: completeError } = await serviceClient
             .from('ai_image_generations')
             .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
+            .in('status', ['pending', 'processing'])
+            .select('id')
+            .maybeSingle()
+          if (completeError) throw new Error(`Failed to save the picture: ${completeError.message}`)
+          if (!completedRow) {
+            return { id: row.id, status: 'cancelled' as const }
+          }
 
           // Never throws; a failed settle keeps the hold and raises a staff alert.
           if (settlesExactCost && measured) {
@@ -585,10 +596,15 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           const errorMessage = err instanceof Error ? err.message : 'Unknown error'
           console.error(`[AI Images] Generation failed for ${row.id}:`, errorMessage)
 
-          await serviceClient
+          const { data: failedRow, error: failedError } = await serviceClient
             .from('ai_image_generations')
             .update({ status: 'failed', error_message: errorMessage })
             .eq('id', row.id)
+            .in('status', ['pending', 'processing'])
+            .select('id')
+            .maybeSingle()
+          if (failedError) console.error(`[AI Images] failed to mark ${row.id} failed:`, failedError.message)
+          if (!failedRow) return { id: row.id, status: 'cancelled' as const }
 
           failedCount++
           return { id: row.id, status: 'failed' as const, error_message: errorMessage }
