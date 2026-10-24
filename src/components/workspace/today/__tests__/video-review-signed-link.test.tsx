@@ -55,3 +55,25 @@ describe('ENG-1176 — a montage card', () => {
     expect(view.getByText('See their post').getAttribute('href')).toBe('https://x.com/second/status/1')
   })
 })
+
+describe('ENG-1624 — asking the creator for permission', () => {
+  it('a montage offers an ask for every credited creator, and a card with no account offers none', () => {
+    const view = render(card({ ...REEL, alsoFrom: [{ account: '@second', platform: 'x' as const, postUrl: 'https://x.com/second/status/1' }] } as typeof REEL))
+    expect(view.getByRole('button', { name: 'Ask @lovindubai for permission' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Ask @second for permission' })).toBeTruthy()
+    view.unmount()
+    const empty = render(card({ ...REEL, account: '' }))
+    expect(empty.queryByRole('button', { name: /for permission/ })).toBeNull()
+  })
+
+  it('a swapped video starts a fresh message to its own creator', () => {
+    const view = render(card(REEL))
+    fireEvent.click(view.getByRole('button', { name: 'Ask @lovindubai for permission' }))
+    view.rerender(card({ ...REEL, account: '@georgebxckley', platform: 'tiktok' as unknown as 'instagram', sourcePostUrl: 'https://www.tiktok.com/@georgebxckley/video/1' }))
+    fireEvent.click(view.getByRole('button', { name: 'Ask @georgebxckley for permission' }))
+    const box = view.getByLabelText('Message to @georgebxckley') as HTMLTextAreaElement
+    expect(box.value).toContain('Hi @georgebxckley!')
+    expect(box.value).toContain('https://www.tiktok.com/@georgebxckley/video/1')
+    expect(box.value).not.toContain('lovindubai')
+  })
+})

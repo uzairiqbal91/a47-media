@@ -3,7 +3,7 @@
  * needs the person's "I've checked this" tick.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -37,6 +37,8 @@ describe('StyledVideoReview — the plan', () => {
     expect(await screen.findByText('Apple sets a launch')).toBeTruthy()
     expect(screen.getByText('9to5mac.com')).toBeTruthy()
     expect(screen.getByText('@DigitalTrends')).toBeTruthy()
+    // ENG-1624 — the team can ask the clip's creator for permission from the plan.
+    expect(await screen.findByRole('button', { name: 'Ask @DigitalTrends for permission' })).toBeTruthy()
     expect(screen.getByText(/Fan upload: check who made it/)).toBeTruthy()
     expect(screen.getByText('No recent video of this story turned up.')).toBeTruthy()
     expect(screen.getByText('Shows the clip of page 2.')).toBeTruthy()
@@ -118,5 +120,32 @@ describe('StyledVideoReview — changing the finished video', () => {
       content={{ kind: 'styled_video', format: 'reel', plan_status: 'made', pages: [{ kind: 'video', url: 'https://s/p0.mp4', headline: 'Reel' }] }} />)
     expect(screen.queryByRole('button', { name: 'Remove subtitles' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Edit words' })).toBeNull()
+  })
+})
+
+describe('ENG-1624 — asking the clip creator from the plan', () => {
+  const withClip = (clip: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    ...plan, ...extra,
+    pages: plan.pages.map((p) => (p.index === 1 ? { ...p, clip: { ...p.clip, ...clip }, moreClips: 2 } : p)),
+  })
+  const show = (body: unknown) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status: 200 })))
+    render(<StyledVideoReview pieceId="p1" reviewStatus="draft" content={{ kind: 'styled_video', plan_status: 'awaiting_approval' }} canReview onApproved={vi.fn()} onPlanChanged={vi.fn()} />)
+  }
+
+  it('says the other clips on the page need their creators asked too', async () => {
+    show(withClip({}))
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask @DigitalTrends for permission' }))
+    expect(screen.getByText(/also uses 2 more clips: ask those creators too/)).toBeTruthy()
+  })
+
+  it('an official account\'s post, or a plan built on the company\'s own post, offers no ask', async () => {
+    show(withClip({ sourceKind: 'official' }))
+    expect(await screen.findByText('Apple sets a launch')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /for permission/ })).toBeNull()
+    cleanup()
+    show(withClip({}, { ownPostSource: true }))
+    expect(await screen.findByText('Apple sets a launch')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /for permission/ })).toBeNull()
   })
 })

@@ -16,6 +16,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { ShowcaseStableVideo } from '@/components/dashboard/ShowcaseStableVideo'
+import { AskCreatorPermission } from './AskCreatorPermission'
 
 interface PlanClip { account: string; platform: string; postUrl: string; shows: string; sourceKind: 'official' | 'news' | 'fan'; startSeconds: number; endSeconds: number; previewUrl: string | null }
 interface PlanAlternate { postUrl: string; account: string; platform: string; caption: string }
@@ -227,7 +228,7 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
 
       <ol className="divide-y rounded-xl border">
         {plan.pages.map((page) => (
-          <PlanRow key={`${page.index}-${page.headline}`} page={page} pages={plan.pages} editable={editable && !busy} storyCount={stories} send={send} />
+          <PlanRow key={`${page.index}-${page.headline}`} page={page} pages={plan.pages} editable={editable && !busy} ownPostSource={Boolean(plan.ownPostSource)} storyCount={stories} send={send} />
         ))}
       </ol>
 
@@ -258,10 +259,11 @@ function PlanCard({ pieceId, content, canReview, onDecided }: { pieceId: string;
   )
 }
 
-function PlanRow({ page, pages, editable, storyCount, send }: {
+function PlanRow({ page, pages, editable, ownPostSource, storyCount, send }: {
   page: PlanPage
   pages: PlanPage[]
   editable: boolean
+  ownPostSource: boolean
   storyCount: number
   send: (body: Record<string, unknown>, done?: string) => Promise<boolean>
 }) {
@@ -318,6 +320,17 @@ function PlanRow({ page, pages, editable, storyCount, send }: {
             <span className="text-muted-foreground"> · {SOURCE_KIND[page.clip.sourceKind]}{page.moreClips > 0 ? ` · +${page.moreClips} more clip${page.moreClips === 1 ? '' : 's'}` : ''}</span>
             {page.clip.shows && <span className="block text-muted-foreground">Shows: {page.clip.shows}</span>}
           </p>
+        )}
+        {/* ENG-1624 — the team asks the clip's creator before it posts (nothing is sent for them). */}
+        {/* Not for an official account's own post, nor when the plan's only source is the company's own post. */}
+        {page.clip && editable && !ownPostSource && page.clip.sourceKind !== 'official' && (
+          <AskCreatorPermission
+            key={`${page.clip.account}|${page.clip.postUrl}`}
+            handle={page.clip.account}
+            platform={page.clip.platform}
+            postUrl={page.clip.postUrl}
+            note={page.moreClips > 0 ? `This page also uses ${page.moreClips} more clip${page.moreClips === 1 ? '' : 's'}: ask ${page.moreClips === 1 ? 'that creator' : 'those creators'} too.` : null}
+          />
         )}
         {page.useClipOfPage && <p className="text-[11px] text-muted-foreground">Shows the clip of page {page.useClipOfPage}.</p>}
         <Flags sensitive={page.flags.sensitive} fanUpload={page.flags.fanUpload} promo={Boolean(page.flags.promo)} graphics={Boolean(page.flags.graphics)} offLimits={page.flags.offLimits ?? null} />

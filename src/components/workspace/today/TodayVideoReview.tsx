@@ -21,6 +21,7 @@ import {
 } from '@/lib/clip-reel/reel-limits'
 import type { TodayClip, TodayReel } from '@/lib/editorial/today-view'
 import { uploadChatVideo } from '@/lib/workspace/upload-chat-video'
+import { AskCreatorPermission } from '@/components/workspace/AskCreatorPermission'
 
 export type VideoReviewAction =
   | { action: 'approve' }
@@ -435,13 +436,19 @@ export function TodayVideoReview({
               See the original post
             </a>
           </p>
+          {/* ENG-1624 — the team asks the creator before the video posts (nothing is sent for them). */}
+          {editable && <AskCreatorPermission key={`${reel.account}|${reel.sourcePostUrl}`} handle={reel.account} platform={reel.platform} postUrl={reel.sourcePostUrl} />}
           {montage.map((clip, index) => (
-            <p key={`${index}-${clip.postUrl}`} className="text-muted-foreground">
-              Also credited: {clip.account.startsWith('@') ? clip.account : `@${clip.account}`} on {platformName(clip.platform)}.{' '}
-              <a href={clip.postUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
-                See their post
-              </a>
-            </p>
+            <div key={`${index}-${clip.postUrl}`}>
+              <p className="text-muted-foreground">
+                Also credited: {clip.account.startsWith('@') ? clip.account : `@${clip.account}`} on {platformName(clip.platform)}.{' '}
+                <a href={clip.postUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
+                  See their post
+                </a>
+              </p>
+              {/* A montage needs every creator's yes, not only the lead's (review). */}
+              {editable && <AskCreatorPermission key={`${clip.account}|${clip.postUrl}`} handle={clip.account} platform={clip.platform} postUrl={clip.postUrl} />}
+            </div>
           ))}
         </div>
       </div>
