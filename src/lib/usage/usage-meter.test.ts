@@ -79,7 +79,7 @@ describe('usageMeterView', () => {
 
   it('asks an unverified free user (no weekly limit) to verify their email', () => {
     const view = usageMeterView({ ...creator, plan: 'none', weeklyLimitCents: 0, usedCents: 0, extraCents: 0, emailVerified: false }, NOW)
-    expect(view).toEqual({ kind: 'verify', label: 'Verify your email to get $1 of free usage a week', extraLabel: null })
+    expect(view).toEqual({ kind: 'verify', label: 'Verify your email to get free usage every week', extraLabel: null })
   })
 
   it('a confirmed (or unknown) email on plan none reads "no active plan", never "verify"', () => {

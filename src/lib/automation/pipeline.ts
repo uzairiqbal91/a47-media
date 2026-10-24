@@ -216,6 +216,7 @@ import {
   type WriterAttemptResult,
   type WriterRetryReason,
 } from '@/lib/automation/writer-retry'
+import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import { CAPTION_STORY_MAX_WORDS, fitCaptionStory } from '@/lib/content/carousel-caption'
 import { OWN_POST_SOURCE_NOTE, companyPostSource, pastedByPerson } from '@/lib/content/own-post-source'
@@ -723,7 +724,13 @@ function planningWriterCall(
  * Generate story angles for a run.
  * Extracted from /api/runs/[id]/angles/route.ts
  */
-export async function generateAnglesForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateAnglesForRun(...args: Parameters<typeof generateAnglesForRunInScope>): ReturnType<typeof generateAnglesForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateAnglesForRunInScope(...args))
+}
+
+async function generateAnglesForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<PipelineResult> {
@@ -754,6 +761,8 @@ export async function generateAnglesForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   const article = run.news
   const lensVersion = run.lens_versions
@@ -885,7 +894,13 @@ async function styleClosesOnCallToAction(
  * Generate storyboard for a run based on selected angle.
  * Extracted from /api/runs/[id]/storyboard/route.ts
  */
-export async function generateStoryboardForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateStoryboardForRun(...args: Parameters<typeof generateStoryboardForRunInScope>): ReturnType<typeof generateStoryboardForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateStoryboardForRunInScope(...args))
+}
+
+async function generateStoryboardForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<PipelineResult> {
@@ -916,6 +931,8 @@ export async function generateStoryboardForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   const { data: anglesArtifact, error: anglesError } = await client
     .from('artifacts')
@@ -1363,7 +1380,13 @@ async function fetchSelectedAngleContext(
 `
 }
 
-export async function generateContentForRun(
+// ENG-1609 — every vendor call of this stage is recorded against the piece's run (its workspace and
+// agent task are added once the row is read).
+export async function generateContentForRun(...args: Parameters<typeof generateContentForRunInScope>): ReturnType<typeof generateContentForRunInScope> {
+  return withCostAttribution({ runId: args[0] }, () => generateContentForRunInScope(...args))
+}
+
+async function generateContentForRunInScope(
   runId: string,
   client: SupabaseClient
 ): Promise<ContentResult> {
@@ -1398,6 +1421,8 @@ export async function generateContentForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+  // ENG-1609 — this stage's vendor calls now also name the piece's workspace, user and agent task.
+  addCostAttribution(runId, runCostAttribution(runId, run))
 
   // ─── ENG-447 U3 (R14, KTD8) — the piece's LANGUAGE, resolved ONCE, as early as the row allows ───
   //
@@ -4593,7 +4618,12 @@ export async function resolveAutomationVoice(
  * Uses shared synthesizeAudio utility for TTS orchestration.
  * Resolves voice from publisher's brand kit (cloned voice) or falls back to stock.
  */
-export async function synthesizeAudioForRun(
+// ENG-1609 — every vendor call of the voiceover is recorded against the piece's run.
+export async function synthesizeAudioForRun(...args: Parameters<typeof synthesizeAudioForRunInScope>): ReturnType<typeof synthesizeAudioForRunInScope> {
+  return withCostAttribution({ runId: args[0], publisherId: args[1] }, () => synthesizeAudioForRunInScope(...args))
+}
+
+async function synthesizeAudioForRunInScope(
   runId: string,
   publisherId: string,
   client: SupabaseClient

@@ -615,6 +615,8 @@ describe('production agent turn', () => {
     expect(deps.generateConversationTitle).toHaveBeenCalledWith(
       conversationId,
       'Write the story',
+      // ENG-1609 — the title call is recorded against the turn's workspace and task.
+      expect.objectContaining({ workspaceId: expect.any(String), taskId }),
     )
   })
 

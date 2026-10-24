@@ -73,7 +73,7 @@ vi.mock('@/lib/content/carousel-paint-hedge', async (original) => ({
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { CAROUSEL_PAINT_HEDGE_ABORT_MESSAGE, CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
-import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { CAROUSEL_PAINT_USAGE_TAG, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -169,7 +169,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     const { result, slides } = await render()
     expect(result.ok).toBe(true)
     expect(mocks.generate).toHaveBeenCalledTimes(3)
-    expect(mocks.generate.mock.calls.every((call) => optionsOf(call).usageTag === undefined)).toBe(true)
+    expect(mocks.generate.mock.calls.every((call) => optionsOf(call).usageTag === CAROUSEL_PAINT_USAGE_TAG)).toBe(true)
     for (const slide of slides) {
       expect(slide.paint_hedge).toEqual({ trigger: 'standard', after_ms: 40, started: false, winner: 'first' })
     }
@@ -181,7 +181,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     const deadlineAt = Date.now() + 600_000
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
-      if (isSlowSlide(options) && options.usageTag === undefined) return abandonedBy(options.signal)
+      if (isSlowSlide(options) && options.usageTag === CAROUSEL_PAINT_USAGE_TAG) return abandonedBy(options.signal)
       return painted()
     })
 
@@ -193,7 +193,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     const slowCalls = mocks.generate.mock.calls.map(optionsOf).filter(isSlowSlide)
     expect(slowCalls).toHaveLength(2)
     const [first, hedge] = slowCalls
-    expect(first.usageTag).toBeUndefined()
+    expect(first.usageTag).toBe(CAROUSEL_PAINT_USAGE_TAG)
     expect(first.fallbackModels).toEqual(['nano-banana-pro'])
     // The same rung, never a switch of model: same model, quality, size, references and prompt.
     expect(hedge).toMatchObject({
@@ -246,7 +246,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
       if (!isSlowSlide(options)) return painted()
-      if (options.usageTag === undefined) return abandonedBy(options.signal)
+      if (options.usageTag === CAROUSEL_PAINT_USAGE_TAG) return abandonedBy(options.signal)
       throw new GraphicModerationError('gpt-image-2.5-flare', 'content policy')
     })
 
@@ -315,7 +315,7 @@ describe('ENG-860 — a slide with a story picture gets its second paint at once
     const [first, copy] = storyCalls
     // The painter really was handed the story picture, as a `content` reference.
     expect(slides[0].reference_manifest).toMatchObject({ entries: expect.arrayContaining([expect.objectContaining({ role: 'content' })]) })
-    expect(first.usageTag).toBeUndefined()
+    expect(first.usageTag).toBe(CAROUSEL_PAINT_USAGE_TAG)
     expect(first.fallbackModels).toEqual(['nano-banana-pro'])
     // Same rung only: same model, quality, size, references and prompt; no fallback model.
     expect(copy).toMatchObject({

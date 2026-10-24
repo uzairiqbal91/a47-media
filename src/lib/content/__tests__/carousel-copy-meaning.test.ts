@@ -280,6 +280,12 @@ describe('operatorClaimsUnsupported (finding 12; round 2, finding 6) — read fr
     expect(operatorClaimsUnsupported('Then Oiltek’s shares rose. Later I’m sure Maybank will follow.', 'Oiltek shares rose.')).toEqual(['Maybank'])
     expect(claimsCarriedBy('Maybank’s turn is next.', ['Maybank'])).toEqual(['Maybank'])
   })
+
+  it('ENG-1622 — the auxiliary verb opening a quoted question is no name; a name opening a quote still is', () => {
+    expect(operatorClaimsUnsupported('The useful question is not, “Does this card give me lounge access?”', 'Lounge access comes with some cards.')).toEqual([])
+    expect(operatorClaimsUnsupported('So ask yourself, "Should I pay the fee?" and then, "Did it pay off?"', 'Card fees vary.')).toEqual([])
+    expect(operatorClaimsUnsupported('Their pitch was simple, “Maybank pays for the lounge.”', 'Banks pay for lounges.')).toEqual(['Maybank'])
+  })
 })
 
 describe('floors', () => {

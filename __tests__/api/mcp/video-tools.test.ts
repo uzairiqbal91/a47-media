@@ -12,6 +12,11 @@ import {
   seedanceReferenceVideoHoldSeconds,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
+import {
+  attachMinimaxH3ExecutionMetadata,
+  buildMinimaxH3Input,
+  minimaxH3OptionsFromStored,
+} from '@/lib/ai/fal-minimax-h3-video'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { coordinateVideoIdempotency } from '@/lib/ai/video-idempotency'
@@ -44,6 +49,7 @@ vi.mock('@/lib/mcp/chat-photo', async () => {
 const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const FOREIGN_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const LAST_FRAME_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const SUPABASE = 'https://proj.supabase.co'
 
 function emptyLibrary(copyToUploads: ReferenceLibrary['copyToUploads']): ReferenceLibrary {
@@ -465,6 +471,95 @@ describe('references by library id', () => {
     expect(omniBody.options.referenceImageUrls).toEqual([frame])
     expect(download).toHaveBeenCalled()
     expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('sends an owned MiniMax first and last frame to the image-to-video job (ENG-1490)', async () => {
+    const download = vi.fn(async () => ({ data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }))
+    const upload = vi.fn(async () => ({ error: null }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: (table: string) => ({
+        select: () => ({
+          in: () => ({
+            eq: async () => ({
+              data: table === 'ai_image_generations'
+                ? [
+                  { id: IMAGE_ID, storage_path: `${PUBLISHER_ID}/rocket.png`, deleted_at: null },
+                  { id: LAST_FRAME_ID, storage_path: `${PUBLISHER_ID}/landing.png`, deleted_at: null },
+                ]
+                : [],
+              error: null,
+            }),
+          }),
+        }),
+      }),
+      storage: { from: () => ({ download, upload }) },
+    } as never)
+    const uploads = `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads`
+    const first = `${uploads}/mcp-ref-${IMAGE_ID}.png`
+    const last = `${uploads}/mcp-ref-${LAST_FRAME_ID}.png`
+    const input: McpVideoStartInput = {
+      prompt: 'the rocket lifts off',
+      model: 'minimax-h3-max',
+      duration: 2,
+      resolution: '480p',
+      references: [
+        { id: IMAGE_ID, role: 'first_frame' },
+        { id: LAST_FRAME_ID, role: 'last_frame' },
+      ],
+    }
+    const estimate = await estimateVideoCost(PUBLISHER_ID, input)
+    expect(estimate.error).toBeUndefined()
+    const cents = Number(/confirmedUsageCents: (\d+)/.exec(estimate.text)?.[1])
+    const started = await startVideo(PUBLISHER_ID, { ...input, confirmedUsageCents: cents })
+    expect(started.error).toBeUndefined()
+
+    const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
+    expect(body.options.references).toEqual([
+      { type: 'image', url: first, role: 'first_frame' },
+      { type: 'image', url: last, role: 'last_frame' },
+    ])
+    const normalized = normalizeVideoSubmission(
+      { prompt: body.prompt, model: body.model, options: body.options },
+      { pricingMode: 'manual' },
+    )
+    expect(normalized.ok).toBe(true)
+    if (!normalized.ok) return
+    const stored = attachMinimaxH3ExecutionMetadata(normalized.value.providerOptions, 'minimax-h3-max')
+    expect(stored.falEndpointId).toBe('minimax/h3-max/image-to-video')
+    const falInput = buildMinimaxH3Input(
+      'minimax/h3-max/image-to-video',
+      body.prompt,
+      minimaxH3OptionsFromStored(stored),
+    )
+    expect(falInput.image_url).toBe(first)
+    expect(falInput.end_image_url).toBe(last)
+  })
+
+  it('refuses a reference the model would drop before any charge (ENG-1490)', () => {
+    const frame = `${SUPABASE}/storage/v1/object/public/ai_videos/${PUBLISHER_ID}/uploads/mcp-ref-${IMAGE_ID}.png`
+    const base: McpVideoStartInput = {
+      prompt: 'the rocket lifts off',
+      model: 'minimax-h3-max',
+      duration: 2,
+      resolution: '480p',
+      references: [{ id: IMAGE_ID, role: 'first_frame' }],
+    }
+    // The shape that charged on production: MiniMax never reads firstFrameUrl.
+    const dropped = prepareMcpVideoQuote(base, { firstFrameUrl: frame })
+    expect(dropped.ok).toBe(false)
+    if (dropped.ok) return
+    expect(dropped.message).toMatch(/cannot use/)
+
+    const gemini = prepareMcpVideoQuote(
+      { prompt: 'the rocket lifts off', model: 'gemini-omni-flash' },
+      { lastFrameUrl: frame },
+    )
+    expect(gemini.ok).toBe(false)
+
+    const kept = prepareMcpVideoQuote(base, {
+      references: [{ type: 'image', url: frame, role: 'first_frame' }],
+    })
+    expect(kept.ok).toBe(true)
   })
 
   it('rejects a last frame on Turbo and too many Omni images before any lookup', async () => {

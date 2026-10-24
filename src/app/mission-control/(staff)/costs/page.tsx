@@ -104,7 +104,7 @@ export default async function MissionControlCostsPage({
             Mission Control
           </Link>
           <div>
-            <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground">Vendor costs</h1>
+            <h1 className="type-heading-sm lg:type-heading-md text-foreground">Vendor costs</h1>
             <p className="text-sm text-muted-foreground mt-1">
               What each action cost us in vendor fees, tax included. A piece includes its writing and
               pictures; a morning run includes its reads, scans and searches.

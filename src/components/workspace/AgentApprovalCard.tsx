@@ -44,7 +44,7 @@ export function AgentApprovalCard({
   }
 
   return (
-    <div className="mx-5 mb-3 rounded-md border border-black/10 bg-card px-3 py-3 text-xs">
+    <div className="mx-5 mb-3 rounded-md border border-border bg-card px-3 py-3 text-xs">
       <div className="mb-2 flex items-center justify-between gap-3">
         <span className="font-semibold text-foreground">{approval.actionType}</span>
         {approval.quotedMaxCredits != null && (
@@ -61,7 +61,7 @@ export function AgentApprovalCard({
           type="button"
           disabled={busy}
           onClick={() => submit('approved')}
-          className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-white disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-primary-foreground disabled:opacity-50"
         >
           <Check className="h-3.5 w-3.5" />
           Approve
@@ -70,7 +70,7 @@ export function AgentApprovalCard({
           type="button"
           disabled={busy}
           onClick={() => submit('rejected')}
-          className="inline-flex items-center gap-1 rounded-md border border-black/10 px-2.5 py-1.5 disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1.5 disabled:opacity-50"
         >
           <X className="h-3.5 w-3.5" />
           Reject

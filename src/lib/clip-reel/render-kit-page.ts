@@ -37,6 +37,11 @@ export interface KitPageText {
   brandName?: string
   /** 1-based page number and the total, for `number` and `page_count` slots. */
   page?: { index: number; total: number }
+  /**
+   * ENG-1625 — a line of context drawn UNDER the headline, inside the headline's own space (never
+   * anywhere the style did not put words): only when that space has room left for it.
+   */
+  context?: string
 }
 
 export interface RenderKitPageParams {
@@ -67,6 +72,8 @@ export interface RenderKitPageResult {
   textBoxes: PixelBox[]
   /** Honest notes: a slot drawn smaller than asked, one that overflows, a style the renderer cannot draw. */
   warnings: string[]
+  /** ENG-1625 — the context line went on the page (false when there was none, or no room for it). */
+  contextDrawn: boolean
 }
 
 export interface PixelBox { x: number; y: number; width: number; height: number }
@@ -301,6 +308,55 @@ export function boxClearOfRows(box: PixelBox, rows: ReadonlyArray<{ top: number;
   return stretches
 }
 
+/** ENG-1625 — the context line's size against the headline's, its smallest, lines, line height and gap. */
+const CONTEXT_SIZE_SHARE = 0.6
+const CONTEXT_MIN_PX = 26
+const CONTEXT_MAX_LINES = 2
+const CONTEXT_LINE_HEIGHT = 1.22
+const CONTEXT_GAP_SHARE = 0.35
+/** Below this the line is not readable on a phone: no line. */
+const CONTEXT_FLOOR_PX = 18
+
+/**
+ * ENG-1625 — the context line under a fitted headline, when the headline's box has room left for it
+ * (every word kept, at most two lines; the line's size steps down to {@link CONTEXT_MIN_PX}). Null when
+ * it does not fit: the headline is then drawn exactly as without it. PURE.
+ */
+export function fitContextUnder(words: string, headline: { size: number; blockHeight: number }, box: PixelBox, ratio = 1, spacingEm = 0): { lines: string[]; size: number; gap: number; height: number } | null {
+  const clean = words.replace(/\s+/g, ' ').trim()
+  if (!clean) return null
+  const gap = Math.round(headline.size * CONTEXT_GAP_SHARE)
+  // No slack (review): the line must not push the group past the box, or a moved headline's stretch.
+  const room = box.height - headline.blockHeight - gap
+  // Always smaller than the headline (review: a shrunk 20 px headline must not get a 26 px line under it).
+  const largest = Math.min(Math.max(CONTEXT_MIN_PX, Math.round(headline.size * CONTEXT_SIZE_SHARE)), headline.size - 4)
+  const smallest = Math.min(CONTEXT_MIN_PX, largest)
+  if (largest < CONTEXT_FLOOR_PX) return null
+  for (let size = largest; size >= smallest; size -= 2) {
+    const { lines, overflow } = wrapWords(clean, box.width * WRAP_SAFETY, size, 400, spacingEm * size, ratio)
+    const height = lines.length * size * CONTEXT_LINE_HEIGHT
+    if (!overflow && lines.length <= CONTEXT_MAX_LINES && height <= room) return { lines, size, gap, height }
+  }
+  return null
+}
+
+/**
+ * ENG-1625 review — whether a line could go under this page's headline at all, measured with the house
+ * metrics (a wider brand face can still refuse it when drawn): refused up front, so a reviewer's line that
+ * plainly cannot fit never takes the video's approval back or pays for a render. PURE.
+ */
+export function contextCanFitUnderHeadline(page: KitPage, format: VideoFormat, headline: string, line: string): boolean {
+  const { width: W, height: H } = VIDEO_CANVAS[format]
+  const text: KitPageText = { headline, context: line }
+  if (page.texts.some((s) => (s.content === 'body' || s.content === 'dek') && slotWords(s, text))) return false
+  const slot = page.texts.find((s) => s.content === 'headline')
+  const words = slot ? slotWords(slot, text) : ''
+  if (!slot || !words) return false
+  const box = pixelBox(slot.box, W, H)
+  const fit = fitSlot(words, slot, box)
+  return fit.fitted && fitContextUnder(line, { size: fit.size, blockHeight: fit.lines.length * fit.size * slot.lineHeight }, box, 1, slot.letterSpacingEm) !== null
+}
+
 /** The largest size, from the kit's size down to {@link FIT_FLOOR} of it (inclusive), at which every word fits the box. PURE. */
 export function fitSlot(words: string, slot: KitTextSlot, box: PixelBox, ratio = 1): FittedSlot {
   const weight = slot.weight >= 600 ? 700 : 400
@@ -377,6 +433,9 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
   const items: AbsoluteTextItem[] = []
   const blocks: string[] = []
   const textBoxes: PixelBox[] = []
+  // A style that already shows the body (or a dek) under its headline takes no line: the same words twice (review).
+  let contextDrawn = false
+  const contextWanted = Boolean(text.context) && !page.texts.some((s) => (s.content === 'body' || s.content === 'dek') && slotWords(s, text))
   for (const slot of page.texts) {
     const words = slotWords(slot, text)
     if (!words) continue
@@ -403,7 +462,12 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     else if (fit.size < slot.sizePx) warnings.push(`The ${label} was drawn at ${fit.size}px to fit.`)
     const lineH = fit.size * slot.lineHeight
     const blockH = fit.lines.length * lineH
-    const top = slot.verticalAlign === 'bottom' ? box.y + box.height - blockH : slot.verticalAlign === 'center' ? box.y + (box.height - blockH) / 2 : box.y
+    // ENG-1625 — the context line rides under the (first) headline, in the same box, when there is room.
+    const wantsLine = slot.content === 'headline' && contextWanted && !contextDrawn && fit.fitted
+    const contextRatio = wantsLine ? await measuredFaceRatio(face, 400) : 1
+    const context = wantsLine ? fitContextUnder(text.context!, { size: fit.size, blockHeight: blockH }, box, contextRatio, slot.letterSpacingEm) : null
+    const groupH = blockH + (context ? context.gap + context.height : 0)
+    const top = slot.verticalAlign === 'bottom' ? box.y + box.height - groupH : slot.verticalAlign === 'center' ? box.y + (box.height - groupH) / 2 : box.y
     const color = hexOf(slot.colour, colours, '#ffffff')
     const accent = slot.highlight ? hexOf(slot.highlight.colour, colours, color) : color
     const spacing = slot.letterSpacingEm * fit.size
@@ -445,6 +509,22 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
       if (slot.shadow) items.push({ ...item, runs: undefined, x: anchorX + 2, baseline: baseline + 3, color: 'rgba(0,0,0,0.55)' })
       items.push(item)
     })
+    if (context) {
+      contextDrawn = true
+      const contextLineH = context.size * CONTEXT_LINE_HEIGHT
+      const anchorX = slot.align === 'left' ? box.x : slot.align === 'center' ? box.x + box.width / 2 : box.x + box.width
+      context.lines.forEach((line, i) => {
+        const baseline = top + blockH + context.gap + i * contextLineH + (contextLineH - context.size) / 2 + BASELINE_RATIO * context.size
+        // The line keeps its own case (an UPPERCASE style shouts the headline only) and is never highlighted.
+        const item: AbsoluteTextItem = {
+          text: line, x: anchorX, baseline, fontSize: context.size, fontWeight: 400, color,
+          letterSpacing: slot.letterSpacingEm * context.size || undefined, align: slot.align,
+          boxWidth: slot.align === 'left' ? undefined : box.width, ...(face ? { fontFamily: face } : {}),
+        }
+        if (slot.shadow) items.push({ ...item, x: anchorX + 2, baseline: baseline + 3, color: 'rgba(0,0,0,0.55)' })
+        items.push(item)
+      })
+    }
   }
 
   if (blocks.length) layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${blocks.join('')}</svg>`), left: 0, top: 0 })
@@ -461,5 +541,6 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     stillBox: page.still ? pixelBox(page.still.box, W, H) : null,
     textBoxes,
     warnings: [...new Set(warnings)],
+    contextDrawn,
   }
 }

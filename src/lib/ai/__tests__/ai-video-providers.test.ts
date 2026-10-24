@@ -14,6 +14,7 @@ import {
   listSeedanceTasks,
   seedance2OptionsFromStored,
   seedance25DraftFinalRequest,
+  cancelQueuedSeedanceJob,
   submitSeedance2Job,
   submitSeedance25DraftFinal,
   withSeedanceRuntimeOptions,
@@ -386,5 +387,41 @@ describe('isAllowedVideoUrl — Kling (ENG-205 U5)', () => {
     expect(isAllowedVideoUrl('https://dashscope-463f.oss-accelerate.aliyuncs.com/v.mp4')).toBe(true)
     expect(isAllowedVideoUrl('https://files2.heygen.ai/v.mp4')).toBe(true)
     expect(isAllowedVideoUrl('https://generativelanguage.googleapis.com/v1beta/files/x:download')).toBe(true)
+  })
+})
+
+describe('cancelQueuedSeedanceJob', () => {
+  afterEach(() => {
+    delete process.env.BYTEPLUS_API_KEY
+  })
+
+  it('deletes a queued task and leaves a running task alone', async () => {
+    process.env.BYTEPLUS_API_KEY = 'test-key'
+    const queued = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'submitted' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('', { status: 200 }))
+    vi.stubGlobal('fetch', queued)
+    await expect(cancelQueuedSeedanceJob('task-1')).resolves.toBe('not_started')
+    expect(queued.mock.calls[1][1]).toMatchObject({ method: 'DELETE' })
+
+    const running = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ status: 'running' }),
+      { status: 200 },
+    ))
+    vi.stubGlobal('fetch', running)
+    await expect(cancelQueuedSeedanceJob('task-1')).resolves.toBe('running')
+    expect(running).toHaveBeenCalledTimes(1)
+    expect(running.mock.calls[0][1]?.method).toBeUndefined()
+  })
+
+  it('does not delete a finished task', async () => {
+    process.env.BYTEPLUS_API_KEY = 'test-key'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ status: 'succeeded', content: { video_url: 'https://example.com/v.mp4' } }),
+      { status: 200 },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(cancelQueuedSeedanceJob('task-1')).resolves.toBe('finished')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

@@ -82,6 +82,7 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import {
   ARTWORK_REPEATS_COVER_SUBJECT_CODE,
+  ARTWORK_REPEATS_OTHER_SLIDE_CODE,
   ARTWORK_OFF_COPY_CODE,
   CAROUSEL_COPY_REPAINT_USAGE_TAG,
   PAINTED_ARTWORK_READS_AS_PHOTO_CODE,
@@ -176,6 +177,8 @@ function setup(options: {
   referenceNotReady?: true
   /** ENG-917 — further reason codes on the artwork slide 2 (why it may be artwork on a "no illustrations" deck). */
   secondCodes?: string[]
+  /** ENG-1579 — more artwork slides after slide 2 (positions 3, 4, …), each headed "Story point N". */
+  moreArtwork?: number
 }) {
   const photoData = `data:image/png;base64,${PHOTO.toString('base64')}`
   const slides = [
@@ -198,6 +201,10 @@ function setup(options: {
         ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
     },
+    ...Array.from({ length: options.moreArtwork ?? 0 }, (_, offset) => ({
+      position: offset + 3, kind: 'body', headline: `Story point ${offset + 3}`, body: `Body copy for slide ${offset + 3}.`,
+      asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK] },
+    })),
   ] as unknown as CarouselRenderSlide[]
   const styleUrls = options.styleUrls ?? [STYLE_URL]
   const prepared = {
@@ -1278,9 +1285,11 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect((optionsOf(repaint) as { closingNote?: string }).closingNote).toContain('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show factory building.')
     expect((optionsOf(again) as { closingNote?: string }).closingNote).toContain('Do not draw any of these')
     expect(uploadedAt('slide-2-repeat2.png')).toBeDefined()
+    // ENG-1579 — shipped, but no fix: neither repaint is "kept" while the check still finds the repeat.
     expect(completed.renderMetadata.picture_repeats).toMatchObject({
-      repainted: [{ position: 2, status: 'kept' }, { position: 2, status: 'kept', round: 2 }],
+      repainted: [{ position: 2, status: 'still_repeats', repeats: [1] }, { position: 2, status: 'still_repeats', repeats: [1], round: 2 }],
     })
+    expect((completed.renderMetadata.picture_repeats as { repainted: Array<Record<string, unknown>> }).repainted[0]).not.toHaveProperty('new_repeat')
     expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
     expect(slides[1].picture_repeats).toEqual([{ positions: [1], subject: 'factory building' }])
     expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
@@ -1296,7 +1305,11 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(secondCalls()).toHaveLength(3)
     expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
     expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
-    expect(completed.renderMetadata.picture_repeats).toMatchObject({ after_round_1: { status: 'checked' }, final: { status: 'unavailable' } })
+    expect(completed.renderMetadata.picture_repeats).toMatchObject({
+      after_round_1: { status: 'checked' },
+      final: { status: 'unavailable' },
+      repainted: [{ position: 2, status: 'still_repeats' }, { position: 2, status: 'unverified', round: 2 }],
+    })
   })
 
   it('ENG-1501 (C6) — a picture with nothing to do with its words is repainted once, told so; still off, it is a review note', async () => {
@@ -1338,8 +1351,9 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     const { completed, slides } = await render({ deckAnchor: true })
     expect(secondCalls()).toHaveLength(2)
     expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    // ENG-1579 (review) — shipped, but with no verdict: "unverified", never a clean "kept".
     expect(completed.renderMetadata.picture_repeats).toMatchObject({
-      repainted: [{ position: 2, status: 'kept' }],
+      repainted: [{ position: 2, status: 'unverified' }],
       final: { status: 'unavailable' },
     })
   })
@@ -1404,6 +1418,98 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(promptOf(repaint)).toContain('- THE OTHER SLIDES ALREADY SHOW: slide 1, a train at a platform. This slide\'s picture is none of those.')
     expect(slides[1].picture_subject).not.toHaveProperty('other_pictures')
     expect(completed.renderMetadata.picture_repeats).toMatchObject({ first: { pictures: [{ position: 1, shows: 'a train at a platform' }, { position: 2, shows: 'a train at a platform' }] } })
+  })
+
+  describe('ENG-1579 (production 6ef34692, 23 Oct) — repaints side by side land on different subjects, and a repaint that repeats is no fix', () => {
+    const callsFor = (headline: string) => mocks.generate.mock.calls.filter((call) => promptOf(call).includes(headline))
+    const noteOf = (call: unknown[]) => (optionsOf(call) as { closingNote?: string }).closingNote ?? ''
+    const coins = (positions: number[]) => positions.map((position) => ({ position, shows: 'stacks of gold coins on a desk' }))
+
+    it('each repaint of a round gets its own target, told the other slides\' subjects and the other repaints\' targets as do-not-draw', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 2 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats
+        .mockResolvedValueOnce({
+          status: 'checked',
+          repeats: [{ positions: [1, 2, 3, 4], subject: 'stacks of gold coins' }],
+          unrelated: [],
+          pictures: coins([1, 2, 3, 4]),
+          // Slide 4's suggestion is slide 3's thing again: it is dropped, never handed to two repaints.
+          instead: [{ position: 2, subject: 'a brass gavel' }, { position: 3, subject: 'a sukuk certificate' }, { position: 4, subject: 'a certificate in a frame' }],
+        } as never)
+        .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
+      const { completed, slides } = await render({ deckAnchor: true })
+      // The check is asked for a THING for a photographic slide (ENG-1358).
+      expect(mocks.repeats.mock.calls[0][1]).toMatchObject({ thingsOnly: true })
+      const [, repaint2] = callsFor('Built for riders')
+      const [, repaint3] = callsFor('Story point 3')
+      const [, repaint4] = callsFor('Story point 4')
+      // (a) the other slides' subjects and the sibling repaints' targets, as do-not-draw, said last.
+      expect(noteOf(repaint2)).toContain('other slides of this carousel already show stacks of gold coins; stacks of gold coins on a desk.')
+      expect(noteOf(repaint2)).toContain('Other slides being repainted now will show a sukuk certificate.')
+      expect(noteOf(repaint2)).toContain('Draw this instead: a brass gavel.')
+      expect(noteOf(repaint3)).toContain('Other slides being repainted now will show a brass gavel.')
+      expect(noteOf(repaint3)).toContain('Draw this instead: a sukuk certificate.')
+      // (b) no two repaints of the round share a target: slide 4's clashing one is dropped.
+      expect(noteOf(repaint4)).toContain('Other slides being repainted now will show a brass gavel; a sukuk certificate.')
+      expect(noteOf(repaint4)).not.toContain('Draw this instead')
+      expect(noteOf(repaint4)).toContain('Draw one clearly different subject that fits this slide\'s own words.')
+      expect(promptOf(repaint2)).toContain('- DRAW THIS INSTEAD: a brass gavel.')
+      expect(promptOf(repaint2)).toContain('- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: a sukuk certificate.')
+      expect(slides[1].picture_subject).toMatchObject({ target: 'a brass gavel', sibling_targets: ['a sukuk certificate'] })
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({
+        repainted: [
+          { position: 2, status: 'kept', target: 'a brass gavel' },
+          { position: 3, status: 'kept', target: 'a sukuk certificate' },
+          { position: 4, status: 'kept' },
+        ],
+      })
+    })
+
+    it('a repaint that lands on an untouched slide\'s subject is not "kept": it is the one flagged and repainted again, the untouched slide keeps its picture', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 2 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      const papers = { status: 'checked' as const, repeats: [{ positions: [3, 4], subject: 'stacks of papers' }], unrelated: [], pictures: [{ position: 1, shows: 'a train' }, { position: 2, shows: 'a ticket gate' }, { position: 3, shows: 'stacks of papers' }, { position: 4, shows: 'stacks of papers' }] }
+      mocks.repeats
+        // Slide 4 repeats the cover's train; slide 3 is clean and never repainted.
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [1, 4], subject: 'a train' }], unrelated: [], pictures: [{ position: 1, shows: 'a train' }, { position: 2, shows: 'a ticket gate' }, { position: 3, shows: 'stacks of papers' }, { position: 4, shows: 'a train' }] })
+        // Its repaint drew slide 3's papers: a NEW repeat it made.
+        .mockResolvedValueOnce(papers)
+        .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
+      const { completed, slides } = await render({ deckAnchor: true })
+      // Slide 3 (untouched) is the keeper: never repainted, never flagged. Slide 4 gets its one retry.
+      expect(callsFor('Story point 3')).toHaveLength(1)
+      expect(callsFor('Story point 4')).toHaveLength(3)
+      expect(slides[2].reason_codes).not.toContain(ARTWORK_REPEATS_OTHER_SLIDE_CODE)
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({
+        repainted: [
+          { position: 4, status: 'still_repeats', repeats: [3], new_repeat: true },
+          { position: 4, status: 'kept', round: 2 },
+        ],
+      })
+    })
+
+    it('a repaint still repeating when no round is left ships flagged, recorded as still repeating — never as a clean "kept"', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      const still = { status: 'checked' as const, repeats: [{ positions: [2, 3], subject: 'documents' }], unrelated: [], pictures: [{ position: 2, shows: 'documents' }, { position: 3, shows: 'documents' }] }
+      mocks.repeats
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [2, 3], subject: 'coins' }], unrelated: [], pictures: [{ position: 2, shows: 'coins' }, { position: 3, shows: 'coins' }] })
+        .mockResolvedValueOnce(still)
+        .mockResolvedValueOnce(still)
+      const { completed, slides } = await render({ deckAnchor: true })
+      // Two repaints of slide 3 at most: no third, no extra check.
+      expect(callsFor('Story point 3')).toHaveLength(3)
+      expect(mocks.repeats).toHaveBeenCalledTimes(3)
+      const repainted = (completed.renderMetadata.picture_repeats as { repainted: Array<Record<string, unknown>> }).repainted
+      expect(repainted.some((entry) => entry.status === 'kept')).toBe(false)
+      expect(repainted).toEqual([
+        { position: 3, status: 'still_repeats', repeats: [2] },
+        { position: 3, status: 'still_repeats', repeats: [2], round: 2 },
+      ])
+      expect(slides[2].reason_codes).toContain(ARTWORK_REPEATS_OTHER_SLIDE_CODE)
+      expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_OTHER_SLIDE_CODE)
+    })
   })
 
   it('ENG-1501 — a repeat check that breaks never fails the render: the slides ship as painted, and the record says why', async () => {

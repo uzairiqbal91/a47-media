@@ -185,7 +185,7 @@ export async function rankSourcesForChunks(
     [s.title, s.source_name].filter(Boolean).join(' — ') || s.url,
   )
   try {
-    const vectors = await generateEmbeddings([...chunkTexts, ...sourceTexts])
+    const vectors = await generateEmbeddings([...chunkTexts, ...sourceTexts], 'content.body-images')
     if (!vectors || vectors.length !== chunkTexts.length + sourceTexts.length) return identity()
     const chunkVecs = vectors.slice(0, chunkTexts.length)
     const sourceVecs = vectors.slice(chunkTexts.length)

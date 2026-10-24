@@ -12,6 +12,7 @@ import {
   continueDroppedPhoto,
   type ContinueItem,
 } from '../../chat-photo-continue'
+import { canCancel, STUCK_CANCEL_LINE } from '../cancel-control'
 import {
   IMAGE_DEFAULTS,
   PICK_CONTEXT,
@@ -31,6 +32,8 @@ import {
 const MAX_BYTES = 10 * 1024 * 1024
 const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const POLL_MS = 3000
+let cancelling = false
+let cancelNote = ''
 
 type ToolResult = {
   content?: { type?: string; text?: string }[]
@@ -99,6 +102,7 @@ function itemOf(result: ToolResult): ContinueItem | null {
     status: typeof row.status === 'string' ? row.status : 'processing',
     title: typeof row.title === 'string' ? row.title : '',
     src: httpUrl(row.src),
+    stuck: row.stuck === true,
   }
 }
 
@@ -127,6 +131,42 @@ function chosen(): boolean {
   return Boolean(selectedId) || dropped
 }
 
+function progressLine(fallback: string): string {
+  if (cancelNote) return cancelNote
+  if (job?.status === 'failed') return 'That one failed. Try again.'
+  if (job?.status === 'cancelled') return 'Cancelled.'
+  if (job && job.stuck && canCancel(job.status, job.src)) return STUCK_CANCEL_LINE
+  return fallback
+}
+
+async function cancelJob() {
+  if (!job || cancelling || !canCancel(job.status, job.src)) return
+  cancelling = true
+  render()
+  try {
+    const result = await app.callServerTool({
+      name: 'cancel_generation',
+      arguments: { id: job.id },
+    })
+    cancelNote = textOf(result, 'That could not be cancelled. Try again.')
+  } catch {
+    cancelNote = 'That could not be cancelled. Try again.'
+  }
+  cancelling = false
+  await poll()
+}
+
+function appendCancel(parent: HTMLElement) {
+  if (!job || !canCancel(job.status, job.src)) return
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.id = 'cancel'
+  button.textContent = cancelling ? 'Cancelling…' : 'Cancel'
+  button.disabled = cancelling
+  button.addEventListener('click', () => { void cancelJob() })
+  parent.append(button)
+}
+
 function appendResult(parent: HTMLElement) {
   if (job?.src && job.type === 'video') {
     const video = document.createElement('video')
@@ -142,6 +182,7 @@ function appendResult(parent: HTMLElement) {
     image.src = job.src
     parent.append(image)
   }
+  appendCancel(parent)
 }
 
 function filePicker(parent: HTMLElement) {
@@ -187,7 +228,7 @@ function renderDrop() {
   const line = document.createElement('p')
   line.className = saved ? 'saved' : 'muted'
   line.id = 'note'
-  line.textContent = job?.status === 'failed' ? 'That one failed. Try again.' : note
+  line.textContent = progressLine(note)
   drop.append(title, line)
   appendResult(drop)
   if (!saved && !job) filePicker(drop)
@@ -209,7 +250,7 @@ function renderPick() {
     const line = document.createElement('p')
     line.id = 'note'
     line.className = 'muted'
-    line.textContent = job.status === 'failed' ? 'That one failed. Try again.' : job.src ? '' : note
+    line.textContent = progressLine(job.src ? '' : note)
     drop.append(title, line)
     appendResult(drop)
     stack.append(drop)
@@ -424,6 +465,7 @@ async function generate() {
   })
   if (!args) return
   busy = true
+  cancelNote = ''
   note = kind === 'image' ? 'Making the picture.' : 'Making the video.'
   render()
   try {

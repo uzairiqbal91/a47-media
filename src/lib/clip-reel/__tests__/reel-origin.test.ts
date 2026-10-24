@@ -52,4 +52,18 @@ describe('repost memory', () => {
     const kept = await dropAlreadyReposted(svc, 'ws-1', [video('made'), video('failed'), video('morning'), video('new')], new Date())
     expect(kept.map((v: { id: string }) => v.id)).toEqual(['failed', 'new'])
   })
+
+  it('ENG-1617 (review) — the clean copy a reel was made from is remembered too, and a YouTube video under either spelling', async () => {
+    const { svc } = recorder({
+      editorial_reels: [{ source_post_url: 'https://www.instagram.com/reel/credited/', origin: 'morning', status: 'ready', copy_url: 'https://x.com/creator/status/1111111111111111111' }],
+      editorial_video_candidates: [{ post_url: 'https://www.youtube.com/shorts/aaaaaaaaaa1', copy_url: null }],
+    })
+    const at = (id: string, postUrl: string) => ({ id, postUrl, account: '@a', platform: 'instagram' }) as never
+    const kept = await dropAlreadyReposted(svc, 'ws-1', [
+      at('copy', 'https://x.com/creator/status/1111111111111111111'),
+      at('watch', 'https://www.youtube.com/watch?v=aaaaaaaaaa1'),
+      at('new', 'https://www.youtube.com/watch?v=bbbbbbbbbb2'),
+    ], new Date())
+    expect(kept.map((v: { id: string }) => v.id)).toEqual(['new'])
+  })
 })

@@ -1203,7 +1203,7 @@ export function createAgentToolRegistry(
       label: 'Making the reel',
       description: styledVideoEnabled() ? STYLED_MAKE_REEL_DESCRIPTION :
         'Make a short Instagram REEL from a real social video about a story: "make me a reel about this news", '
-        + '"turn this into a reel", or a pasted Instagram/TikTok/X video link. It searches X and TikTok for recent '
+        + '"turn this into a reel", or a pasted Instagram/TikTok/X video link. It searches X, YouTube and TikTok for recent '
         + 'videos of the story (or uses the link given), watches the best clips for brand fit and clean footage, '
         + 'and makes the reel in the brand\'s reel style (or a style the operator names), crediting the original '
         + 'creator in the caption. Returns at once — the reel is made in the background (about 3–6 minutes) and '

@@ -28,7 +28,7 @@ import { pickCoverFrame } from './reel-cover'
 import { buildSubtitleTrack, ownSubtitleSpans, transcribeReelWindow, wordsOutside } from './reel-subtitles'
 import type { ReelCostRef } from './reel-watch'
 import { opaqueBounds, type ReelBrandColors } from './render-brand-reel-overlay'
-import { costRefRows, updateReel, type ReelSourcePlatform } from './reel-store'
+import { costRefRows, updateReel, type ReelCreditPlatform } from './reel-store'
 import { plannerTemplateFor, type ReelStyleRecipe } from './reel-style-recipe'
 import { resolveReelStyle } from './reel-style-store'
 import { withRenderSlot } from './render-gate'
@@ -56,7 +56,8 @@ export interface RoundupClip {
   story: string
   postUrl: string
   account: string
-  platform: ReelSourcePlatform
+  /** ENG-1617 — whom it credits: a clean copy's original creator may be on YouTube. */
+  platform: ReelCreditPlatform
   source_storage_path: string
   source_storage_provider: string
   source_video_url: string

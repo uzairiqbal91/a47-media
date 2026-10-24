@@ -33,6 +33,8 @@ import { a47IconButton } from '@/components/creation/button-types'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { cn } from '@/lib/utils'
 import { NavItem, ToolItem } from './nav-item'
+import { ProductSwitcher, PRODUCTS, type ShellProduct } from './product-switcher'
+import { MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 import { UsageMeter } from '@/components/usage/UsageMeter'
 import {
@@ -70,13 +72,27 @@ export interface SidebarProps {
   onToggle?: (open: boolean) => void
   /** AppShell's variant. At 1024–1279 the app variant shows the closed nav whatever `open` says (globals.css › Block 4). */
   variant?: 'app' | 'studio'
+  /**
+   * ENG-1486 — extra rows under the nav items, inside the scrolling list (Mission Control's Studio,
+   * Clients and Add client). Gets the resolved open state, so the rows can fade their labels and show
+   * tooltips exactly as the built-in items do.
+   */
+  renderExtra?: (ctx: { open: boolean; onNavigate?: () => void }) => ReactNode
+  /**
+   * ENG-1486 — for people with both products, the workspace row becomes a Creator Suite / Mission
+   * Control switcher. `mission-control` also hides the creator nav items (the extra rows are the list);
+   * `creator` drops the Mission Control item, which the switcher now covers. Unset: today's row.
+   */
+  product?: ShellProduct
+  /** The switcher's second line: "5 clients", "Personal workspace". */
+  productSubtitle?: string
   /** Transitions run only while true. AppShell turns it on once the stored state has painted, so a page load never animates. */
   animate?: boolean
   className?: string
 }
 
 /** Closed: the name is a tooltip to the right, as the Rail's tools always were. Open: nothing extra. */
-function Named({ open, label, children }: { open: boolean; label: string; children: ReactNode }) {
+export function Named({ open, label, children }: { open: boolean; label: string; children: ReactNode }) {
   if (open) return <>{children}</>
   return (
     <Tooltip>
@@ -122,6 +138,9 @@ export function Sidebar({
   variant = 'app',
   animate = false,
   className,
+  renderExtra,
+  product,
+  productSubtitle,
 }: SidebarProps) {
   const pathname = usePathname()
   const navRef = useRef<HTMLElement>(null)
@@ -178,7 +197,7 @@ export function Sidebar({
             </Named>
           ) : (
             <Named open={labelsOpen} label="A47 Media, Home">
-              <Link href={DEFAULT_DASHBOARD_ROUTE} aria-label="A47 Media, Home" onClick={onNavigate} className={cn('shell-nav-logo rounded-control', shellFocusRing)}>
+              <Link href={product ? PRODUCTS[product].href : DEFAULT_DASHBOARD_ROUTE} aria-label="A47 Media, Home" onClick={onNavigate} className={cn('shell-nav-logo rounded-control', shellFocusRing)}>
                 <Lockup />
               </Link>
             </Named>
@@ -192,14 +211,18 @@ export function Sidebar({
           )}
         </div>
 
-        <Named open={labelsOpen} label="Personal workspace">
-          <WorkspaceSwitcher />
-        </Named>
+        {product ? (
+          <ProductSwitcher current={product} subtitle={productSubtitle} open={labelsOpen} onNavigate={onNavigate} />
+        ) : (
+          <Named open={labelsOpen} label="Personal workspace">
+            <WorkspaceSwitcher />
+          </Named>
+        )}
 
         {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
         <div className="shell-nav-list">
           <ul role="list" className="shell-nav-items">
-            {shellNavItems(explore, { isStaff, isExternal }, showcaseReview).map((item) => (
+            {navItemsFor(product, explore, { isStaff, isExternal }, showcaseReview).map((item) => (
               <li key={item.href}>
                 <Named open={labelsOpen} label={item.label}>
                   <NavItem {...item} active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
@@ -220,6 +243,7 @@ export function Sidebar({
               </li>
             ))}
           </ul>
+          {renderExtra?.({ open: labelsOpen, onNavigate })}
         </div>
 
         <ShellDivider />
@@ -247,6 +271,18 @@ export function Sidebar({
       </nav>
     </TooltipProvider>
   )
+}
+
+/** The built-in items for a product. Mission Control has none (its rows come through `renderExtra`). */
+function navItemsFor(
+  product: ShellProduct | undefined,
+  explore: boolean,
+  role: { isStaff?: boolean; isExternal?: boolean },
+  showcaseReview: boolean,
+) {
+  if (product === 'mission-control') return []
+  const items = shellNavItems(explore, role, showcaseReview)
+  return product === 'creator' ? items.filter((item) => item.href !== MISSION_CONTROL_HREF) : items
 }
 
 export function ShellDivider() {

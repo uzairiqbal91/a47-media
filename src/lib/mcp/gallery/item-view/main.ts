@@ -5,6 +5,7 @@ import {
   applyHostStyleVariables,
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps'
+import { canCancel, STUCK_CANCEL_LINE } from '../cancel-control'
 
 type MediaType = 'image' | 'video' | 'voice'
 type Phase = 'failed' | 'ready' | 'running'
@@ -18,6 +19,7 @@ type ViewItem = {
   poster?: string
   openUrl?: string
   saveTried: boolean
+  stuck?: boolean
 }
 
 type ToolResult = {
@@ -37,6 +39,8 @@ const app = new App(
 let item: ViewItem | null = null
 let note = 'Starting...'
 let timer = 0
+let cancelling = false
+let cancelNote = ''
 
 function record(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -92,7 +96,9 @@ function phaseOf(status: string): Phase {
 
 function statusLine(current: ViewItem): string | null {
   const phase = phaseOf(current.status)
+  if (current.status === 'cancelled') return 'Cancelled'
   if (phase === 'failed') return 'Failed'
+  if (phase === 'running' && current.stuck) return STUCK_CANCEL_LINE
   if (phase === 'running') return 'Processing'
   if (!current.src) return current.saveTried ? (current.type === 'video' ? 'File link expired' : 'Not ready.') : 'Saving the file'
   return null
@@ -110,6 +116,7 @@ function parseItem(result: ToolResult): ViewItem | null {
     poster: httpUrl(row.poster),
     openUrl: libraryUrl(row.openUrl),
     saveTried: item?.id === row.id ? item.saveTried : false,
+    stuck: row.stuck === true,
   }
 }
 
@@ -199,16 +206,50 @@ function render() {
     message.textContent = failedOpen ? note : state
     root.append(message)
   }
+  if (cancelNote && cancelNote !== state) {
+    const reply = document.createElement('p')
+    reply.className = 'status'
+    reply.textContent = cancelNote
+    root.append(reply)
+  }
+  const actions = document.createElement('div')
+  actions.className = 'actions'
+  let showedAction = false
+  if (canCancel(item.status, item.src)) {
+    const cancel = document.createElement('button')
+    cancel.type = 'button'
+    cancel.textContent = cancelling ? 'Cancelling…' : 'Cancel'
+    cancel.disabled = cancelling
+    cancel.addEventListener('click', () => { void cancelThis() })
+    actions.append(cancel)
+    showedAction = true
+  }
   if (item.openUrl) {
-    const actions = document.createElement('div')
-    actions.className = 'actions'
     const button = document.createElement('button')
     button.type = 'button'
     button.textContent = 'Open in app'
     button.addEventListener('click', () => { void app.openLink({ url: item?.openUrl ?? '' }) })
     actions.append(button)
-    root.append(actions)
+    showedAction = true
   }
+  if (showedAction) root.append(actions)
+}
+
+async function cancelThis() {
+  if (!item || cancelling || !canCancel(item.status, item.src)) return
+  cancelling = true
+  render()
+  try {
+    const result = await app.callServerTool({
+      name: 'cancel_generation',
+      arguments: { id: item.id },
+    })
+    cancelNote = resultText(result)
+  } catch {
+    cancelNote = 'That could not be cancelled. Try again.'
+  }
+  cancelling = false
+  await poll()
 }
 
 function shouldPoll(current: ViewItem): boolean {
@@ -276,6 +317,7 @@ function applyHost(ctx: McpUiHostContext | undefined) {
 
 app.ontoolresult = (result) => {
   window.clearTimeout(timer)
+  cancelNote = ''
   if (result.isError) {
     item = null
     note = resultText(result)

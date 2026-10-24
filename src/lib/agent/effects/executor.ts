@@ -29,6 +29,7 @@ import {
   ToolNotEnabledError,
   ToolPolicyReadError,
 } from '@/lib/agent/tool-policy'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
@@ -1022,7 +1023,12 @@ export async function executeAgentEffectCommand(
       effects,
     }
     EFFECT_HANDLER_CLIENTS.set(handlerContext, client)
-    outcome = await handler(handlerContext)
+    // ENG-1609 — every vendor call the handler makes is recorded against this workspace, task and user
+    // unless the call names its own (a piece's run scope adds its run inside).
+    outcome = await withCostAttribution(
+      { workspaceId: task.workspaceId, taskId: task.id, publisherId: task.actorUserId },
+      () => handler(handlerContext),
+    )
   } catch (error) {
     // ENG-923 (was ENG-917's precondition-refusal-only rule) — when the handler settled this
     // operation `failed` with no submission begun, and it is the effect's FIRST operation (so no

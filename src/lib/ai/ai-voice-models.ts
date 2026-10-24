@@ -273,7 +273,7 @@ export interface AiVoiceGeneration {
    * user has no other way to learn the difference.
    */
   credits_refunded: boolean
-  status: 'pending' | 'processing' | 'completed' | 'failed'
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
   /** Safe format hint supplied by the server; private storage keys never reach the browser. */
   audio_format: 'mp3' | 'wav' | null
   duration_sec: number | null

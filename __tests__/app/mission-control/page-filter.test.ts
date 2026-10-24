@@ -44,6 +44,8 @@ vi.mock('@/lib/mission-control/roster-compliance', () => ({
   loadRosterComplianceStates: vi.fn(async () => new Map()),
   MIN_HEALTHY_APPROVERS: 2,
 }))
+// The staff layout loads Fraunces (ENG-1486); next/font has no test runtime.
+vi.mock('@/app/fonts', () => ({ fraunces: { variable: 'font-fraunces-var' } }))
 
 import type { ReactElement } from 'react'
 import { createClient, createServiceClient } from '@/lib/supabase/server'

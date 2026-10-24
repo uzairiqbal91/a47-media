@@ -64,6 +64,13 @@ export const styledClipSchema = z.object({
   patches: z.array(rectSchema).max(8).optional(),
   /** What the clip shows, in one line, for the plan card. */
   shows: z.string().default(''),
+  /** ENG-1617 — where the clip came from when a clean copy replaced a cluttered one, for the plan card. */
+  sourceNote: z.string().max(300).optional(),
+  /**
+   * ENG-1617 — the post the clip was found or pasted as, when a clean copy replaced it (`postUrl` is
+   * then whom the clip credits): the clip is known by both links.
+   */
+  picked: z.object({ postUrl: z.string(), platform: z.string(), account: z.string() }).optional(),
   fitScore: z.number().default(0),
   /** official: the subject's own account; news: a news outlet; fan: anyone else (a person decides). */
   sourceKind: z.enum(['official', 'news', 'fan']).default('news'),
@@ -170,6 +177,11 @@ export const styledPageSchema = z.object({
   photo: styledPhotoSchema.optional(),
   /** Why no photo passed the check: the page is drawn as text. */
   photoNote: z.string().optional(),
+  /**
+   * ENG-1601 — what its research could not confirm (the writer's note, and any hedge taken out of the
+   * body), for the person approving the plan. Never drawn on the video and never in its caption.
+   */
+  reviewNote: z.string().optional(),
   /** An alternate a person picked on the plan card, waiting to be watched (V7). */
   swapTo: styledAlternateSchema.optional(),
   /** Why the alternate a person picked was not used (the page kept what it had). */
@@ -191,6 +203,8 @@ export const styledMadePageSchema = z.object({
   posterUrl: z.string().optional(),
   /** What the renderer could not draw as asked (a smaller headline, an italic it cannot draw). */
   warnings: z.array(z.string()).default([]),
+  /** ENG-1625 — the line of context went on this page (under the headline, where the style had room). */
+  contextShown: z.boolean().optional(),
 })
 export type StyledMadePage = z.infer<typeof styledMadePageSchema>
 
