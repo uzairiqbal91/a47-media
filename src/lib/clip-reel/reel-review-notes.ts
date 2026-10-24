@@ -198,5 +198,6 @@ export function clipDateNote(page: Pick<StyledPage, 'clip' | 'newsId' | 'sources
  * its research, so its date is not compared there. PURE.
  */
 export function pageReviewNotes(request: Pick<StyledRequest, 'moments'>, page: Pick<StyledPage, 'reviewNote' | 'clip' | 'newsId' | 'sources'>): string[] {
-  return [page.reviewNote, request.moments ? null : clipDateNote(page)].filter((note): note is string => Boolean(note?.trim()))
+  // ENG-1617 — where the clip came from, when a clean copy replaced a cluttered one.
+  return [page.reviewNote, request.moments ? null : clipDateNote(page), page.clip?.sourceNote].filter((note): note is string => Boolean(note?.trim()))
 }

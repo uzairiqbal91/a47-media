@@ -101,7 +101,7 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <section className="bg-card border rounded-lg p-5 mb-8">
-      <h2 className="font-display text-base font-semibold text-foreground mb-1">
+      <h2 className="text-base font-semibold text-foreground mb-1">
         Memory
       </h2>
       <p className="font-sans text-xs text-muted-foreground mb-4">

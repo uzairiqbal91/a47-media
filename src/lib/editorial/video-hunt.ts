@@ -56,7 +56,7 @@ import { morningReelCents } from '@/lib/clip-reel/morning-kit'
 import type { MorningPack } from './morning-pack'
 import { morningRegionProfile } from './morning-region'
 import { VIDEO_DAILY_MAX, videoPlanDrafts, type VideoChoice } from './morning-videos'
-import { loadNeverRepostKeys, neverRepostKey } from './never-repost'
+import { isNeverRepost, loadNeverRepostKeys } from './never-repost'
 import { appendVideoItems } from './plan-store'
 import { notifyWhenVideosSettle } from './reel-card-notice'
 import { ITEM_BUCKETS, type ItemBucket } from './types'
@@ -121,7 +121,7 @@ export async function startVideoHunt(service: SupabaseClient, input: StartVideoH
   // keeps the watch list (each account's own "repost videos" switch still governs it).
   const neverRepost = await loadNeverRepostKeys(service, workspaceId).catch(() => new Set<string>())
   const contenders = input.contenders
-    .filter((c) => !neverRepost.has(neverRepostKey(c.video.platform, c.video.account)))
+    .filter((c) => !isNeverRepost(neverRepost, c.video.platform, c.video.account))
     .slice(0, Math.min(HUNT_CONTENDERS, affordable))
   if (contenders.length === 0 && topics.length === 0) return { started: false, reason: 'no_contenders' }
 
@@ -289,7 +289,7 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     blocked = null
   }
   for (const c of candidates) {
-    const off = blocked ? blocked.has(neverRepostKey(c.platform, c.account)) : c.tier !== 'watch_list'
+    const off = blocked ? isNeverRepost(blocked, c.platform, c.account) : c.tier !== 'watch_list'
     if (c.status === 'fit' && off) {
       c.status = 'not_chosen'
       c.reason = blocked ? 'This account is on your never-repost list.' : 'The never-repost list could not be checked, so only watch-list videos were used.'

@@ -80,7 +80,7 @@ export function ImprovePromptButton({
   const tooltip = !hasText
     ? 'Type a prompt first to improve it'
     : !hasEnoughCredits
-      ? `Not enough usage left (needs ${price}, you have ${formatUsageDollars(balance ?? 0)})`
+      ? `Not enough usage left (needs ${price})`
       : busy
         ? 'Improving prompt…'
         : `Improve prompt for ${directionSummary} · up to ${price}`

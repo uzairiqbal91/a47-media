@@ -29,6 +29,8 @@ export async function generateGptImage(
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>,
   /** ENG-1141 — who and what the image is for, on its `ai_call_usage` row. */
   attribution?: CostAttribution,
+  /** ENG-1609 — the job, as `ai_call_usage.tag`. */
+  tag?: string,
 ): Promise<{ buffer: Buffer; contentType: string }> {
   assertLiveVendorCallsAllowed('openrouter')
   const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, {
@@ -37,6 +39,7 @@ export async function generateGptImage(
     aspectRatio,
     referenceImageBase64s,
     ...(attribution ? { attribution } : {}),
+    ...(tag ? { tag } : {}),
   })
 
   validateBase64Image(base64Data, mimeType)

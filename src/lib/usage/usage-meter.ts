@@ -3,9 +3,10 @@
  * 75% / 100% banners. Browser-safe, pure functions over a {@link UsageSnapshot}.
  *
  * Every "% of your week" is measured against THIS person's weekly limit. Staff and a limit of
- * 0 (an unverified free user) never get a percentage — nothing here divides by zero.
+ * 0 (an unverified free user) never get a percentage — nothing here divides by zero. The week is
+ * never shown as a dollar amount (Andre, 24 Oct 2026, ENG-1637): $3.75 a week reads as $15 of a $19 plan.
  */
-import { formatUsageDollars, PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 
 /** Actions using this share of the week or less just run — no preview. */
@@ -15,9 +16,6 @@ export const USAGE_WARNING_PERCENT = 75
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
-
-/** "$1" — the free weekly allowance for copy ("Verify your email to get $1 …"). */
-export const FREE_WEEKLY_DOLLARS = formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.free).replace(/\.00$/, '')
 
 function meteredLimit(usage: UsageSnapshot | null | undefined): number | null {
   if (!usage || usage.isStaff) return null
@@ -100,7 +98,7 @@ export function usageMeterView(usage: UsageSnapshot | null | undefined, now: num
     if (usage.emailVerified === false) {
       return {
         kind: 'verify',
-        label: `Verify your email to get ${FREE_WEEKLY_DOLLARS} of free usage a week`,
+        label: 'Verify your email to get free usage every week',
         extraLabel: formatExtraUsageLeft(usage),
       }
     }

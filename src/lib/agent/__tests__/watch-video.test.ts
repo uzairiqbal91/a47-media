@@ -64,6 +64,7 @@ import {
   WATCH_VIDEO_MAX_TOKENS,
   YOUTUBE_WATCH_TIMEOUT_MS,
   SAFETY_RETRY_TAG,
+  WATCH_VIDEO_TAG,
 } from '@/lib/agent/watch-video'
 import { OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -456,7 +457,7 @@ describe('ENG-778 — long videos', () => {
     const first = videoMock.mock.calls[0][3] as { model: string; tag?: string }
     const second = videoMock.mock.calls[1][3] as { model: string; tag?: string }
     expect(second.model).toBe(first.model) // never a different model on a moderation refusal
-    expect(first.tag).toBeUndefined()
+    expect(first.tag).toBe(WATCH_VIDEO_TAG)
     expect(second.tag).toBe(SAFETY_RETRY_TAG)
     expect(callLog).toEqual(['rpc:deduct_credits']) // one charge, no refund: the read happened
   })

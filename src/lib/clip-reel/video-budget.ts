@@ -1,5 +1,6 @@
 /**
- * ENG-1041 — the $2-per-client-per-day video cap (Andre, 5 Oct), enforced from RECORDED costs.
+ * ENG-1041 — the per-client-per-day video cap (Andre, 5 Oct: $2; ENG-1617, 23 Oct: $2.50, so the wider
+ * clean-copy hunt does not crowd out videos), enforced from RECORDED costs.
  *
  * Every video's row names the ledger entries it caused (`editorial_reels.cost_refs`: the Apify
  * download run, the watch and copy calls, the compose time). The day's spend is the ledger's own
@@ -12,7 +13,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-export const VIDEO_DAILY_CAP_USD = 2
+export const VIDEO_DAILY_CAP_USD = 2.5
 /** Above the worst whole video Phase 0 measured ($0.016), for one call whose cost is unknown. */
 export const UNKNOWN_CALL_ESTIMATE_USD = 0.05
 

@@ -271,7 +271,8 @@ function card(item: ViewItem): HTMLButtonElement {
 }
 
 function statusLine(item: ViewItem): string | null {
-  if (item.status === 'failed' || item.status === 'cancelled') return 'Failed'
+  if (item.status === 'cancelled') return 'Cancelled'
+  if (item.status === 'failed') return 'Failed'
   if (item.status !== 'completed') return 'Processing'
   if (item.broken || !item.src) {
     return item.type === 'video' ? 'File link expired' : 'Not ready.'

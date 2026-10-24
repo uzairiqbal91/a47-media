@@ -44,6 +44,12 @@ import { VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
  * to a model where it has been measured.
  */
 export const NO_REASONING: OpenRouterReasoning = { effort: 'none' }
+/**
+ * ENG-1621 — the least thinking {@link SMALL_JOB_MODEL} accepts. It refuses `none` ("Reasoning is
+ * mandatory for this endpoint", HTTP 400; measured 24 Oct, when the morning's search phrases and
+ * contender screen had failed silently for 10+ days); `minimal` spent 0 reasoning tokens.
+ */
+export const MINIMAL_REASONING: OpenRouterReasoning = { effort: 'minimal' }
 
 /**
  * Writing an article. `src/lib/automation/pipeline.ts`, the `isTextFormat` branches only.

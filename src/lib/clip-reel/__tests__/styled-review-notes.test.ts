@@ -109,6 +109,10 @@ describe('ENG-1601 — the 22 Oct @CPL reel, replayed', () => {
     const notes = pageReviewNotes({}, withClip)
     expect(notes[0]).toBe(HEDGE)
     expect(notes[1]).toBe('The clip was posted on 21 Oct, but the closest source its words come from is dated 10 Oct: check the clip shows this same story before approving.')
+
+    // ENG-1617 — and where the clip came from, when a clean copy replaced a cluttered one.
+    const copied: StyledPage = { ...withClip, clip: { ...withClip.clip!, sourceNote: 'Using a clean copy from X (@CPL).' } }
+    expect(pageReviewNotes({}, copied).at(-1)).toBe('Using a clean copy from X (@CPL).')
   })
 
   it('the writer is shown the clip\'s own post and date, and asked for a review note rather than a hedge', async () => {

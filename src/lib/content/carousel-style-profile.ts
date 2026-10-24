@@ -1891,6 +1891,7 @@ export async function analyzeCarouselStyleReferenceBuffers(
           timeout: 180_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
+          tag: 'brand.carousel-style-profile',
         },
       )
       const parsed = carouselStyleProfileSchema.safeParse(
@@ -2104,6 +2105,7 @@ export async function resolveCarouselStyleProfile(
           timeout: 180_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
+          tag: 'brand.carousel-style-profile',
         },
       )
       const parsed = carouselStyleProfileSchema.safeParse(

@@ -73,7 +73,7 @@ export function ClientTileGrid({
           <button
             type="button"
             onClick={() => setAdding(true)}
-            className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-transparent p-5 text-sm text-muted-foreground transition-colors hover:border-editorial-ink/40 hover:text-foreground focus-visible:outline-none focus-visible:border-editorial-ink/40"
+            className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-transparent p-5 text-sm text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:border-foreground/40"
           >
             <Plus className="h-5 w-5" aria-hidden="true" />
             Add client

@@ -41,6 +41,7 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'list_voices', line: 'Lists stock voices. Free. A plain reading uses Maia and does not need this list.' },
   { name: 'start_speech', line: 'Reads text aloud. A plain request uses Maia. One yes: pass confirmedUsageCents. The same idempotencyKey on retry returns the same reading.' },
   { name: 'start_sound_scene', line: `Starts a ${MCP_SOUND_SECONDS}-second sound scene. ${MCP_SOUND_PRICE_LINE}.` },
+  { name: 'cancel_generation', line: 'Cancels the only unfinished job, or the job id you pass. If several are unfinished, it names them and cancels none. A job that never started returns the usage. A job that already started is left to finish. A job that has gone on too long can be stopped, and the usage stays.' },
   { name: 'list_library_links', line: 'Links to your newest images, videos and voice files. Free.' },
   { name: 'show_media_gallery', line: 'Shows your library in the chat when the app can draw it. Codex CLI and Claude Code read structuredContent for titles and ids, then call get_generation_link. Free.' },
   { name: 'get_generation_link', line: 'The link to one image, video or voice clip. Free.' },
@@ -130,6 +131,7 @@ ${askCards(harness)}
 - Video: a prompt alone starts Kling 3.0, 3 seconds, 720p, 16:9, silent. For any other option, call \`estimate_video_cost\`, then \`start_video\` with that \`confirmedUsageCents\`. To use a picture already in this library, call \`pick_reference\` with kind video. If the card is not visible, pass \`referenceChoice\`. A chat photo becomes the first frame: pass \`photo\` on ChatGPT, or call \`save_chat_photo\` with kind video. The card shows progress and then the video. Do not show an id. Do not say the file is missing. Pass the same \`idempotencyKey\` on retry.
 - Voice: call \`start_speech\` with the text. It uses Maia unless they named a voice. Pass \`confirmedUsageCents\` from the one-line quote. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\` with kind \`voice\`.
 - Sound scene: show the Check link from the first reply. That opens the job in the app.
+- Cancel: if they say cancel, call \`cancel_generation\`. Pass the job id when you have it. With no id, it cancels the only unfinished job. A job that never started returns the usage. A job that has gone on too long is stopped and the usage stays. Do not show an id.
 
 Publishing is out of scope.
 `,

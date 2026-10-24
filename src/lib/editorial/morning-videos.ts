@@ -26,6 +26,7 @@ import { callOpenRouterWithFinishReason, parseAIResponse, type OpenRouterComplet
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
+import { youtubeVideoId } from '@/lib/ingest/youtube-clips'
 
 import type { MorningPack } from './morning-pack'
 import { morningRegionProfile } from './morning-region'
@@ -227,25 +228,46 @@ export async function dropAlreadyReposted(
 ): Promise<MorningVideoCandidate[]> {
   if (videos.length === 0) return []
   const since = new Date(now.getTime() - REPOST_MEMORY_DAYS * 86_400_000).toISOString()
-  const urls = videos.map((video) => video.postUrl)
-  const [reels, watched] = await Promise.all([
+  // ENG-1617 — a YouTube video under either spelling (a Shorts link and a watch link are one video).
+  const urls = [...new Set(videos.flatMap((video) => spellingsOf(video.postUrl)))]
+  const reelsOf = (column: string) => service.from('editorial_reels').select('source_post_url, origin, status, copy_url:analysis->clean_copy->>post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in(column, urls)
+  const watchedOf = (column: string) => service.from('editorial_video_candidates').select('post_url, copy_url:analysis->clean_copy->>post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in('status', ['unfit', 'chosen']).in(column, urls)
+  // ENG-1617 (review) — a reel made from a clean copy names whom it credits; the copy it was made
+  // from is remembered too, or the same footage would come back the next day from X or YouTube.
+  const reads = await Promise.all([
     // ENG-1181 — a chat reel counts too once it is MADE (the same clip is never reposted twice), but a
     // chat reel that failed or is still being made does not keep a video out of the morning.
-    service.from('editorial_reels').select('source_post_url, origin, status').eq('client_workspace_id', workspaceId).gte('created_at', since).in('source_post_url', urls),
-    service.from('editorial_video_candidates').select('post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in('status', ['unfit', 'chosen']).in('post_url', urls),
+    reelsOf('source_post_url'),
+    reelsOf('analysis->clean_copy->>post_url'),
+    watchedOf('post_url'),
+    watchedOf('analysis->clean_copy->>post_url'),
   ])
-  if (reels.error || watched.error) {
-    if (options.strict) throw new Error(`past reels could not be read: ${(reels.error ?? watched.error)?.message}`)
-    console.error('[morning-videos] could not read past reels; the list is kept', { error: (reels.error ?? watched.error)?.message })
+  const failed = reads.find((read) => read.error)
+  if (failed) {
+    if (options.strict) throw new Error(`past reels could not be read: ${failed.error?.message}`)
+    console.error('[morning-videos] could not read past reels; the list is kept', { error: failed.error?.message })
     return [...videos]
   }
+  const [reels, reelsByCopy, watched, watchedByCopy] = reads.map((read) => (read.data ?? []) as Array<{ source_post_url?: string; post_url?: string; copy_url?: string | null; origin?: string | null; status?: string | null }>)
   const done = new Set([
-    ...((reels.data ?? []) as Array<{ source_post_url: string; origin?: string | null; status?: string | null }>)
+    ...[...reels, ...reelsByCopy]
       .filter((row) => row.origin !== 'chat' || row.status === 'ready')
-      .map((row) => row.source_post_url),
-    ...((watched.data ?? []) as Array<{ post_url: string }>).map((row) => row.post_url),
-  ])
-  return videos.filter((video) => !done.has(video.postUrl))
+      .flatMap((row) => [row.source_post_url, row.copy_url]),
+    ...[...watched, ...watchedByCopy].flatMap((row) => [row.post_url, row.copy_url]),
+  ].filter((url): url is string => Boolean(url)).map(repostKey))
+  return videos.filter((video) => !done.has(repostKey(video.postUrl)))
+}
+
+/** A post's link, and a YouTube video's other spelling (ENG-1617). PURE. */
+function spellingsOf(url: string): string[] {
+  const id = youtubeVideoId(url)
+  return id ? [url, `https://www.youtube.com/shorts/${id}`, `https://www.youtube.com/watch?v=${id}`] : [url]
+}
+
+/** One key per post: a YouTube video by its id, anything else by its link. PURE. */
+function repostKey(url: string): string {
+  const id = youtubeVideoId(url)
+  return id ? `youtube:${id}` : url
 }
 
 /** `HH:MM[:SS]` + minutes, kept inside the same day (never past 23:59). */

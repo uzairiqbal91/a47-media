@@ -67,7 +67,7 @@ export function ArchiveClientDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !archiving && onOpenChange(next)}>
-      <DialogContent role="alertdialog" className="sm:max-w-md">
+      <DialogContent role="alertdialog" className="theme-creator theme-a47 sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Archive {clientName}?</DialogTitle>
           <DialogDescription>

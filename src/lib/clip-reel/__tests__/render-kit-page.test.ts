@@ -5,7 +5,7 @@ import path from 'node:path'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
-import { boxClearOfRows, fitSlot, highlightWordIndices, kitHolesSvg, lineRuns, measuredFaceRatio, renderKitPage, slotWords, wrapWords, type KitPageText } from '../render-kit-page'
+import { boxClearOfRows, contextCanFitUnderHeadline, fitContextUnder, fitSlot, highlightWordIndices, kitHolesSvg, lineRuns, measuredFaceRatio, renderKitPage, slotWords, wrapWords, type KitPageText } from '../render-kit-page'
 import { kitFontFace, KIT_FACE } from '../video-kit-fonts'
 import { kitPageFor, type KitPageRole } from '../video-kit'
 import { VIDEO_PRESET_IDS, videoPreset } from '../video-kit-presets'
@@ -181,4 +181,62 @@ describe('ENG-1602 — a headline kept off the footage\'s own words', () => {
     const covered = await renderKitPage({ page, format: 'carousel', colours: T10, text: { headline: 'Oman' }, logo: null, keepHeadlineOff: [{ top: 0, bottom: 1350 }] })
     expect(covered.textBoxes).toEqual([])
   }, 30_000)
+})
+
+describe('ENG-1625 — the line of context under a video style\'s headline', () => {
+  const LINE = 'He tells them it is his thank-you for their best year yet.'
+  const box = { x: 84, y: 700, width: 912, height: 360 }
+
+  it('fits under the headline only when the headline\'s box has room left; smaller than the headline', () => {
+    const fit = fitContextUnder(LINE, { size: 64, blockHeight: 150 }, box)
+    expect(fit).not.toBeNull()
+    expect(fit!.size).toBeLessThan(64)
+    expect(fit!.lines.join(' ')).toBe(LINE)
+    expect(150 + fit!.gap + fit!.height).toBeLessThanOrEqual(box.height * 1.04)
+    // A box the headline already fills takes no line.
+    expect(fitContextUnder(LINE, { size: 64, blockHeight: 340 }, box)).toBeNull()
+    expect(fitContextUnder('  ', { size: 64, blockHeight: 150 }, box)).toBeNull()
+  })
+
+  it('a style with room draws the line inside its headline space; one without draws the headline exactly as before', async () => {
+    const roomy = kitPageFor(videoPreset('a47_reel'), 'reel')
+    const plain = await renderKitPage({ page: roomy, format: 'reel', colours: T10, text: { headline: 'A rider stops to help a stranded driver' }, logo: null })
+    const lined = await renderKitPage({ page: roomy, format: 'reel', colours: T10, text: { headline: 'A rider stops to help a stranded driver', context: LINE }, logo: null })
+    expect(plain.contextDrawn).toBe(false)
+    expect(lined.contextDrawn).toBe(true)
+    // Nothing new outside the style's text boxes: the line is in the headline's space.
+    expect(lined.textBoxes).toEqual(plain.textBoxes)
+    expect(lined.png.equals(plain.png)).toBe(false)
+
+    const tight = kitPageFor(videoPreset('evolving_reel'), 'reel')
+    const words = 'Ben Affleck says AI will never write a good film, and explains why in a long talk'
+    const tightPlain = await renderKitPage({ page: tight, format: 'reel', colours: T10, text: { headline: words }, logo: null })
+    const tightLined = await renderKitPage({ page: tight, format: 'reel', colours: T10, text: { headline: words, context: LINE }, logo: null })
+    expect(tightLined.contextDrawn).toBe(false)
+    expect(tightLined.png.equals(tightPlain.png)).toBe(true)
+  })
+})
+
+describe('ENG-1625 review — the line stays smaller, single and in its space', () => {
+  const box = { x: 84, y: 700, width: 912, height: 360 }
+  const LINE = 'He trains there before his shifts.'
+
+  it('is always smaller than a shrunk headline, and absent under a tiny one', () => {
+    const fit = fitContextUnder(LINE, { size: 22, blockHeight: 60 }, box)
+    expect(fit!.size).toBeLessThan(22)
+    expect(fitContextUnder(LINE, { size: 20, blockHeight: 60 }, box)).toBeNull()
+  })
+
+  it('a style that already shows the body takes no line (the same words twice)', async () => {
+    const reel = kitPageFor(videoPreset('a47_reel'), 'reel')
+    const head = reel.texts.find((t) => t.content === 'headline')!
+    const withBody = { ...reel, texts: [...reel.texts, { ...head, content: 'body' as const, box: { ...head.box, y: 0.02, height: 0.05 } }] }
+    const out = await renderKitPage({ page: withBody, format: 'reel', colours: T10, text: { headline: 'A rider stops to help', body: LINE, context: LINE }, logo: null })
+    expect(out.contextDrawn).toBe(false)
+  })
+
+  it('the up-front check: room in the A47 reel, none under a two-line Evolving AI headline', () => {
+    expect(contextCanFitUnderHeadline(kitPageFor(videoPreset('a47_reel'), 'reel'), 'reel', 'A rider stops to help a stranded driver', LINE)).toBe(true)
+    expect(contextCanFitUnderHeadline(kitPageFor(videoPreset('evolving_reel'), 'reel'), 'reel', 'Ben Affleck says AI will never write a good film, and explains why in a long talk', LINE)).toBe(false)
+  })
 })

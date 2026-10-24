@@ -32,7 +32,7 @@
  */
 import { parseAIResponse, callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { NO_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import { MINIMAL_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import type { AccountPost } from '@/lib/ingest/instagram-account-posts'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -55,7 +55,8 @@ export interface MorningVideoCandidate {
   /** `@handle`, as the platform spells it. */
   account: string
   /** ENG-1170 — `x` for a video found by the X search (ENG-1172); the watch list is Instagram and TikTok. */
-  platform: WatchedAccountPlatform | 'x'
+  /** ENG-1617 — a morning video may come from YouTube's search too. */
+  platform: WatchedAccountPlatform | 'x' | 'youtube'
   caption: string
   postedAt: string | null
   views: number | null
@@ -210,7 +211,7 @@ export async function screenVideoCandidates(
   try {
     completion = await call(system, user, {
       model: SMALL_JOB_MODEL,
-      reasoning: NO_REASONING,
+      reasoning: MINIMAL_REASONING,
       temperature: 0,
       maxTokens: 1_500,
       responseFormat: { type: 'json_object' },

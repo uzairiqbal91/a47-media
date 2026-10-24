@@ -1,0 +1,475 @@
+/**
+ * ENG-1543 — the planner axis, the rule that previews do not write news, the logo laid on top,
+ * the word and safe-zone checks, and the hold/settle path from ENG-1541.
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import sharp from 'sharp'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { brandStyleSpecSchema } from '@/lib/brand/style-generations'
+import { runChargedPaint } from '@/lib/brand/style-generation-charge'
+import { STYLE_LETTERS, styleGenerationView, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
+import { carouselBoxesOverlap, resolveInstagramCarouselSafeZone } from '@/lib/content/carousel-safe-areas'
+import { styleSetHoldCents, styleRoundHoldCents, usageCents, USAGE_MARKUP } from '@/lib/usage/prices'
+import { STYLE_ROUND_MINUTES } from '@/lib/usage/style-set-billing'
+import { fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide } from '@/lib/brand/style-generation-logo'
+import {
+  approvedPreviewFromPiece,
+  assignPreviewCopy,
+  buildVariationPlan,
+  carouselPaintSize,
+  checkPlannedBoxes,
+  describeLook,
+  guardPreviewCopy,
+  logoBoxFor,
+  plannedCopyIsApproved,
+  readingFromReference,
+  seedreamStylePaintSize,
+  setSettleCostUsd,
+  slidePaintPrompt,
+  styleAxis,
+  unplannedWords,
+  SEEDREAM_PRO_MAX_PIXELS,
+} from '@/lib/brand/style-generation-plan'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { BillingFakeDb, seedWorkspace } from '@/lib/usage/__tests__/billing-fake-db'
+import { styleRoundWindow } from '@/lib/usage/style-set-billing'
+
+vi.mock('@/lib/ops/report-ops-alert', () => ({
+  reportOpsAlert: vi.fn(async () => ({ outcome: 'inserted' })),
+}))
+
+const HEADING = '11111111-1111-4111-8111-111111111111'
+const BODY = '22222222-2222-4222-8222-222222222222'
+const APPROVED = ['Kenya sells a stake', 'The deal closed in June']
+const NOW = Date.parse('2026-10-22T04:00:00.000Z')
+const PERIOD = '2026-10-20T00:00:00.000Z'
+const ROUND = 'this-round'
+const VARIATION = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+const REDO = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
+
+const brand = {
+  colours: ['#111111', '#ffffff', '#00b889', '#000000'],
+  headingFont: 'Newsreader',
+  bodyFont: 'Inter',
+  headingCatalogId: HEADING,
+  bodyCatalogId: BODY,
+  lookInWords: 'quiet navy, generous margins',
+  palette: { background: '#111111', foreground: '#ffffff', accent: '#00b889' },
+  logoPath: null,
+  logoPlacement: null,
+}
+
+function dbWith(rounds: number): BillingFakeDb {
+  const db = new BillingFakeDb()
+  seedWorkspace(db)
+  db.rows('credits').push({ publisher_id: 'client-1', balance: 0 })
+  db.rows('usage_allowances').push({
+    publisher_id: 'client-1',
+    weekly_limit_cents: 5000,
+    used_cents: 0,
+    period_start: PERIOD,
+    anchor_at: PERIOD,
+  })
+  db.left['client-1'] = 5000
+  const window = styleRoundWindow(PERIOD, NOW)
+  for (let i = 0; i < rounds; i += 1) {
+    db.rows('brand_style_generations').push({
+      id: `round-${i}`,
+      client_workspace_id: 'ws-1',
+      status: 'ready',
+      created_at: new Date(Date.parse(window.windowStart) + 60_000 * (i + 1)).toISOString(),
+    })
+  }
+  db.rows('brand_style_generations').push({
+    id: ROUND,
+    client_workspace_id: 'ws-1',
+    status: 'running',
+    created_at: new Date(Date.parse(window.windowStart) + 60_000 * 40).toISOString(),
+  })
+  db.rows('brand_style_variations').push(
+    { id: VARIATION, generation_id: ROUND, letter: 'A', version: 1, charge_status: null, charge: null },
+    { id: REDO, generation_id: ROUND, letter: 'A', version: 2, charge_status: null, charge: null },
+  )
+  return db
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(reportOpsAlert).mockClear()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('the A to E axis', () => {
+  it('puts A on the example and E on the brand, and greys the example from C onward', () => {
+    expect(styleAxis('A').weight).toBe(0)
+    expect(styleAxis('E').weight).toBe(1)
+    expect(styleAxis('A').weight).toBeLessThan(styleAxis('B').weight)
+    expect(styleAxis('B').weight).toBeLessThan(styleAxis('C').weight)
+    expect(styleAxis('C').weight).toBeLessThan(styleAxis('D').weight)
+    expect(styleAxis('D').weight).toBeLessThan(styleAxis('E').weight)
+    expect(styleAxis('A').greyReference).toBe(false)
+    expect(styleAxis('B').greyReference).toBe(false)
+    expect(styleAxis('C').greyReference).toBe(true)
+    expect(styleAxis('D').greyReference).toBe(true)
+    expect(styleAxis('E').greyReference).toBe(true)
+
+    const closest = describeLook('A', 'bold red blocks', 'quiet navy')
+    const own = describeLook('E', 'bold red blocks', 'quiet navy')
+    expect(closest).toContain('bold red blocks')
+    expect(closest).toContain("brand's colours")
+    expect(own).toContain('quiet navy')
+    expect(own.toLowerCase()).toContain('layout')
+    expect(own.toLowerCase()).toContain('only')
+  })
+
+  it('opens exactly five letters A–E, holds 53¢ per set, and settles vendor cost × 2.25', () => {
+    expect(STYLE_LETTERS).toEqual(['A', 'B', 'C', 'D', 'E'])
+    expect(styleSetHoldCents()).toBe(53)
+    expect(styleRoundHoldCents()).toBe(265)
+    expect(STYLE_ROUND_MINUTES).toBe(3)
+    expect(USAGE_MARKUP).toBe(2.25)
+    expect(usageCents(0.10)).toBe(23)
+    const plans = STYLE_LETTERS.map((letter) => buildVariationPlan({
+      letter,
+      approvedLines: APPROVED,
+      referenceMood: 'bold red blocks',
+      brand,
+      layout: [],
+    }))
+    expect(plans.map((plan) => plan.letter)).toEqual(['A', 'B', 'C', 'D', 'E'])
+    expect(plans.map((plan) => plan.greyReference)).toEqual([false, false, true, true, true])
+    expect(plans[0]?.description).toContain("brand's colours")
+    expect(plans[4]?.description.toLowerCase()).toContain('layout')
+    for (const plan of plans) {
+      expect(plan.lines.every((line) => APPROVED.includes(line))).toBe(true)
+      expect(plan.lines.join(' ')).not.toContain('Download the A47 app now')
+    }
+    const workflow = readFileSync(join(process.cwd(), 'src/workflows/style-generation.ts'), 'utf8')
+    expect(workflow).toContain('Promise.all(STYLE_LETTERS.map')
+  })
+
+  it('places the logo inside the Instagram safe zone and off the 1/N counter', () => {
+    const logo = logoBoxFor(null)
+    const zone = resolveInstagramCarouselSafeZone({ enforcement: 'hard' })
+    const fitted = { ...logo }
+    expect(carouselBoxesOverlap(logo, zone.counter)).toBe(false)
+    expect(logo.x).toBeGreaterThanOrEqual(zone.margins.left - 0.002)
+    expect(logo.y).toBeGreaterThanOrEqual(zone.margins.top - 0.002)
+    expect(logo.x + logo.width).toBeLessThanOrEqual(1 - zone.margins.right + 0.002)
+    expect(logo.y + logo.height).toBeLessThanOrEqual(1 - zone.margins.bottom + 0.002)
+    expect(fitted.width).toBeGreaterThan(0)
+  })
+
+  it('paints the carousel size, and asks Seedream for a 3:4 picture under its pixel cap', () => {
+    expect(carouselPaintSize()).toEqual({ width: 1080, height: 1440, aspectRatio: '3:4' })
+    const seedream = seedreamStylePaintSize()
+    expect(seedream.pixels).toBeLessThanOrEqual(SEEDREAM_PRO_MAX_PIXELS)
+    expect(seedream.pixels).toBeGreaterThanOrEqual(3_686_400)
+    expect(seedream.width / seedream.height).toBeCloseTo(3 / 4)
+    expect(seedream.seedreamSize).toBe('1728x2304')
+  })
+})
+
+describe('previews do not write news', () => {
+  it('uses only lines from the approved piece', () => {
+    expect(() => assignPreviewCopy([], 4)).toThrow(/approved piece/)
+    const lines = assignPreviewCopy(APPROVED, 4)
+    expect(plannedCopyIsApproved(lines, APPROVED)).toBe(true)
+    expect(lines).toEqual([APPROVED[0], APPROVED[1], APPROVED[0], APPROVED[1]])
+    expect(() => guardPreviewCopy(['Download the A47 app now'], APPROVED)).toThrow(/approved piece/)
+  })
+
+  it('drops a planner reply that repeats the approved sentence', () => {
+    const plan = buildVariationPlan({
+      letter: 'E',
+      approvedLines: APPROVED,
+      referenceMood: 'bold red blocks',
+      brand,
+      layout: [],
+      modelReply: {
+        mood: 'Kenya sells a stake in a loud way',
+        name: 'Most your brand',
+        description: 'Quiet type.',
+      },
+    })
+    expect(plan.lines.every((line) => APPROVED.includes(line))).toBe(true)
+    expect(plan.spec.mood.toLowerCase()).not.toContain('kenya sells a stake')
+    expect(brandStyleSpecSchema.safeParse(plan.spec).success).toBe(true)
+    expect(plan.greyReference).toBe(true)
+  })
+
+  it('tells the painter the approved line and does not quote the example', () => {
+    const prompt = slidePaintPrompt({
+      letter: 'A',
+      plannedLine: APPROVED[0],
+      layoutNotes: ['Cover: headline, photo.'],
+      referenceMood: 'bold red blocks',
+      brandLook: brand.lookInWords,
+      palette: brand.palette,
+      logoBox: logoBoxFor(null),
+      sameSeries: false,
+      greyReference: false,
+    })
+    expect(prompt).toContain(APPROVED[0])
+    expect(prompt).not.toContain('Download the A47 app now')
+    expect(prompt).toContain('1080')
+    expect(prompt).toContain('1440')
+    const grey = slidePaintPrompt({ ...{
+      letter: 'C' as const,
+      plannedLine: APPROVED[0],
+      layoutNotes: [],
+      referenceMood: 'bold red blocks',
+      brandLook: brand.lookInWords,
+      palette: brand.palette,
+      logoBox: logoBoxFor(null),
+      sameSeries: true,
+      greyReference: true,
+    } })
+    expect(grey.toLowerCase()).toContain('greyscale')
+    expect(grey.toLowerCase()).toContain('same series')
+  })
+
+  it('reads layout to keep and leaves the example\'s words, logo, and off-brand colour', () => {
+    const reading = readingFromReference({
+      brandColours: ['#111111', '#ffffff'],
+      slides: [{
+        position: 1,
+        slideClass: 'cover',
+        parts: [
+          { role: 'headline', box: { x: 0.1, y: 0.2, width: 0.5, height: 0.1 }, text: 'Download the A47 app now' },
+          { role: 'logo', box: { x: 0.8, y: 0.08, width: 0.12, height: 0.08 } },
+          { role: 'media', box: { x: 0, y: 0.2, width: 0.4, height: 0.4 }, color: '#ff0000' },
+        ],
+      }],
+    })
+    expect(reading.keep[0]?.text).toContain('headline')
+    expect(reading.leaveOut.map((item) => item.text)).toEqual(expect.arrayContaining([
+      'Download the A47 app now',
+      "The example's logo",
+      '#ff0000',
+    ]))
+  })
+
+  it('takes copy from an approved piece and skips pictures the generator made', () => {
+    const preview = approvedPreviewFromPiece({
+      id: 'piece-1',
+      carousel_copy: { slides: [{ content: { headline: 'Kenya sells a stake', body: 'The deal closed in June' }, image_url: 'ws/real.jpg' }] },
+      generated_image_urls: ['https://cdn.example/ai.png'],
+      hero_image: { image_url: 'https://cdn.example/ai.png' },
+    })
+    expect(preview).toEqual({
+      title: 'Kenya sells a stake',
+      lines: ['Kenya sells a stake', 'The deal closed in June'],
+      photos: ['ws/real.jpg'],
+    })
+    expect(approvedPreviewFromPiece({ id: 'empty', content: {} })).toBeNull()
+  })
+})
+
+describe('checks on a slide', () => {
+  it('flags words that were not in the plan', () => {
+    expect(unplannedWords(
+      ['Download', 'the', 'A47', 'app', 'now'],
+      ['Kenya sells a stake'],
+    )).toEqual(['Download', 'the', 'A47', 'app', 'now'])
+    expect(unplannedWords(['Kenya', 'sells'], ['Kenya sells a stake'], ['A47'])).toEqual([])
+  })
+
+  it('flags a box in the slide counter and two boxes that cover each other', () => {
+    const counter = checkPlannedBoxes(
+      [{ x: 0.88, y: 0.01, width: 0.08, height: 0.04 }],
+      { x: 0.08, y: 0.72, width: 0.14, height: 0.1 },
+    )
+    expect(counter.safeZone).toBe('flagged')
+    const piled = checkPlannedBoxes(
+      [
+        { x: 0.1, y: 0.2, width: 0.4, height: 0.2 },
+        { x: 0.2, y: 0.25, width: 0.4, height: 0.2 },
+      ],
+      { x: 0.08, y: 0.72, width: 0.14, height: 0.1 },
+    )
+    expect(piled.overlaps).toBe('flagged')
+    const clear = checkPlannedBoxes(
+      [{ x: 0.08, y: 0.2, width: 0.4, height: 0.12 }],
+      logoBoxFor(null),
+    )
+    expect(clear.safeZone).toBe('pass')
+    expect(clear.overlaps).toBe('pass')
+  })
+})
+
+describe('the logo sits on top, and the canvas is not cropped', () => {
+  it('scales a Seedream-sized paint down to 1080×1440 without cutting the corner', async () => {
+    const dot = await sharp({ create: { width: 200, height: 200, channels: 3, background: '#ff0000' } }).png().toBuffer()
+    const big = await sharp({ create: { width: 1728, height: 2304, channels: 3, background: '#ffffff' } })
+      .composite([{ input: dot, left: 0, top: 0 }])
+      .png()
+      .toBuffer()
+    const fitted = await fitPaintedToCarousel(big)
+    const meta = await sharp(fitted).metadata()
+    expect(meta.width).toBe(1080)
+    expect(meta.height).toBe(1440)
+    const corner = await sharp(fitted).extract({ left: 4, top: 4, width: 1, height: 1 }).raw().toBuffer()
+    expect(corner[0]).toBeGreaterThan(200)
+    expect(corner[1]).toBeLessThan(40)
+  })
+
+  it('lays the logo file on the slide and keeps every logo pixel inside the frame', async () => {
+    const painted = await sharp({ create: { width: 1080, height: 1440, channels: 3, background: '#112244' } }).png().toBuffer()
+    const logo = await sharp({ create: { width: 80, height: 40, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } }).png().toBuffer()
+    const laid = await layLogoOnPaintedSlide({ painted, logo })
+    const meta = await sharp(laid.png).metadata()
+    expect(meta.width).toBe(1080)
+    expect(meta.height).toBe(1440)
+    const { data, info } = await sharp(laid.png).raw().toBuffer({ resolveWithObject: true })
+    let red = 0
+    for (let y = 0; y < info.height; y += 1) {
+      for (let x = 0; x < info.width; x += 1) {
+        const index = (y * info.width + x) * info.channels
+        if (data[index]! > 200 && data[index + 1]! < 80 && data[index + 2]! < 80) {
+          red += 1
+          expect(x / info.width).toBeGreaterThanOrEqual(laid.box.x - 0.02)
+          expect(y / info.height).toBeGreaterThanOrEqual(laid.box.y - 0.02)
+          expect(x / info.width).toBeLessThanOrEqual(laid.box.x + laid.box.width + 0.02)
+          expect(y / info.height).toBeLessThanOrEqual(laid.box.y + laid.box.height + 0.02)
+        }
+      }
+    }
+    expect(red).toBeGreaterThan(20)
+  })
+
+  it('turns a colour reference grey without changing its size', async () => {
+    const color = await sharp({
+      create: { width: 6, height: 8, channels: 3, background: { r: 200, g: 20, b: 20 } },
+    }).png().toBuffer()
+    const grey = await greyReferencePng(color)
+    const meta = await sharp(grey).metadata()
+    expect(meta.width).toBe(6)
+    expect(meta.height).toBe(8)
+    const pixel = await sharp(grey).raw().toBuffer()
+    expect(pixel[0]).toBe(pixel[1])
+    expect(pixel[1]).toBe(pixel[2])
+  })
+})
+
+describe('hold, settle, and refund through the existing billing helpers', () => {
+  function charge(db: BillingFakeDb, variationId: string, version: number) {
+    return {
+      workspaceId: 'ws-1',
+      actorUserId: 'staff-actor',
+      generationId: ROUND,
+      variationId,
+      letter: 'A',
+      version,
+      now: NOW,
+      costUsd: 0.1,
+      costComplete: true,
+    }
+  }
+
+  it('holds before painting, then settles, and does not paint when the week is full', async () => {
+    const open = dbWith(0)
+    const paint = vi.fn(async () => 'painted' as const)
+    const finished = await runChargedPaint(open as never, charge(open, VARIATION, 1), paint)
+    expect(paint).toHaveBeenCalledOnce()
+    expect(finished).toMatchObject({ outcome: 'settled' })
+    expect(open.rows('brand_style_variations').find((row) => row.id === VARIATION)?.charge_status).toBe('settled')
+    expect(open.deducts).toHaveLength(1)
+    expect(open.rows('workspace_usage_events')[0]).toMatchObject({ kind: 'media' })
+
+    const full = dbWith(3)
+    const blocked = vi.fn(async () => 'painted' as const)
+    const refused = await runChargedPaint(full as never, charge(full, VARIATION, 1), blocked)
+    expect(blocked).not.toHaveBeenCalled()
+    expect(refused).toMatchObject({ ok: false, outcome: 'cap' })
+  })
+
+  it('refunds a definite failure once, keeps an unknown hold, and a redo does not count toward the cap', async () => {
+    const failed = dbWith(0)
+    const thrown = await runChargedPaint(failed as never, charge(failed, VARIATION, 1), async () => {
+      throw new Error('the painter refused')
+    })
+    expect(thrown).toMatchObject({ outcome: 'refunded' })
+    expect(failed.rows('brand_style_variations').find((row) => row.id === VARIATION)?.charge_status).toBe('refunded')
+
+    const unknown = dbWith(0)
+    const kept = await runChargedPaint(unknown as never, charge(unknown, VARIATION, 1), async () => 'unknown')
+    expect(kept).toMatchObject({ outcome: 'indeterminate' })
+    expect(unknown.refunds).toEqual([])
+    expect(unknown.rows('brand_style_variations').find((row) => row.id === VARIATION)?.charge_status).toBe('indeterminate')
+
+    const redo = dbWith(3)
+    const again = vi.fn(async () => 'painted' as const)
+    const redone = await runChargedPaint(redo as never, charge(redo, REDO, 2), again)
+    expect(again).toHaveBeenCalledOnce()
+    expect(redone).toMatchObject({ outcome: 'settled' })
+  })
+
+  it('splits a shared planning cost across the five sets', () => {
+    expect(setSettleCostUsd({ sharedUsd: 0.4, setCount: 5, ownUsd: 0.12 })).toBeCloseTo(0.2)
+  })
+})
+
+describe('the screen contract', () => {
+  it('shows a slide url only after that slide is stored', () => {
+    const inputs = {
+      version: 1 as const,
+      mode: 'make_it_mine' as const,
+      kind: 'image_carousel' as const,
+      stage: 'painting' as const,
+      approved: true,
+      source: {},
+      reference: { name: 'Example', origin: 'upload', slides: [{ assetId: 'a', path: 'ref/a.png' }] },
+      brand: { ...brand, logoPath: null, logoPlacement: null },
+      story: { contentOutputId: 'piece', title: APPROVED[0], lines: APPROVED, photos: [] },
+      layout: [],
+      reading: {
+        keep: [{ id: 'keep:1', text: 'Cover: headline.', checked: true }],
+        leaveOut: [{ id: 'leave:words:1:0', text: 'Download the A47 app now', why: 'example words', checked: true }],
+      },
+      quote: { usageCents: 265, minutes: 3, roundsLeftThisWeek: 2 },
+      error: null,
+    } satisfies StyleGenerationInputs
+    const view = styleGenerationView({
+      id: ROUND,
+      status: 'running',
+      inputs,
+      variations: [{
+        id: VARIATION,
+        letter: 'A',
+        version: 1,
+        spec: { palette: brand.palette },
+        preview_paths: [],
+        paint_state: {
+          status: 'painting',
+          name: 'Closest to the example',
+          description: 'The example, in brand colours.',
+          done: 1,
+          total: 4,
+          slides: [
+            { role: 'cover', label: 'Cover', path: 'set/cover.png', ready: true, checks: null },
+            { role: 'middle', label: 'Middle', path: 'set/mid.png', ready: false, checks: null },
+          ],
+        },
+        charge_status: 'held',
+        adopted_reference_set_id: null,
+      }],
+      sign: (path) => `https://signed.example/${path}`,
+    })
+    expect(view.stage).toBe('painting')
+    expect(view.reading?.leaveOut[0]?.text).toBe('Download the A47 app now')
+    expect(view.variations[0]).toMatchObject({
+      letter: 'A',
+      status: 'painting',
+      progress: { done: 1, total: 4 },
+      chargeStatus: 'held',
+    })
+    expect(view.variations[0]?.slides[0]?.url).toBe('https://signed.example/set/cover.png')
+    expect(view.variations[0]?.slides[1]?.url).toBeNull()
+    expect(view.quote).toEqual({ usageCents: 265, minutes: 3, roundsLeftThisWeek: 2 })
+  })
+})

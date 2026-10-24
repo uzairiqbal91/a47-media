@@ -38,6 +38,7 @@ vi.mock('@/lib/learning/lesson-check', async (original) => ({
 
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
+import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
 import { buildNumberPool } from '@/lib/content/source-numbers'
 import {
   applyCarouselSlideChange,
@@ -610,7 +611,7 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     ...overrides,
   }, WORKSPACE, OWNER)
 
-  it('paints slide 3 with its new headline, keeps its body, picture and every other slide, then saves the words', async () => {
+  it('paints slide 3 with its new headline, keeps its body and every other slide, then saves the words', async () => {
     const { client, tables } = world({ copy: storedCopy({ number_check: undefined }) })
     const target = await prepareCarouselSlideChange(client, rewrite())
     expect(target).toMatchObject({ action: 'redo', positions: [3], differentPicture: false })
@@ -628,6 +629,8 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect(saved.slides.slice(0, 2)).toEqual(storedCopy().slides.slice(0, 2))
     expect(outcome).toMatchObject({ status: 'rendered', variantId: NEW_VARIANT })
     expect(outcome.note).toContain('Changed the words on slide 3')
+    // ENG-1635 (production, 24 Oct) — no real photo to place again: its AI picture is painted again, and the chat is told so.
+    expect(outcome.note).toContain('its picture was painted again with the new words and looks different')
   })
 
   it('staging 21 Oct — a photo argument sent beside the new words does not refuse the change; it is set aside and named', async () => {
@@ -678,6 +681,46 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     const saved = (tables.content_outputs[0].carousel_copy as { slides: Array<Row> }).slides[2]
     expect(saved.photo_request).toBeUndefined()
     expect((saved.content as Row).headline).toBe('Costs jumped 6%')
+  })
+
+  describe('ENG-1635 (production, 24 Oct) — the note says what slide 3\'s picture became, never "unchanged" over a new one', () => {
+    const NEW_RENDER = (slide: Row) => ({ ok: true, rendered: 1, total: 1, imageUrls: [], variant: { id: NEW_VARIANT, qaSnapshot: null, renderMetadata: { slides: [{ position: 3, ...slide }] } } })
+    const PAINTED = 'its picture was painted again with the new words'
+
+    it('a real photo the matcher placed off the desk (no desk record) is named as a real photo, not as a painted picture', async () => {
+      const { client } = world({ copy: storedCopy({ number_check: undefined }) })
+      const target = await prepareCarouselSlideChange(client, rewrite())
+      mocks.render.mockResolvedValue(NEW_RENDER({ content_asset: { asset_type: 'real_photo' } }))
+      const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+      expect(outcome.note).toContain('with a real photo matched to its new words')
+      expect(outcome.note).not.toContain(PAINTED)
+    })
+
+    it('a kept real photo keeps its own sentence; a different picture and a text-only slide add none', async () => {
+      const kept = world({
+        copy: storedCopy({ number_check: undefined }),
+        variant: { render_metadata: { copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })), slides: [{ position: 3, photo_desk: { outcome: 'placed', image_url: 'https://upload.example/a.jpg' }, content_asset: { asset_type: 'real_photo' } }] } },
+      })
+      const keptTarget = await prepareCarouselSlideChange(kept.client, rewrite())
+      mocks.render.mockResolvedValue(NEW_RENDER({ photo_desk: { outcome: 'placed' }, content_asset: { asset_type: 'real_photo' } }))
+      const keptNote = (await applyCarouselSlideChange(kept.client, keptTarget, { actorUserId: 'user-1' })).note
+      expect(keptNote).toContain('with the same real photo placed again')
+      expect(keptNote).not.toContain(PAINTED)
+
+      const different = world({ copy: storedCopy({ number_check: undefined }) })
+      const differentTarget = await prepareCarouselSlideChange(different.client, rewrite({ different_picture: true }))
+      mocks.render.mockResolvedValue(NEW_RENDER({}))
+      const differentNote = (await applyCarouselSlideChange(different.client, differentTarget, { actorUserId: 'user-1' })).note
+      expect(differentNote).toContain('with a different picture')
+      expect(differentNote).not.toContain(PAINTED)
+
+      const textOnly = world({ copy: storedCopy({ number_check: undefined }) })
+      const textOnlyTarget = await prepareCarouselSlideChange(textOnly.client, rewrite())
+      mocks.render.mockResolvedValue(NEW_RENDER({ reason_codes: [NO_REAL_PHOTO_TEXT_ONLY_CODE] }))
+      const textOnlyNote = (await applyCarouselSlideChange(textOnly.client, textOnlyTarget, { actorUserId: 'user-1' })).note
+      expect(textOnlyNote).toContain('came out text-only')
+      expect(textOnlyNote).not.toContain(PAINTED)
+    })
   })
 
   it('no photo is pinned when they asked for a different picture', async () => {

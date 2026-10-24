@@ -687,7 +687,7 @@ export function footageSentence(footage: FootageView | null | undefined, deadlin
 export function readRepostVideo(material: unknown): { account: string; platform: string; postUrl: string } | null {
   const video = (material as { video?: { account?: unknown; platform?: unknown; post_url?: unknown } } | null)?.video
   if (!video || typeof video.account !== 'string' || typeof video.post_url !== 'string') return null
-  return { account: video.account, platform: video.platform === 'tiktok' ? 'TikTok' : video.platform === 'x' ? 'X' : 'Instagram', postUrl: video.post_url }
+  return { account: video.account, platform: video.platform === 'tiktok' ? 'TikTok' : video.platform === 'x' ? 'X' : video.platform === 'youtube' ? 'YouTube' : 'Instagram', postUrl: video.post_url }
 }
 
 /** ENG-1032 — what the card says about a reposted video before the finished one can be watched. */

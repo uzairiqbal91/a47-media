@@ -259,6 +259,7 @@ The original headline begins "${params.headline.slice(0, 120)}"; it is removal c
     referenceImageUrls: [params.sourceImageUrl],
     referenceLabels: ['finished_slide_to_clean'],
     budgetMs: 150_000,
+    usageTag: 'carousel.clean-plate',
   })
   return {
     bytes: await sharp(generated.bytes).resize(WIDTH, HEIGHT, { fit: 'cover' }).png().toBuffer(),
