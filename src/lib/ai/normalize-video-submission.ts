@@ -75,6 +75,7 @@ export type VideoNormalizationErrorCode =
   | 'invalid_negative_prompt'
   | 'invalid_media'
   | 'invalid_resolution'
+  | 'invalid_quantity'
 
 export type VideoNormalizationResult =
   | { ok: true; value: NormalizedVideoSubmission }
@@ -258,7 +259,11 @@ export function normalizeVideoSubmission(
   const maxQuantity = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
   // Draft Preview only forces 480p pricing/resolution — quantity still follows the request
   // (Power Studio Videos 1–2, AI Videos Manual). Do not silently drop multi-draft Runs.
-  const quantity = Math.min(Math.max(Number(options.quantity ?? 1), 1), maxQuantity)
+  // One row is created per whole video, so a fractional quantity would charge for a video
+  // nobody gets (ENG-1533).
+  const rawQuantity = Number(options.quantity ?? 1)
+  if (!Number.isInteger(rawQuantity)) return invalid('invalid_quantity', 'Quantity must be a whole number')
+  const quantity = Math.min(Math.max(rawQuantity, 1), maxQuantity)
   const generateAudio = typeof options.generateAudio === 'boolean' ? options.generateAudio
     : typeof options.generate_audio === 'boolean' ? options.generate_audio
       : (getModelAudioDefault(model) ?? true)

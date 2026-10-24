@@ -139,6 +139,9 @@ async function cleanupStaleJobs(
     // An unanswered submit is not stale: the provider may still deliver it. The queue cron's
     // settle step decides it; this sweep must never refund it (ENG-1335).
     if (isSubmitIndeterminate(r.options)) return false
+    // A DashScope task is settled by DashScope's own answer, which poll-dashscope reads every
+    // minute: never failed or refunded on time alone while it may still be rendering (ENG-1533).
+    if (r.provider === 'dashscope' && r.status === 'processing' && r.external_task_id) return false
     const isQueued = r.status === 'pending' && !r.external_task_id && r.provider !== 'google'
     if (isQueued) return now - new Date(r.created_at).getTime() > QUEUED_ROW_TTL_MS
     // In flight: age THIS ATTEMPT from processing_started_at, never the row's created_at.
@@ -155,12 +158,22 @@ async function cleanupStaleJobs(
   })
   if (reapRows.length === 0) return
 
-  await serviceClient
-    .from('ai_video_generations')
-    .update({ status: 'failed', error_message: 'Generation timed out' })
-    .eq('publisher_id', userId)
-    .in('status', ['pending', 'processing', 'downloading'])
-    .in('id', reapRows.map(r => r.id))
+  const dashscopeIds = reapRows.filter(r => r.provider === 'dashscope').map(r => r.id)
+  const otherIds = reapRows.filter(r => r.provider !== 'dashscope').map(r => r.id)
+  const failTimedOut = (ids: string[], onlyWithoutTask: boolean) => {
+    if (ids.length === 0) return Promise.resolve()
+    let query = serviceClient
+      .from('ai_video_generations')
+      .update({ status: 'failed', error_message: 'Generation timed out' })
+      .eq('publisher_id', userId)
+      .in('status', ['pending', 'processing', 'downloading'])
+      .in('id', ids)
+    // A DashScope task id can arrive after the read. Do not fail that row on time alone.
+    if (onlyWithoutTask) query = query.is('external_task_id', null)
+    return query
+  }
+  await failTimedOut(dashscopeIds, true)
+  await failTimedOut(otherIds, false)
 
   const { data: failedRows } = await serviceClient
     .from('ai_video_generations')
@@ -1673,6 +1686,17 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     // DashScope: submit directly (no multi-account rotation yet)
     await Promise.allSettled(
       rowIds.map(async (rowId) => {
+        // Claim the row before sending it, as the drain does: the queue cron reads `pending`
+        // rows too, and without this claim both could submit the same row (ENG-1533). The stamp
+        // also gives the stale sweeps this attempt's start.
+        const { data: claimed } = await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'processing', processing_started_at: new Date().toISOString() })
+          .eq('id', rowId)
+          .eq('status', 'pending')
+          .select('id')
+          .maybeSingle()
+        if (!claimed) return
         try {
           const wanInput = buildWanInput(
             model as WanModel,
@@ -1682,7 +1706,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           )
           const wanOpts = buildWanOptions(providerOpts as Record<string, unknown>)
           const taskId = await submitWanJob(model as WanModel, wanInput, wanOpts)
-          await storeWanTaskUnlessCancelled(serviceClient, rowId, taskId, 'pending')
+          // The claim above already moved the row to processing. Matching `pending` here
+          // would miss, then cancel the task we just created (ENG-1619 + ENG-1533).
+          const stored = await storeWanTaskUnlessCancelled(serviceClient, rowId, taskId, 'processing')
+          if (stored === 'missed') return
         } catch (err) {
           console.error('[ai-videos] DashScope submission error for row', rowId, ':', err)
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
@@ -1692,11 +1719,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           if (codeMatch) {
             userMsg = getDashScopeUserMessage(codeMatch[1])
           }
+          // The row was claimed to processing before the send. A `pending` filter would
+          // match nothing, so a real DashScope refusal would keep the charge (ENG-1533).
           const { data: failed } = await serviceClient
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: userMsg })
             .eq('id', rowId)
-            .eq('status', 'pending')
+            .eq('status', 'processing')
             .is('external_task_id', null)
             .select('id')
             .maybeSingle()
