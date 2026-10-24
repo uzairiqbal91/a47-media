@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { user, loadUsageActivity, loadWeekBreakdown } = vi.hoisted(() => ({
+const { user, loadUsageActivity, loadWeekBreakdown, hasAgentActivity } = vi.hoisted(() => ({
   user: { value: { id: 'user-1' } as { id: string } | null },
   loadUsageActivity: vi.fn(),
   loadWeekBreakdown: vi.fn(),
+  hasAgentActivity: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -17,6 +18,7 @@ vi.mock('@/lib/usage/load-usage-activity', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/usage/load-usage-activity')>()),
   loadUsageActivity,
   loadWeekBreakdown,
+  hasAgentActivity,
 }))
 
 import { GET } from './route'
@@ -30,6 +32,7 @@ beforeEach(() => {
   user.value = { id: 'user-1' }
   loadUsageActivity.mockReset().mockResolvedValue({ items: [job], nextBefore: null })
   loadWeekBreakdown.mockReset().mockResolvedValue({ rows: [], extraSpentCents: 0 })
+  hasAgentActivity.mockReset().mockResolvedValue(false)
 })
 
 describe('GET /api/usage/activity', () => {
@@ -51,6 +54,24 @@ describe('GET /api/usage/activity', () => {
     expect((await GET(new NextRequest('http://x/api/usage/activity?before=2026-10-24T08:00:00.000Z'))).status).toBe(400)
     await GET(new NextRequest('http://x/api/usage/activity?type=everything'))
     expect(loadUsageActivity).toHaveBeenCalledWith(expect.anything(), 'user-1', expect.objectContaining({ category: null }))
+  })
+
+  it('says on the first unfiltered page only whether there is any Mission Control activity (ENG-1654)', async () => {
+    hasAgentActivity.mockResolvedValue(true)
+    expect(await (await GET(new NextRequest('http://x/api/usage/activity'))).json()).toMatchObject({ hasAgentActivity: true })
+    expect(hasAgentActivity).toHaveBeenCalledWith(expect.anything(), 'user-1')
+    hasAgentActivity.mockClear()
+    expect(await (await GET(new NextRequest('http://x/api/usage/activity?type=video'))).json()).not.toHaveProperty('hasAgentActivity')
+    expect(hasAgentActivity).not.toHaveBeenCalled()
+  })
+
+  it('still loads the page when the Mission Control check fails, without its filter', async () => {
+    hasAgentActivity.mockRejectedValue(new Error('db down'))
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await GET(new NextRequest('http://x/api/usage/activity'))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ items: [job], hasAgentActivity: false })
+    errors.mockRestore()
   })
 
   it('skips the week breakdown after the first page', async () => {

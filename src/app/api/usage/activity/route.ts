@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { decodeActivityCursor, loadUsageActivity, loadWeekBreakdown, readSwitchedAtStrict, type ActivityCursor } from '@/lib/usage/load-usage-activity'
+import { decodeActivityCursor, hasAgentActivity, loadUsageActivity, loadWeekBreakdown, readSwitchedAtStrict, type ActivityCursor } from '@/lib/usage/load-usage-activity'
 import { isUsageCategory, usageActivityCsv, type UsageActivityItem } from '@/lib/usage/usage-activity'
 
 /**
@@ -56,12 +56,19 @@ export async function GET(request: NextRequest) {
       })
     }
 
-    const [page, week] = await Promise.all([
+    // The breakdown and the Mission Control check cover the whole account: only the first,
+    // unfiltered page carries them.
+    const firstPage = !before && !category
+    const [page, week, agent] = await Promise.all([
       loadUsageActivity(service, user.id, { before, limit: 20, category }),
-      // The breakdown is the whole week: only the first, unfiltered page carries it.
-      before || category ? Promise.resolve(null) : loadWeekBreakdown(service, user.id),
+      firstPage ? loadWeekBreakdown(service, user.id) : Promise.resolve(null),
+      // Only decides whether one filter shows: a failed check hides it, not the whole page.
+      firstPage ? hasAgentActivity(service, user.id).catch((error) => {
+        console.error('[usage/activity] Mission Control check failed:', error)
+        return false
+      }) : Promise.resolve(undefined),
     ])
-    return NextResponse.json({ ...page, week }, { headers: { 'Cache-Control': 'no-store' } })
+    return NextResponse.json({ ...page, week, ...(agent === undefined ? {} : { hasAgentActivity: agent }) }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     console.error('[usage/activity] read failed:', error)
     return NextResponse.json({ error: 'Usage activity could not be loaded.' }, { status: 500 })

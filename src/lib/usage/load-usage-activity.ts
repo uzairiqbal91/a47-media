@@ -12,6 +12,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { USAGE_CONVERSION_ID } from '@/lib/usage/prices'
 import {
+  AGENT_DESCRIPTION_PATTERN,
   activityTitle,
   parseChargeRef,
   sumCharge,
@@ -297,6 +298,22 @@ export async function loadUsageActivity(
     }
     if (rows.length < batch) return { items, nextBefore: null }
   }
+}
+
+/**
+ * Whether the person has any Mission Control charge since the switch, at any age: the filter for it
+ * shows only then (most people never use Mission Control). Media requests are filed by their own kind.
+ */
+export async function hasAgentActivity(service: SupabaseClient, publisherId: string): Promise<boolean> {
+  const switchedAt = await readSwitchedAtStrict(service)
+  if (!switchedAt) return false
+  const { data, error } = await service.from('credit_transactions').select('id')
+    .eq('publisher_id', publisherId).in('type', ['deduction', 'reservation'])
+    .gte('created_at', switchedAt).is('media_request_id', null)
+    .filter('description', 'imatch', AGENT_DESCRIPTION_PATTERN)
+    .limit(1)
+  if (error) throw error
+  return (data ?? []).length > 0
 }
 
 /** Where this week went: the weekly share per type, and extra usage spent since the week started. */

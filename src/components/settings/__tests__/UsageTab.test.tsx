@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CreditBalanceContext } from '@/components/credits/credit-balance-context'
 import type { UsageActivityItem, UsageActivityPage } from '@/lib/usage/usage-activity'
@@ -90,6 +90,35 @@ describe('UsageTab (ENG-1637)', () => {
     expect(rows[4]).toHaveTextContent('+$20.00 extra usage')
     // $0.68 / $1.05 / $3.75 would be the week in dollars.
     expect(container).not.toHaveTextContent(/\$0\.68|\$1\.05|\$0\.27|\$3\.75|\$2\.25/)
+  })
+
+  it('offers the Mission Control filter whenever there is Mission Control activity, even from an earlier week (ENG-1654)', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/usage/activity') return response(page({ hasAgentActivity: true, items: [job({ id: 'dd:1', category: 'agent', title: 'Mission Control message' })] }))
+      if (url === '/api/usage/activity?type=agent') return response(page({ week: null, items: [job({ id: 'dd:1', category: 'agent', title: 'Mission Control message' })] }))
+      return response({ error: 'unexpected' }, 500)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderTab()
+
+    const filters = await screen.findByRole('group', { name: 'Filter by type' })
+    await userEvent.click(await within(filters).findByRole('button', { name: 'Mission Control' }))
+    expect(fetchMock).toHaveBeenCalledWith('/api/usage/activity?type=agent')
+    expect(await screen.findByText('Mission Control message')).toBeInTheDocument()
+    // The filtered page carries no check, so the filter stays; back on All the check is read again.
+    expect(within(filters).getByRole('button', { name: 'Mission Control' })).toBeInTheDocument()
+    await userEvent.click(within(filters).getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/api/usage/activity')).toHaveLength(2))
+    expect(within(filters).getByRole('button', { name: 'Mission Control' })).toBeInTheDocument()
+  })
+
+  it('hides the Mission Control filter from people who never used it', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(page({ hasAgentActivity: false, items: [job()] }))))
+    renderTab()
+
+    const filters = await screen.findByRole('group', { name: 'Filter by type' })
+    await screen.findByText('Seedance 2.5 video')
+    expect(within(filters).queryByRole('button', { name: 'Mission Control' })).not.toBeInTheDocument()
   })
 
   it('filters by type, downloads the same filter as CSV, and loads more without repeating a job', async () => {
