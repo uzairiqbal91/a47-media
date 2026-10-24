@@ -147,6 +147,7 @@ export async function readCarouselSlides(
       // The pin U0 learned the hard way: an unpinned multi-image request can route to AI Studio,
       // whose measured body cap is 20 MB, and 413 with no useful error. Vertex carries 100 MB.
       provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+      tag: 'chat.read-carousel',
     },
   )
   return parseCarouselRead(raw, total)

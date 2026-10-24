@@ -1,3 +1,4 @@
+import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
   CarouselFontProvenance,
@@ -20,13 +21,16 @@ import {
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 import {
+  formatInstagramSafeZonePrompt,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
   type CarouselSafeAreaContract,
+  type InstagramCarouselSafeZone,
 } from '@/lib/content/carousel-safe-areas'
 
+// v10 (ENG-1539): the Instagram carousel safe zone rides with the text safe area.
 // v9 (ENG-889): the no-picture and figure rules, the small-label rule and the one word repaint.
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v9'
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v10'
 // v3, not v2: upstream shipped its own raw-v2 (the no-content-reference identity rule) while this
 // branch was open. The raw prompt now carries BOTH that rule and the ENG-416 safe-area block, so it
 // is a different prompt from either v2 and must not reuse the name.
@@ -35,9 +39,10 @@ export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v9'
 // v5 (ENG-891, staging run 51373c39): every slide is told its STYLE reference's measured TYPE SIZE, the
 // DECK ANCHOR gives typeface, weight, case and palette (sizes from the TYPE SIZE line where given), a
 // masthead logo states its height, and a short photo window gets one repaint told where to reach.
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v5'
-// 5 (ENG-889): the prompt the contract rides in changed with v9 above; the version moves with it.
-export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 5
+// v6 (ENG-1539): the Instagram carousel safe zone, beside the text safe area.
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v6'
+// 6 (ENG-1539): the guidance contract now carries the Instagram zone. 5 was ENG-889.
+export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 6
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
 
@@ -98,6 +103,8 @@ export interface CarouselAiGuidanceContract {
     marginsPx: { top: number; right: number; bottom: number; left: number }
     source: CarouselSafeAreaContract['source']
     note: string
+    /** ENG-1539. The painter reads this; `enforcement` says whether it limits the slide. */
+    instagram: InstagramCarouselSafeZone
   }
   copy: {
     enforcement: 'hard'
@@ -159,11 +166,24 @@ export function resolvePromptSafeMargins(params: {
   canvas: { width: number; height: number }
   margins: CarouselSafeAreaContract['margins']
   providerCanvas?: CarouselAiProviderCanvas
+  /** ENG-1539. When the zone is a hard limit, the pixel margins are at least the Instagram rules. */
+  instagram?: InstagramCarouselSafeZone
 }): {
   px: { top: number; right: number; bottom: number; left: number }
   trim: { canvasPx: { width: number; height: number }; cropPx: number; ratio: string } | null
 } {
-  const { canvas, margins, providerCanvas } = params
+  const { canvas, providerCanvas } = params
+  // A generated set's prompt cannot promise a margin thinner than Instagram. Advisory leaves the
+  // contract's own margins untouched, so an existing set's prompt stays the one it already had.
+  const zone = params.instagram
+  const margins = zone?.enforcement === 'hard'
+    ? {
+        top: Math.max(params.margins.top, zone.margins.top),
+        right: Math.max(params.margins.right, zone.margins.right),
+        bottom: Math.max(params.margins.bottom, zone.margins.bottom),
+        left: Math.max(params.margins.left, zone.margins.left),
+      }
+    : params.margins
   const projection = providerCanvas
     ? projectSafeMarginsOntoProviderCanvas({ margins, canvas, providerAspect: providerCanvas.aspect })
     : null
@@ -196,8 +216,9 @@ function describeCanvas(
   canvas: { width: number; height: number },
   trim: ReturnType<typeof resolvePromptSafeMargins>['trim'],
 ): string {
-  if (!trim) return `${canvas.width} x ${canvas.height} pixels (4:5 portrait)`
-  return `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central 4:5 (${canvas.width} x ${canvas.height}) is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
+  const shape = aspectRatioLabel(canvas.width, canvas.height)
+  if (!trim) return `${canvas.width} x ${canvas.height} pixels (${shape} portrait)`
+  return `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central ${shape} (${canvas.width} x ${canvas.height}) is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
 }
 
 function clean(value: string | undefined): string {
@@ -452,6 +473,7 @@ export function buildCarouselAiGuidanceContract(params: {
       },
       source: safeAreaContract.source,
       note: 'No glyph of any text element may cross this rectangle, at any font size.',
+      instagram: safeAreaContract.instagram,
     },
     copy: { enforcement: 'hard', fields: copyFields },
     layout: {
@@ -933,7 +955,12 @@ export function buildCarouselAiReferencePrompt(params: {
   const visibleCopy = visibleCopyBlock(slide)
 
   const safe = guidance.safeArea
-  const { px, trim } = resolvePromptSafeMargins({ canvas: safe.canvasPx, margins: safe.margins, providerCanvas })
+  const { px, trim } = resolvePromptSafeMargins({
+    canvas: safe.canvasPx,
+    margins: safe.margins,
+    providerCanvas,
+    instagram: safe.instagram,
+  })
   const canvasLine = trim
     ? `- Your canvas is ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels (${trim.ratio}). The top ${trim.cropPx}px and the bottom ${trim.cropPx}px are TRIMMED after you paint; the delivered slide is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels, and STRUCTURED GUIDANCE below is stated on that delivered canvas.`
     : `- The canvas is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels.`
@@ -942,7 +969,10 @@ ${canvasLine}
 - Every glyph of every text element — headline, highlighted phrase, eyebrow, body, attribution, date badge, source footer, CTA — must sit entirely inside the rectangle x ${safe.box.x} to ${Number((safe.box.x + safe.box.width).toFixed(4))}, y ${safe.box.y} to ${Number((safe.box.y + safe.box.height).toFixed(4))} in normalized coordinates${trim ? ' of the delivered canvas' : ''}.
 - In pixels that is a clear margin of at least ${px.top}px top, ${px.right}px right, ${px.bottom}px bottom and ${px.left}px left${trim ? ' on YOUR canvas, the trimmed rows included' : ''}. Nothing readable may enter those margins.
 - No text may be cropped, bleed off an edge, or be cut by the canvas border. If the supplied copy will not fit, reduce the type size within the stated box rather than letting a single character leave the safe area.
-- Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.`
+- ${safe.instagram.enforcement === 'hard'
+    ? 'Decorative rules, pills, underlines and gradients may extend past the text safe area. Text and the brand mark may not: both stay inside the Instagram safe zone, clear of the slide counter.'
+    : 'Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.'}
+${formatInstagramSafeZonePrompt(safe.instagram)}`
 
   return `Create one finished editorial Instagram carousel slide at ${describeCanvas(safe.canvasPx, trim)}.
 
@@ -1220,6 +1250,14 @@ export interface CarouselPictureSubject {
   offCopy?: { picture?: string }
   /** ENG-1501 — on a repaint: what the deck's OTHER slides show, so the new picture is none of them. */
   otherPictures?: Array<{ position: number; shows: string }>
+  /**
+   * ENG-1579 — on a repaint: the one subject this slide draws instead, assigned up front from its own
+   * words and unlike every other slide's (`assignRepaintTargets`), so repaints running side by side
+   * cannot all settle on the same next-best thing.
+   */
+  target?: string
+  /** ENG-1579 — what the OTHER repaints of the same round were told to draw: this one draws none of them. */
+  siblingTargets?: string[]
 }
 
 /**
@@ -1281,6 +1319,8 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     ...(subject.avoid ?? []).map((repeat) => `- REPEATED PICTURE: slide${repeat.positions.length > 1 ? 's' : ''} ${repeat.positions.join(', ')} already show${repeat.positions.length > 1 ? '' : 's'} ${repeat.subject ? subjectText(repeat.subject, 80) : 'the picture this slide first got'}. This slide's picture shows something clearly different: never that subject, redrawn, recoloured or reframed.`),
     ...(subject.otherPictures?.length ? [`- THE OTHER SLIDES ALREADY SHOW: ${subject.otherPictures.slice(0, 10).map((other) => `slide ${other.position}, ${subjectText(other.shows, 80)}`).join('; ')}. This slide's picture is none of those.`] : []),
     ...(subject.offCopy ? [`- UNRELATED PICTURE: this slide's first picture showed ${subject.offCopy.picture ? subjectText(subject.offCopy.picture, 80) : 'something'}, which has nothing to do with its words. Never that again: this slide's picture plainly shows what its words are about.`] : []),
+    ...(subject.siblingTargets?.length ? [`- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: ${subject.siblingTargets.slice(0, 10).map((other) => subjectText(other, 80)).join('; ')}. This slide's picture is none of those either.`] : []),
+    ...(subject.target ? [`- DRAW THIS INSTEAD: ${subjectText(subject.target, 120)}. It fits this slide's words and no other slide shows it.`] : []),
   ]
   if (subject.stylePicture === undefined) {
     // Unknown is not "a picture": whether this slide has one is STYLE's to say.
@@ -1306,13 +1346,72 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
  * as documents, slide 7 as coins) — the subjects a repeat repaint must not draw, said LAST: the same list
  * mid-prompt lost to the STYLE description (as ENG-1366 found for end cards). Undefined with none.
  */
-export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures'>): string | undefined {
-  const subjects = [...new Set([
+export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures' | 'target' | 'siblingTargets'>): string | undefined {
+  // ENG-1579 (production 6ef34692, 23 Oct) — the other repaints' targets too: six repaints side by side,
+  // each told only "not coins", all drew documents.
+  const shown = [...new Set([
     ...(subject.avoid ?? []).flatMap((repeat) => (repeat.subject ? [subjectText(repeat.subject, 80)] : [])),
     ...(subject.otherPictures ?? []).map((other) => subjectText(other.shows, 80)),
   ].filter(Boolean))].slice(0, 10)
-  if (subjects.length === 0) return undefined
-  return `LAST WORD ON THIS SLIDE'S PICTURE: other slides of this carousel already show ${subjects.join('; ')}. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw one clearly different subject that fits this slide's own words.`
+  const coming = [...new Set((subject.siblingTargets ?? []).map((other) => subjectText(other, 80)).filter(Boolean))].slice(0, 10)
+  const lines = [
+    ...(shown.length ? [`other slides of this carousel already show ${shown.join('; ')}.`] : []),
+    ...(coming.length ? [`Other slides being repainted now will show ${coming.join('; ')}.`] : []),
+  ]
+  const draw = subject.target
+    ? `Draw this instead: ${subjectText(subject.target, 120)}.`
+    : 'Draw one clearly different subject that fits this slide\'s own words.'
+  if (lines.length === 0) return subject.target ? `LAST WORD ON THIS SLIDE'S PICTURE: ${draw}` : undefined
+  return `LAST WORD ON THIS SLIDE'S PICTURE: ${lines.join(' ')} Do not draw any of these, or anything close to them (the same object, material or scene in another form). ${draw}`
+}
+
+/** Words that say how a subject is shown, not what it is: two subjects sharing only these do not clash. */
+const SUBJECT_FILLER = new Set([
+  'a', 'an', 'the', 'of', 'on', 'in', 'with', 'and', 'or', 'over', 'under', 'beside', 'near', 'at', 'by', 'for', 'from', 'into', 'its', 'some',
+  'stack', 'pile', 'heap', 'row', 'set', 'group', 'close', 'closeup', 'up', 'view', 'detail', 'shot', 'photo', 'picture', 'image', 'illustration',
+  'desk', 'table', 'surface', 'background', 'foreground', 'top', 'side', 'front', 'back', 'scene',
+  'small', 'large', 'big', 'tall', 'single', 'several', 'many', 'few', 'blurred', 'dark', 'light', 'bright', 'white', 'black', 'visible',
+  'modern', 'old', 'new', 'ornate', 'decorative', 'official', 'financial', 'ascending', 'growing',
+])
+
+const subjectWords = (value: string) => new Set(value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
+  .map((word) => (word.length > 3 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word))
+  .filter((word) => word.length > 1 && !SUBJECT_FILLER.has(word)))
+
+/**
+ * ENG-1579 — do two picture subjects name the same thing? True when they share a word that says what
+ * the picture IS (coins, documents, gavel), not only how it is shown (a stack, on a desk, dark). A guard
+ * behind the check's own instruction: a false "clash" only drops a target back to the do-not-draw list.
+ */
+export function pictureSubjectsClash(a: string, b: string): boolean {
+  const left = subjectWords(a)
+  for (const word of subjectWords(b)) if (left.has(word)) return true
+  return false
+}
+
+/**
+ * ENG-1579 — one target subject per slide repainted in a round, assigned before any of them paints: the
+ * check's suggestion for that slide (from its own words), kept only when it clashes with no OTHER slide's
+ * current picture and no target already given out this round. Slides in order; a slide with no usable
+ * suggestion gets none (it is still told what not to draw).
+ */
+export function assignRepaintTargets(params: {
+  positions: number[]
+  suggestions: Array<{ position: number; subject: string }>
+  pictures: Array<{ position: number; shows: string }>
+}): Map<number, string> {
+  const targets = new Map<number, string>()
+  for (const position of [...params.positions].sort((a, b) => a - b)) {
+    const subject = params.suggestions.find((entry) => entry.position === position)?.subject.trim()
+    if (!subject) continue
+    const taken = [
+      ...params.pictures.filter((picture) => picture.position !== position).map((picture) => picture.shows),
+      ...targets.values(),
+    ]
+    if (taken.some((other) => pictureSubjectsClash(subject, other))) continue
+    targets.set(position, subject)
+  }
+  return targets
 }
 
 /** ENG-891 — a slide's picture rules from the photo desk; built in `carousel-photo-window.ts`. */
@@ -1462,7 +1561,12 @@ export function buildCarouselAiRawReferencePrompt(params: {
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
   const canvas = { width: input.width, height: input.height }
-  const { px, trim } = resolvePromptSafeMargins({ canvas, margins: safeArea.margins, providerCanvas })
+  const { px, trim } = resolvePromptSafeMargins({
+    canvas,
+    margins: safeArea.margins,
+    providerCanvas,
+    instagram: safeArea.instagram,
+  })
   const trimLine = trim
     ? `\n- Your canvas is ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels (${trim.ratio}). The top ${trim.cropPx}px and the bottom ${trim.cropPx}px will be TRIMMED after you paint; the margins below already include those rows.`
     : ''
@@ -1472,7 +1576,10 @@ export function buildCarouselAiRawReferencePrompt(params: {
 TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
 - Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
 - No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
-- Decorative shapes and the brand mark may extend past it. Text may not.
+- ${safeArea.instagram.enforcement === 'hard'
+    ? 'Decorative shapes may extend past it. Text and the brand mark may not: both stay inside the Instagram safe zone, clear of the slide counter.'
+    : 'Decorative shapes and the brand mark may extend past it. Text may not.'}
+${formatInstagramSafeZonePrompt(safeArea.instagram)}
 ${stampedLogoRule(manifest, input.theme.logoPlacement, { slide: canvas, trim })}
 Use the attached references according to their labels:
 ${roleGuide}

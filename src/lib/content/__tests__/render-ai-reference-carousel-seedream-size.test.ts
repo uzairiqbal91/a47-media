@@ -2,7 +2,8 @@
  * ENG-853 — the painted carousel's Seedream rung asked for 1080x1350 (1.46 MP), and Seedream 5.0
  * Lite refuses anything under 3,686,400 px: the last fallback on the ladder could never paint
  * (prod variant d626ef25, 17 Sept: "image size must be at least 3686400 pixels"). It now asks for
- * the same 4:5 at 2160x2700, and the painted slide is scaled down to 1080x1350.
+ * the slide's shape at twice its size, and the painted slide is scaled down to it. ENG-1591 — the slide
+ * is 3:4 now (1080x1440), so the size is 2160x2880 (it was 2160x2700 at 4:5).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
@@ -59,12 +60,12 @@ import {
 /** Seedream 5.0 Lite's floor, from its own refusal. */
 const SEEDREAM_LITE_MIN_PIXELS = 3_686_400
 
-const seedreamPaint = () => sharp({ create: { width: 2160, height: 2700, channels: 3, background: '#224466' } }).png().toBuffer()
+const seedreamPaint = () => sharp({ create: { width: 2160, height: 2880, channels: 3, background: '#224466' } }).png().toBuffer()
 
 function deck() {
   mocks.loadContext.mockResolvedValue({
     input: {
-      runId: 'run-s', contentOutputId: 'output-s', width: 1080, height: 1350,
+      runId: 'run-s', contentOutputId: 'output-s', width: 1080, height: 1440,
       theme: {
         background: '#000000', surface: '#111111', foreground: '#ffffff', muted: '#888888',
         accent: '#00aa88', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
@@ -91,8 +92,8 @@ beforeEach(() => {
 })
 
 describe('ENG-853 — the painted carousel asks Seedream for a size it accepts', () => {
-  it('is 4:5 and at least Seedream 5.0 Lite\'s 3,686,400 px — 2160x2700, twice the slide', () => {
-    expect(CAROUSEL_SEEDREAM_SIZE).toBe('2160x2700')
+  it('is the slide\'s 3:4 and at least Seedream 5.0 Lite\'s 3,686,400 px — 2160x2880, twice the slide', () => {
+    expect(CAROUSEL_SEEDREAM_SIZE).toBe('2160x2880')
     const [width, height] = CAROUSEL_SEEDREAM_SIZE.split('x').map(Number)
     expect(width * height).toBeGreaterThanOrEqual(SEEDREAM_LITE_MIN_PIXELS)
     expect(width / height).toBe(WIDTH / HEIGHT)
@@ -116,11 +117,11 @@ describe('ENG-853 — the painted carousel asks Seedream for a size it accepts',
         imageModel,
         deadlineAt: Date.now() + 600_000,
       })
-      expect(mocks.generate.mock.calls[0][0]).toMatchObject({ seedreamSize: '2160x2700' })
+      expect(mocks.generate.mock.calls[0][0]).toMatchObject({ seedreamSize: '2160x2880' })
     }
   })
 
-  it('a 2160x2700 Seedream paint ships as a 1080x1350 slide — scaled down, nothing cropped', async () => {
+  it('a 2160x2880 Seedream paint ships as a 1080x1440 slide — scaled down, nothing cropped', async () => {
     deck()
     mocks.generate.mockResolvedValue({ bytes: await seedreamPaint(), model: 'seedream', fellBackFrom: [], referenceTrace: [] })
     const uploaded = new Map<string, Buffer>()
@@ -144,18 +145,18 @@ describe('ENG-853 — the painted carousel asks Seedream for a size it accepts',
     expect(result.ok).toBe(true)
     const slide = uploaded.get('CarouselVariants/run-s/variant-s/slide-1.png')!
     const meta = await sharp(slide).metadata()
-    expect([meta.width, meta.height]).toEqual([1080, 1350])
+    expect([meta.width, meta.height]).toEqual([1080, 1440])
     const record = (mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: { slides: Array<Record<string, unknown>> } })
       .renderMetadata.slides[0]
     expect(record).toMatchObject({
       model: 'seedream',
-      provider_aspect: '4:5',
+      provider_aspect: '3:4',
       crop_px: 0,
-      text_geometry: expect.objectContaining({ provider_px: { width: 1080, height: 1350 }, crop_offset_px: 0, crop_range_px: 0 }),
+      text_geometry: expect.objectContaining({ provider_px: { width: 1080, height: 1440 }, crop_offset_px: 0, crop_range_px: 0 }),
     })
   })
 
-  it('the normaliser scales the 2160x2700 picture to exactly the slide', async () => {
+  it('the normaliser scales the 2160x2880 picture to exactly the slide', async () => {
     const out = await normalizePaintedSlide({
       bytes: await seedreamPaint(),
       ocr: null,

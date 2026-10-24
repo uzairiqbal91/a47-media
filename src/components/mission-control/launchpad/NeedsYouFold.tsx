@@ -68,7 +68,7 @@ export function NeedsYouFold({ needsYou }: { needsYou: NeedsYouModel }) {
                       {group.workspaceName}
                     </span>
                     {group.isTest && (
-                      <span className="shrink-0 text-[11px] uppercase tracking-wide text-muted-foreground">
+                      <span className="shrink-0 text-xs uppercase tracking-wide text-muted-foreground">
                         test
                       </span>
                     )}

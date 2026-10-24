@@ -11,20 +11,20 @@ import Link from 'next/link'
 import { redirect, notFound } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
-import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
-import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
+import { MissionControlFrame } from '@/components/mission-control/MissionControlFrame'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
 import { WorkspaceTabs } from '@/components/workspace/WorkspaceTabs'
 import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
-import { UsageBanner } from '@/components/usage/UsageBanner'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceWorkbenchMetadata } from '@/lib/workspace/workbench-title'
+import { cn } from '@/lib/utils'
+import { fraunces } from '@/app/fonts'
 
 const WORKSPACE_DETAIL_SELECT = `
   *,
@@ -195,22 +195,26 @@ export default async function WorkspaceLayout({
       in globals.css DOES subtract it, for a different shape: a fixed-height studio box that cannot
       use padding to move its own bottom edge.)
     */
-    <div className="flex h-dvh w-full overflow-hidden bg-background">
-      <WorkspaceSidebar workspaces={sidebarWorkspaces} isExternalUser={isExternalUser} />
-
-      <div className="flex-1 flex flex-col h-dvh overflow-hidden">
-        <CreditBalanceErrorBoundary>
-          <CreditBalanceProvider userId={user.id} initialUsage={creditBalance}>
-            <MissionControlHeader
-              user={user}
-              publisherName={viewerName}
-              title={workspace.name}
-              subtitle="Client Workspace"
-            />
-            {/* ENG-1142 (b): the 75% / 100% weekly usage banner. */}
-            <UsageBanner />
-            {clientUsage && <ClientUsageBar usage={clientUsage} />}
-
+    // ENG-1486: same A47 wrapper as the staff shell and the client view (see `ClientWorkspaceShell`).
+    <div className={cn('theme-creator theme-a47 h-dvh w-full overflow-hidden bg-background text-foreground', fraunces.variable)}>
+      {/* ENG-1486: the creator app shell with Mission Control's rows (`MissionControlFrame`). The
+          header, the usage banner and the client usage bar sit in the shell's banner slot; the tabs
+          and the chat + page split keep their own scroll inside a full-height column (`padding="none"`).
+          The inner `<main>` and the phone chat column clear the tab bar, so the shell does not. */}
+      <CreditBalanceErrorBoundary>
+        <CreditBalanceProvider userId={user.id} initialUsage={creditBalance}>
+          <MissionControlFrame
+            user={user}
+            publisherName={viewerName}
+            isStaff={isStaffViewer}
+            isExternal={isExternalUser}
+            clients={sidebarWorkspaces}
+            title={workspace.name}
+            subtitle="Client Workspace"
+            banner={clientUsage ? <ClientUsageBar usage={clientUsage} /> : null}
+            mobileNavClearance={false}
+          >
+            <div className="flex h-full min-h-0 flex-col">
             <WorkspaceProvider
               workspace={workspace}
               stats={stats}
@@ -253,9 +257,10 @@ export default async function WorkspaceLayout({
                 </main>
               </div>
             </WorkspaceProvider>
-          </CreditBalanceProvider>
-        </CreditBalanceErrorBoundary>
-      </div>
+            </div>
+          </MissionControlFrame>
+        </CreditBalanceProvider>
+      </CreditBalanceErrorBoundary>
 
       {/* Outside the `flex h-dvh` row, for the same reason as the dashboard and Mission Control
           shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { buildWanInput } from '../dashscope-video-provider'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { buildWanInput, cancelPendingWanJob, storeWanTaskUnlessCancelled } from '../dashscope-video-provider'
 
 const OWN = (name: string) => `https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/${name}`
 
@@ -37,5 +38,81 @@ describe('buildWanInput', () => {
     })).toMatchObject({
       media: [{ type: 'reference_image', reference_voice: OWN('voice.wav') }],
     })
+  })
+})
+
+describe('cancelPendingWanJob', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.DASHSCOPE_API_KEY
+  })
+
+  it('cancels only a PENDING task', async () => {
+    process.env.DASHSCOPE_API_KEY = 'test-key'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ output: { task_status: 'PENDING' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(cancelPendingWanJob('task-1')).resolves.toBe('not_started')
+    expect(fetchMock.mock.calls[1][0]).toBe('https://dashscope-intl.aliyuncs.com/api/v1/tasks/task-1/cancel')
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'POST' })
+  })
+
+  it('does not cancel a RUNNING task, including a 400 from the cancel call', async () => {
+    process.env.DASHSCOPE_API_KEY = 'test-key'
+    const running = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ output: { task_status: 'RUNNING' } }),
+      { status: 200 },
+    ))
+    vi.stubGlobal('fetch', running)
+    await expect(cancelPendingWanJob('task-1')).resolves.toBe('running')
+    expect(running).toHaveBeenCalledTimes(1)
+
+    const raced = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ output: { task_status: 'PENDING' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'UnsupportedOperation' }), { status: 400 }))
+    vi.stubGlobal('fetch', raced)
+    await expect(cancelPendingWanJob('task-1')).resolves.toBe('running')
+  })
+})
+
+describe('storeWanTaskUnlessCancelled', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.DASHSCOPE_API_KEY
+  })
+
+  function client(match: boolean) {
+    const filters: Array<[string, unknown]> = []
+    const builder = {
+      update() { return builder },
+      eq(column: string, value: unknown) { filters.push([column, value]); return builder },
+      is(column: string, value: unknown) { filters.push([column, value]); return builder },
+      select() { return builder },
+      maybeSingle: async () => ({ data: match ? { id: 'row-1' } : null, error: null }),
+    }
+    return {
+      filters,
+      from() { return builder },
+    }
+  }
+
+  it('stores the task only from the pre-submit status', async () => {
+    const db = client(true)
+    await expect(storeWanTaskUnlessCancelled(db as unknown as SupabaseClient, 'row-1', 'task-1', 'pending')).resolves.toBe('stored')
+    expect(db.filters).toEqual([['id', 'row-1'], ['status', 'pending'], ['external_task_id', null]])
+  })
+
+  it('cancels the DashScope task when cancel already won, and does not refund', async () => {
+    process.env.DASHSCOPE_API_KEY = 'test-key'
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ output: { task_status: 'PENDING' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const db = client(false)
+    await expect(storeWanTaskUnlessCancelled(db as unknown as SupabaseClient, 'row-1', 'task-1', 'processing')).resolves.toBe('missed')
+    expect(db.filters).toContainEqual(['status', 'processing'])
+    expect(fetchMock.mock.calls[1][0]).toBe('https://dashscope-intl.aliyuncs.com/api/v1/tasks/task-1/cancel')
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'POST' })
   })
 })

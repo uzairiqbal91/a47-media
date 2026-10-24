@@ -24,6 +24,8 @@
  *                            maker from its server-owned request (`pastedVideoIsTheSource`), never from
  *                            a request field; a news reel, a searched clip, a carousel or any other
  *                            piece with no verified source stays `factual_unverified` and blocked.
+ *                            ENG-1599 (Andre, 23 Oct): a reel of that pasted video whose own topic
+ *                            found nothing dated is one too, its words written from the clip only.
  *
  * The class is written at every `content_outputs` insert site (the automation pipeline funnel + the
  * two agent media-bridge sites) and read at every publish/gate select. A NULL class on a row created

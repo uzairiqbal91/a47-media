@@ -2252,7 +2252,7 @@ export type Database = {
           model: string
           provider_request_id: string
           workflow_run_id: string | null
-          status: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          status: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate' | 'cancelled'
           output_path: string | null
           output_mime_type: string | null
           output_byte_size: number | null
@@ -2285,7 +2285,7 @@ export type Database = {
           model: string
           provider_request_id: string
           workflow_run_id?: string | null
-          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate' | 'cancelled'
           output_path?: string | null
           output_mime_type?: string | null
           output_byte_size?: number | null
@@ -2318,7 +2318,7 @@ export type Database = {
           model?: string
           provider_request_id?: string
           workflow_run_id?: string | null
-          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate' | 'cancelled'
           output_path?: string | null
           output_mime_type?: string | null
           output_byte_size?: number | null

@@ -604,3 +604,34 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
     totalTokens: status === 'succeeded' ? parseSeedance25TotalTokens(data) : undefined,
   }
 }
+
+export type UpstreamCancelPhase = 'not_started' | 'running' | 'finished' | 'unknown'
+
+/**
+ * DELETE only while the task is still queued.
+ * The same call deletes a finished record, so a running or finished task is never sent.
+ */
+export async function cancelQueuedSeedanceJob(
+  taskId: string,
+  apiKeyOverride?: string,
+): Promise<UpstreamCancelPhase> {
+  let polled: { status: string }
+  try {
+    polled = await pollSeedanceJob(taskId, apiKeyOverride)
+  } catch {
+    return 'unknown'
+  }
+  if (polled.status === 'succeeded' || polled.status === 'failed' || polled.status === 'cancelled' || polled.status === 'expired') {
+    return 'finished'
+  }
+  const queued = polled.status === 'pending' || polled.status === 'queued' || polled.status === 'submitted'
+  if (!queued) return 'running'
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) return 'unknown'
+  const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    signal: AbortSignal.timeout(15_000),
+  })
+  return res.ok ? 'not_started' : 'unknown'
+}

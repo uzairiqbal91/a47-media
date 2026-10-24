@@ -206,7 +206,7 @@ Return ONLY JSON matching the requested schema.
   about moving away from the poolside; India's batter celebrating under a headline about West
   Indies' record. False for a photo that merely fits loosely, or that shows the headline's own
   subject.
-- crop_suitability: whether the important subject survives a centered 4:5 crop with a lower text panel.
+- crop_suitability: whether the important subject survives a centered 3:4 portrait crop with a lower text panel.
 - editorial_photo: false for logos, screenshots, charts, memes, illustrations, generic UI, or mostly text.
 - text_density: fraction of the image occupied by readable text.
 - watermarked: true when a publisher's or agency's mark is printed ON the photo itself — a

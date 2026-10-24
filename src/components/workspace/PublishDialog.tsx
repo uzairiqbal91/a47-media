@@ -271,9 +271,9 @@ export function PublishDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="sm:max-w-[560px]">
+        <DialogContent className="theme-creator theme-a47 sm:max-w-[560px]">
           <DialogHeader>
-            <DialogTitle className="font-display text-lg">Publish</DialogTitle>
+            <DialogTitle className="text-lg">Publish</DialogTitle>
             <DialogDescription className="text-[13px]">
               Only destinations supported by this output&apos;s format are shown. Social posts use
               the accounts connected for this client.
@@ -326,7 +326,7 @@ export function PublishDialog({
               </div>
 
               {(detail?.publishOptions ?? []).some((option) => option.platform === 'wordpress') && (
-                <div className="space-y-2 mt-2 pt-3 border-t border-black/10">
+                <div className="space-y-2 mt-2 pt-3 border-t border-border">
                   <Label className="text-[13px] font-medium">WordPress</Label>
                   {wpResult ? (
                     <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-[13px]">
@@ -348,7 +348,7 @@ export function PublishDialog({
                     <button
                       onClick={() => void handleWordPressPublish()}
                       disabled={wpPublishing}
-                      className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg border border-black/10 hover:border-[#21759B]/50 text-[13px] font-medium transition-all disabled:opacity-60"
+                      className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg border border-border hover:border-[#21759B]/50 text-[13px] font-medium transition-colors disabled:opacity-60"
                     >
                       {wpPublishing ? (
                         <Loader2 className="h-4 w-4 animate-spin text-[#21759B]" />
@@ -394,9 +394,9 @@ export function PublishDialog({
         open={internalAction !== null}
         onOpenChange={(next) => !next && !submitting && setInternalAction(null)}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="theme-creator theme-a47 sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-display text-lg">
+            <DialogTitle className="text-lg">
               {internalAction === 'unpublish' ? 'Undo the Workbench mark?' : 'Mark as posted elsewhere?'}
             </DialogTitle>
             <DialogDescription className="space-y-2 pt-1">

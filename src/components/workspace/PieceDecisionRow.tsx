@@ -56,7 +56,7 @@ export function PieceDecisionRow({
   if (!awaitingDecision) {
     if (detail.reviewStatus !== 'approved') return null
     return (
-      <p className="flex items-center gap-1.5 text-[12px] font-medium text-emerald-700 max-lg:hidden">
+      <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700 max-lg:hidden">
         <CheckCircle2 aria-hidden className="h-3.5 w-3.5" />
         Approved
       </p>
@@ -65,7 +65,7 @@ export function PieceDecisionRow({
 
   if (detail.regulated) {
     return (
-      <div className="space-y-1 text-[12px] text-muted-foreground max-lg:hidden">
+      <div className="space-y-1 text-xs text-muted-foreground max-lg:hidden">
         <p>Approval for this client happens through the compliance gate.</p>
         <Link
           href={`/dashboard/clients/${workspaceId}/approvals`}
@@ -102,7 +102,7 @@ export function PieceDecisionRow({
     <div className="space-y-2 max-lg:hidden" data-testid="piece-decision-row">
       {canApprove && (
         <fieldset className="flex flex-wrap items-center gap-1.5">
-          <legend className="mb-1 text-[12px] font-medium text-muted-foreground">What worked? <span className="font-normal">(optional)</span></legend>
+          <legend className="mb-1 text-xs font-medium text-muted-foreground">What worked? <span className="font-normal">(optional)</span></legend>
           {WORKED_CHIPS.map((chip) => {
             const on = chips.includes(chip)
             return (
@@ -112,7 +112,7 @@ export function PieceDecisionRow({
                 aria-pressed={on}
                 disabled={approving}
                 onClick={() => setChips((current) => (on ? current.filter((c) => c !== chip) : [...current, chip]))}
-                className={`h-8 rounded-full border px-3 text-[12px] ${on ? 'border-foreground bg-foreground text-background' : 'border-black/15 bg-card text-foreground'}`}
+                className={`h-8 rounded-full border px-3 text-xs ${on ? 'border-foreground bg-foreground text-background' : 'border-border bg-card text-foreground'}`}
               >
                 {chip}
               </button>
@@ -126,7 +126,7 @@ export function PieceDecisionRow({
             onChange={(event) => setWorkedText(event.target.value)}
             placeholder="Anything else that worked"
             aria-label="What worked (optional)"
-            className="h-8 min-w-[180px] flex-1 rounded-md border border-black/15 bg-card px-2 text-[12px]"
+            className="h-8 min-w-[180px] flex-1 rounded-md border border-border bg-card px-2 text-xs"
           />
         </fieldset>
       )}

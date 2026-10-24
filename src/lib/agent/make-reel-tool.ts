@@ -29,7 +29,7 @@ export interface ToolResult {
 }
 
 /** The tool's sentence while a reel is being made — what the model relays. */
-export const MAKING_NOTE = 'The reel is being made: searching X, TikTok and the client\'s watched Instagram accounts for the story (or reading the link given), '
+export const MAKING_NOTE = 'The reel is being made: searching X, YouTube, TikTok and the client\'s watched Instagram accounts for the story (the cleanest copy of a clip is looked for) (or reading the link given), '
   + 'watching the best clips for brand fit and clean footage, then making it in the brand\'s reel style. It takes about '
   + '3 to 6 minutes and appears in this chat as a piece to open, watch and approve — only a person can approve a video. '
   + 'Call reel_status if the operator asks how it is going.'
@@ -414,6 +414,12 @@ export function chatReelStep(row: { status: string; chat_stage: string | null })
   return row.chat_stage === 'making' ? 'making the video' : 'finding a clip'
 }
 
+/** ENG-1617 — the one line on a clean copy that replaced a reel's cluttered clip, or null. PURE. */
+export function cleanCopyNoteOf(analysis: unknown): string | null {
+  const note = (analysis as { clean_copy?: { note?: unknown } } | null)?.clean_copy?.note
+  return typeof note === 'string' && note.trim() ? note.slice(0, 300) : null
+}
+
 export async function executeReelStatus(
   scope: { workspaceId: string },
   service: SupabaseClient,
@@ -430,10 +436,11 @@ export async function executeReelStatus(
         contentOutputId: reel.content_output_id ?? null,
         creditedTo: reel.account || null,
         sourcePostUrl: reel.source_post_url || null,
+        sourceNote: cleanCopyNoteOf(reel.analysis),
       })),
       note: reels.length === 0
         ? 'No reel has been asked for in this conversation.'
-        : 'A ready reel is in this chat as a piece to open, watch and approve. A failed one was refunded; say why in plain words.',
+        : 'A ready reel is in this chat as a piece to open, watch and approve. A failed one was refunded; say why in plain words. A sourceNote says where its clip came from (a clean copy that replaced a cluttered one): tell the person in one line.',
     },
   }
 }

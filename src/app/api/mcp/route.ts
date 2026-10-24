@@ -4,6 +4,8 @@ import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { headers } from 'next/headers'
 import { z } from 'zod'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
+import { cancelOwnedGeneration } from '@/lib/media/cancel-generation'
+import { createServiceClient } from '@/lib/supabase/server'
 import {
   advertiseConnectorScopes,
   insufficientScopeChallenge,
@@ -24,7 +26,7 @@ import {
   MediaLinkUnavailable,
   type MediaLinkResult,
 } from '@/lib/mcp/b2c-media-links'
-import { MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
+import { GALLERY_PAGE_MAX, MEDIA_ITEM_URI } from '@/lib/mcp/gallery/constants'
 import {
   CANNOT_SPEND,
   estimateVideoCost,
@@ -142,16 +144,17 @@ const handler = createMcpHandler(
           references: mcpImageReferencesSchema.optional(),
           photo: mcpOpenAiFileSchema.optional(),
           photoToken: z.string().trim().min(20).max(4000).optional(),
+          referenceChoice: z.number().int().min(1).max(GALLERY_PAGE_MAX).optional(),
         }),
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
       },
-      async ({ prompt, model, shape, quality, count, references, photo, photoToken }, ctx) => {
+      async ({ prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references, photo, photoToken }), ctx)
+        return readMedia(startImage(actor.publisherId, { prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice }), ctx)
       },
     )
 
@@ -174,7 +177,7 @@ const handler = createMcpHandler(
       'estimate_video_cost',
       {
         title: 'Estimate video cost',
-        description: `Quotes one video in one line and returns confirmedUsageCents. Same arguments as start_video. If photo or photoToken is set, quote it as the first frame. photoToken is the drop from save_chat_photo. This does not download a file and does not charge. A bad combination returns an error. Free. ${MCP_REPLY_GUIDE}`,
+        description: `Quotes one video in one line and returns confirmedUsageCents. Same arguments as start_video. If photo or photoToken is set, quote it as the first frame. photoToken is the drop from save_chat_photo. referenceChoice is a number from pick_reference. This does not download a file and does not charge. A bad combination returns an error. Free. ${MCP_REPLY_GUIDE}`,
         inputSchema: mcpVideoStartSchema,
         annotations: { readOnlyHint: true },
         _meta: { 'openai/fileParams': ['photo'] },
@@ -272,6 +275,31 @@ const handler = createMcpHandler(
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         return readMedia(getSoundSceneLink(actor.publisherId, id), ctx)
+      },
+    )
+
+    server.registerTool(
+      'cancel_generation',
+      {
+        title: 'Cancel a generation',
+        description: `Cancels one image, video, reading, or sound scene that is not finished. Pass the job id when you have it. With no id, cancels the only unfinished job. If more than one is unfinished, names them and cancels none. A job that never started returns the usage. A job that already started is left to finish. A job that has gone on too long can be stopped, and the usage stays. Do not show an id. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          id: z.uuid().optional(),
+        }),
+        annotations: { readOnlyHint: false },
+      },
+      async ({ id }, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const supabase = await createServiceClient()
+          const result = await cancelOwnedGeneration(supabase, actor.publisherId, { id })
+          return textResult(result.text)
+        } catch (error) {
+          if (!(error instanceof MediaLinkUnavailable)) console.error('[api/mcp] cancel failed')
+          return serverError()
+        }
       },
     )
 

@@ -1526,6 +1526,15 @@ describe('AI Voice stranded-generation sweep', () => {
     expect((await res.json()).reaped.voiceRefunded).toBe(1)
   })
 
+  it('does not refund a reading a person already cancelled', async () => {
+    strandedVoice = [voiceRow({ status: 'cancelled' })]
+    strandedVoiceStates = { 'gen-1': 'cancelled' }
+    const res = await run()
+
+    expect(mockRefundVoice).not.toHaveBeenCalled()
+    expect((await res.json()).reaped.voiceRefunded).toBe(0)
+  })
+
   it('does not refund a row that is already refunded', async () => {
     strandedVoice = [voiceRow({ credits_refunded: true })]
     strandedVoiceStates = { 'gen-1': 'processing' }
@@ -1741,6 +1750,16 @@ describe('AI Images stranded-generation sweep', () => {
     expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 9, 'timeout')
     expect(imageWrites[0].update).toMatchObject({ status: 'failed' })
     expect((await res.json()).reaped.imagesRefunded).toBe(1)
+  })
+
+  it('does not refund a picture a person already cancelled', async () => {
+    strandedImages = [imageRow({ status: 'cancelled', model: 'seedream', quality: null })]
+    strandedImageStates = { 'img-1': 'cancelled' }
+
+    const res = await run()
+
+    expect(mockRefundImage).not.toHaveBeenCalled()
+    expect((await res.json()).reaped.imagesRefunded).toBe(0)
   })
 
   it('refunds a stranded high-quality GPT image the whole $1.02 hold it never settled (ENG-1142)', async () => {

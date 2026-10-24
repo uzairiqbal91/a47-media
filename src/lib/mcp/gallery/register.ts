@@ -119,8 +119,9 @@ function errorText(text: string) {
 function itemStatusText(item: GenerationViewItem): string {
   switch (item.status) {
     case 'failed':
-    case 'cancelled':
       return 'Failed'
+    case 'cancelled':
+      return 'Cancelled'
     case 'completed':
     case 'ready':
       return 'Ready'

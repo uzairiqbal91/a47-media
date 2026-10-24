@@ -32,20 +32,20 @@ import {
 function escapeForRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
-import { PAID_PLANS, EXTRA_USAGE_AMOUNTS_USD } from '@/lib/billing/plans'
-import { formatUsageDollars } from '@/lib/usage/prices'
+import { PAID_PLANS, EXTRA_USAGE_AMOUNTS_USD, usageTimesFree } from '@/lib/billing/plans'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
 
 const allText = FAQ_ENTRIES.map(faqEntryText).join('\n')
 
 describe('FAQ entries — sourced from the constants, not hand-copied', () => {
-  it('cover every plan (price and weekly usage) and every extra-usage amount (ENG-1143)', () => {
+  it('cover every plan (price and usage compared with Free) and every extra-usage amount (ENG-1143)', () => {
     for (const plan of PAID_PLANS) {
       expect(allText).toContain(plan.label)
-      expect(allText).toContain(`$${plan.monthlyCents / 100} a month for`)
-      expect(allText).toContain(formatUsageDollars(plan.weeklyLimitCents).replace(/\.00$/, ''))
+      expect(allText).toContain(`$${plan.monthlyCents / 100} a month, about ${usageTimesFree(plan.plan)}× the usage of Free`)
     }
+    // ENG-1637: never a weekly dollar amount ("$3.75 a week" reads as $15 of a $19 plan).
+    expect(allText).not.toMatch(/of usage a week/)
     for (const amount of EXTRA_USAGE_AMOUNTS_USD) expect(allText).toContain(`$${amount}`)
   })
 

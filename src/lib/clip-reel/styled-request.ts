@@ -64,6 +64,13 @@ export const styledClipSchema = z.object({
   patches: z.array(rectSchema).max(8).optional(),
   /** What the clip shows, in one line, for the plan card. */
   shows: z.string().default(''),
+  /** ENG-1617 — where the clip came from when a clean copy replaced a cluttered one, for the plan card. */
+  sourceNote: z.string().max(300).optional(),
+  /**
+   * ENG-1617 — the post the clip was found or pasted as, when a clean copy replaced it (`postUrl` is
+   * then whom the clip credits): the clip is known by both links.
+   */
+  picked: z.object({ postUrl: z.string(), platform: z.string(), account: z.string() }).optional(),
   fitScore: z.number().default(0),
   /** official: the subject's own account; news: a news outlet; fan: anyone else (a person decides). */
   sourceKind: z.enum(['official', 'news', 'fan']).default('news'),
@@ -156,6 +163,11 @@ export const styledPageSchema = z.object({
    */
   pendingShort: z.boolean().optional(),
   /**
+   * ENG-1600 — the clip put off was refused as too large to keep in a shared slot (staging, 22 Oct: an
+   * 85 s full-HD X clip): its own slot is a long one, so its smaller copy has the time it needs.
+   */
+  pendingLarge: z.boolean().optional(),
+  /**
    * The other clips of the page reached too late in the same slot (staging, 14 Oct: a second clip,
    * @yahoofinance, was still refused "no time left"). Watched in the page's own slot, in order; one
    * still reached too late there waits for the next (each such slot watches at least one, so it ends).
@@ -165,6 +177,11 @@ export const styledPageSchema = z.object({
   photo: styledPhotoSchema.optional(),
   /** Why no photo passed the check: the page is drawn as text. */
   photoNote: z.string().optional(),
+  /**
+   * ENG-1601 — what its research could not confirm (the writer's note, and any hedge taken out of the
+   * body), for the person approving the plan. Never drawn on the video and never in its caption.
+   */
+  reviewNote: z.string().optional(),
   /** An alternate a person picked on the plan card, waiting to be watched (V7). */
   swapTo: styledAlternateSchema.optional(),
   /** Why the alternate a person picked was not used (the page kept what it had). */
@@ -186,6 +203,8 @@ export const styledMadePageSchema = z.object({
   posterUrl: z.string().optional(),
   /** What the renderer could not draw as asked (a smaller headline, an italic it cannot draw). */
   warnings: z.array(z.string()).default([]),
+  /** ENG-1625 — the line of context went on this page (under the headline, where the style had room). */
+  contextShown: z.boolean().optional(),
 })
 export type StyledMadePage = z.infer<typeof styledMadePageSchema>
 
@@ -221,6 +240,12 @@ export const styledRequestSchema = z.object({
    * the plan to confirm; no news research (the video is the story and its source).
    */
   findVideo: z.string().max(300).optional(),
+  /**
+   * ENG-1599 — a reel of the operator's pasted video whose OWN topic ("a reel about <story> with this clip")
+   * found nothing dated: made from that video and posted as their own footage (Andre, 23 Oct). Its words
+   * are written from the clip only (`foundVideoStory`): the topic is never stated as news or fact.
+   */
+  topicUnresearched: z.boolean().optional(),
   /**
    * ENG-1341 — `pastedUrls` holds a video found by search, not one the operator pasted (a highlight reel
    * of a found long X video goes on as ENG-1382's one moment): never classed as their own footage.

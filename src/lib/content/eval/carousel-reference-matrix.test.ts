@@ -11,7 +11,7 @@ import {
 } from '@/lib/content/eval/carousel-reference-matrix'
 
 const input: CarouselRenderInput = {
-  runId: 'audit', contentOutputId: 'audit', width: 1080, height: 1350,
+  runId: 'audit', contentOutputId: 'audit', width: 1080, height: 1440,
   theme: {
     background: '#000000', surface: '#111111', foreground: '#ffffff', muted: '#999999',
     accent: '#00ff99', headingFont: 'Arial', bodyFont: 'Arial', brandName: 'Daman',

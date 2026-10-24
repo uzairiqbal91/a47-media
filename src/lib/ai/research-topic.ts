@@ -11,6 +11,7 @@ import type { XThreadCache } from '@/lib/ai/x-post'
 import { SOCIAL_READ_UNCONFIGURED } from '@/lib/ingest/monid-run'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { TAVILY_ADVANCED_SEARCH_USD } from '@/lib/costs/vendor-rates'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
@@ -2313,7 +2314,22 @@ export function backgroundUncoveredMessage(uncovered: readonly string[], options
   )
 }
 
-export async function researchTopicToArticle(params: {
+// ENG-1609 — every vendor call of this search (the relevance and source judges, the page reads, the
+// synthesis) is recorded under its one research id, with its workspace and user, unless the call
+// names its own. The id is minted here so the scope and the search's explicit attribution agree.
+export async function researchTopicToArticle(
+  params: Parameters<typeof researchTopicToArticleInScope>[0],
+): ReturnType<typeof researchTopicToArticleInScope> {
+  const attribution: CostAttribution = {
+    ...params.attribution,
+    workspaceId: params.attribution?.workspaceId ?? params.workspaceId ?? null,
+    publisherId: params.attribution?.publisherId ?? params.userId,
+    runId: params.attribution?.runId ?? randomUUID(),
+  }
+  return withCostAttribution(attribution, () => researchTopicToArticleInScope({ ...params, attribution }))
+}
+
+async function researchTopicToArticleInScope(params: {
   topic: string
   posture?: ResearchPosture
   userId: string
@@ -3610,7 +3626,7 @@ async function copyResearchForActor(
 async function embedResearchTopic(topic: string): Promise<string | null> {
   if (!isResearchCacheable(topic)) return null
   try {
-    const vec = await generateEmbedding(topic.trim())
+    const vec = await generateEmbedding(topic.trim(), 'embed.research-cache-store')
     // pgvector's text input form. PostgREST sends this straight through to the `vector` column.
     return JSON.stringify(vec)
   } catch (err) {

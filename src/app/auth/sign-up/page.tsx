@@ -14,7 +14,6 @@ import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { trackEvent } from '@/lib/analytics/gtag'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
-import { formatUsageDollars, PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
 
 // Also returned by the signup hook for a mailbox collision; keep the response neutral.
 const SIGNUP_CONFIRMATION_MESSAGE = 'If this email is eligible, you will receive a verification link. Already have an account? Sign in or reset your password.'
@@ -183,7 +182,7 @@ export default function SignUpPage() {
           Enter your details to get started
         </p>
         <p className={ui.subtitle}>
-          Start creating with {formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.free).replace(/\.00$/, '')} of free usage every week after you confirm your email.
+          Start creating with free usage every week after you confirm your email.
         </p>
       </div>
 

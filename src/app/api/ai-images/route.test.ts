@@ -195,6 +195,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       '16:9',
       undefined,
       { publisherId: USER_ID },
+      'dashboard.ai-image',
     )
     expect(mocks.generateSingleImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -250,7 +251,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       undefined,
       undefined,
       undefined,
-      { attribution: { publisherId: USER_ID } },
+      { tag: 'dashboard.ai-image', attribution: { publisherId: USER_ID } },
     )
     expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -440,6 +441,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       '1:1',
       undefined,
       { publisherId: USER_ID },
+      'dashboard.ai-image',
     )
   })
 
@@ -461,6 +463,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       '1:1',
       undefined,
       { publisherId: USER_ID },
+      'dashboard.ai-image',
     )
   })
 

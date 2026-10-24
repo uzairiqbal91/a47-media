@@ -168,10 +168,10 @@ export function PhoneDecisionBar({
      */
     <div
       ref={barRef}
-      className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-black/10 bg-card px-4 pb-3 pt-2.5 lg:hidden"
+      className="fixed inset-x-0 z-30 above-mobile-nav-flush border-t border-border bg-card px-4 pb-3 pt-2.5 lg:hidden"
     >
       {refusal && (
-        <p role="alert" className="mb-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[12px] leading-snug text-destructive">
+        <p role="alert" className="mb-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs leading-snug text-destructive">
           {refusal}
         </p>
       )}
@@ -179,7 +179,7 @@ export function PhoneDecisionBar({
       {detail.regulated ? (
         // R14 — say why, and point at the route that actually decides, rather than showing a
         // control the server would 403.
-        <div className="flex flex-col gap-1.5 py-1 text-[12px] text-muted-foreground">
+        <div className="flex flex-col gap-1.5 py-1 text-xs text-muted-foreground">
           <span>Approval for this client happens through the compliance gate.</span>
           <Link
             href={`/dashboard/clients/${workspaceId}/approvals`}
@@ -196,7 +196,7 @@ export function PhoneDecisionBar({
                 type="button"
                 onClick={() => onRequestReject?.(detail.id)}
                 disabled={approving}
-                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-black/15 bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-border bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
               >
                 Reject
               </button>

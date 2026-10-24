@@ -50,6 +50,10 @@ export function CreatorNewDirectionFrame({
         showcaseReview={canOpenShowcaseReview({ email: user.email, isStaff })}
         bleed={bleed}
         isExternal={isExternal}
+        // ENG-1486: staff and invited clients have Mission Control too, so the workspace row becomes
+        // the product switcher. Everyone else keeps the static "Personal workspace" row.
+        product={isStaff || isExternal ? 'creator' : undefined}
+        productSubtitle="Personal workspace"
         mobileHeader={(
           <DashboardHeader
             user={user}
