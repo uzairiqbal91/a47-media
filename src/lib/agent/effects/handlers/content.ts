@@ -1212,6 +1212,8 @@ async function prepareInputFromArgs(
     // ⚠ The SECOND producer is `runFullPipeline` in `src/lib/agent/agent-tools.ts`. Both must pass
     // it or the piece is untraceable from whichever path was missed.
     agentTaskId: context.task.id,
+    // ENG-1547 — the set the operator named. The server matches it; the argument is not the choice.
+    ...(stringArg(args, 'style_set') ? { requestedStyleSet: stringArg(args, 'style_set') } : {}),
     adHocReferences,
     language,
     client,

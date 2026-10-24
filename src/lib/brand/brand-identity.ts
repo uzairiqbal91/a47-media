@@ -1024,3 +1024,40 @@ export async function loadBrandIdentity(
       : fallback
   }
 }
+
+/**
+ * ENG-1547 — the style set chosen for THIS piece, laid over the brand identity the renderer
+ * already reads. The brand kit is not written: the next piece still starts from the kit.
+ */
+export function applyPieceStyleOverride(
+  identity: BrandIdentity,
+  override: {
+    setId: string
+    setName: string
+    assetIds: string[]
+    assignments: Array<{ asset_id: string; slide_class: 'cover' | 'content' | 'closing' }>
+    slideCount: number
+  },
+): BrandIdentity {
+  const base: VisualIdentity = identity.visualIdentity ?? {
+    palette: [],
+    typography: '',
+    composition: '',
+    mood: '',
+    subjects: [],
+    photography_style: '',
+  }
+  return {
+    ...identity,
+    visualIdentity: {
+      ...base,
+      style_reference_kind: 'reference_set',
+      style_reference_asset_ids: [...override.assetIds],
+      style_reference_slide_count: override.slideCount,
+      style_reference_complete: true,
+      style_reference_assignments: override.assignments.map((item) => ({ ...item })),
+      style_reference_set_id: override.setId,
+      style_reference_set_name: override.setName,
+    },
+  }
+}

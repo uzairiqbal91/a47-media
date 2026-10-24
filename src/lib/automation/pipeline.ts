@@ -151,6 +151,7 @@ import { enforceLessonsOnCarouselCopy, lessonCheckHold, persistLessonCheck, type
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
+import { identityForPieceStyle } from '@/lib/brand/style-choice'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -1757,7 +1758,12 @@ async function generateContentForRunInScope(
       throw new Error('The storyboard has no graphic plan; a Graphic cannot be built from it.')
     }
     const briefWords = pictureBriefWords(brief)
-    const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
+    const carouselBrand = await identityForPieceStyle(
+      client,
+      run.client_workspace_id,
+      run.metadata,
+      await loadBrandIdentity(run.client_workspace_id, client),
+    )
     const styleContract = resolveCarouselStyleContract({
       selectedReferenceAssetIds:
         carouselBrand?.visualIdentity?.style_reference_asset_ids,
@@ -1854,7 +1860,12 @@ async function generateContentForRunInScope(
     const requestedSlideCount = ownCopySlides
       ? ownCopySlides + (brandEndCardAsked(intent, endCardSetting) && !exactDeck ? 1 : 0)
       : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
-    const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
+    const carouselBrand = await identityForPieceStyle(
+      client,
+      run.client_workspace_id,
+      run.metadata,
+      await loadBrandIdentity(run.client_workspace_id, client),
+    )
     const styleContractInput = {
       selectedReferenceAssetIds:
         carouselBrand?.visualIdentity?.style_reference_asset_ids,

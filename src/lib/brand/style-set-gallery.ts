@@ -66,6 +66,20 @@ export function galleryItemFromSet(set: BrandStyleSetSummary): StyleSetGalleryIt
   }
 }
 
+/** What the chat agent reads so it can honour "use the Red Signal style". */
+export function styleSetsPromptSection(sets: readonly BrandStyleSetSummary[]): string | null {
+  if (sets.length === 0) return null
+  const lines = sets.map((set) => {
+    const tags = set.topicTags.length > 0 ? set.topicTags.join(', ') : 'none yet'
+    return `- ${set.name}${set.isDefault ? ' (default)' : ''} — tags: ${tags}`
+  })
+  return [
+    '## Style sets',
+    'This brand keeps several style sets. When the operator names one ("use the Red Signal style"), pass style_set on generate_full_pipeline with that set\'s name. Otherwise omit style_set: the server matches the story\'s topic to these tags, and uses the default when nothing matches.',
+    ...lines,
+  ].join('\n')
+}
+
 export async function listStyleSetGallery(
   client: SupabaseClient,
   workspaceId: string,

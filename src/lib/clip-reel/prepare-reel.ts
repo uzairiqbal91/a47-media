@@ -33,6 +33,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { ledgerLinkColumns } from '@/lib/costs/record-vendor-cost'
 
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { morningStyleSetId } from '@/lib/brand/style-choice'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 
@@ -67,7 +68,7 @@ import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 import { renderKitVideoPage } from './kit-video-page'
-import { cleanFromBands, morningKitFor, morningReelCents, ownTextRows } from './morning-kit'
+import { cleanFromBands, morningKitFor, morningReelCents, morningVideoKitsEnabled, ownTextRows } from './morning-kit'
 import { kitPageFor } from './video-kit'
 import { presetIdOf } from './video-kit-presets'
 import type { ResolvedVideoKit } from './video-kit-store'
@@ -346,7 +347,16 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
   // ENG-1175 — the style: a reviewer's switch, else the style this reel was already made in (an edit
   // keeps its look), else the brand's default (a learned style or the built-in template).
   const edit = reel.content_output_id ? reel.edit : null
-  const kit = await morningKitFor(service, reel, edit)
+  // ENG-1547 — a first make can take the style set whose tags match the story. An edit keeps its look.
+  let matchedSetId: string | null = null
+  if (!edit && morningVideoKitsEnabled()) {
+    try {
+      matchedSetId = await morningStyleSetId(service, reel.client_workspace_id, [reel.headline, reel.source_caption].filter(Boolean).join('\n'))
+    } catch {
+      matchedSetId = null
+    }
+  }
+  const kit = await morningKitFor(service, reel, edit, matchedSetId)
   const wanted = kit ? null : edit?.kind === 'style'
     ? edit.ref
     : edit ? reel.style_id ?? (reel.template ? `builtin:${reel.template}` : null) : null
