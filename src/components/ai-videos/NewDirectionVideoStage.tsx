@@ -17,7 +17,7 @@
  */
 
 import { useMemo, useState } from 'react'
-import { Search } from 'lucide-react'
+import { SearchField } from '@/components/ui/search-field'
 import { Button } from '@/components/ui/button'
 import { Tabs } from '@/components/ui/tabs'
 import { STARTER_COVER_RATIO, StarterRow, StudioEmptyState } from '@/components/creation/studio-empty-state'
@@ -216,17 +216,13 @@ export function NewDirectionVideoStage({
             <h2 className="type-heading-md text-stage-foreground">Video templates</h2>
             <p className="type-body-md text-stage-muted">Find a starting point for your next video.</p>
           </div>
-          <label className="flex h-11 w-full max-w-md items-center gap-2 rounded-pill border border-stage-input px-4 text-stage-muted focus-within:ring-2 focus-within:ring-stage-accent">
-            <Search aria-hidden="true" className="size-[18px] shrink-0" strokeWidth={1.75} />
-            <span className="sr-only">Search video templates</span>
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search video templates"
-              className="type-body-md min-w-0 flex-1 bg-transparent text-stage-foreground placeholder:text-stage-muted focus:outline-none"
-            />
-          </label>
+          <SearchField
+            kind="stage"
+            label="Search video templates"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search video templates"
+          />
           {templates.length === 0 ? (
             <p role="status" className="type-body-md text-stage-muted">No templates match “{query.trim()}”.</p>
           ) : (

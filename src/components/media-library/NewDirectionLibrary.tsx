@@ -19,7 +19,8 @@
 
 import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contract'
 import { type ReactNode } from 'react'
-import { Heart, Search } from 'lucide-react'
+import { Heart } from 'lucide-react'
+import { SearchField } from '@/components/ui/search-field'
 import { Button } from '@/components/ui/button'
 import { MediaCard, type MediaCardDownload } from '@/components/creation/media-card'
 import { CreationRow, StageList } from '@/components/creation/creation-row'
@@ -184,18 +185,14 @@ function Toolbar({ filters, onChange, view, onViewChange }: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-4">
-        <label className="relative block min-w-0 basis-full max-w-[720px] flex-1 sm:basis-0">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" strokeWidth={1.75} />
-          <span className="sr-only">Search creations</span>
-          <input
-            aria-label="Search creations"
-            type="search"
-            value={filters.query}
-            onChange={(event) => onChange({ ...filters, query: event.target.value })}
-            placeholder="Search your creations"
-            className="type-body-md h-12 w-full rounded-control bg-muted pl-12 pr-4 text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage"
-          />
-        </label>
+        <SearchField
+          kind="light"
+          label="Search creations"
+          className="basis-full max-w-[720px] flex-1 sm:basis-0"
+          value={filters.query}
+          onChange={(event) => onChange({ ...filters, query: event.target.value })}
+          placeholder="Search your creations"
+        />
         <div className="ml-auto flex shrink-0 items-center gap-4">
           <StageSortSelect sort={filters.sort} onSortChange={(sort) => onChange({ ...filters, sort })} label="Sort library" />
           <StageViewToggle view={view} onViewChange={onViewChange} />
