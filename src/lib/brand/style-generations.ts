@@ -207,6 +207,10 @@ export interface BrandStyleSetSummary {
   format: string | null
   /** A video kit's learning state (learning / ready / confirmed / failed). Null for a carousel set. */
   status: string | null
+  /** ENG-1546 — the one set this brand uses when a story matches nothing else. */
+  isDefault: boolean
+  /** Storage path of the cover picture, for the gallery tile. Null when the set has none yet. */
+  coverPath: string | null
   createdAt: string
   updatedAt: string
 }
@@ -224,6 +228,8 @@ type StyleSetRow = {
   style_profile: unknown | null
   format: string | null
   status: string | null
+  is_style_default?: boolean | null
+  cover_path?: string | null
   created_at: string
   updated_at: string
 }
@@ -243,6 +249,8 @@ export function brandStyleSetFromRow(row: StyleSetRow): BrandStyleSetSummary {
     styleProfile: row.style_profile,
     format: row.format,
     status: row.status ?? null,
+    isDefault: row.is_style_default === true,
+    coverPath: typeof row.cover_path === 'string' && row.cover_path.length > 0 ? row.cover_path : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -255,7 +263,7 @@ export async function listBrandStyleSets(
   if (!isUuid(workspaceId)) return []
   const { data, error } = await client
     .from('brand_style_sets')
-    .select('id, client_workspace_id, brand_kit_id, medium, kind, name, origin, topic_tags, generated_variation_id, style_profile, format, status, created_at, updated_at')
+    .select('id, client_workspace_id, brand_kit_id, medium, kind, name, origin, topic_tags, generated_variation_id, style_profile, format, status, created_at, updated_at, is_style_default, cover_path')
     .eq('client_workspace_id', workspaceId)
     .order('created_at', { ascending: false })
   if (error) throw new Error(`style sets: could not list the brand's sets: ${error.message}`)

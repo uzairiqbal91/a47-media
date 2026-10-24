@@ -153,6 +153,8 @@ describe('ENG-1540 style plan', () => {
       styleProfile: { version: 17 },
       format: null,
       status: null,
+      isDefault: false,
+      coverPath: null,
       createdAt: 't',
       updatedAt: 't',
     })
