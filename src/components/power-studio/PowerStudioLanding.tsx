@@ -401,7 +401,7 @@ export function PowerStudioLanding({
                   </p>
                 </div>
               ) : error ? (
-                <p className="mt-3 text-sm text-destructive">{error}</p>
+                <p className="mt-3 text-sm text-stage-destructive">{error}</p>
               ) : null}
               {projects !== null && projectCount === 0 ? (
                 <p className="type-body-sm mt-3 text-stage-muted">Nothing started yet. Templates stay up above.</p>
