@@ -12,11 +12,13 @@
  */
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { ActiveRoundSummary, StartRoundInput, StyleRound, StyleSetProvider, StyleSetProviderKind } from '@/lib/brand/style-set-generator'
+import { RoundAlreadyRunningError } from '@/lib/brand/style-set-generator'
 import { createSampleProvider } from '@/lib/brand/style-set-generator-sample'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 
 async function readJson<T>(res: Response, fallback: string): Promise<T> {
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string }
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string; roundId?: string }
+  if (res.status === 409 && json.roundId) throw new RoundAlreadyRunningError(json.error ?? fallback, json.roundId)
   if (!res.ok) throw new Error(json.error ?? fallback)
   return json
 }
@@ -79,6 +81,9 @@ export function createApiProvider(workspaceId: string): StyleSetProvider {
     async adoptVariation(roundId, letter: StyleVariationLetter, input) {
       const res = await postJson(`${base}/${roundId}/variations/${letter}/adopt`, input)
       return readJson<{ referenceSetId: string }>(res, 'The set could not be saved.')
+    },
+    async cancelRound(roundId) {
+      await readJson(await fetch(`${base}/${roundId}/cancel`, { method: 'POST' }), 'The round could not be stopped.')
     },
     async activeRound() {
       const res = await fetch(base)

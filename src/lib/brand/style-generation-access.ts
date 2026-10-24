@@ -8,6 +8,7 @@
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { isStyleSetGeneratorEnabled } from '@/lib/brand/style-set-generator'
 import { createClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
@@ -23,6 +24,8 @@ export type StyleGenerationAccess =
   | { ok: false; response: Response }
 
 export async function authoriseStyleGeneration(workspaceId: string): Promise<StyleGenerationAccess> {
+  // Off means off: with the switch off the routes do not exist, for staff too.
+  if (!isStyleSetGeneratorEnabled()) return { ok: false, response: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }

@@ -229,6 +229,7 @@ export function sampleRoundView(stored: StoredSampleRound, now: number): StyleRo
       slides: set.slides.map((slide, index) => ({ role: slide.role, label: slide.label, url: index < painted ? `${SAMPLE_DIR}/${slide.file}.jpg` : null })),
       chargeStatus: stored.approvedAt === null ? null : status === 'failed' ? 'refunded' : status === 'ready' ? 'settled' : 'held',
       adoptedReferenceSetId: stored.adopted?.letter === letter ? stored.adopted.referenceSetId : null,
+      error: null,
     }
   })
   const allSettled = variations.every((variation) => variation.status === 'ready' || variation.status === 'failed')
@@ -241,6 +242,8 @@ export function sampleRoundView(stored: StoredSampleRound, now: number): StyleRo
     mode: stored.mode,
     status: stage === 'done' ? 'ready' : 'running',
     stage,
+    approved: stored.approvedAt !== null,
+    error: null,
     reference: stored.reference,
     brand: SAMPLE_BRAND,
     reading:
@@ -259,7 +262,7 @@ export function sampleRoundView(stored: StoredSampleRound, now: number): StyleRo
 
 export function sampleActiveSummary(stored: StoredSampleRound, now: number): ActiveRoundSummary | null {
   const view = sampleRoundView(stored, now)
-  if (view.stage === 'done' || stored.adopted) return null
+  if (stored.adopted) return null
   return { id: view.id, stage: view.stage, readyCount: view.variations.filter((v) => v.status === 'ready').length, total: view.variations.length, eta: view.eta }
 }
 
@@ -313,6 +316,11 @@ export function createSampleProvider(
     async activeRound() {
       const stored = store.read()
       return stored ? sampleActiveSummary(stored, clock.now()) : null
+    },
+    async cancelRound(roundId) {
+      const stored = current(roundId)
+      if (stored.approvedAt !== null) throw new Error('Painting has started, so this round can no longer be stopped.')
+      store.write(null)
     },
   }
 }

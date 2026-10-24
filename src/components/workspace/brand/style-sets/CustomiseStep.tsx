@@ -5,22 +5,23 @@ import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { StyleRound, StyleRoundVariation } from '@/lib/brand/style-set-generator'
-import { readyCount, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
+import { failedSetLine, isChargeUnderReview, readyCount, styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
 
 /**
  * ENG-1544 step 3 — Customise, round 2 (Fish, 23 Oct): five named sets in a row, no letters and no
  * "closest to your example" axis. Tap a cover and that set opens large below with its four slides
  * and Pick. Covers fill in as each set finishes; a painting set shows which slide it is on; a failed
- * set says it was not charged and offers to try again in its own place.
+ * set says why and, when its charge is settled either way and the round is still open, offers to try
+ * again in its own place.
  */
 export function CustomiseStep({
   round,
-  busyLetter,
+  busyLetters,
   onRetry,
   onPick,
 }: {
   round: StyleRound
-  busyLetter: StyleVariationLetter | null
+  busyLetters: ReadonlySet<StyleVariationLetter>
   onRetry: (letter: StyleVariationLetter) => void
   onPick: (variation: StyleRoundVariation) => void
 }) {
@@ -55,16 +56,21 @@ export function CustomiseStep({
             <div key={variation.letter} className="flex flex-col gap-2" data-testid={`set-${variation.letter}`} data-status={variation.status}>
               {failed ? (
                 <span className="flex aspect-[3/4] w-full flex-col items-center justify-center gap-2.5 rounded-md border border-border bg-card p-3 text-center">
-                  <span className="font-sans text-sm leading-snug text-muted-foreground">Didn’t paint.<br />Not charged.</span>
-                  <button
-                    type="button"
-                    onClick={() => onRetry(variation.letter)}
-                    disabled={busyLetter === variation.letter}
-                    className="inline-flex h-[34px] items-center gap-1.5 rounded-md border border-border bg-card px-3 font-sans text-sm font-medium text-foreground hover:border-foreground disabled:opacity-50"
-                  >
-                    {busyLetter === variation.letter && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-                    Try again
-                  </button>
+                  <span className="font-sans text-sm leading-snug text-muted-foreground" data-testid={`set-${variation.letter}-reason`}>{failedSetLine(variation)}</span>
+                  {variation.error && isChargeUnderReview(variation) && (
+                    <span className="font-sans text-xs leading-snug text-muted-foreground">The A47 team is checking this set’s charge.</span>
+                  )}
+                  {round.status !== 'failed' && !isChargeUnderReview(variation) && (
+                    <button
+                      type="button"
+                      onClick={() => onRetry(variation.letter)}
+                      disabled={busyLetters.has(variation.letter)}
+                      className="inline-flex h-[34px] items-center gap-1.5 rounded-md border border-border bg-card px-3 font-sans text-sm font-medium text-foreground hover:border-foreground disabled:opacity-50"
+                    >
+                      {busyLetters.has(variation.letter) && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      Try again
+                    </button>
+                  )}
                 </span>
               ) : (
                 <button
@@ -127,7 +133,7 @@ export function CustomiseStep({
               </figure>
             ))}
           </div>
-          <p className="font-sans text-sm text-muted-foreground">Every set shows the same recent story, {round.story.title}, so you judge the set, not one cover.</p>
+          {round.story && <p className="font-sans text-sm text-muted-foreground">Every set shows the same recent story, {round.story.title}, so you judge the set, not one cover.</p>}
         </section>
       ) : (
         <section className="flex items-center gap-2 rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">

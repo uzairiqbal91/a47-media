@@ -11,6 +11,7 @@ import {
   paintOneVariation,
   prepareVariationPlans,
   readReferenceRound,
+  stopRound,
   type StyleGenerationJob,
 } from '@/lib/brand/style-generation-run'
 
@@ -50,4 +51,9 @@ export async function expireReadingStep(job: StyleGenerationJob) {
 export async function paintUnknownStep(job: StyleGenerationJob & { letter: StyleLetter }) {
   'use step'
   await markPaintUnknown(await createServiceClient(), job, job.letter)
+}
+
+export async function stopRoundStep(job: StyleGenerationJob) {
+  'use step'
+  await stopRound(await createServiceClient(), job)
 }

@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApiProvider } from '../style-set-generator-client'
+import { RoundAlreadyRunningError } from '../style-set-generator'
 
 vi.mock('@/lib/ai/image-compress', () => ({
   isHeicFile: vi.fn(async () => false),
@@ -92,6 +93,24 @@ describe('style set api provider (ENG-1543 contract)', () => {
     const result = await createApiProvider(WS).retryVariation(ROUND_ID, 'E')
     expect(calls.map((c) => c.url)).toEqual([`${BASE}/${ROUND_ID}/variations/E/retry`, `${BASE}/${ROUND_ID}`])
     expect(result.stage).toBe('painting')
+  })
+
+  it('names the running round when a start is refused because one is already running', async () => {
+    replies.push(() => json({ error: 'A style round is already running for this brand.', roundId: ROUND_ID }, 409))
+    const refused = await createApiProvider(WS)
+      .startRound({ kind: 'image_carousel', mode: 'make_it_mine', source: { referenceSetId: '22222222-2222-2222-2222-222222222222' } })
+      .catch((error: unknown) => error)
+    expect(refused).toBeInstanceOf(RoundAlreadyRunningError)
+    expect((refused as RoundAlreadyRunningError).roundId).toBe(ROUND_ID)
+  })
+
+  it('stops a round on the reading step through the cancel route', async () => {
+    replies.push(() => json({ ok: true }), () => json({ error: 'Painting has started.' }, 409))
+    const provider = createApiProvider(WS)
+    await provider.cancelRound(ROUND_ID)
+    expect(calls[0].url).toBe(`${BASE}/${ROUND_ID}/cancel`)
+    expect(calls[0].init?.method).toBe('POST')
+    await expect(provider.cancelRound(ROUND_ID)).rejects.toThrow('Painting has started.')
   })
 
   it('reads the running round for the Styles tile from `active`', async () => {

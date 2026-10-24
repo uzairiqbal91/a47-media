@@ -67,18 +67,26 @@ function ReadingForm({ round, reading, busy, onBack, onApprove }: ReadingStepPro
   return (
     <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5" data-testid="style-set-reading">
       <section className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border border-border bg-card px-6 py-4">
-        <div className="flex gap-1.5">
-          {round.reference.slides.slice(0, 6).map((slide, index) => (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img key={slide.assetId} src={slide.url} alt={`Example slide ${index + 1}`} className="h-16 w-12 rounded border border-border object-cover" />
-          ))}
-        </div>
-        <span className="font-sans text-sm text-muted-foreground">{round.reference.name} · {round.reference.slides.length} slides</span>
+        {round.reference && (
+          <>
+            <div className="flex gap-1.5">
+              {round.reference.slides.slice(0, 6).map((slide, index) => slide.url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img key={slide.assetId} src={slide.url} alt={`Example slide ${index + 1}`} className="h-16 w-12 rounded border border-border object-cover" />
+              ) : (
+                <span key={slide.assetId} className="h-16 w-12 rounded border border-dashed border-border bg-muted/40" aria-hidden="true" />
+              ))}
+            </div>
+            <span className="font-sans text-sm text-muted-foreground">{round.reference.name} · {round.reference.slides.length} slides</span>
+          </>
+        )}
         <span className="flex-1" />
-        <div className="flex items-center gap-2">
-          {round.brand.colours.map((colour) => <span key={colour} className="h-6 w-6 rounded border border-border" style={{ backgroundColor: colour }} aria-label={colour} />)}
-          <span className="ml-1 font-sans text-sm text-muted-foreground">{round.brand.headingFont} · {round.brand.bodyFont}</span>
-        </div>
+        {round.brand && (
+          <div className="flex items-center gap-2">
+            {round.brand.colours.map((colour) => <span key={colour} className="h-6 w-6 rounded border border-border" style={{ backgroundColor: colour }} aria-label={colour} />)}
+            <span className="ml-1 font-sans text-sm text-muted-foreground">{round.brand.headingFont} · {round.brand.bodyFont}</span>
+          </div>
+        )}
       </section>
 
       <div className="grid gap-5 md:grid-cols-2">
@@ -88,7 +96,7 @@ function ReadingForm({ round, reading, busy, onBack, onApprove }: ReadingStepPro
       <p className="font-sans text-sm text-muted-foreground">Tap a row to change it. Green goes into every set; grey stays out.</p>
 
       <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 border-t border-border pt-4">
-        <button type="button" onClick={onBack} className="inline-flex h-11 items-center gap-1 rounded-md border border-border bg-card px-4 font-sans text-sm font-medium text-foreground hover:border-foreground">
+        <button type="button" onClick={onBack} disabled={busy} className="inline-flex h-11 items-center gap-1 rounded-md border border-border bg-card px-4 font-sans text-sm font-medium text-foreground hover:border-foreground">
           <ChevronLeft className="h-4 w-4" aria-hidden="true" />
           Back
         </button>

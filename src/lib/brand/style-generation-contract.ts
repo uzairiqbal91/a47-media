@@ -174,6 +174,8 @@ export interface StyleGenerationVariationView {
   slides: StyleGenerationSlideView[]
   chargeStatus: 'held' | 'settling' | 'settled' | 'refunding' | 'refunded' | 'indeterminate' | null
   adoptedReferenceSetId: string | null
+  /** Why the set did not paint, when it did not. */
+  error: string | null
 }
 
 export interface StyleGenerationView {
@@ -181,6 +183,8 @@ export interface StyleGenerationView {
   status: 'running' | 'ready' | 'failed'
   stage: StyleStage
   kind: 'image_carousel'
+  /** True once the reading is approved, while the job may still be waking. */
+  approved: boolean
   error: string | null
   reference: { name: string; origin: string; slides: Array<{ assetId: string; url: string | null }> } | null
   brand: { colours: string[]; headingFont: string; bodyFont: string; lookInWords: string } | null
@@ -291,6 +295,7 @@ export function styleGenerationView(input: {
       slides,
       chargeStatus: row.charge_status,
       adoptedReferenceSetId: row.adopted_reference_set_id,
+      error: state?.status === 'failed' ? (state.error ?? null) : null,
     }
     return [view]
   })
@@ -299,6 +304,7 @@ export function styleGenerationView(input: {
     status: input.status,
     stage: inputs.stage,
     kind: 'image_carousel',
+    approved: inputs.approved === true,
     error: inputs.error ?? null,
     reference: inputs.reference
       ? {

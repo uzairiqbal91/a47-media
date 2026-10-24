@@ -89,6 +89,35 @@ export async function findRunningStyleGeneration(
   return rowFrom(data as GenerationDb)
 }
 
+/** The newest finished round with nothing saved from it yet, so the Styles tile can bring it back. */
+export async function findUnsavedReadyStyleGeneration(
+  client: SupabaseClient,
+  workspaceId: string,
+  sinceMs: number,
+): Promise<StyleGenerationRow | null> {
+  if (!isUuid(workspaceId)) return null
+  const { data, error } = await client
+    .from('brand_style_generations')
+    .select(GENERATION_COLUMNS)
+    .eq('client_workspace_id', workspaceId)
+    .eq('status', 'ready')
+    .gte('created_at', new Date(sinceMs).toISOString())
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (error) throw new Error(`style generations: could not look for a finished round: ${error.message}`)
+  if (!data) return null
+  const round = rowFrom(data as GenerationDb)
+  const { data: saved, error: savedError } = await client
+    .from('brand_style_variations')
+    .select('id')
+    .eq('generation_id', round.id)
+    .not('adopted_reference_set_id', 'is', null)
+    .limit(1)
+  if (savedError) throw new Error(`style generations: could not read the saved sets: ${savedError.message}`)
+  return (saved ?? []).length > 0 ? null : round
+}
+
 export async function insertStyleGeneration(
   client: SupabaseClient,
   input: {
@@ -138,7 +167,7 @@ export async function saveStyleGeneration(
     .eq('client_workspace_id', workspaceId)
   if (updatedAt) query = query.eq('updated_at', updatedAt)
   const { data, error } = await query.select('id').maybeSingle()
-  if (error) throw new Error(`style generations: could not update the round: ${error.message}`)
+  if (error) throw Object.assign(new Error(`style generations: could not update the round: ${error.message}`), { code: error.code })
   return Boolean(data)
 }
 

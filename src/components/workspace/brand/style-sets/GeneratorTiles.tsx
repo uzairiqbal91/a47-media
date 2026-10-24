@@ -13,7 +13,8 @@ export interface StyleSetGeneratorAccess {
 
 /**
  * ENG-1544 — the generator on the Carousel styles tile: a tile for a round in progress (the
- * "still working" state; it reopens the round) and the "+ New style set" entry. Both are gallery
+ * "still working" state; it reopens the round, and stays until a finished round's set is saved) and
+ * the "+ New style set" entry. Both are gallery
  * tiles, the same 3:4 shape as a saved set, so leaving the wizard page is safe: the tile says
  * where the round stands and brings the person back.
  */
@@ -28,7 +29,9 @@ export function RunningRoundTile({ workspaceId, access }: { workspaceId: string;
     return () => { cancelled = true; clearInterval(timer) }
   }, [provider])
   if (!active) return null
-  const stageLine = active.stage === 'painting'
+  const stageLine = active.stage === 'done'
+    ? `${active.readyCount} ${active.readyCount === 1 ? 'set' : 'sets'} ready · pick one`
+    : active.stage === 'painting'
     ? `Painting 5 sets · ${active.readyCount} of ${active.total} ready`
     : active.stage === 'awaiting_approval'
       ? 'Waiting for your approval'

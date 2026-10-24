@@ -69,6 +69,8 @@ export interface StyleRoundVariation {
   slides: StyleRoundSlide[]
   chargeStatus: StyleChargeStatus | null
   adoptedReferenceSetId: string | null
+  /** Why a failed set did not paint, when the engine knows. */
+  error?: string | null
 }
 
 export interface StyleRound {
@@ -77,14 +79,19 @@ export interface StyleRound {
   mode: StyleRoundMode
   status: StyleGenerationStatus
   stage: StyleRoundStage
-  reference: { name: string; origin: StyleReferenceOrigin; slides: Array<{ assetId: string; url: string }> }
-  brand: { colours: string[]; headingFont: string; bodyFont: string; lookInWords: string }
+  /** Set once the reading is approved; the job may still read `awaiting_approval` for a moment. */
+  approved?: boolean
+  /** Why the round stopped, when it failed. */
+  error?: string | null
+  /** Null until the example has been read. */
+  reference: { name: string; origin: StyleReferenceOrigin; slides: Array<{ assetId: string; url: string | null }> } | null
+  brand: { colours: string[]; headingFont: string; bodyFont: string; lookInWords: string } | null
   /** Present from `awaiting_approval` on. */
   reading: { keep: StyleRoundReadingItem[]; leaveOut: StyleRoundReadingItem[] } | null
   quote: { usageCents: number; minutes: number; roundsLeftThisWeek: number }
   eta: { secondsLeft: number } | null
   /** The approved piece whose copy the previews reuse. */
-  story: { title: string }
+  story: { title: string } | null
   variations: StyleRoundVariation[]
 }
 
@@ -109,6 +116,16 @@ export interface StyleSetProvider {
   retryVariation(roundId: string, letter: StyleVariationLetter): Promise<StyleRound>
   adoptVariation(roundId: string, letter: StyleVariationLetter, input: { name: string; useNow: boolean }): Promise<{ referenceSetId: string }>
   activeRound(): Promise<ActiveRoundSummary | null>
+  /** Stops a round still on the reading step. Nothing has been charged by then. */
+  cancelRound(roundId: string): Promise<void>
+}
+
+/** A refused start that names the round already running, so the screen can open it. */
+export class RoundAlreadyRunningError extends Error {
+  constructor(message: string, readonly roundId: string) {
+    super(message)
+    this.name = 'RoundAlreadyRunningError'
+  }
 }
 
 // ─── Copy the screens share ───
@@ -133,4 +150,24 @@ export function styleRoundEtaLabel(secondsLeft: number): string {
 
 export function readyCount(round: Pick<StyleRound, 'variations'>): number {
   return round.variations.filter((variation) => variation.status === 'ready').length
+}
+
+/** Polled while the job is working: not while it waits on the person, unless they already approved. */
+export function isRoundWorking(round: Pick<StyleRound, 'status' | 'stage' | 'approved'> | null): boolean {
+  if (!round || round.status !== 'running') return false
+  return round.stage !== 'awaiting_approval' || round.approved === true
+}
+
+/** A charge that may have gone through: the set can't be painted again until the team checks it. */
+/** Retry is open only to a set that was never charged or was refunded; the engine refuses the rest. */
+export function isChargeUnderReview(variation: Pick<StyleRoundVariation, 'chargeStatus'>): boolean {
+  return variation.chargeStatus !== null && variation.chargeStatus !== 'refunded'
+}
+
+/** The failed column's words: the engine's reason, else "Not charged" only when nothing was kept. */
+export function failedSetLine(variation: Pick<StyleRoundVariation, 'chargeStatus' | 'error'>): string {
+  if (variation.error) return variation.error
+  if (isChargeUnderReview(variation)) return 'Didn’t paint. The A47 team is checking this set’s charge.'
+  if (variation.chargeStatus === null || variation.chargeStatus === 'refunded') return 'Didn’t paint. Not charged.'
+  return 'Didn’t paint.'
 }

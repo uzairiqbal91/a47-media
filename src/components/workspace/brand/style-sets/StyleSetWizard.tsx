@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { brandSetupHref } from '@/lib/clients/brand-screen-param'
 import type { StyleVariationLetter } from '@/lib/brand/style-generations'
 import type { StartRoundInput, StyleRound, StyleRoundVariation, StyleSetProvider, StyleSetProviderKind } from '@/lib/brand/style-set-generator'
-import { STYLE_SET_ROUND_PARAM } from '@/lib/brand/style-set-generator'
+import { isRoundWorking, readyCount, RoundAlreadyRunningError, STYLE_SET_ROUND_PARAM } from '@/lib/brand/style-set-generator'
 import { createStyleSetProvider } from '@/lib/brand/style-set-generator-client'
 import { StepStrip, type StyleSetStep } from './StepStrip'
 import { StartStep } from './StartStep'
@@ -52,7 +52,7 @@ export function StyleSetWizard({
   const [round, setRound] = useState<StyleRound | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [retrying, setRetrying] = useState<StyleVariationLetter | null>(null)
+  const [retrying, setRetrying] = useState<ReadonlySet<StyleVariationLetter>>(() => new Set())
   const [picked, setPicked] = useState<StyleRoundVariation | null>(null)
   const stylesHref = brandSetupHref(workspaceId, 'styles')
 
@@ -68,7 +68,7 @@ export function StyleSetWizard({
 
   useEffect(() => { if (roundId) void load(roundId) }, [roundId, load])
 
-  const running = round !== null && round.status === 'running' && round.stage !== 'awaiting_approval'
+  const running = isRoundWorking(round)
   const roundRef = useRef(roundId)
   roundRef.current = roundId
   useEffect(() => {
@@ -94,6 +94,12 @@ export function StyleSetWizard({
       setRoundId(next.id)
       setUrlRound(next.id)
     } catch (error) {
+      if (error instanceof RoundAlreadyRunningError) {
+        setRoundId(error.roundId)
+        setUrlRound(error.roundId)
+        toast.error('A round is already running for this brand. Opened it.')
+        return
+      }
       toast.error(error instanceof Error ? error.message : 'The round could not be started.')
     } finally {
       setBusy(false)
@@ -107,20 +113,22 @@ export function StyleSetWizard({
       setRound(await provider.approveReading(roundId, picks))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'The reading could not be approved.')
+      // The job may have moved on anyway (a second click, a slow wake): show where it stands.
+      await load(roundId)
     } finally {
       setBusy(false)
     }
   }
 
   async function retry(letter: StyleVariationLetter) {
-    if (!roundId) return
-    setRetrying(letter)
+    if (!roundId || retrying.has(letter)) return
+    setRetrying((prev) => new Set(prev).add(letter))
     try {
       setRound(await provider.retryVariation(roundId, letter))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'That set could not be painted again.')
     } finally {
-      setRetrying(null)
+      setRetrying((prev) => { const next = new Set(prev); next.delete(letter); return next })
     }
   }
 
@@ -145,6 +153,28 @@ export function StyleSetWizard({
     setUrlRound(null)
   }
 
+  // Back from What we read: a round waiting on the person is stopped, so it doesn't hold the brand's
+  // one running slot; one still reading carries on, and the Styles tile brings the person back.
+  async function backFromReading() {
+    if (!roundId || !round) return backToStart()
+    if (round.stage !== 'awaiting_approval' || round.approved) {
+      router.push(stylesHref)
+      return
+    }
+    setBusy(true)
+    try {
+      await provider.cancelRound(roundId)
+      backToStart()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The round could not be stopped.')
+      await load(roundId)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // A round that stopped before any set was ready has nothing to pick from: say why, offer a new one.
+  const stopped = round !== null && round.status === 'failed' && readyCount(round) === 0
   const step: StyleSetStep = !roundId ? 1 : !round ? 2 : round.stage === 'reading' || round.stage === 'awaiting_approval' ? 2 : 3
 
   return (
@@ -171,14 +201,24 @@ export function StyleSetWizard({
       {step === 1 && !loadError && (
         <StartStep reelHref={`${stylesHref}${LEARN_REELS_HASH}`} busy={busy} onContinue={(input) => void start(input)} />
       )}
-      {step === 2 && round && (
-        <ReadingStep round={round} busy={busy} onBack={backToStart} onApprove={(picks) => void approve(picks)} />
+      {stopped && round && (
+        <div role="alert" className="mx-auto flex w-full max-w-[1060px] flex-col gap-3 rounded-lg border border-border bg-card p-6 font-sans text-sm text-foreground" data-testid="style-round-stopped">
+          <span className="text-base font-semibold">This round stopped</span>
+          <span className="text-muted-foreground">{round.error || 'This round stopped.'}</span>
+          <div className="flex flex-wrap gap-4">
+            <button type="button" onClick={backToStart} className="font-medium text-primary hover:underline">Start a new round</button>
+            <Link href={stylesHref} className="font-medium text-primary hover:underline">Back to Styles</Link>
+          </div>
+        </div>
+      )}
+      {!stopped && step === 2 && round && (
+        <ReadingStep round={round} busy={busy} onBack={() => void backFromReading()} onApprove={(picks) => void approve(picks)} />
       )}
       {step === 2 && !round && !loadError && (
         <div className="mx-auto w-full max-w-[1060px] rounded-lg border border-border bg-card p-6 font-sans text-sm text-muted-foreground" role="status">Loading the round…</div>
       )}
-      {step === 3 && round && (
-        <CustomiseStep round={round} busyLetter={retrying} onRetry={(letter) => void retry(letter)} onPick={setPicked} />
+      {!stopped && step === 3 && round && (
+        <CustomiseStep round={round} busyLetters={retrying} onRetry={(letter) => void retry(letter)} onPick={setPicked} />
       )}
       <SaveDialog variation={picked} currentStyleName={currentStyleName} busy={busy} onClose={() => setPicked(null)} onSave={(input) => void save(input)} />
     </div>

@@ -89,6 +89,7 @@ const DELEGATED: Record<string, string> = {
   // ENG-1543 — staff-only style rounds. The gate (forbidIfExternal, then isStaffActor) is shared.
   'api/w/[workspaceId]/brand-kit/style-generations/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/style-generations/[generationId]/approve/route.ts': 'src/lib/brand/style-generation-access.ts',
+  'api/w/[workspaceId]/brand-kit/style-generations/[generationId]/cancel/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/style-generations/[generationId]/variations/[letter]/retry/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/w/[workspaceId]/brand-kit/style-generations/[generationId]/variations/[letter]/adopt/route.ts': 'src/lib/brand/style-generation-access.ts',
   'api/clients/[workspaceId]/learning/rules/[id]/approve/route.ts': 'src/lib/learning/rule-route.ts',

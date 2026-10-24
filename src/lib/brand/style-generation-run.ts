@@ -41,6 +41,7 @@ import {
 } from '@/lib/brand/style-generation-plan'
 import {
   findRunningStyleGeneration,
+  findUnsavedReadyStyleGeneration,
   insertPlannedVariation,
   latestVariation,
   listStyleVariations,
@@ -69,10 +70,25 @@ import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { DEFAULT_BRAND_COLORS, type BrandColors } from '@/types/brand-kit'
 
 export class StyleRoundRefusal extends Error {
-  constructor(message: string, readonly status: 400 | 403 | 404 | 409 | 429) {
+  constructor(
+    message: string,
+    readonly status: 400 | 403 | 404 | 409 | 429,
+    /** Extra fields for the JSON body, e.g. the running round a 409 points at. */
+    readonly detail: Record<string, string> = {},
+  ) {
     super(message)
     this.name = 'StyleRoundRefusal'
   }
+}
+
+export const ALREADY_RUNNING = 'A style round is already running for this brand.'
+
+export function alreadyRunning(roundId: string): StyleRoundRefusal {
+  return new StyleRoundRefusal(ALREADY_RUNNING, 409, { roundId })
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === '23505'
 }
 
 export interface StyleGenerationJob {
@@ -101,9 +117,6 @@ export function asRoundRefusal(error: unknown): StyleRoundRefusal | null {
 async function loadRound(service: SupabaseClient, job: StyleGenerationJob): Promise<StyleGenerationRow> {
   const round = await readStyleGeneration(service, job.workspaceId, job.generationId)
   if (!round) throw new StyleRoundRefusal('The round was not found', 404)
-  if (round.createdBy && round.createdBy !== job.actorUserId) {
-    throw new StyleRoundRefusal('The round was not found', 404)
-  }
   return round
 }
 
@@ -345,7 +358,7 @@ export async function approveReading(
 ): Promise<void> {
   const round = await loadRound(service, job)
   if (!(await authorised(service, round, job))) throw new StyleRoundRefusal('Only the A47 team can generate style sets.', 403)
-  if (round.inputs.stage !== 'awaiting_approval' || !round.inputs.reading) {
+  if (round.status !== 'running' || round.inputs.stage !== 'awaiting_approval' || !round.inputs.reading) {
     throw new StyleRoundRefusal('This round is not waiting on the reading step.', 409)
   }
   const keepIds = new Set(keep)
@@ -363,6 +376,8 @@ export async function approveReading(
 
 export async function prepareVariationPlans(service: SupabaseClient, job: StyleGenerationJob): Promise<{ ok: boolean }> {
   const round = await loadRound(service, job)
+  // Cancelled or closed while the job woke: nothing may be painted or charged.
+  if (round.status !== 'running') return { ok: false }
   if (!round.inputs.approved || !round.inputs.brand || !round.inputs.story || !round.inputs.reading) {
     await failRound(service, round, 'The reading was not approved, so nothing was painted.')
     return { ok: false }
@@ -505,6 +520,10 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
   const parsed = stylePaintStateSchema.safeParse(variation.paint_state)
   if (!parsed.success) return
   if (parsed.data.status === 'ready' || parsed.data.status === 'failed') return
+  if (round.status !== 'running') {
+    await savePaintState(service, round.workspaceId, variation.id, { ...parsed.data, status: 'failed', error: 'The round was closed before this set painted. Nothing was charged.' })
+    return
+  }
   const actor = round.createdBy ?? job.actorUserId
   const spec = variation.spec as BrandStyleSpec | null
   const brand = round.inputs.brand
@@ -522,6 +541,8 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
   })
   const costs: number[] = []
   const attribution: CostAttribution = { workspaceId: round.workspaceId, onCost: (usd) => { costs.push(usd) } }
+  // Read after the charge is finished; a closure write that TypeScript cannot see through.
+  const painted: { outcome: 'painted' | 'failed' | 'unknown' } = { outcome: 'failed' }
   const finished = await runChargedPaint(service, {
     workspaceId: round.workspaceId,
     actorUserId: actor,
@@ -601,6 +622,7 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
         coverUrl = coverUrl ?? await signPath(service, slide.path)
       }
       const shared = (round.inputs.readingCostUsd ?? 0) + (round.inputs.planningCostUsd ?? 0)
+      painted.outcome = 'painted'
       return {
         outcome: 'painted' as const,
         costUsd: setSettleCostUsd({ sharedUsd: shared, setCount: STYLE_LETTERS.length, ownUsd: costs.reduce((sum, cost) => sum + cost, 0) }),
@@ -608,7 +630,8 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
       }
     } catch (error) {
       console.error('[style-generation] paint failed', { letter, sawBytes, error: error instanceof Error ? error.message : String(error) })
-      return { outcome: (sawBytes ? 'unknown' : 'failed') as 'unknown' | 'failed' }
+      painted.outcome = sawBytes ? 'unknown' : 'failed'
+      return { outcome: painted.outcome }
     }
   })
   const after = (await listStyleVariations(service, round.id)).find((row) => row.id === variation.id)
@@ -642,6 +665,15 @@ export async function paintOneVariation(service: SupabaseClient, job: StyleGener
     return
   }
   if (!('ok' in finished)) {
+    // `already_finished`: something else moved the charge. Only a set that painted every slide is ready.
+    if (painted.outcome !== 'painted') {
+      await savePaintState(service, round.workspaceId, variation.id, {
+        ...state,
+        status: 'failed',
+        error: state.error ?? 'This set could not be painted. The A47 team will check its charge.',
+      })
+      return
+    }
     await savePaintState(service, round.workspaceId, variation.id, { ...state, status: 'ready', error: null })
   }
 }
@@ -725,8 +757,12 @@ export async function presentSignedStyleGeneration(
   })
 }
 
+/** How long a finished round with nothing saved from it stays on the Styles tile. */
+const UNSAVED_ROUND_DAYS = 7
+
 export async function activeStyleGeneration(service: SupabaseClient, workspaceId: string) {
   const round = await findRunningStyleGeneration(service, workspaceId)
+    ?? await findUnsavedReadyStyleGeneration(service, workspaceId, Date.now() - UNSAVED_ROUND_DAYS * 86_400_000)
   if (!round) return null
   const view = styleGenerationView({
     id: round.id,
@@ -793,12 +829,20 @@ export async function openRetry(
   if (!paint.success || paint.data.status !== 'failed') {
     throw new StyleRoundRefusal('Only a set that failed can be tried again.', 409)
   }
+  if (round.status === 'failed') {
+    // A round that failed outright gave its place in the week back. Painting it again is a new round.
+    throw new StyleRoundRefusal('This round did not finish. Start a new round instead.', 409)
+  }
   if (variation.charge_status === 'held' || variation.charge_status === 'settling' || variation.charge_status === 'refunding') {
     throw new StyleRoundRefusal('That set\'s charge is still being settled.', 409)
   }
+  if (variation.charge_status === 'settled' || variation.charge_status === 'indeterminate') {
+    // Charged, or not confirmed either way: a redo could charge the client twice. Ops resolve it.
+    throw new StyleRoundRefusal('The A47 team is checking this set\'s charge, so it cannot be painted again yet.', 409)
+  }
   if (round.status !== 'running') {
     const other = await findRunningStyleGeneration(service, round.workspaceId)
-    if (other && other.id !== round.id) throw new StyleRoundRefusal('A style round is already running for this brand.', 409)
+    if (other && other.id !== round.id) throw alreadyRunning(other.id)
   }
   // Never charged (refused at the weekly cap, out of usage, or stopped before its hold): it is not a
   // redo. A new version would skip the cap and take the redo price, so the same set goes back in the
@@ -806,10 +850,14 @@ export async function openRetry(
   if (!variation.charge_status) {
     // The round reopens first: if that fails, nothing was queued; if the requeue then loses to
     // another retry, that retry's job paints the set in the reopened round.
-    if (round.status !== 'running') {
-      await writeRound(service, round, { ...round.inputs, stage: 'painting', error: null }, 'running')
+    if (round.status !== 'running') await reopenRound(service, round)
+    let requeued: boolean
+    try {
+      requeued = await requeueUnchargedVariation(service, variation.id, { ...paint.data, status: 'queued', done: 0, error: null })
+    } catch (error) {
+      if (round.status !== 'running') await finishStyleRound(service, job).catch(() => undefined)
+      throw error
     }
-    const requeued = await requeueUnchargedVariation(service, variation.id, { ...paint.data, status: 'queued', done: 0, error: null })
     if (!requeued) throw new StyleRoundRefusal('That set is already being tried again.', 409)
     return { version: variation.version, variationId: variation.id }
   }
@@ -823,18 +871,107 @@ export async function openRetry(
   }))
   const next: StylePaintState = { ...paint.data, status: 'queued', done: 0, slides, error: null }
   const spec = variation.spec
-  const variationId = await insertPlannedVariation(service, round.workspaceId, round.id, {
-    letter,
-    version,
-    parentVariationId: variation.id,
-    parent: { letter, version: variation.version },
-    spec,
-    previewPaths: slides.map((slide) => ({ path: slide.path, label: slide.label })),
-  }, next)
-  if (round.status !== 'running') {
-    await writeRound(service, round, { ...round.inputs, stage: 'painting', error: null }, 'running')
+  // The round reopens first: if another round took the brand meanwhile, no orphan version is left.
+  if (round.status !== 'running') await reopenRound(service, round)
+  let variationId: string
+  try {
+    variationId = await insertPlannedVariation(service, round.workspaceId, round.id, {
+      letter,
+      version,
+      parentVariationId: variation.id,
+      parent: { letter, version: variation.version },
+      spec,
+      previewPaths: slides.map((slide) => ({ path: slide.path, label: slide.label })),
+    }, next)
+  } catch (error) {
+    if (round.status !== 'running') await finishStyleRound(service, job).catch(() => undefined)
+    if (isUniqueViolation(error)) throw new StyleRoundRefusal('That set is already being tried again.', 409)
+    throw error
   }
   return { version, variationId }
+}
+
+async function reopenRound(service: SupabaseClient, round: StyleGenerationRow): Promise<void> {
+  try {
+    await writeRound(service, round, { ...round.inputs, stage: 'painting', error: null }, 'running')
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error
+    const other = await findRunningStyleGeneration(service, round.workspaceId)
+    throw other ? alreadyRunning(other.id) : new StyleRoundRefusal(ALREADY_RUNNING, 409)
+  }
+}
+
+/** Stop a round still on the reading step. Nothing has been charged yet, so nothing is refunded. */
+export async function cancelStyleRound(service: SupabaseClient, job: StyleGenerationJob): Promise<void> {
+  const round = await loadRound(service, job)
+  if (round.status !== 'running' || round.inputs.stage !== 'awaiting_approval' || round.inputs.approved) {
+    throw new StyleRoundRefusal('Only a round waiting on the reading step can be cancelled.', 409)
+  }
+  const done = await saveStyleGeneration(service, round.workspaceId, round.id, {
+    ...round.inputs,
+    stage: 'done',
+    error: 'This round was cancelled on the reading step. Nothing was charged.',
+  }, 'failed', round.updatedAt)
+  if (!done) throw new StyleRoundRefusal('The round moved on. Reload to see where it is.', 409)
+}
+
+/** How long each stage may sit without a write before the round counts as stuck. */
+const STALE_AFTER_MS = {
+  reading: 20 * 60_000,
+  // The job waits 24 h for the approval, then closes the round itself.
+  awaiting_approval: 25 * 3_600_000,
+  painting: 3 * 3_600_000,
+  done: 20 * 60_000,
+} as const
+
+/**
+ * A running round whose job died blocks the brand (one running round per brand). Before refusing
+ * a new round, a stuck one is closed. Returns true when it was.
+ */
+export async function releaseStaleRound(service: SupabaseClient, round: StyleGenerationRow, now: number): Promise<boolean> {
+  const idle = now - Date.parse(round.updatedAt)
+  if (!(idle > STALE_AFTER_MS[round.inputs.stage])) return false
+  const job = { generationId: round.id, workspaceId: round.workspaceId, actorUserId: round.createdBy ?? '' }
+  if (round.inputs.stage === 'reading' || round.inputs.stage === 'awaiting_approval') {
+    return saveStyleGeneration(service, round.workspaceId, round.id, {
+      ...round.inputs,
+      stage: 'done',
+      error: 'This round stopped on the reading step. Nothing was charged.',
+    }, 'failed', round.updatedAt)
+  }
+  await stopRound(service, job)
+  const after = await readStyleGeneration(service, round.workspaceId, round.id)
+  return after?.status !== 'running'
+}
+
+/** The workflow's last word when a step it cannot recover from throws. Keeps the brand unlocked. */
+export async function stopRound(service: SupabaseClient, job: StyleGenerationJob): Promise<void> {
+  const round = await readStyleGeneration(service, job.workspaceId, job.generationId)
+  if (!round || round.status !== 'running') return
+  const rows = await listStyleVariations(service, round.id)
+  const open = rows.filter((row) => row.charge_status === 'held' || row.charge_status === 'settling' || row.charge_status === 'refunding')
+  for (const row of rows) {
+    const paint = stylePaintStateSchema.safeParse(row.paint_state)
+    if (!paint.success || paint.data.status === 'ready' || paint.data.status === 'failed') continue
+    await savePaintState(service, round.workspaceId, row.id, {
+      ...paint.data,
+      status: 'failed',
+      error: row.charge_status ? 'This set stopped midway. The A47 team will check its charge.' : 'This set stopped before it was charged.',
+    })
+  }
+  if (rows.length === 0) {
+    await failRound(service, round, 'This round stopped before painting. Nothing was charged.')
+    return
+  }
+  if (open.length > 0) {
+    await reportOpsAlert(service, {
+      kind: STYLE_SET_CHARGE_INDETERMINATE_KIND,
+      dedupeKey: `style-round-stopped:${round.id}`,
+      message: `Style round ${round.id} stopped with ${open.length} set charge(s) not finished. Check the client's usage.`,
+      context: { generationId: round.id, variationIds: open.map((row) => row.id) },
+    }).catch(() => undefined)
+  }
+  await finishStyleRound(service, job)
 }
 
 export async function abandonUnstartedRetry(
@@ -851,6 +988,7 @@ export async function abandonUnstartedRetry(
     status: 'failed',
     error: 'The retry did not start. Nothing new was charged.',
   })
+  await finishStyleRound(service, job)
 }
 
 export function assertLetter(value: string): StyleLetter {

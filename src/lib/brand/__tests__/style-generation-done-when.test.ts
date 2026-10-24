@@ -110,8 +110,20 @@ vi.mock('@/lib/brand/style-generations', async (orig) => {
 })
 
 import { authoriseStyleGeneration, STYLE_STAFF_ONLY } from '@/lib/brand/style-generation-access'
-import { adoptVariation, approveReading, asRoundRefusal, finishStyleRound, openRetry, paintOneVariation } from '@/lib/brand/style-generation-run'
-import { openStyleRound } from '@/lib/brand/style-generation-start'
+import {
+  abandonUnstartedRetry,
+  activeStyleGeneration,
+  adoptVariation,
+  approveReading,
+  asRoundRefusal,
+  cancelStyleRound,
+  finishStyleRound,
+  openRetry,
+  paintOneVariation,
+  prepareVariationPlans,
+  stopRound,
+} from '@/lib/brand/style-generation-run'
+import { instagramLinkForms, openStyleRound } from '@/lib/brand/style-generation-start'
 import { POST as startRound } from '@/app/api/w/[workspaceId]/brand-kit/style-generations/route'
 import { approveStyleReadingBodySchema, type StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
 
@@ -224,6 +236,7 @@ function variationRow(status: 'queued' | 'painting' | 'ready' | 'failed', charge
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.stubEnv('STYLE_SET_GENERATOR_ENABLED', 'true')
   staffActor()
   saveStyleGeneration.mockResolvedValue(true)
   insertStyleGeneration.mockResolvedValue(roundRow())
@@ -268,7 +281,8 @@ describe('start refusals', () => {
       workspaceId: WS,
       actorUserId: ACTOR,
       body: { kind: 'image_carousel', mode: 'make_it_mine', source: { referenceSetId: REF } },
-    })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/already running/) })
+      now: Date.parse('2026-10-23T01:00:00.000Z'),
+    })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/already running/), detail: { roundId: ROUND } })
     expect(quoteStyleRound).not.toHaveBeenCalled()
     expect(insertStyleGeneration).not.toHaveBeenCalled()
   })
@@ -430,7 +444,7 @@ describe('money and the one-round rule (review fixes)', () => {
   })
 
   it('queues a set that was never charged again as itself, so its hold is checked as a fresh set', async () => {
-    readStyleGeneration.mockResolvedValue(roundRow({ status: 'failed', inputs: { ...awaitingInputs(), approved: true, stage: 'done' } }))
+    readStyleGeneration.mockResolvedValue(roundRow({ status: 'ready', inputs: { ...awaitingInputs(), approved: true, stage: 'done' } }))
     listStyleVariations.mockResolvedValue([variationRow('failed', null)])
     const opened = await openRetry(fakeClient() as never, job, 'A')
     expect(opened).toEqual({ version: 1, variationId: VARIATION })
@@ -482,5 +496,143 @@ describe('money and the one-round rule (review fixes)', () => {
     runChargedPaint.mockResolvedValue({ ok: false, outcome: 'cap', message: 'Three rounds a week.', resetsAt: '2026-10-27T00:00:00.000Z' })
     await paintOneVariation(fakeClient() as never, job, 'A')
     expect(reportOpsAlert).not.toHaveBeenCalled()
+  })
+})
+
+describe('Phase 1 review fixes (ENG-1569)', () => {
+  const job = { workspaceId: WS, generationId: ROUND, actorUserId: ACTOR }
+  const quote = {
+    usageCents: 265,
+    minutes: 3,
+    roundsLeftThisWeek: 2,
+    resetsAt: '2026-10-27T00:00:00.000Z',
+    blocked: null,
+    billing: { paidBy: 'a47', billingPublisherId: null, a47Reason: 'no_billing_account' },
+  }
+
+  it('the routes do not exist while the switch is off, for staff too', async () => {
+    vi.stubEnv('STYLE_SET_GENERATOR_ENABLED', 'false')
+    const access = await authoriseStyleGeneration(WS)
+    expect(access.ok).toBe(false)
+    if (!access.ok) expect(access.response.status).toBe(404)
+    expect(getUser).not.toHaveBeenCalled()
+  })
+
+  it('closes a round stuck on the reading step and starts the new one', async () => {
+    findRunningStyleGeneration.mockResolvedValue(roundRow())
+    quoteStyleRound.mockResolvedValue(quote)
+    const opened = await openStyleRound(fakeClient() as never, {
+      workspaceId: WS,
+      actorUserId: ACTOR,
+      body: { kind: 'image_carousel', mode: 'make_it_mine', source: { referenceSetId: REF } },
+      now: Date.parse('2026-10-25T06:00:00.000Z'),
+    })
+    expect(opened.id).toBe(ROUND)
+    expect(saveStyleGeneration).toHaveBeenCalledWith(
+      expect.anything(), WS, ROUND,
+      expect.objectContaining({ stage: 'done', error: expect.stringMatching(/Nothing was charged/) }),
+      'failed', '2026-10-23T00:00:00.000Z',
+    )
+    expect(insertStyleGeneration).toHaveBeenCalled()
+  })
+
+  it('refuses to start from an Instagram link that is not saved as a set, before any round exists', async () => {
+    quoteStyleRound.mockResolvedValue(quote)
+    const query = {
+      select: () => query,
+      eq: () => query,
+      in: () => query,
+      limit: () => query,
+      maybeSingle: async () => ({ data: null, error: null }),
+    }
+    await expect(openStyleRound({ from: () => query } as never, {
+      workspaceId: WS,
+      actorUserId: ACTOR,
+      body: { kind: 'image_carousel', mode: 'make_it_mine', source: { instagramPostUrl: 'https://www.instagram.com/p/DcabLGrk8F0/?igsh=abc' } },
+    })).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/Save that Instagram post/) })
+    expect(insertStyleGeneration).not.toHaveBeenCalled()
+  })
+
+  it('matches a pasted link to the stored form, query or reel path and all', () => {
+    expect(instagramLinkForms('https://instagram.com/reel/DcabLGrk8F0?igsh=abc')).toContain('https://www.instagram.com/p/DcabLGrk8F0/')
+    expect(instagramLinkForms('not a link')).toEqual(['not a link'])
+  })
+
+  it('never paints a failed round again, nor a set already charged or not confirmed', async () => {
+    readStyleGeneration.mockResolvedValue(roundRow({ status: 'failed', inputs: { ...awaitingInputs(), approved: true, stage: 'done' } }))
+    listStyleVariations.mockResolvedValue([variationRow('failed', 'refunded')])
+    await expect(openRetry(fakeClient() as never, job, 'A')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Start a new round/) })
+
+    readStyleGeneration.mockResolvedValue(roundRow({ status: 'ready', inputs: { ...awaitingInputs(), approved: true, stage: 'done' } }))
+    for (const charge of ['settled', 'indeterminate']) {
+      listStyleVariations.mockResolvedValue([variationRow('failed', charge)])
+      await expect(openRetry(fakeClient() as never, job, 'A')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/checking this set/) })
+    }
+    expect(insertPlannedVariation).not.toHaveBeenCalled()
+    expect(saveStyleGeneration).not.toHaveBeenCalled()
+  })
+
+  it('cancels a round waiting on the reading step, and only that', async () => {
+    readStyleGeneration.mockResolvedValue(roundRow())
+    await cancelStyleRound(fakeClient() as never, job)
+    expect(saveStyleGeneration).toHaveBeenCalledWith(
+      expect.anything(), WS, ROUND,
+      expect.objectContaining({ stage: 'done', error: expect.stringMatching(/cancelled/) }),
+      'failed', '2026-10-23T00:00:00.000Z',
+    )
+
+    readStyleGeneration.mockResolvedValue(roundRow({ inputs: { ...awaitingInputs(), approved: true, stage: 'painting' } }))
+    await expect(cancelStyleRound(fakeClient() as never, job)).rejects.toMatchObject({ status: 409 })
+
+    // Approved but the job not yet awake: too late to cancel, the sets are about to be charged.
+    readStyleGeneration.mockResolvedValue(roundRow({ inputs: { ...awaitingInputs(), approved: true } }))
+    await expect(cancelStyleRound(fakeClient() as never, job)).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('neither plans nor charges a set in a round that is no longer running', async () => {
+    readStyleGeneration.mockResolvedValue(roundRow({ status: 'failed', inputs: { ...awaitingInputs(), approved: true, stage: 'done' } }))
+    expect(await prepareVariationPlans(fakeClient() as never, job)).toEqual({ ok: false })
+    listStyleVariations.mockResolvedValue([variationRow('queued', null)])
+    await paintOneVariation(fakeClient() as never, job, 'A')
+    expect(runChargedPaint).not.toHaveBeenCalled()
+    expect(savePaintState).toHaveBeenCalledWith(expect.anything(), WS, VARIATION, expect.objectContaining({ status: 'failed' }))
+  })
+
+  it('does not call a set ready when its charge was finished elsewhere but the paint failed', async () => {
+    readStyleGeneration.mockResolvedValue(roundRow({ inputs: { ...awaitingInputs(), approved: true, stage: 'painting' } }))
+    listStyleVariations.mockResolvedValue([variationRow('queued', 'held')])
+    runChargedPaint.mockResolvedValue({ outcome: 'already_finished' })
+    await paintOneVariation(fakeClient() as never, job, 'A')
+    expect(savePaintState).toHaveBeenCalledWith(expect.anything(), WS, VARIATION, expect.objectContaining({ status: 'failed' }))
+    expect(savePaintState).not.toHaveBeenCalledWith(expect.anything(), WS, VARIATION, expect.objectContaining({ status: 'ready' }))
+  })
+
+  it('puts the round back when a retry never started', async () => {
+    readStyleGeneration.mockResolvedValue(roundRow({ inputs: { ...awaitingInputs(), approved: true, stage: 'painting' } }))
+    listStyleVariations
+      .mockResolvedValueOnce([variationRow('queued', null)])
+      .mockResolvedValue([variationRow('failed', null)])
+    await abandonUnstartedRetry(fakeClient() as never, job, VARIATION)
+    expect(saveStyleGeneration).toHaveBeenCalledWith(expect.anything(), WS, ROUND, expect.objectContaining({ stage: 'done' }), 'failed')
+  })
+
+  it('stops a round whose job died: open sets fail, ops hear about held charges, the brand is unlocked', async () => {
+    readStyleGeneration.mockResolvedValue(roundRow({ inputs: { ...awaitingInputs(), approved: true, stage: 'painting' } }))
+    listStyleVariations
+      .mockResolvedValueOnce([variationRow('painting', 'held')])
+      .mockResolvedValue([variationRow('failed', 'held')])
+    await stopRound(fakeClient() as never, job)
+    expect(savePaintState).toHaveBeenCalledWith(expect.anything(), WS, VARIATION, expect.objectContaining({ status: 'failed' }))
+    expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ dedupeKey: `style-round-stopped:${ROUND}` }))
+    expect(saveStyleGeneration).toHaveBeenCalledWith(expect.anything(), WS, ROUND, expect.objectContaining({ stage: 'done' }), 'failed')
+  })
+
+  it('keeps a finished, unsaved round on the Styles tile', async () => {
+    const finished = roundRow({ status: 'ready', inputs: { ...awaitingInputs(), approved: true, stage: 'done' } })
+    const lookups = vi.spyOn(await import('@/lib/brand/style-generation-store'), 'findUnsavedReadyStyleGeneration')
+    lookups.mockResolvedValue(finished)
+    listStyleVariations.mockResolvedValue([variationRow('ready', 'settled')])
+    const active = await activeStyleGeneration(fakeClient() as never, WS)
+    expect(active).toMatchObject({ id: ROUND, stage: 'done', readyCount: 1 })
   })
 })

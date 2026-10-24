@@ -4,11 +4,44 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { normaliseSetName, createReferenceSet, findReferenceSetByPostUrl, loadReferenceSet } from '@/lib/brand/reference-sets'
+import { normaliseSetName, createReferenceSet, loadReferenceSet, type ReferenceSet } from '@/lib/brand/reference-sets'
 import type { StartStyleGenerationBody, StyleGenerationInputs } from '@/lib/brand/style-generation-contract'
-import { StyleRoundRefusal } from '@/lib/brand/style-generation-run'
+import { ALREADY_RUNNING, StyleRoundRefusal, alreadyRunning, releaseStaleRound } from '@/lib/brand/style-generation-run'
 import { findRunningStyleGeneration, insertStyleGeneration } from '@/lib/brand/style-generation-store'
 import { quoteStyleRound } from '@/lib/usage/style-set-billing'
+
+const NOT_SAVED = 'Save that Instagram post as a style set first, then choose it here.'
+
+/** The ways one post's link is written: as pasted, and as the scraper stores it (`/p/<code>/`, no query). */
+export function instagramLinkForms(link: string): string[] {
+  const forms = new Set([link.trim()])
+  try {
+    const url = new URL(link.trim())
+    const code = /\/(?:p|reel|tv)\/([\w-]+)/.exec(url.pathname)?.[1]
+    if (/(^|\.)instagram\.com$/i.test(url.hostname) && code) {
+      forms.add(`https://www.instagram.com/p/${code}/`)
+      forms.add(`https://www.instagram.com/reel/${code}/`)
+    }
+  } catch {
+    // Not a URL: only the pasted text can match.
+  }
+  return [...forms]
+}
+
+/** The style set an Instagram post was saved as, whichever way its link was pasted. */
+async function setForInstagramLink(service: SupabaseClient, workspaceId: string, link: string): Promise<ReferenceSet> {
+  const { data, error } = await service
+    .from('brand_kit_reference_sets')
+    .select('id')
+    .eq('client_workspace_id', workspaceId)
+    .in('source_post_url', instagramLinkForms(link))
+    .limit(1)
+    .maybeSingle()
+  if (error) throw new Error(`reference sets: could not look the post up: ${error.message}`)
+  const set = data ? await loadReferenceSet(service, workspaceId, (data as { id: string }).id) : null
+  if (!set) throw new StyleRoundRefusal(NOT_SAVED, 404)
+  return set
+}
 
 async function brandKitId(service: SupabaseClient, workspaceId: string): Promise<string> {
   const { data, error } = await service
@@ -34,8 +67,7 @@ export async function saveExampleAsIs(
     return { referenceSetId: set.id, created: false }
   }
   if (source.instagramPostUrl) {
-    const set = await findReferenceSetByPostUrl(service, workspaceId, source.instagramPostUrl)
-    if (!set) throw new StyleRoundRefusal('Save that Instagram post as a style set first, then choose it here.', 404)
+    const set = await setForInstagramLink(service, workspaceId, source.instagramPostUrl)
     return { referenceSetId: set.id, created: false }
   }
   const name = normaliseSetName('Uploaded example') ?? 'Uploaded example'
@@ -59,7 +91,11 @@ export async function openStyleRound(
   },
 ): Promise<{ id: string; quote: StyleGenerationInputs['quote'] }> {
   const running = await findRunningStyleGeneration(service, input.workspaceId)
-  if (running) throw new StyleRoundRefusal('A style round is already running for this brand.', 409)
+  if (running && !(await releaseStaleRound(service, running, input.now ?? Date.now()))) throw alreadyRunning(running.id)
+  // A link is checked here, before the round exists: an unsaved post must not cost a wait.
+  const linkedSet = !input.body.source.referenceSetId && !input.body.source.assetIds?.length && input.body.source.instagramPostUrl
+    ? await setForInstagramLink(service, input.workspaceId, input.body.source.instagramPostUrl)
+    : null
   const quote = await quoteStyleRound(service, {
     workspaceId: input.workspaceId,
     actorUserId: input.actorUserId,
@@ -74,7 +110,7 @@ export async function openStyleRound(
     stage: 'reading',
     approved: false,
     source: {
-      referenceSetId: input.body.source.referenceSetId ?? null,
+      referenceSetId: input.body.source.referenceSetId ?? linkedSet?.id ?? null,
       assetIds: input.body.source.assetIds,
       instagramPostUrl: input.body.source.instagramPostUrl ?? null,
     },
@@ -100,6 +136,9 @@ export async function openStyleRound(
     billingPublisherId: quote.billing.billingPublisherId,
     a47Reason: quote.billing.a47Reason,
   })
-  if (!round) throw new StyleRoundRefusal('A style round is already running for this brand.', 409)
+  if (!round) {
+    const other = await findRunningStyleGeneration(service, input.workspaceId)
+    throw other ? alreadyRunning(other.id) : new StyleRoundRefusal(ALREADY_RUNNING, 409)
+  }
   return { id: round.id, quote: inputs.quote }
 }
