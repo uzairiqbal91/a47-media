@@ -1,0 +1,438 @@
+{
+  "note": "Captured 22 Oct 2026 from the Figma MCP get_metadata on A47 New Direction (EqAXCLtFdZJ3NY6hgVVzaI) page 00 · Tokens (15:2), frame 'Token map' (33:5): one row per token frame, with its four text layers (token name, code syntax, value, what it is for). The Figma variable's own code syntax lives on the variable; the table is what Fish reads. Refresh by re-running get_metadata on 15:2.",
+  "fileKey": "EqAXCLtFdZJ3NY6hgVVzaI",
+  "pageId": "15:2",
+  "capturedAt": "2026-10-22",
+  "collection": "A47 / Theme",
+  "rows": [
+    {
+      "nodeId": "585:577",
+      "group": "Surfaces",
+      "name": "surface/background",
+      "code": "hsl(var(--background))",
+      "value": "#F7F8F9",
+      "use": "Page ground behind everything."
+    },
+    {
+      "nodeId": "585:584",
+      "group": "Surfaces",
+      "name": "surface/panel",
+      "code": "hsl(var(--card))",
+      "value": "#FFFFFF",
+      "use": "White panels: sidebar, rail, create panel, dialogs."
+    },
+    {
+      "nodeId": "585:591",
+      "group": "Surfaces",
+      "name": "surface/field",
+      "code": "hsl(var(--muted))",
+      "value": "#EEF0F2",
+      "use": "Fills inside panels: inputs, model row, table headers."
+    },
+    {
+      "nodeId": "585:598",
+      "group": "Surfaces",
+      "name": "surface/stage",
+      "code": "hsl(var(--stage))",
+      "value": "#242424",
+      "use": "The charcoal stage for results and studio intros. D3: #242424 everywhere."
+    },
+    {
+      "nodeId": "585:605",
+      "group": "Surfaces",
+      "name": "surface/stage-raised",
+      "code": "hsl(var(--stage-card))",
+      "value": "#141414",
+      "use": "Cards, list rows and the preview pane on the stage."
+    },
+    {
+      "nodeId": "585:612",
+      "group": "Surfaces",
+      "name": "surface/stage-control",
+      "code": "hsl(var(--stage-control))",
+      "value": "#F7F8F9 @ 14%",
+      "use": "Controls on the stage: view toggle, prev/next (14% white)."
+    },
+    {
+      "nodeId": "585:619",
+      "group": "Surfaces",
+      "name": "surface/overlay",
+      "code": "hsl(var(--overlay))",
+      "value": "#000000 @ 60%",
+      "use": "Scrim behind dialogs and previews (black 60%)."
+    },
+    {
+      "nodeId": "585:626",
+      "group": "Surfaces",
+      "name": "surface/stage-deep",
+      "code": "hsl(var(--stage-deep))",
+      "value": "#242424 → surface/stage",
+      "use": "Retired (D3). Alias of surface/stage. Do not use."
+    },
+    {
+      "nodeId": "585:635",
+      "group": "Text",
+      "name": "text/primary",
+      "code": "hsl(var(--foreground))",
+      "value": "#242424",
+      "use": "Body text on light surfaces."
+    },
+    {
+      "nodeId": "585:642",
+      "group": "Text",
+      "name": "text/muted",
+      "code": "hsl(var(--muted-foreground))",
+      "value": "#5F6368",
+      "use": "Secondary text, labels, captions."
+    },
+    {
+      "nodeId": "585:649",
+      "group": "Text",
+      "name": "text/placeholder",
+      "code": "hsl(var(--placeholder))",
+      "value": "#696D72",
+      "use": "Placeholder text only (4.56:1)."
+    },
+    {
+      "nodeId": "585:656",
+      "group": "Text",
+      "name": "text/on-stage",
+      "code": "hsl(var(--stage-foreground))",
+      "value": "#F7F8F9",
+      "use": "Headings and text on the stage."
+    },
+    {
+      "nodeId": "585:663",
+      "group": "Text",
+      "name": "text/on-stage-muted",
+      "code": "hsl(var(--stage-muted))",
+      "value": "#F7F8F9 @ 72%",
+      "use": "Secondary text on the stage."
+    },
+    {
+      "nodeId": "585:670",
+      "group": "Text",
+      "name": "text/on-action",
+      "code": "hsl(var(--primary-foreground))",
+      "value": "#FFFFFF",
+      "use": "Label on filled buttons."
+    },
+    {
+      "nodeId": "585:679",
+      "group": "Borders",
+      "name": "border/default",
+      "code": "hsl(var(--border))",
+      "value": "#E2E5E9",
+      "use": "Hairlines and dividers."
+    },
+    {
+      "nodeId": "585:686",
+      "group": "Borders",
+      "name": "border/control",
+      "code": "hsl(var(--input))",
+      "value": "#8C9198",
+      "use": "Field and control outlines (3:1)."
+    },
+    {
+      "nodeId": "585:693",
+      "group": "Borders",
+      "name": "border/on-stage",
+      "code": "hsl(var(--stage-border))",
+      "value": "#F7F8F9 @ 8%",
+      "use": "Hairlines on the stage."
+    },
+    {
+      "nodeId": "585:700",
+      "group": "Borders",
+      "name": "border/on-stage-control",
+      "code": "hsl(var(--stage-input))",
+      "value": "#F7F8F9 @ 40%",
+      "use": "Control outlines on the stage (3:1)."
+    },
+    {
+      "nodeId": "585:709",
+      "group": "Action and accent",
+      "name": "action/primary",
+      "code": "hsl(var(--primary-dark))",
+      "value": "#973126",
+      "use": "Filled buttons: Generate and the one primary action."
+    },
+    {
+      "nodeId": "585:716",
+      "group": "Action and accent",
+      "name": "action/primary-hover",
+      "code": "hsl(var(--secondary))",
+      "value": "#242424",
+      "use": "Filled button hover."
+    },
+    {
+      "nodeId": "585:723",
+      "group": "Action and accent",
+      "name": "accent/brand",
+      "code": "hsl(var(--primary))",
+      "value": "#973126",
+      "use": "The one accent: picked states, active nav, links."
+    },
+    {
+      "nodeId": "585:730",
+      "group": "Action and accent",
+      "name": "accent/wash",
+      "code": "hsl(var(--accent))",
+      "value": "#973126 @ 8%",
+      "use": "Tint behind a picked option or the active nav item."
+    },
+    {
+      "nodeId": "585:737",
+      "group": "Action and accent",
+      "name": "focus/ring",
+      "code": "hsl(var(--ring))",
+      "value": "#973126",
+      "use": "Keyboard focus ring, 2px plus offset."
+    },
+    {
+      "nodeId": "585:744",
+      "group": "Action and accent",
+      "name": "accent/on-stage",
+      "code": "hsl(var(--stage-accent))",
+      "value": "#D9735F",
+      "use": "Rust on the stage: links, tab underline, selection (6.1:1)."
+    },
+    {
+      "nodeId": "585:753",
+      "group": "Status",
+      "name": "status/destructive",
+      "code": "hsl(var(--destructive))",
+      "value": "#B42318",
+      "use": "Errors and destructive actions on light surfaces (D7). Wash = 8%."
+    },
+    {
+      "nodeId": "585:760",
+      "group": "Status",
+      "name": "status/destructive-on-stage",
+      "code": "hsl(var(--stage-destructive))",
+      "value": "#F97066",
+      "use": "Errors on the stage (D7)."
+    },
+    {
+      "nodeId": "585:767",
+      "group": "Status",
+      "name": "status/success",
+      "code": "hsl(var(--success))",
+      "value": "#067647",
+      "use": "Success on light surfaces (D7)."
+    },
+    {
+      "nodeId": "585:774",
+      "group": "Status",
+      "name": "status/success-on-stage",
+      "code": "hsl(var(--stage-success))",
+      "value": "#47CD89",
+      "use": "Success on the stage (D7)."
+    },
+    {
+      "nodeId": "585:781",
+      "group": "Status",
+      "name": "status/warning",
+      "code": "hsl(var(--warning))",
+      "value": "#B54708",
+      "use": "Warnings on light surfaces (D7)."
+    },
+    {
+      "nodeId": "585:788",
+      "group": "Status",
+      "name": "status/warning-on-stage",
+      "code": "hsl(var(--stage-warning))",
+      "value": "#FDB022",
+      "use": "Warnings on the stage (D7)."
+    },
+    {
+      "nodeId": "585:797",
+      "group": "Sidebar",
+      "name": "sidebar/background",
+      "code": "hsl(var(--sidebar-background))",
+      "value": "#FFFFFF → surface/panel",
+      "use": "Sidebar and rail ground (alias of surface/panel)."
+    },
+    {
+      "nodeId": "585:804",
+      "group": "Sidebar",
+      "name": "sidebar/foreground",
+      "code": "hsl(var(--sidebar-foreground))",
+      "value": "#5F6368 → text/muted",
+      "use": "Inactive nav labels (alias of text/muted)."
+    },
+    {
+      "nodeId": "585:811",
+      "group": "Sidebar",
+      "name": "sidebar/primary",
+      "code": "hsl(var(--sidebar-primary))",
+      "value": "#973126 → accent/brand",
+      "use": "Active nav label and icon (alias of accent/brand)."
+    },
+    {
+      "nodeId": "585:818",
+      "group": "Sidebar",
+      "name": "sidebar/accent",
+      "code": "hsl(var(--sidebar-accent))",
+      "value": "#EEF0F2 → surface/field",
+      "use": "Nav item hover (alias of surface/field)."
+    },
+    {
+      "nodeId": "585:825",
+      "group": "Sidebar",
+      "name": "sidebar/border",
+      "code": "hsl(var(--sidebar-border))",
+      "value": "#E2E5E9 → border/default",
+      "use": "Sidebar edge and dividers (alias of border/default)."
+    },
+    {
+      "nodeId": "585:834",
+      "group": "Power Studio ports",
+      "name": "port/text",
+      "code": "hsl(var(--port-text))",
+      "value": "#A8C0CA",
+      "use": "Power Studio text port and wire."
+    },
+    {
+      "nodeId": "585:841",
+      "group": "Power Studio ports",
+      "name": "port/image",
+      "code": "hsl(var(--port-image))",
+      "value": "#FFE8A3",
+      "use": "Power Studio image port and wire."
+    },
+    {
+      "nodeId": "585:848",
+      "group": "Power Studio ports",
+      "name": "port/video",
+      "code": "hsl(var(--port-video))",
+      "value": "#D9735F → accent/on-stage",
+      "use": "Power Studio video port and wire (alias of accent/on-stage)."
+    },
+    {
+      "nodeId": "585:857",
+      "group": "Radius",
+      "name": "radius/card",
+      "code": "var(--radius)",
+      "value": "8",
+      "use": "Cards, panels, dialogs, media tiles (D4)."
+    },
+    {
+      "nodeId": "585:863",
+      "group": "Radius",
+      "name": "radius/control",
+      "code": "var(--radius-control)",
+      "value": "8",
+      "use": "Buttons, inputs, selects, steppers (D4: 8)."
+    },
+    {
+      "nodeId": "585:869",
+      "group": "Radius",
+      "name": "radius/pill",
+      "code": "var(--radius-pill)",
+      "value": "999",
+      "use": "Pills and chips: resolution, duration, type."
+    },
+    {
+      "nodeId": "585:877",
+      "group": "Type",
+      "name": "font/heading",
+      "code": "—",
+      "value": "Fraunces",
+      "use": "Page titles only: display and heading styles (D5)."
+    },
+    {
+      "nodeId": "585:883",
+      "group": "Type",
+      "name": "font/body",
+      "code": "—",
+      "value": "Inter",
+      "use": "Everything inside the tools (D5)."
+    },
+    {
+      "nodeId": "585:891",
+      "group": "Motion",
+      "name": "motion/duration/fast",
+      "code": "var(--duration-fast)",
+      "value": "120 ms",
+      "use": "Hovers, presses, small fades (D8)."
+    },
+    {
+      "nodeId": "585:897",
+      "group": "Motion",
+      "name": "motion/duration/base",
+      "code": "var(--duration-base)",
+      "value": "200 ms",
+      "use": "Menus, tabs, cards (D8)."
+    },
+    {
+      "nodeId": "585:903",
+      "group": "Motion",
+      "name": "motion/duration/slow",
+      "code": "var(--duration-slow)",
+      "value": "320 ms",
+      "use": "Dialogs, sheets, page-level changes (D8)."
+    },
+    {
+      "nodeId": "585:909",
+      "group": "Motion",
+      "name": "motion/ease/out",
+      "code": "var(--ease-out)",
+      "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+      "use": "Default easing for anything entering (D8)."
+    },
+    {
+      "nodeId": "585:915",
+      "group": "Motion",
+      "name": "motion/ease/in-out",
+      "code": "var(--ease-in-out)",
+      "value": "cubic-bezier(0.77, 0, 0.175, 1)",
+      "use": "Things moving across the screen (D8)."
+    }
+  ],
+  "typeRamp": [
+    "display/xl",
+    "display/lg",
+    "heading/lg",
+    "heading/md",
+    "heading/sm",
+    "title/lg",
+    "title/md",
+    "body/lg",
+    "body/md",
+    "body/sm",
+    "label/md",
+    "label/sm",
+    "caption",
+    "micro",
+    "eyebrow",
+    "tab",
+    "nav/md"
+  ],
+  "typeRampNodeId": "33:320",
+  "spacing": [
+    "space/4",
+    "space/8",
+    "space/12",
+    "space/16",
+    "space/24",
+    "space/32",
+    "space/48",
+    "space/64"
+  ],
+  "spacingNodeId": "33:386",
+  "aliases": {
+    "--duration-fast": "--motion-fast",
+    "--duration-base": "--motion-base",
+    "--duration-slow": "--motion-slow"
+  },
+  "aliasesNote": "The drawn table still says var(--duration-*); the variables' code syntax was set to var(--motion-*) by the 22 Oct sync (tokens/figma-sync.js, PR #1931) and globals.css defines --motion-*.",
+  "pendingInCode": {
+    "--success": "PR #1931 (ENG-1459, one token source)",
+    "--stage-success": "PR #1931 (ENG-1459, one token source)",
+    "--warning": "PR #1931 (ENG-1459, one token source)",
+    "--stage-warning": "PR #1931 (ENG-1459, one token source)",
+    "--stage-destructive": "PR #1931 (ENG-1459, one token source)"
+  },
+  "pendingInCodeNote": "Tokens the Figma table lists that only exist in code on an open PR. Remove an entry once the PR is on staging."
+}
