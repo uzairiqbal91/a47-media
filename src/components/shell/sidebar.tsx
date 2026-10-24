@@ -8,15 +8,17 @@
  *           since 21 Oct 2026 the separate Rail (rail.tsx): one nav carries both states.
  *           Keeps using: useCreditBalance (via AppShell), DashboardAccountMenu (via the `account` slot).
  *
- * Open (216): padding 16 / 12, gap 12. Logo lockup + the panel-left « · workspace switcher · Home, Create
- * (+ its tools: Video, Image, Audio, Power on a guide line), (Explore), Library, (Mission Control) ·
- * divider · weekly usage · account (avatar + name) + settings.
+ * Open (216): padding 16 / 12, gap 12. Logo lockup + the panel-left « · workspace switcher (name on two lines,
+ * inside the nav) · Home, Video, Image, Audio, Power, (Explore), Library, (Showcase), (Mission Control) · divider ·
+ * weekly usage · account (avatar + name) + settings. Every row is the same 48 / 44 / 16 px nav row (Fish, 23 Oct:
+ * no Create row; the four studios are full rows, the current one rust).
  * Closed (72, Fish signed the Lovart-style collapse 21 Oct): the same tiles at the same x (icons never
- * move), labels off (names as tooltips), the lockup clipped to its A47 glyphs, the workspace row a 44
- * square, the tools a column of 36 squares under the Create tile, the compact usage bar, the avatar.
+ * move), labels off (names as tooltips), the lockup clipped to its A47 glyphs on the tile column, the workspace
+ * row a 44 square, the compact usage bar, the avatar.
  * The closed logo cell is the expand button: on hover / focus it shows the panel-left icon.
- * Motion (globals.css › Block 4, design system D8): width on --motion-base / --ease-out, labels fade on
- * --motion-fast and are clipped by the moving edge; the tools translate; reduced motion snaps the width.
+ * Hover: a non-active tile goes one step darker, open or closed (globals.css › Block 4).
+ * Motion (globals.css › Block 4, design system D8): width on --motion-slow / --ease-out (320 ms, Fish 23 Oct),
+ * labels fade on --motion-fast and are clipped by the moving edge; reduced motion snaps the width.
  * Fits a 1280 × 720 screen: only the nav list scrolls, so credits and the account stay put, and at
  * 720 px tall or less the gap is 8 and the workspace row 48.
  * Props from Figma: Open, Active (from the route), Explore (off), Mission Control (staff and allowlisted
@@ -31,19 +33,12 @@ import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { cn } from '@/lib/utils'
-import { NavItem, ToolItem } from './nav-item'
+import { NavItem } from './nav-item'
 import { ProductSwitcher, PRODUCTS, type ShellProduct } from './product-switcher'
 import { MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 import { UsageMeter } from '@/components/usage/UsageMeter'
-import {
-  SETTINGS_HREF,
-  SHELL_TOOLS,
-  isCreateNavItem,
-  isNavActive,
-  isToolActive,
-  shellNavItems,
-} from './shell-nav'
+import { SETTINGS_HREF, SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from './shell-nav'
 
 /** Official two-tone lockup (A47 brand coral + Media charcoal), white backgrounds only. CODE.md › Assets. */
 export const LOGO_SRC = '/brand/a47-media-horizontal-two-tone.svg'
@@ -221,26 +216,18 @@ export function Sidebar({
         {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
         <div className="shell-nav-list">
           <ul role="list" className="shell-nav-items">
-            {navItemsFor(product, explore, { isStaff, isExternal }, showcaseReview).map((item) => (
-              <li key={item.href}>
-                <Named open={labelsOpen} label={item.label}>
-                  <NavItem {...item} active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
-                </Named>
-                {isCreateNavItem(item) && (
-                  // Open: a guide line at x 21–22 (the centre of Create's 44 tile), rows from 52, icons at 60, in line
-                  // with "Create". Closed: the list translates so the 36 squares sit under the tile (globals.css).
-                  <ul role="list" aria-label="Create tools" className="shell-nav-tools border-l border-sidebar-border">
-                    {SHELL_TOOLS.map((tool) => (
-                      <li key={tool.href}>
-                        <Named open={labelsOpen} label={tool.label}>
-                          <ToolItem {...tool} current={isToolActive(pathname, tool.href)} onNavigate={onNavigate} />
-                        </Named>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            ))}
+            {navItemsFor(product, explore, { isStaff, isExternal }, showcaseReview).map((item) => {
+              // A studio row is current on its own studio only; every other row uses the dashboard route match.
+              const studio = SHELL_TOOLS.some((tool) => tool.href === item.href)
+              const active = studio ? isToolActive(pathname, item.href) : isNavActive(pathname, item.href)
+              return (
+                <li key={item.href}>
+                  <Named open={labelsOpen} label={item.label}>
+                    <NavItem {...item} active={active} onNavigate={onNavigate} />
+                  </Named>
+                </li>
+              )
+            })}
           </ul>
           {renderExtra?.({ open: labelsOpen, onNavigate })}
         </div>
@@ -297,7 +284,7 @@ export const WorkspaceSwitcher = forwardRef<HTMLDivElement, { label?: string }>(
   return (
     <div ref={ref} {...props} className="shell-nav-ws rounded-control bg-sidebar-accent text-foreground">
       <CircleUserRound aria-hidden="true" className="size-5 shrink-0" strokeWidth={1.75} />
-      <span className="shell-nav-reveal type-label-md min-w-0 flex-1 overflow-hidden">{label}</span>
+      <span className="shell-nav-reveal shell-nav-ws-label type-label-md">{label}</span>
       <ChevronDown aria-hidden="true" className="shell-nav-reveal size-4 shrink-0" strokeWidth={1.75} />
     </div>
   )
